@@ -67,6 +67,9 @@ jobs:
           ./target/release/openlaunch-cli live renault 0 2001 --mode real
           ./target/release/openlaunch-cli obd-dtc renault all
           ./target/release/openlaunch-cli read-dtc renault 0 | grep -q description_tr
+          printf '%s' '{"commands":[{"hdr":"7E0","rax":"7E8","cmd":{"22":"2001"},"signals":[{"id":"RPM","name":"Engine speed","fmt":{"len":16,"div":4,"unit":"rpm"}}]}]}' > /tmp/obdb-fixture.json
+          ./target/release/openlaunch-cli obdb /tmp/obdb-fixture.json | grep -q '"did":"0x2001"'
+          ./target/release/openlaunch-cli live-obdb /tmp/obdb-fixture.json renault 0 | grep -q '780 rpm'
           ./target/release/openlaunch-cli seedkeys | grep -q '"id":"powertrain"'
           ./target/release/openlaunch-cli seedkey sim 12345678 | grep -q 'B7 6E F3 22'
           ./target/release/openlaunch-cli seedkey esp9212 BEEF | grep -q '34 4F'

@@ -490,6 +490,23 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- seedkey vgs DEADBEEF 1122334
 cargo run -p openlaunch-cli --bin openlaunch-cli -- seedkey sim 12345678   # B7 6E F3 22, matches the simulator
 ```
 
+### OBDb Mode-$22 importer
+
+[OBDb](https://github.com/OBDb) vehicle signalsets (CC BY-SA 4.0 data —
+attribution required; data itself stays local-only under `data/`, like
+the ddt4all database) describe SAE J1979-2 enhanced diagnostics: `0x22`
+commands with named signals (`fmt.len` in bits, `bix` bit index,
+`mul`/`div`/`add` scaling, `sign`, `unit`, `max` sentinel, `map`
+labels). The importer converts byte-aligned signals into the shared
+`SignalDef` schema; `live-obdb` batch-reads one command's signals
+(first Mode-$22 command matching the ECU's CAN id, or filter by signal
+id/name).
+
+```sh
+cargo run -p openlaunch-cli --bin openlaunch-cli -- obdb data/obdb/bolt.json
+cargo run -p openlaunch-cli --bin openlaunch-cli -- live-obdb data/obdb/bolt.json vag 0 RPM 5
+```
+
 ### KWP2000 (ISO 14230) for pre-2012 vehicles
 
 Early-2000s ECUs (Fiat Linea/Punto/Doblo, Renault Megane II/Clio III,

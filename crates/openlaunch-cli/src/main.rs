@@ -74,6 +74,8 @@ commands:\n\
   run-file <ecu.json|xml> <brand> <ecu_index> <request>  run one imported request, decode the response\n\
   service-catalog <ecu.json|xml>                     list RoutineControl requests in an imported ECU file\n\
   function-file <ecu.json|xml> <brand> <ecu_index> <request> [start|stop|results|template]  run imported routine guided\n\
+  obdb <file.json>                                   parse an OBDb signalset (commands/signals summary)\n\
+  live-obdb <file.json> <brand> <ecu_index> [signal_csv] [samples]  live-read OBDb signals via batch 0x22\n\
   ddt4all-list <projects.json> [filter]\n\
   ddt4all-ecus <projects.json> <project_code|name>\n\
 flags:\n\
@@ -2187,6 +2189,169 @@ fn run(parsed: &Parsed) -> Result<String> {
                 run.status,
                 hex_spaced(&run.response),
                 items_json.join(",")
+            ))
+        }
+        "obdb" => {
+            let path = args
+                .get(1)
+                .ok_or_else(|| Error::Protocol(format!("missing OBDb file path\n{USAGE}")))?;
+            let input = std::fs::read_to_string(path)
+                .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+            let file = openlaunch_core::obdb::ObdbFile::parse(&input)?;
+            let mut total_signals = 0usize;
+            let mut total_converted = 0usize;
+            let cmds: Vec<String> = file
+                .commands
+                .iter()
+                .map(|c| {
+                    let converted = c.to_signal_defs().len();
+                    total_signals += c.signals.len();
+                    total_converted += converted;
+                    format!(
+                        "{{\"hdr\":{},\"rax\":{},\"mode\":\"0x{:02X}\",\"did\":{},\"signals\":{},\"converted\":{}}}",
+                        match c.hdr {
+                            Some(v) => format!("\"0x{v:03X}\""),
+                            None => "null".to_string(),
+                        },
+                        match c.rax {
+                            Some(v) => format!("\"0x{v:03X}\""),
+                            None => "null".to_string(),
+                        },
+                        c.mode,
+                        match c.did() {
+                            Some(did) => format!("\"0x{did:04X}\""),
+                            None => "null".to_string(),
+                        },
+                        c.signals.len(),
+                        converted
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"obdb\",\"file\":\"{}\",\"notice\":{},\"commands\":{},\"mode22\":{},\"signals\":{},\"converted\":{},\"command_list\":[{}]}}",
+                esc(path),
+                match &file.notice {
+                    Some(n) => format!("\"{}\"", esc(n)),
+                    None => "null".to_string(),
+                },
+                file.commands.len(),
+                file.mode22_commands().len(),
+                total_signals,
+                total_converted,
+                cmds.join(",")
+            ))
+        }
+        "live-obdb" => {
+            let path = args
+                .get(1)
+                .ok_or_else(|| Error::Protocol(format!("missing OBDb file path\n{USAGE}")))?;
+            let input = std::fs::read_to_string(path)
+                .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+            let file = openlaunch_core::obdb::ObdbFile::parse(&input)?;
+            let brand = brand(args.get(2))?;
+            let ecu_idx_raw = args
+                .get(3)
+                .ok_or_else(|| Error::Protocol(format!("missing ecu_index\n{USAGE}")))?;
+            let ecu_idx = ecu_idx_raw
+                .parse::<usize>()
+                .map_err(|_| Error::Protocol(format!("bad ecu_index '{ecu_idx_raw}'")))?;
+            let ecu = brand
+                .ecus
+                .get(ecu_idx)
+                .ok_or_else(|| Error::Protocol(format!("ecu_index {ecu_idx} out of range")))?;
+            let command = file
+                .first_live_command(Some(ecu.request_id))
+                .ok_or_else(|| {
+                    Error::Protocol(format!(
+                        "no convertible Mode-$22 command for ECU 0x{:03X} in {path}",
+                        ecu.request_id
+                    ))
+                })?;
+            // Optional signal filter (ids or names); a lone decimal token
+            // is the sample count.
+            let (wanted, samples_raw): (Vec<String>, Option<&String>) =
+                match (args.get(4), args.get(5)) {
+                    (Some(first), Some(second)) => (
+                        first.split(',').map(|s| s.trim().to_string()).collect(),
+                        Some(second),
+                    ),
+                    (Some(first), None) if first.parse::<u32>().is_err() => (
+                        first.split(',').map(|s| s.trim().to_string()).collect(),
+                        None,
+                    ),
+                    (Some(first), None) => (Vec::new(), Some(first)),
+                    _ => (Vec::new(), None),
+                };
+            let aligned: Vec<&openlaunch_core::obdb::ObdbSignal> = command
+                .signals
+                .iter()
+                .filter(|s| s.bit_len > 0 && s.bit_index % 8 == 0 && s.bit_len % 8 == 0)
+                .collect();
+            let all_defs = command.to_signal_defs();
+            let defs: Vec<SignalDef> = if wanted.is_empty() {
+                all_defs
+            } else {
+                aligned
+                    .iter()
+                    .zip(all_defs.iter())
+                    .filter(|(sig, def)| {
+                        wanted.iter().any(|w| w == &sig.id || w == def.name)
+                    })
+                    .map(|(_, def)| *def)
+                    .collect()
+            };
+            if defs.is_empty() {
+                return Err(Error::Protocol(format!(
+                    "no convertible signals match in {path} (try: obdb {path})"
+                )));
+            }
+            let samples = parse_samples(samples_raw)?;
+            let def_refs: Vec<&SignalDef> = defs.iter().collect();
+            let mut transport = open_transport(parsed, brand)?;
+            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut rows: Vec<String> = Vec::new();
+            for i in 0..samples {
+                sample_delay(parsed, i)?;
+                let readings =
+                    signals::read_live_signals(&mut client, ecu.request_id, &def_refs)?;
+                let items: Vec<String> = readings
+                    .iter()
+                    .map(|r| {
+                        let value = if r.value.is_finite() {
+                            format!("{}", r.value)
+                        } else {
+                            "null".to_string()
+                        };
+                        format!(
+                            "{{\"did\":\"0x{:04X}\",\"name\":\"{}\",\"value\":{},\"unit\":\"{}\",\"text\":\"{}\",\"raw_value\":{}}}",
+                            r.def.did,
+                            esc(r.def.name),
+                            value,
+                            esc(r.def.unit),
+                            esc(&r.text),
+                            r.raw_value
+                        )
+                    })
+                    .collect();
+                rows.push(format!(
+                    "{{\"t_ms\":{},\"readings\":[{}]}}",
+                    now_ms(),
+                    items.join(",")
+                ));
+            }
+            let signal_names: Vec<String> = defs
+                .iter()
+                .map(|d| format!("\"{}\"", esc(d.name)))
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"live-obdb\",\"file\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"did\":\"0x{:04X}\",\"signals\":[{}],\"samples\":[{}]}}",
+                esc(path),
+                esc(brand.id),
+                parsed.mode.as_str(),
+                esc(ecu.name),
+                command.did().unwrap_or(0),
+                signal_names.join(","),
+                rows.join(",")
             ))
         }
         "service-catalog" => {

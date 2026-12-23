@@ -13,6 +13,7 @@ pub mod kwp;
 pub mod macro_runner;
 pub mod seedkey;
 pub mod obd;
+pub mod obdb;
 pub mod serial;
 pub mod signals;
 pub mod sim;
