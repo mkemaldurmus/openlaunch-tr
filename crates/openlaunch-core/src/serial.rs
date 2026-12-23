@@ -347,6 +347,7 @@ mod win32 {
 #[cfg(all(windows, test))]
 mod tests {
     use super::*;
+    use crate::transport::Error;
 
     #[test]
     fn windows_open_bogus_path_is_io_error_not_stub() {
@@ -354,7 +355,8 @@ mod tests {
         // returned a Protocol "not supported" error.
         match SerialPort::open("COM999", 115_200) {
             Err(Error::Io(_)) => {}
-            other => panic!("expected Io error from CreateFileA, got {other:?}"),
+            Err(other) => panic!("expected Io error from CreateFileA, got {other:?}"),
+            Ok(_) => panic!("expected Io error from CreateFileA, got Ok(port)"),
         }
     }
 }
