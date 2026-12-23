@@ -36,6 +36,7 @@ jobs:
           ./target/release/openlaunch-cli live-file /tmp/ems3125.json renault 0
           printf '%s' '{"endian":"Big","ecuname":"EMS_TEST","obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8"},"devices":[],"requests":[{"name":"OilReset","sentbytes":"31 01 FF 00","receivebyte_dataitems":{"Status":{"firstbyte":5}}}],"data":{"Status":{"bitscount":8,"bytescount":1}}}' > /tmp/run-fixture.json
           ./target/release/openlaunch-cli run-file /tmp/run-fixture.json renault 0 OilReset
+          ./target/release/openlaunch-cli service-catalog /tmp/run-fixture.json | grep -q '"routine_id":"0xFF00"'
           ! ./target/release/openlaunch-cli run-file /tmp/run-fixture.json renault 0 OilReset --mode real
           ./target/release/openlaunch-cli sweep renault
           ./target/release/openlaunch-cli did-scan renault 0 F190 F199

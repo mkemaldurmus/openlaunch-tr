@@ -428,6 +428,8 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- live-file data/ddt4all/ecu-j
 # in sim mode preceded by extended session + SecurityAccess) and decode
 # the response fields (scaling, value lists, ASCII):
 cargo run -p openlaunch-cli --bin openlaunch-cli -- run-file data/ddt4all/ecu-json/EMS3125.json renault 0 StartDiagnosticSession
+# List the file's RoutineControl (0x31) service requests with categories:
+cargo run -p openlaunch-cli --bin openlaunch-cli -- service-catalog data/ddt4all/ecu-json/EMS3125.json
 ```
 
 Modern `ecu.zip` distributions (separate download, see upstream

@@ -65,6 +65,7 @@ commands:\n\
   ddt4all-ecu <ecu.xml>                              parse one ddt4all ECU XML file (meta/data/requests)\n\
   live-file <ecu.json|xml> <brand> <ecu_index> [request] [samples]  live signals from an imported ECU file\n\
   run-file <ecu.json|xml> <brand> <ecu_index> <request>  run one imported request, decode the response\n\
+  service-catalog <ecu.json|xml>                     list RoutineControl requests in an imported ECU file\n\
   ddt4all-list <projects.json> [filter]\n\
   ddt4all-ecus <projects.json> <project_code|name>\n\
 flags:\n\
@@ -1864,6 +1865,43 @@ fn run(parsed: &Parsed) -> Result<String> {
                 response_id,
                 hex_spaced(&data),
                 items_json.join(",")
+            ))
+        }
+        "service-catalog" => {
+            let path = args
+                .get(1)
+                .ok_or_else(|| Error::Protocol(format!("missing ECU file path\n{USAGE}")))?;
+            let input = std::fs::read_to_string(path)
+                .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+            let db = if input.trim_start().starts_with('{') {
+                openlaunch_core::ddt4all_ecu::EcuDatabase::parse_json(&input)?
+            } else {
+                openlaunch_core::ddt4all_ecu::EcuDatabase::parse(&input)?
+            };
+            let services = db.service_requests();
+            let list: Vec<String> = services
+                .iter()
+                .map(|s| {
+                    format!(
+                        "{{\"name\":\"{}\",\"category\":\"{}\",\"routine_id\":{},\"sent_bytes\":\"{}\",\"received\":{}}}",
+                        esc(&s.request.name),
+                        s.category,
+                        match s.routine_id {
+                            Some(rid) => format!("\"0x{rid:04X}\""),
+                            None => "null".to_string(),
+                        },
+                        hex_spaced(&s.request.sent_bytes),
+                        s.request.received_items.len()
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"service-catalog\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"protocol\":\"{}\",\"count\":{},\"services\":[{}]}}",
+                esc(path),
+                esc(&db.meta.name),
+                esc(&db.meta.protocol),
+                list.len(),
+                list.join(",")
             ))
         }
         "ddt4all-ecu" => {

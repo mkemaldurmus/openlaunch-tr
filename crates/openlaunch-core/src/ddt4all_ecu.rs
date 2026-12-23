@@ -506,6 +506,27 @@ impl EcuDatabase {
             .collect()
     }
 
+    /// Requests classified as service/routine candidates: sent template
+    /// starts with RoutineControl (`0x31`), in file order.
+    pub fn service_requests(&self) -> Vec<ImportedServiceRequest<'_>> {
+        self.requests
+            .iter()
+            .filter(|request| request.sent_bytes.first() == Some(&0x31))
+            .map(|request| ImportedServiceRequest {
+                routine_id: if request.sent_bytes.len() >= 4 {
+                    Some(u16::from_be_bytes([
+                        request.sent_bytes[2],
+                        request.sent_bytes[3],
+                    ]))
+                } else {
+                    None
+                },
+                category: service_category(&request.name),
+                request,
+            })
+            .collect()
+    }
+
     /// First request (file order) that reads a DID and resolves to at
     /// least one live signal.
     pub fn first_live_request(&self) -> Option<&EcuRequestDef> {
@@ -638,6 +659,38 @@ impl EcuDatabase {
                 }
             })
             .collect()
+    }
+}
+
+/// One imported request classified as a service/routine candidate
+/// (its sent template starts with RoutineControl `0x31`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportedServiceRequest<'a> {
+    pub request: &'a EcuRequestDef,
+    /// Routine id from the sent template (`31 <sub> <rid_hi> <rid_lo>`).
+    pub routine_id: Option<u16>,
+    /// Coarse workshop category derived from the request name.
+    pub category: &'static str,
+}
+
+fn service_category(name: &str) -> &'static str {
+    let n = name.to_ascii_lowercase();
+    if n.contains("dpf") || n.contains("regener") {
+        "dpf"
+    } else if n.contains("epb") || n.contains("parking") {
+        "epb"
+    } else if n.contains("throttle") {
+        "throttle"
+    } else if n.contains("injector") {
+        "injector"
+    } else if n.contains("oil") || n.contains("service") {
+        "service"
+    } else if n.contains("learn") || n.contains("adapt") {
+        "adaptation"
+    } else if n.contains("reset") {
+        "reset"
+    } else {
+        "routine"
     }
 }
 
@@ -1295,6 +1348,32 @@ mod tests {
         assert_eq!(decoded[3].raw_value, None);
         assert_eq!(decoded[3].text, "");
         assert_eq!(decoded[4].raw_value, None);
+    }
+
+    #[test]
+    fn service_requests_classify_routines() {
+        let json = r#"{"endian":"Big","ecuname":"EMS_TEST","obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8"},
+        "devices":[],
+        "requests":[
+          {"name":"OilServiceReset","sentbytes":"31 01 FF 00","receivebyte_dataitems":{}},
+          {"name":"DPFForcedRegeneration","sentbytes":"31 01 12 34","receivebyte_dataitems":{}},
+          {"name":"ReadEngineSpeed","sentbytes":"22 20 01","receivebyte_dataitems":{}},
+          {"name":"CustomRoutine","sentbytes":"31 02 AB CD","receivebyte_dataitems":{}}
+        ],
+        "data":{}}"#;
+        let db = EcuDatabase::parse_json(json).unwrap();
+        let services = db.service_requests();
+        assert_eq!(services.len(), 3);
+        assert_eq!(services[0].request.name, "OilServiceReset");
+        assert_eq!(services[0].routine_id, Some(0xFF00));
+        assert_eq!(services[0].category, "service");
+        assert_eq!(services[1].request.name, "DPFForcedRegeneration");
+        assert_eq!(services[1].routine_id, Some(0x1234));
+        assert_eq!(services[1].category, "dpf");
+        assert_eq!(services[2].request.name, "CustomRoutine");
+        assert_eq!(services[2].routine_id, Some(0xABCD));
+        assert_eq!(services[2].category, "routine");
+        assert!(EcuDatabase::default().service_requests().is_empty());
     }
 
     #[test]
