@@ -8,6 +8,7 @@ use openlaunch_core::dtc::{
 use openlaunch_core::elm327::{CanBus, Elm327Stream, Elm327Transport};
 use openlaunch_core::functions::{self as functions, FunctionAction};
 use openlaunch_core::health::build_health_report;
+use openlaunch_core::json::Json;
 use openlaunch_core::macro_runner::{run_macro, Macro, MacroRun};
 use openlaunch_core::obd::{
     decode_pid, pid_meta, snapshot_entries, ObdClient, PidReading,
@@ -26,6 +27,7 @@ const USAGE: &str = "usage: openlaunch-cli <command> [args] [--mode sim|real] [-
 commands:\n\
   brands\n\
   repl                                               interactive terminal (stdin lines as commands; exit/quit to leave)\n\
+  web [host:port]                                    HTTP GUI server (default 127.0.0.1:8080)\n\
   decode-vin <vin>                                   decode a VIN and match its brand pack (WMI)\n\
   identify <brand>                                   sweep ECUs, read VIN, auto-match brand profile\n\
   kwp-start <brand>                                  KWP2000 StartCommunication (0x10) via kwp-sim\n\
@@ -2654,6 +2656,228 @@ fn repl_loop<R: std::io::BufRead, W: std::io::Write>(
     executed
 }
 
+const WEB_HTML: &str = r##"<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>OpenLaunch-TR</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:20px}
+h1{font-size:20px} button{margin:3px;padding:7px 12px;border-radius:6px;border:1px solid #555;background:#222;color:#eee;cursor:pointer}
+button:hover{background:#345} select,input{padding:6px;border-radius:6px;background:#222;color:#eee;border:1px solid #555}
+pre{background:#000;border:1px solid #333;border-radius:8px;padding:12px;white-space:pre-wrap;word-break:break-word;max-height:55vh;overflow:auto}
+.row{margin:8px 0}
+</style></head><body>
+<h1>OpenLaunch-TR</h1>
+<div class="row">Brand <select id="brand"></select>
+Mode <select id="mode"><option value="sim">sim</option><option value="real">real (read-only)</option></select></div>
+<div class="row" id="buttons"></div>
+<div class="row"><input id="cmd" size="60" placeholder="custom command, e.g. read-dtc renault 0">
+<button id="run">Run</button></div>
+<pre id="out">Loading brands...</pre>
+<script>
+const $=id=>document.getElementById(id);
+async function run(args){
+  const r=await fetch('/api/run',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({args,mode:$('mode').value})});
+  const d=await r.json();
+  $('out').textContent=JSON.stringify(d.output??d,null,2);
+  return d;
+}
+function B(label,args){const b=document.createElement('button');b.textContent=label;
+  b.onclick=()=>run(args);$('buttons').appendChild(b);}
+async function init(){
+  const d=await run(['brands']);
+  const brands=(d.output&&d.output.brands)||[];
+  for(const b of brands){const o=document.createElement('option');o.value=b;o.textContent=b;$('brand').appendChild(o);}
+  const sel=()=> $('brand').value;
+  B('Health',[]); // placeholder replaced below
+  $('buttons').innerHTML='';
+  const mk=(label,fn)=>B(label,fn());
+  mk('Health report',()=>['health',sel()]);
+  mk('Scan ECUs',()=>['scan',sel()]);
+  mk('Read DTC',()=>['read-dtc',sel(),'0']);
+  mk('OBD status',()=>['obd-status',sel()]);
+  mk('OBD live',()=>['obd-live',sel(),'0C,05,42','3']);
+  mk('Live signals',()=>['live',sel(),'0','2001,2002,2008','2']);
+  mk('Functions',()=>['functions',sel()]);
+  mk('Guided: oil reset',()=>['function',sel(),'oil-reset']);
+  mk('Actuators',()=>['actuators',sel()]);
+  mk('KWP DTC',()=>['kwp-dtc',sel()]);
+  mk('Seedkeys',()=>['seedkeys']);
+  $('run').onclick=()=>run($('cmd').value.trim().split(/\s+/).filter(Boolean));
+  run(['health',sel()]);
+}
+init();
+</script></body></html>"##;
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn content_length(head: &str) -> usize {
+    for line in head.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("Content-Length") {
+                return v.trim().parse::<usize>().unwrap_or(0);
+            }
+        }
+    }
+    0
+}
+
+/// Pure HTTP request handling: returns `(status, body)`. `GET /` serves
+/// the embedded UI; `POST /api/run` dispatches `{args, mode?}` through
+/// the normal command runner on top of the launch-time base flags.
+fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
+    let text = String::from_utf8_lossy(request);
+    let mut split = text.splitn(2, "\r\n\r\n");
+    let head = split.next().unwrap_or("");
+    let mut body = split.next().unwrap_or("");
+    let declared = content_length(head);
+    if declared > 0 && body.len() > declared {
+        body = &body[..declared];
+    }
+    let first_line = head.lines().next().unwrap_or("");
+    let mut parts = first_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let path = parts.next().unwrap_or("");
+    match (method, path) {
+        ("GET", "/") => (200, WEB_HTML.to_string()),
+        ("POST", "/api/run") => {
+            let value = match openlaunch_core::json::parse(body) {
+                Ok(v) => v,
+                Err(e) => {
+                    return (
+                        400,
+                        format!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&e.to_string())),
+                    )
+                }
+            };
+            let Some(args_json) = value.get("args").and_then(Json::as_array) else {
+                return (
+                    400,
+                    "{\"ok\":false,\"error\":\"missing args array\"}".to_string(),
+                );
+            };
+            let args: Vec<String> = args_json
+                .iter()
+                .filter_map(|a| a.as_str().map(|s| s.to_string()))
+                .collect();
+            if args.is_empty() {
+                return (
+                    400,
+                    "{\"ok\":false,\"error\":\"empty args\"}".to_string(),
+                );
+            }
+            let mut line_parsed = base.clone();
+            line_parsed.args = args;
+            if let Some(mode) = value.get("mode").and_then(Json::as_str) {
+                line_parsed.mode = match mode {
+                    "sim" => SafetyMode::Simulation,
+                    "real" => SafetyMode::RealReadOnly,
+                    other => {
+                        return (
+                            400,
+                            format!(
+                                "{{\"ok\":false,\"error\":\"unknown mode '{other}'\"}}"
+                            ),
+                        )
+                    }
+                };
+            }
+            match run(&line_parsed) {
+                Ok(output) => (200, format!("{{\"ok\":true,\"output\":{output}}}")),
+                Err(Error::Raw(text)) => {
+                    (200, format!("{{\"ok\":false,\"output\":{text}}}"))
+                }
+                Err(e) => (
+                    200,
+                    format!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&e.to_string())),
+                ),
+            }
+        }
+        _ => (404, "{\"ok\":false,\"error\":\"not found\"}".to_string()),
+    }
+}
+
+fn read_http_request(stream: &mut std::net::TcpStream) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&buf[..pos]).into_owned();
+            let need = pos + 4 + content_length(&head);
+            if buf.len() >= need {
+                return Some(buf[..need].to_vec());
+            }
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => return None,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(_) => return None,
+        }
+        if buf.len() > 1_048_576 {
+            return None;
+        }
+    }
+}
+
+fn serve_listener(listener: std::net::TcpListener, base: &Parsed) -> ! {
+    use std::io::Write as _;
+    for stream in listener.incoming() {
+        let Ok(mut stream) = stream else { continue };
+        let base = base.clone();
+        std::thread::spawn(move || {
+            if let Some(request) = read_http_request(&mut stream) {
+                let is_index = {
+                    let text = String::from_utf8_lossy(&request);
+                    text.starts_with("GET / ")
+                };
+                let (status, body) = handle_http_request(&request, &base);
+                let reason = match status {
+                    200 => "OK",
+                    400 => "Bad Request",
+                    404 => "Not Found",
+                    _ => "Error",
+                };
+                let ctype = if is_index {
+                    "text/html; charset=utf-8"
+                } else {
+                    "application/json"
+                };
+                let response = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+    }
+    unreachable!("listener.incoming() never ends on a bound socket")
+}
+
+fn web_server(base: &Parsed) -> Result<()> {
+    use std::io::Write as _;
+    let addr = base
+        .args
+        .get(1)
+        .cloned()
+        .unwrap_or_else(|| "127.0.0.1:8080".to_string());
+    let listener = std::net::TcpListener::bind(&addr)
+        .map_err(|e| Error::Io(format!("bind {addr}: {e}")))?;
+    println!(
+        "{{\"command\":\"serve\",\"protocol\":\"http\",\"addr\":\"{}\",\"mode\":\"{}\"}}",
+        esc(&addr),
+        base.mode.as_str()
+    );
+    let _ = std::io::stdout().flush();
+    serve_listener(listener, base)
+}
+
 fn main() {
     let parsed = match parse_args() {
         Ok(p) => p,
@@ -2664,6 +2888,13 @@ fn main() {
     };
     if parsed.args.first().map(|s| s.as_str()) == Some("repl") {
         if let Err(e) = repl(&parsed) {
+            eprintln!("{{\"error\":\"{}\"}}", esc(&e.to_string()));
+            std::process::exit(2);
+        }
+        return;
+    }
+    if parsed.args.first().map(|s| s.as_str()) == Some("web") {
+        if let Err(e) = web_server(&parsed) {
             eprintln!("{{\"error\":\"{}\"}}", esc(&e.to_string()));
             std::process::exit(2);
         }
@@ -2753,5 +2984,66 @@ mod tests {
         let (count, out) = run_repl("brands\n", SafetyMode::Simulation);
         assert_eq!(count, 1);
         assert!(out.contains("\"brands\""));
+    }
+
+    #[test]
+    fn web_api_dispatches_commands() {
+        let base = test_parsed(SafetyMode::Simulation);
+        let body = r#"{"args":["brands"]}"#;
+        let req = format!(
+            "POST /api/run HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let (status, resp_body) = handle_http_request(req.as_bytes(), &base);
+        assert_eq!(status, 200);
+        assert!(resp_body.contains("\"ok\":true"), "{resp_body}");
+        assert!(resp_body.contains("renault"));
+
+        // Mode override + command error surfaces as ok:false, not HTTP 500.
+        let body = r#"{"args":["obd-clear-dtc","renault"],"mode":"real"}"#;
+        let req = format!(
+            "POST /api/run HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let (status, resp_body) = handle_http_request(req.as_bytes(), &base);
+        assert_eq!(status, 200);
+        assert!(resp_body.contains("\"ok\":false"), "{resp_body}");
+        assert!(resp_body.contains("blocked"));
+    }
+
+    #[test]
+    fn web_index_and_routing_errors() {
+        let base = test_parsed(SafetyMode::Simulation);
+        let (status, body) = handle_http_request(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n", &base);
+        assert_eq!(status, 200);
+        assert!(body.contains("<!DOCTYPE html"));
+        assert!(body.contains("/api/run"));
+
+        let (status, _) = handle_http_request(b"GET /nope HTTP/1.1\r\n\r\n", &base);
+        assert_eq!(status, 404);
+
+        let (status, _) =
+            handle_http_request(b"POST /api/run HTTP/1.1\r\nContent-Length: 5\r\n\r\n{oops", &base);
+        assert_eq!(status, 400);
+    }
+
+    #[test]
+    fn web_loopback_server_answers() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = test_parsed(SafetyMode::Simulation);
+        std::thread::spawn(move || serve_listener(listener, &base));
+        let mut stream = std::net::TcpStream::connect(addr).unwrap();
+        stream
+            .write_all(b"POST /api/run HTTP/1.1\r\nHost: x\r\nContent-Length: 19\r\n\r\n{\"args\":[\"brands\"]}")
+            .unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        assert!(resp.contains("200"), "{resp}");
+        assert!(resp.contains("renault"), "{resp}");
+        assert!(resp.contains("application/json"), "{resp}");
     }
 }

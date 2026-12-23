@@ -153,6 +153,24 @@ printf 'brands\nscan renault\nread-vin renault 0\nexit\n' | \
 ./target/release/openlaunch-cli --mode real repl   # interactive, read-only
 ```
 
+### Web GUI (`web`)
+
+`web [host:port]` (default `127.0.0.1:8080`) serves a dependency-free
+browser front-end over std TCP: brand/mode selectors and one-click
+buttons (health report, scan, DTC, OBD status/live, live signals,
+guided functions, actuators, KWP, seedkeys) plus a free-form command
+box. Every action POSTs `{args, mode}` to `/api/run`, dispatched through
+the same command runner as the CLI/REPL, with launch-time transport
+flags (`--elm/--can/--doip`, default simulator) fixed server-side. This
+is the std-only stepping stone toward a native tablet/desktop UI.
+
+```sh
+./target/release/openlaunch-cli web 127.0.0.1:8080
+# then open http://127.0.0.1:8080/ in a browser
+curl -s -X POST -H 'Content-Type: application/json' \
+  -d '{"args":["health","renault"],"mode":"real"}' http://127.0.0.1:8080/api/run
+```
+
 ### Actuation tests and advanced UDS services
 
 `actuators <brand>` lists the bi-directional controls available for a brand;
