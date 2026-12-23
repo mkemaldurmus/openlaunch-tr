@@ -10,6 +10,7 @@ use openlaunch_core::macro_runner::{run_macro, Macro, MacroRun};
 use openlaunch_core::obd::{
     decode_pid, pid_meta, snapshot_entries, ObdClient, PidReading,
 };
+use openlaunch_core::signals::{self as signals, SignalDef};
 use openlaunch_core::sim::{
     routine_name, routine_status_name, sim_key_for_seed, MockTransport, SESSION_EXTENDED,
 };
@@ -43,6 +44,8 @@ commands:\n\
   read-dtc <brand> <ecu_index>\n\
   clear-dtc <brand> <ecu_index>\n\
   did-scan <brand> <ecu_index> <start_hex> <end_hex> (0x22 read-class DID discovery)\n\
+  signals                                          live-data signal catalog (DID + scale/offset)\n\
+  live <brand> <ecu_index> [did_csv|all] [samples] batch-read live signals (0x22 multi-DID)\n\
   obd-pids <brand>                                   supported OBD-II Mode 01 PIDs\n\
   obd-status <brand>                                 MIL, DTC count and readiness monitors\n\
   obd-read <brand> <pid_hex>                         read/decode one OBD-II PID\n\
@@ -414,6 +417,53 @@ fn parse_pid_list(raw: &str) -> Result<Vec<u8>> {
         return Err(Error::Protocol("at least one PID is required".into()));
     }
     Ok(pids)
+}
+
+fn parse_signal_list(raw: &str) -> Result<Vec<&'static SignalDef>> {
+    if raw.trim().eq_ignore_ascii_case("all") {
+        return Ok(signals::SIGNAL_CATALOG.iter().collect());
+    }
+    let mut out: Vec<&'static SignalDef> = Vec::new();
+    let push = |def: &'static SignalDef, out: &mut Vec<&'static SignalDef>| {
+        if !out.iter().any(|d| d.did == def.did && d.name == def.name) {
+            out.push(def);
+        }
+    };
+    for part in raw.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some(def) = signals::SIGNAL_CATALOG
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(part))
+        {
+            push(def, &mut out);
+            continue;
+        }
+        match u16::from_str_radix(strip_hex(part), 16) {
+            Ok(did) => {
+                let defs = signals::signals_for_did(did);
+                if defs.is_empty() {
+                    return Err(Error::Protocol(format!(
+                        "unknown signal DID '{part}' (try: signals)"
+                    )));
+                }
+                for def in defs {
+                    push(def, &mut out);
+                }
+            }
+            Err(_) => {
+                return Err(Error::Protocol(format!(
+                    "bad signal '{part}' (expected DID hex like 2001 or a signal name)"
+                )))
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err(Error::Protocol("at least one signal is required".into()));
+    }
+    Ok(out)
 }
 
 fn parse_samples(raw: Option<&String>) -> Result<u32> {
@@ -1162,6 +1212,110 @@ fn run(parsed: &Parsed) -> Result<String> {
                 end,
                 dids.len(),
                 dids.join(",")
+            ))
+        }
+        "signals" => {
+            let fmt_f64 = |v: f64| {
+                if v == v.trunc() && v.abs() < 1e15 {
+                    format!("{}", v as i64)
+                } else {
+                    format!("{v}")
+                }
+            };
+            let list: Vec<String> = signals::SIGNAL_CATALOG
+                .iter()
+                .map(|s| {
+                    format!(
+                        "{{\"did\":\"0x{:04X}\",\"name\":\"{}\",\"unit\":\"{}\",\"byte_offset\":{},\"byte_length\":{},\"signed\":{},\"endian\":\"{}\",\"scale\":{},\"offset\":{}}}",
+                        s.did,
+                        esc(s.name),
+                        esc(s.unit),
+                        s.byte_offset,
+                        s.byte_length,
+                        s.signed,
+                        s.endian.as_str(),
+                        fmt_f64(s.scale),
+                        fmt_f64(s.offset)
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"signals\",\"count\":{},\"signals\":[{}]}}",
+                list.len(),
+                list.join(",")
+            ))
+        }
+        "live" => {
+            let brand = brand(args.get(1))?;
+            let ecu = ecu_at(brand, args)?;
+            // Optional args: [did_csv|all] [samples]. A lone decimal token
+            // is treated as the sample count.
+            let (defs, samples_raw): (Vec<&'static SignalDef>, Option<&String>) =
+                match (args.get(3), args.get(4)) {
+                    (Some(first), Some(second)) => (parse_signal_list(first)?, Some(second)),
+                    (Some(first), None) => {
+                        // A lone token is a signal list when it contains a
+                        // comma, is "all", resolves via the catalog, or
+                        // looks like a 4-digit DID (with optional 0x);
+                        // otherwise it is the sample count.
+                        let hex_no_prefix = strip_hex(first);
+                        let looks_like_did = hex_no_prefix.len() == 4
+                            && hex_no_prefix.chars().all(|c| c.is_ascii_hexdigit());
+                        if first.contains(',')
+                            || first.eq_ignore_ascii_case("all")
+                            || signals::find(first).is_some()
+                            || looks_like_did
+                        {
+                            (parse_signal_list(first)?, None)
+                        } else {
+                            (signals::SIGNAL_CATALOG.iter().collect(), Some(first))
+                        }
+                    }
+                    (None, _) => (signals::SIGNAL_CATALOG.iter().collect(), None),
+                };
+            let samples = parse_samples(samples_raw)?;
+            let mut transport = open_transport(parsed, brand)?;
+            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut rows: Vec<String> = Vec::new();
+            for i in 0..samples {
+                sample_delay(parsed, i)?;
+                let readings = signals::read_live_signals(&mut client, ecu.request_id, &defs)?;
+                let items: Vec<String> = readings
+                    .iter()
+                    .map(|r| {
+                        let value = if r.value.is_finite() {
+                            format!("{}", r.value)
+                        } else {
+                            "null".to_string()
+                        };
+                        format!(
+                            "{{\"did\":\"0x{:04X}\",\"name\":\"{}\",\"value\":{},\"unit\":\"{}\",\"text\":\"{}\",\"raw_value\":{}}}",
+                            r.def.did,
+                            esc(r.def.name),
+                            value,
+                            esc(r.def.unit),
+                            esc(&r.text),
+                            r.raw_value
+                        )
+                    })
+                    .collect();
+                rows.push(format!(
+                    "{{\"t_ms\":{},\"readings\":[{}]}}",
+                    now_ms(),
+                    items.join(",")
+                ));
+            }
+            let did_labels: Vec<String> = defs
+                .iter()
+                .map(|d| format!("\"0x{:04X}\"", d.did))
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"live\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"signals\":[{}],\"samples\":[{}]}}",
+                esc(brand.id),
+                parsed.mode.as_str(),
+                esc(ecu.name),
+                did_labels.join(","),
+                rows.join(",")
             ))
         }
         "obd-pids" => {

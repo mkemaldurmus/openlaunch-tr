@@ -229,7 +229,31 @@ fn sim_serial(brand: &BrandProfile, ecu: &SimEcu) -> Vec<u8> {
 }
 
 /// Simulated value for one ReadDataByIdentifier (0x22) DID.
-fn sim_did_value(ecu: &SimEcu, brand: &BrandProfile, did: u16) -> Option<Vec<u8>> {
+/// Raw DID record bytes for the live-data signal DIDs in
+/// [`crate::signals::SIGNAL_CATALOG`]. Values drift slightly with `tick`
+/// (one increment per UDS request) so repeated reads look alive.
+pub fn sim_signal_raw(did: u16, tick: u32) -> Option<Vec<u8>> {
+    let rpm: u16 = 780 + (tick % 12) as u16 * 15;
+    let coolant: u8 = (89 + (tick % 3) as u8).saturating_add(40);
+    let voltage: u16 = 14100 - (tick % 4) as u16 * 10;
+    match did {
+        0x2001 => Some((rpm * 4).to_be_bytes().to_vec()),
+        0x2002 => Some(vec![coolant]),
+        0x2003 => Some(vec![24 + 40]),
+        0x2004 => Some(vec![38]), // ~14.9% throttle
+        0x2005 => Some(vec![0]),  // vehicle speed, standstill
+        0x2006 => Some(vec![56]), // ~22% load
+        0x2007 => Some(vec![158]), // ~62% fuel level
+        0x2008 => Some(voltage.to_be_bytes().to_vec()),
+        0x2009 => Some(vec![22 + 40]),
+        0x200A => Some(350u16.to_be_bytes().to_vec()), // 3.50 bar
+        0x200B => Some(1250u16.to_be_bytes().to_vec()), // 12.50 mg/stroke
+        0x200C => Some(vec![0]), // brake pedal released
+        _ => None,
+    }
+}
+
+fn sim_did_value(ecu: &SimEcu, brand: &BrandProfile, did: u16, tick: u32) -> Option<Vec<u8>> {
     let id_upper = brand.id.to_ascii_uppercase();
     let ecu_short: String = ecu
         .profile
@@ -255,7 +279,7 @@ fn sim_did_value(ecu: &SimEcu, brand: &BrandProfile, did: u16) -> Option<Vec<u8>
         0xF195 => Some(ascii_field("S1.0", 4, b' ')),
         0xF197 => Some(ascii_field(ecu.profile.name, 20, b' ')),
         WRITABLE_CODING_DID => Some(ecu.coding.clone()),
-        _ => None,
+        _ => sim_signal_raw(did, tick),
     }
 }
 
@@ -301,7 +325,12 @@ fn sim_dtc_ext_data(dtc_index: usize) -> Vec<u8> {
     out
 }
 
-fn handle_uds(ecu: &mut SimEcu, brand: &BrandProfile, payload: &[u8]) -> Result<Vec<u8>> {
+fn handle_uds(
+    ecu: &mut SimEcu,
+    brand: &BrandProfile,
+    payload: &[u8],
+    tick: u32,
+) -> Result<Vec<u8>> {
     let sid = payload[0];
     let resp = match sid {
         0x10 => {
@@ -341,17 +370,30 @@ fn handle_uds(ecu: &mut SimEcu, brand: &BrandProfile, payload: &[u8]) -> Result<
             }
         }
         0x22 => {
-            if payload.len() < 3 {
+            if payload.len() < 3 || (payload.len() - 1) % 2 != 0 {
                 nrc(0x22, 0x13)
             } else {
-                let did = u16::from_be_bytes([payload[1], payload[2]]);
-                match sim_did_value(ecu, brand, did) {
-                    Some(value) => {
-                        let mut r = vec![0x62, payload[1], payload[2]];
-                        r.extend_from_slice(&value);
-                        r
+                // One or more DIDs: answer every record in request order.
+                // Any unknown DID rejects the whole request (0x31).
+                let mut r = vec![0x62];
+                let mut failed = false;
+                for pair in payload[1..].chunks_exact(2) {
+                    let did = u16::from_be_bytes([pair[0], pair[1]]);
+                    match sim_did_value(ecu, brand, did, tick) {
+                        Some(value) => {
+                            r.extend_from_slice(pair);
+                            r.extend_from_slice(&value);
+                        }
+                        None => {
+                            failed = true;
+                            break;
+                        }
                     }
-                    None => nrc(0x22, 0x31),
+                }
+                if failed {
+                    nrc(0x22, 0x31)
+                } else {
+                    r
                 }
             }
         }
@@ -889,6 +931,8 @@ pub struct MockTransport {
     /// Counter that makes repeated Mode 01 reads return slightly changing
     /// live values (RPM, coolant, MAF, ...).
     obd_tick: u32,
+    /// Counter that makes UDS live-signal DID reads drift per request.
+    uds_tick: u32,
 }
 
 impl MockTransport {
@@ -899,6 +943,7 @@ impl MockTransport {
             inbox: VecDeque::new(),
             rx_request: None,
             obd_tick: 0,
+            uds_tick: 0,
         }
     }
 
@@ -914,8 +959,10 @@ impl MockTransport {
             let ecu = &mut self.ecus[idx];
             handle_obd(ecu, self.brand, payload, tick)?
         } else {
+            let tick = self.uds_tick;
+            self.uds_tick = self.uds_tick.wrapping_add(1);
             let ecu = &mut self.ecus[idx];
-            handle_uds(ecu, self.brand, payload)?
+            handle_uds(ecu, self.brand, payload, tick)?
         };
         Ok(encode_frames(&response)?
             .into_iter()

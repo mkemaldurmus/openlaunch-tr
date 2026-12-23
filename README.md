@@ -98,6 +98,25 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- raw renault 0 2EF199DEADBEEF
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-raw renault 010C       # raw OBD request via 0x7DF
 ```
 
+### Live data: signal catalog and batch DID reads
+
+`signals` lists the internal live-data catalog: named DID signals with byte
+offset/length, signedness, endianness and the `value = raw * scale + offset`
+conversion — the common schema external databases (OBDb, ddt4all `ecu.zip`)
+will be normalized into when imported. `live` reads signals with **one
+batched multi-DID `0x22` request** (`22 2001 2002 ...`) instead of asking
+DID-by-DID, then decodes each field. Values drift between samples on the
+simulator, so repeated sampling looks alive. Works in `--mode real`
+(read-class service).
+
+```sh
+cargo run -p openlaunch-cli --bin openlaunch-cli -- signals
+cargo run -p openlaunch-cli --bin openlaunch-cli -- live renault 0                 # whole catalog, 1 sample
+cargo run -p openlaunch-cli --bin openlaunch-cli -- live renault 0 2001,2002,2008 5 --interval-ms 200
+cargo run -p openlaunch-cli --bin openlaunch-cli -- live renault 0 3 --interval-ms 200  # samples only
+cargo run -p openlaunch-cli --bin openlaunch-cli -- live renault 0 2001 --mode real
+```
+
 ### Actuation tests and advanced UDS services
 
 `actuators <brand>` lists the bi-directional controls available for a brand;

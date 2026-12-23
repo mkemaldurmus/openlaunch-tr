@@ -153,6 +153,55 @@ impl<'a, T: Transport> UdsClient<'a, T> {
         Ok(data[3..].to_vec())
     }
 
+    /// ReadDataByIdentifier (0x22) with several DIDs in one request.
+    /// Returns `(did, data)` records in request order; an ECU may answer
+    /// with fewer records than requested (missing DIDs stay absent).
+    pub fn read_dids(&mut self, request_id: u32, dids: &[u16]) -> Result<Vec<(u16, Vec<u8>)>> {
+        if dids.is_empty() {
+            return Err(Error::Protocol("read_dids needs at least one DID".into()));
+        }
+        let mut payload = vec![0x22];
+        for did in dids {
+            payload.extend_from_slice(&did.to_be_bytes());
+        }
+        let data = self.request(request_id, &payload)?;
+        if data.len() < 3 || data[0] != 0x62 {
+            return Err(Error::Protocol("unexpected multi-DID read response".into()));
+        }
+        // Records arrive as [did_hi, did_lo, value...] repeated. Record
+        // lengths are not self-describing, so each record ends where the
+        // next requested DID echo (or the end of the payload) begins.
+        let mut out: Vec<(u16, Vec<u8>)> = Vec::new();
+        let mut pos = 1usize;
+        let mut wanted = dids.to_vec();
+        while pos + 2 <= data.len() && !wanted.is_empty() {
+            let did = u16::from_be_bytes([data[pos], data[pos + 1]]);
+            if let Some(idx) = wanted.iter().position(|d| *d == did) {
+                wanted.remove(idx);
+            }
+            let value_start = pos + 2;
+            let mut end = data.len();
+            // The next record starts at the next echo of a still-wanted DID.
+            let mut scan = value_start;
+            while scan + 2 <= data.len() {
+                let candidate = u16::from_be_bytes([data[scan], data[scan + 1]]);
+                if wanted.contains(&candidate) {
+                    end = scan;
+                    break;
+                }
+                scan += 1;
+            }
+            out.push((did, data[value_start..end].to_vec()));
+            pos = end;
+        }
+        if pos != data.len() {
+            return Err(Error::Protocol(
+                "trailing bytes in multi-DID read response".into(),
+            ));
+        }
+        Ok(out)
+    }
+
     /// Read VIN (DID 0xF190).
     pub fn read_vin(&mut self, request_id: u32) -> Result<String> {
         let bytes = self.read_did(request_id, 0xF190)?;
@@ -934,6 +983,35 @@ mod tests {
             client.request(req, &[0x19, 0x03]),
             Err(Error::Nrc { service: 0x19, code: 0x12 })
         );
+    }
+
+    #[test]
+    fn sim_multi_did_batch_read_one_request() {
+        let brand = by_id("renault").unwrap();
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
+        let req = brand.ecus[0].request_id;
+
+        let records = client
+            .read_dids(req, &[0xF190, 0x2001, 0x2008, WRITABLE_CODING_DID])
+            .unwrap();
+        assert_eq!(records.len(), 4);
+        assert_eq!(records[0].0, 0xF190);
+        assert_eq!(records[0].1, brand.vin.as_bytes());
+        assert_eq!(records[1].0, 0x2001);
+        assert_eq!(records[1].1, vec![0x0C, 0x30]); // tick 0: 780 rpm * 4
+        assert_eq!(records[2].0, 0x2008);
+        assert_eq!(records[2].1, vec![0x37, 0x14]); // 14100 mV
+        assert_eq!(records[3].0, WRITABLE_CODING_DID);
+        assert_eq!(records[3].1, vec![0x00, 0x00, 0x00, 0x00]);
+
+        // Single-DID path still works through the same simulator code.
+        assert_eq!(client.read_vin(req).unwrap(), brand.vin);
+        assert_eq!(
+            client.read_dids(req, &[0x1234]).unwrap_err(),
+            Error::Nrc { service: 0x22, code: 0x31 }
+        );
+        assert!(client.read_dids(req, &[]).is_err());
     }
 
     #[test]

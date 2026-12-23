@@ -11,6 +11,7 @@ pub mod json;
 pub mod macro_runner;
 pub mod obd;
 pub mod serial;
+pub mod signals;
 pub mod sim;
 #[cfg(target_os = "linux")]
 pub mod socketcan;
