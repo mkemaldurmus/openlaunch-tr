@@ -17,11 +17,14 @@ use openlaunch_core::sim::{
 #[cfg(target_os = "linux")]
 use openlaunch_core::socketcan::SocketCanTransport;
 use openlaunch_core::transport::{Error, Frame, Result, SafetyMode, Transport};
+use openlaunch_core::vin::{decode_vin, identify_vehicle};
 use openlaunch_core::uds::{autoscan, scan_dids, sweep, UdsClient, STANDARD_SWEEP_RANGES};
 
 const USAGE: &str = "usage: openlaunch-cli <command> [args] [--mode sim|real] [--elm addr | --can iface]\n\
 commands:\n\
   brands\n\
+  decode-vin <vin>                                   decode a VIN and match its brand pack (WMI)\n\
+  identify <brand>                                   sweep ECUs, read VIN, auto-match brand profile\n\
   health <brand> [out.json]                          read-only full vehicle health report\n\
   raw <brand> <ecu_index> <hex_payload>              raw UDS request via ISO-TP (mode-gated)\n\
   obd-raw <brand> <hex_payload>                      raw OBD-II request via functional 0x7DF\n\
@@ -525,6 +528,63 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .map(|b| format!("\"{}\"", esc(b.id)))
                 .collect();
             Ok(format!("{{\"brands\":[{}]}}", ids.join(",")))
+        }
+        "decode-vin" => {
+            let raw = args
+                .get(1)
+                .ok_or_else(|| Error::Protocol(format!("missing VIN\n{USAGE}")))?;
+            let info = decode_vin(raw)?;
+            let (brand_id, brand_display) = match info.brand {
+                Some(b) => (format!("\"{}\"", esc(b.id)), format!("\"{}\"", esc(b.display))),
+                None => ("null".to_string(), "null".to_string()),
+            };
+            Ok(format!(
+                "{{\"command\":\"decode-vin\",\"vin\":\"{}\",\"wmi\":\"{}\",\"vds\":\"{}\",\"model_year_char\":\"{}\",\"model_year\":{},\"plant\":\"{}\",\"serial\":\"{}\",\"brand\":{},\"brand_display\":{}}}",
+                esc(&info.vin),
+                esc(&info.wmi),
+                esc(&info.vds),
+                info.model_year_char,
+                info.model_year,
+                info.plant,
+                esc(&info.serial),
+                brand_id,
+                brand_display
+            ))
+        }
+        "identify" => {
+            let brand = brand(args.get(1))?;
+            let mut transport = open_transport(parsed, brand)?;
+            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let id = identify_vehicle(&mut client)?;
+            let (brand_id, brand_display) = match id.vin.brand {
+                Some(b) => (format!("\"{}\"", esc(b.id)), format!("\"{}\"", esc(b.display))),
+                None => ("null".to_string(), "null".to_string()),
+            };
+            let matched = id.vin.brand.map(|b| b.id) == Some(brand.id);
+            let responders: Vec<String> = id
+                .responders
+                .iter()
+                .map(|e| {
+                    format!(
+                        "{{\"request_id\":\"0x{:03X}\",\"response_id\":\"0x{:03X}\"}}",
+                        e.request_id, e.response_id
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"identify\",\"requested_brand\":\"{}\",\"matched\":{},\"brand\":{},\"brand_display\":{},\"vin\":\"{}\",\"wmi\":\"{}\",\"vds\":\"{}\",\"model_year\":{},\"plant\":\"{}\",\"serial\":\"{}\",\"responders\":[{}]}}",
+                esc(brand.id),
+                matched,
+                brand_id,
+                brand_display,
+                esc(&id.vin.vin),
+                esc(&id.vin.wmi),
+                esc(&id.vin.vds),
+                id.vin.model_year,
+                id.vin.plant,
+                esc(&id.vin.serial),
+                responders.join(",")
+            ))
         }
         "health" => {
             let brand = brand(args.get(1))?;

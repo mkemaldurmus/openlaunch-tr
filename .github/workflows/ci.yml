@@ -25,6 +25,9 @@ jobs:
       - name: Smoke test CLI
         run: |
           ./target/release/openlaunch-cli brands
+          ./target/release/openlaunch-cli decode-vin VF112345678901234
+          ./target/release/openlaunch-cli identify renault
+          ./target/release/openlaunch-cli identify bmw --mode real
           ./target/release/openlaunch-cli scan renault
           ./target/release/openlaunch-cli sweep renault
           ./target/release/openlaunch-cli did-scan renault 0 F190 F199

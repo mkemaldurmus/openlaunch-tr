@@ -44,7 +44,9 @@ Dependency-free Rust (std only) so it builds/tests offline with no downloads:
   report (all UDS modules + DTCs + OBD readiness/freeze frame/live PIDs),
   JSON Lines live-data logger, raw UDS/OBD request commands with the same
   read-only safety gate, std-only JSON stringifier, offline DTC description
-  lookup, Linux SocketCAN raw transport (direct libc
+  lookup, VIN decoding with WMI brand matching and sweep-based vehicle
+  identification, live-data signal catalog with scale/offset decoding and batched
+  multi-DID `0x22` reads, Linux SocketCAN raw transport (direct libc
   FFI, no crates) + virtual-ECU server, ISO 13400 DoIP client transport over
   TCP (vehicle announcement, routing activation, entity status, alive check,
   diagnostic messages with ACK/NACK) + DoIP vehicle-gateway simulator,
@@ -96,6 +98,23 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-log renault 0C,05,42 5 /
 cargo run -p openlaunch-cli --bin openlaunch-cli -- raw renault 0 22F190       # raw UDS request via ISO-TP
 cargo run -p openlaunch-cli --bin openlaunch-cli -- raw renault 0 2EF199DEADBEEF --mode real # blocked
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-raw renault 010C       # raw OBD request via 0x7DF
+```
+
+### Auto-VIN identification
+
+`decode-vin <vin>` splits a VIN (ISO 3779) into WMI/VDS/model-year/plant/
+serial and matches the brand pack by WMI — including Türkiye plants
+(`NM0` Ford Otosan, `SB1` Toyota Sakarya). `identify <brand>` sweeps the
+standard physical ranges with TesterPresent, reads the VIN (`0xF190`) from
+the first answering ECU and reports the auto-matched profile plus every
+responder; `matched` tells whether the pack used to open the transport
+agrees with the vehicle. Read-class only, so it works in `--mode real`.
+
+```sh
+cargo run -p openlaunch-cli --bin openlaunch-cli -- decode-vin VF112345678901234
+cargo run -p openlaunch-cli --bin openlaunch-cli -- decode-vin NM0XXX000A0000001   # Ford Otosan (illustrative)
+cargo run -p openlaunch-cli --bin openlaunch-cli -- identify renault
+cargo run -p openlaunch-cli --bin openlaunch-cli -- identify bmw --mode real
 ```
 
 ### Live data: signal catalog and batch DID reads
@@ -395,8 +414,9 @@ Release on `v*` tags. The repo is public, so GitHub-hosted Actions run free.
 
 ## Next spikes
 
-- Add real brand DID/DTC data on top of the 8–9 ECU topology packs; add an
-  interactive UDS/OBD terminal and a desktop UI.
+- Real brand DID/DTC data on top of the 8–9 ECU topology packs (external
+  importers below); `service <id> --auto` alias with post-run DTC clear;
+  interactive terminal and desktop UI.
 - Windows native serial HAL (Win32 COM port configuration); Linux SocketCAN
   and cross-platform DoIP are in place.
 - ddt4all ECU DID/parameter database importer (`ecu.zip`/XML, separate from

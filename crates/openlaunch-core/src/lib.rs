@@ -17,3 +17,4 @@ pub mod sim;
 pub mod socketcan;
 pub mod transport;
 pub mod uds;
+pub mod vin;
