@@ -404,6 +404,13 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- ddt4all-list data/ddt4all/pr
 cargo run -p openlaunch-cli --bin openlaunch-cli -- ddt4all-ecus data/ddt4all/projects.json X52
 ```
 
+## License
+
+GPL-3.0 (see `LICENSE`). External reference data/code (ddt4all projects
+database, OBDb signal definitions, seed-key algorithms) is used under its
+own upstream license with attribution when imported; see the importer
+modules for provenance notes.
+
 ## CI
 
 `.github/workflows/ci.yml` runs tests and release builds on Ubuntu + Windows,
