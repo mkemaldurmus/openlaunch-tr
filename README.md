@@ -533,6 +533,21 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- obdb data/obdb/bolt.json
 cargo run -p openlaunch-cli --bin openlaunch-cli -- live-obdb data/obdb/bolt.json vag 0 RPM 5
 ```
 
+### J2534 Pass-Thru (Windows)
+
+On Windows, `--j2534 <dll>` loads any SAE J2534 Pass-Thru driver DLL at
+runtime (`LoadLibraryA`/`GetProcAddress`, std-only FFI — nothing linked
+at build time) and exposes its CAN channel as a regular transport, so
+every command works over professional VCIs (Mongoose, Scanmatik,
+Tactrix-style devices). The classic J2534-1 v04.04 `PASSTHRU_MSG` layout
+is used; protocol logic (`J2534Client`/`J2534Transport`) is tested
+cross-platform against a fake DLL backed by the in-memory simulator,
+and the loader itself is verified by the Windows CI job.
+
+```powershell
+.\openlaunch-cli.exe scan renault --j2534 C:\Windows\System32\mongoosepropluscan.dll
+```
+
 ### KWP2000 (ISO 14230) for pre-2012 vehicles
 
 Early-2000s ECUs (Fiat Linea/Punto/Doblo, Renault Megane II/Clio III,

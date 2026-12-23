@@ -8,6 +8,7 @@ pub mod elm327;
 pub mod functions;
 pub mod health;
 pub mod isotp;
+pub mod j2534;
 pub mod json;
 pub mod kwp;
 pub mod macro_runner;

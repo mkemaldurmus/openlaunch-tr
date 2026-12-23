@@ -88,6 +88,7 @@ flags:\n\
   --bus hs|ms            select HS-CAN (default) or Ford MS-CAN on an STN adapter\n\
   --can <iface>          Linux SocketCAN raw transport (e.g. can0 or virtual vcan0)\n\
   --doip host:port       ISO 13400 DoIP over TCP (e.g. openlaunch-doip-sim)\n\
+  --j2534 <dll>          SAE J2534 Pass-Thru DLL over CAN (Windows only)\n\
   --ecu-file <path>      imported ddt4all ECU file merged into functions/function catalogs\n\
   --interval-ms <n>      delay between obd-live samples (default 200)";
 
@@ -97,6 +98,7 @@ struct Parsed {
     elm: Option<String>,
     can: Option<String>,
     doip: Option<String>,
+    j2534: Option<String>,
     ecu_file: Option<String>,
     baud: u32,
     bus: CanBus,
@@ -109,6 +111,7 @@ fn parse_args() -> Result<Parsed> {
     let mut elm = None;
     let mut can = None;
     let mut doip = None;
+    let mut j2534 = None;
     let mut ecu_file = None;
     let mut baud = 115_200u32;
     let mut bus = CanBus::HighSpeed;
@@ -138,6 +141,10 @@ fn parse_args() -> Result<Parsed> {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --doip".into()))?;
                 doip = Some(v);
             }
+            "--j2534" => {
+                let v = it.next().ok_or_else(|| Error::Protocol("missing value for --j2534".into()))?;
+                j2534 = Some(v);
+            }
             "--ecu-file" => {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --ecu-file".into()))?;
                 ecu_file = Some(v);
@@ -165,16 +172,21 @@ fn parse_args() -> Result<Parsed> {
             other => args.push(other.to_string()),
         }
     }
-    let transports = [elm.is_some(), can.is_some(), doip.is_some()]
-        .iter()
-        .filter(|b| **b)
-        .count();
+    let transports = [
+        elm.is_some(),
+        can.is_some(),
+        doip.is_some(),
+        j2534.is_some(),
+    ]
+    .iter()
+    .filter(|b| **b)
+    .count();
     if transports > 1 {
         return Err(Error::Protocol(
-            "use only one transport: --elm, --can or --doip".into(),
+            "use only one transport: --elm, --can, --doip or --j2534".into(),
         ));
     }
-    Ok(Parsed { mode, elm, can, doip, ecu_file, baud, bus, interval_ms, args })
+    Ok(Parsed { mode, elm, can, doip, j2534, ecu_file, baud, bus, interval_ms, args })
 }
 
 enum CliTransport {
@@ -183,6 +195,8 @@ enum CliTransport {
     #[cfg(target_os = "linux")]
     Can(SocketCanTransport),
     Doip(DoipTransport),
+    #[cfg(windows)]
+    J2534(openlaunch_core::j2534::J2534Transport<openlaunch_core::j2534::WinJ2534>),
 }
 
 impl Transport for CliTransport {
@@ -193,6 +207,8 @@ impl Transport for CliTransport {
             #[cfg(target_os = "linux")]
             CliTransport::Can(t) => t.send(frame),
             CliTransport::Doip(t) => t.send(frame),
+            #[cfg(windows)]
+            CliTransport::J2534(t) => t.send(frame),
         }
     }
 
@@ -203,6 +219,8 @@ impl Transport for CliTransport {
             #[cfg(target_os = "linux")]
             CliTransport::Can(t) => t.recv(),
             CliTransport::Doip(t) => t.recv(),
+            #[cfg(windows)]
+            CliTransport::J2534(t) => t.recv(),
         }
     }
 }
@@ -229,6 +247,29 @@ fn load_ecu_db(input: &str) -> Result<openlaunch_core::ddt4all_ecu::EcuDatabase>
 }
 
 fn open_transport(parsed: &Parsed, brand: &'static BrandProfile) -> Result<CliTransport> {
+    if let Some(dll) = &parsed.j2534 {
+        #[cfg(windows)]
+        {
+            let raw = openlaunch_core::j2534::WinJ2534::load(dll)?;
+            let mut client = openlaunch_core::j2534::J2534Client::open(raw, "")?;
+            client.connect(
+                openlaunch_core::j2534::PROTOCOL_CAN,
+                openlaunch_core::j2534::CAN_ID_BOTH,
+                500_000,
+            )?;
+            return Ok(CliTransport::J2534(
+                openlaunch_core::j2534::J2534Transport::new(client),
+            ));
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = dll;
+            return Err(Error::Protocol(
+                "--j2534 (Pass-Thru DLLs) is only supported on Windows; use --elm/--can/--doip here"
+                    .into(),
+            ));
+        }
+    }
     if let Some(addr) = &parsed.doip {
         return Ok(CliTransport::Doip(DoipTransport::connect(addr, brand)?));
     }
@@ -2957,6 +2998,7 @@ mod tests {
             elm: None,
             can: None,
             doip: None,
+            j2534: None,
             ecu_file: None,
             baud: 115_200,
             bus: CanBus::HighSpeed,
