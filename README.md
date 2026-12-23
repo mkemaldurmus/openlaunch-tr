@@ -452,8 +452,8 @@ Release on `v*` tags. The repo is public, so GitHub-hosted Actions run free.
   interactive terminal and desktop UI.
 - Windows native serial HAL (Win32 COM port configuration); Linux SocketCAN
   and cross-platform DoIP are in place.
-- ddt4all `ecu.zip` data itself (importer is in place; the upstream archive
-  only ships inside 38–227 MB installers — ask before downloading), then
-  use imported DID definitions against the simulator/real ECUs.
+- Use imported ddt4all DID definitions against the simulator/real ECUs
+  (live-data screens from imported files, routine/actuator catalogs from
+  imported requests); `ecu.zip` data stays local-only under `data/`.
 - Production DTC database and UDS service coverage beyond the current set.
 - Tauri v2 + React/TS UI, Android build (big downloads; defer until WiFi).
