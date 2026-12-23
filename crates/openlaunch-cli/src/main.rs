@@ -1,4 +1,5 @@
 use openlaunch_core::brands::{by_id, BrandProfile, EcuProfile, BRANDS};
+use openlaunch_core::ddt4all::{Ddt4allDb, Ddt4allProject};
 use openlaunch_core::elm327::Elm327Transport;
 use openlaunch_core::sim::{routine_name, sim_key_for_seed, MockTransport, SESSION_EXTENDED};
 use openlaunch_core::transport::{Error, Frame, Result, SafetyMode, Transport};
@@ -16,6 +17,8 @@ commands:\n\
   routine <brand> <ecu_index> <start|stop|results> <routine_id_hex>\n\
   read-dtc <brand> <ecu_index>\n\
   clear-dtc <brand> <ecu_index>\n\
+  ddt4all-list <projects.json> [filter]\n\
+  ddt4all-ecus <projects.json> <project_code|name>\n\
 flags:\n\
   --mode sim|real        sim = full write tests, real = core-enforced read-only\n\
   --elm host:port       use ELM327 ASCII over TCP instead of the in-process simulator";
@@ -150,6 +153,39 @@ fn hex(bytes: &[u8]) -> String {
 
 fn esc(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn read_ddt4all(args: &[String]) -> Result<Ddt4allDb> {
+    let path = args
+        .get(1)
+        .ok_or_else(|| Error::Protocol(format!("missing projects.json path\n{USAGE}")))?;
+    let input = std::fs::read_to_string(path)
+        .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+    Ddt4allDb::parse(&input)
+}
+
+fn resolve_project<'a>(db: &'a Ddt4allDb, query: &str) -> Result<&'a Ddt4allProject> {
+    if let Some(project) = db.by_code(query) {
+        return Ok(project);
+    }
+    let matches = db.find(query);
+    match matches.len() {
+        0 => Err(Error::Protocol(format!(
+            "no ddt4all project matching '{query}'"
+        ))),
+        1 => Ok(matches[0]),
+        n => Err(Error::Protocol(format!(
+            "ambiguous project query '{query}': {n} matches (use a code, e.g. {})",
+            matches[0].code
+        ))),
+    }
+}
+
+fn opt_hex(id: Option<u32>, width: usize) -> String {
+    match id {
+        Some(v) => format!("\"0x{:0width$X}\"", v, width = width),
+        None => "null".to_string(),
+    }
 }
 
 fn run(parsed: &Parsed) -> Result<String> {
@@ -339,6 +375,79 @@ fn run(parsed: &Parsed) -> Result<String> {
                 "{{\"command\":\"clear-dtc\",\"brand\":\"{}\",\"ecu\":\"{}\",\"cleared\":true}}",
                 esc(brand.id),
                 esc(ecu.name)
+            ))
+        }
+        "ddt4all-list" => {
+            let db = read_ddt4all(args)?;
+            let filter = args.get(2).map(|s| s.to_lowercase());
+            let projects: Vec<&Ddt4allProject> = db
+                .find("")
+                .into_iter()
+                .filter(|p| match &filter {
+                    Some(f) => {
+                        p.name.to_lowercase().contains(f) || p.code.to_lowercase().contains(f)
+                    }
+                    None => true,
+                })
+                .collect();
+            let list: Vec<String> = projects
+                .iter()
+                .map(|p| {
+                    format!(
+                        "{{\"code\":\"{}\",\"name\":\"{}\",\"ecus\":{}}}",
+                        esc(&p.code),
+                        esc(&p.name),
+                        p.ecus().len()
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"ddt4all-list\",\"count\":{},\"projects\":[{}]}}",
+                list.len(),
+                list.join(",")
+            ))
+        }
+        "ddt4all-ecus" => {
+            let db = read_ddt4all(args)?;
+            let query = args
+                .get(2)
+                .ok_or_else(|| Error::Protocol(format!("missing project code or name\n{USAGE}")))?;
+            let project = resolve_project(&db, query)?;
+            let ecus: Vec<String> = project
+                .ecus()
+                .iter()
+                .map(|e| {
+                    let doip = match e.doip {
+                        Some(v) => v.to_string(),
+                        None => "null".to_string(),
+                    };
+                    let key_width = if e.key <= 0xFF {
+                        2
+                    } else if e.key <= 0xFFF {
+                        3
+                    } else {
+                        4
+                    };
+                    let key = format!("0x{:0width$X}", e.key, width = key_width);
+                    format!(
+                        "{{\"key\":\"{}\",\"name\":\"{}\",\"description\":\"{}\",\"request_id\":{},\"response_id\":{},\"request_id_ext\":{},\"response_id_ext\":{},\"doip\":{}}}",
+                        key,
+                        esc(&e.name),
+                        esc(&e.description),
+                        opt_hex(e.request_id, 3),
+                        opt_hex(e.response_id, 3),
+                        opt_hex(e.request_id_ext, 8),
+                        opt_hex(e.response_id_ext, 8),
+                        doip
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"ddt4all-ecus\",\"project\":{{\"code\":\"{}\",\"name\":\"{}\"}},\"count\":{},\"ecus\":[{}]}}",
+                esc(&project.code),
+                esc(&project.name),
+                ecus.len(),
+                ecus.join(",")
             ))
         }
         other => Err(Error::Protocol(format!("unknown command '{other}'\n{USAGE}"))),

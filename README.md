@@ -21,9 +21,10 @@ Dependency-free Rust (std only) so it builds/tests offline with no downloads:
 - `crates/openlaunch-core` — transport trait, ISO-TP framing (SF/FF/CF +
   FlowControl with block size), UDS client (session control, tester present,
   SecurityAccess, read/write DID, DTC read/clear, RoutineControl, VIN
-  autoscan, ID sweep), ELM327 ASCII transport + TCP server, brand profiles,
-  in-memory simulator (session + security gating, writable coding DID,
-  simulated routines, multi-frame request reassembly).
+  autoscan, ID sweep), ELM327 ASCII transport + TCP server, ddt4all
+  `projects.json` importer (std-only JSON parser), brand profiles, in-memory
+  simulator (session + security gating, writable coding DID, simulated
+  routines, multi-frame request reassembly).
 - `crates/openlaunch-cli` — `openlaunch-cli` (diagnostic CLI) and
   `openlaunch-sim` (ELM327 ASCII over TCP simulator server).
 
@@ -76,18 +77,37 @@ Notes:
   (`SIM_SEED`, `sim_key_for_seed`). Sim routines: `FF00` Oil service reset,
   `FF01` DPF regeneration, `FF02` EPB retract.
 
+### ddt4all `projects.json` importer
+
+`projects.json` is ddt4all's vehicle-to-ECU addressing catalog (ECU names,
+11-bit + 29-bit CAN request/response IDs, DoIP addresses); it does not hold
+DID/parameter definitions. The upstream file is **GPL-3.0 data**, so it is
+not bundled here — keep it locally at `data/ddt4all/projects.json`
+(`data/` is gitignored), or point the CLI at any path.
+
+```sh
+# Fetch for local use (5.2 MB) — not committed:
+mkdir -p data/ddt4all
+curl -fsSL -o data/ddt4all/projects.json \
+  https://raw.githubusercontent.com/cedricp/ddt4all/master/src/ddt4all/resources/projects.json
+
+# List projects (optional filter, e.g. renault, dacia)
+cargo run -p openlaunch-cli --bin openlaunch-cli -- ddt4all-list data/ddt4all/projects.json renault
+
+# Dump imported ECUs for a project code or unique name substring
+cargo run -p openlaunch-cli --bin openlaunch-cli -- ddt4all-ecus data/ddt4all/projects.json X52
+```
+
 ## CI
 
 `.github/workflows/ci.yml` runs tests and release builds on Ubuntu + Windows,
 uploads the CLI + simulator binaries as artifacts, and creates a GitHub
-Release on `v*` tags. GitHub-hosted Actions are currently blocked on this
-private repo (account billing / spending limit); make the repo public or fix
-billing to enable.
+Release on `v*` tags. The repo is public, so GitHub-hosted Actions run free;
+CI is green on Linux and Windows.
 
 ## Next spikes
 
-- ddt4all `projects.json` schema inspection / Renault DID importer (needs
-  ~5 MB data file — ask before downloading).
 - Real adapter HAL: serial (`serialport` crate) + STN/ELM command extensions
   (`STP33`/`STP53` MS-CAN switching), SocketCAN/vcan on Linux.
-- Tauri v2 + React/TS UI, Android build (big downloads; defer until WiFi/CI).
+- ddt4all ECU DID/parameter files (separate from projects.json) importer.
+- Tauri v2 + React/TS UI, Android build (big downloads; defer until WiFi).
