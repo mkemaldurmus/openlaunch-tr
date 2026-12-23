@@ -14,7 +14,9 @@
 
 use crate::json::{self, Json};
 use crate::signals::{Endian, SignalDef};
-use crate::transport::{Error, Result};
+use crate::sim::{sim_key_for_seed, SESSION_EXTENDED};
+use crate::transport::{Error, Result, SafetyMode, Transport};
+use crate::uds::UdsClient;
 use crate::xml::{self, Element};
 
 /// ECU identification entry (`<AutoIdent>`).
@@ -513,14 +515,7 @@ impl EcuDatabase {
             .iter()
             .filter(|request| request.sent_bytes.first() == Some(&0x31))
             .map(|request| ImportedServiceRequest {
-                routine_id: if request.sent_bytes.len() >= 4 {
-                    Some(u16::from_be_bytes([
-                        request.sent_bytes[2],
-                        request.sent_bytes[3],
-                    ]))
-                } else {
-                    None
-                },
+                routine_id: routine_id_of(request),
                 category: service_category(&request.name),
                 request,
             })
@@ -692,6 +687,115 @@ fn service_category(name: &str) -> &'static str {
     } else {
         "routine"
     }
+}
+
+/// RoutineControl subfunction selection for [`run_service_request`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceAction {
+    /// Send the request exactly as templated in the ECU file.
+    Template,
+    Start,
+    Stop,
+    Results,
+}
+
+impl ServiceAction {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "template" | "asis" | "as-is" => Some(ServiceAction::Template),
+            "start" | "run" => Some(ServiceAction::Start),
+            "stop" | "finish" => Some(ServiceAction::Stop),
+            "results" | "status" | "poll" => Some(ServiceAction::Results),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ServiceAction::Template => "template",
+            ServiceAction::Start => "start",
+            ServiceAction::Stop => "stop",
+            ServiceAction::Results => "results",
+        }
+    }
+
+    fn subfunction(self) -> Option<u8> {
+        match self {
+            ServiceAction::Template => None,
+            ServiceAction::Start => Some(0x01),
+            ServiceAction::Stop => Some(0x02),
+            ServiceAction::Results => Some(0x03),
+        }
+    }
+}
+
+/// Result of executing one imported request through the guided flow.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportedRun {
+    pub request_name: String,
+    pub routine_id: Option<u16>,
+    pub action: ServiceAction,
+    pub response: Vec<u8>,
+    /// Routine status byte (response[4]) for `0x71` echoes, else 0.
+    pub status: u8,
+    pub items: Vec<DecodedItem>,
+}
+
+fn routine_id_of(request: &EcuRequestDef) -> Option<u16> {
+    if request.sent_bytes.len() >= 4 && request.sent_bytes[0] == 0x31 {
+        Some(u16::from_be_bytes([
+            request.sent_bytes[2],
+            request.sent_bytes[3],
+        ]))
+    } else {
+        None
+    }
+}
+
+/// Execute one imported request end-to-end, mirroring the guided
+/// service-function catalog: in simulation mode the runner first enters
+/// the extended session and unlocks SecurityAccess level 1, then sends
+/// the built payload (RoutineControl subfunction rewritten for
+/// start/stop/results actions). In real mode the request goes straight
+/// to the core safety gate, which blocks write services before the bus.
+pub fn run_service_request<T: Transport>(
+    client: &mut UdsClient<T>,
+    db: &EcuDatabase,
+    request: &EcuRequestDef,
+    request_id: u32,
+    action: ServiceAction,
+) -> Result<ImportedRun> {
+    if client.mode() == SafetyMode::Simulation {
+        client.diagnostic_session_control(request_id, SESSION_EXTENDED)?;
+        client.security_access(request_id, 0x01, sim_key_for_seed)?;
+    }
+    let mut payload = db.build_sent_payload(request);
+    if payload.is_empty() {
+        return Err(Error::Protocol(format!(
+            "request '{}' has no send bytes",
+            request.name
+        )));
+    }
+    if let Some(sub) = action.subfunction() {
+        if payload[0] == 0x31 && payload.len() > 1 {
+            payload[1] = sub;
+        }
+    }
+    let (_, response) = client.request_with_id(request_id, &payload)?;
+    let items = db.decode_received(request, &response);
+    let status = if response.len() >= 5 && response[0] == 0x71 {
+        response[4]
+    } else {
+        0
+    };
+    Ok(ImportedRun {
+        request_name: request.name.clone(),
+        routine_id: routine_id_of(request),
+        action,
+        response,
+        status,
+        items,
+    })
 }
 
 /// One decoded received field of a request response.
@@ -1374,6 +1478,69 @@ mod tests {
         assert_eq!(services[2].routine_id, Some(0xABCD));
         assert_eq!(services[2].category, "routine");
         assert!(EcuDatabase::default().service_requests().is_empty());
+    }
+
+    #[test]
+    fn imported_routine_runs_end_to_end_with_guided_prep() {
+        use crate::brands::by_id;
+        use crate::sim::MockTransport;
+        use crate::transport::SafetyMode;
+        use crate::uds::UdsClient;
+
+        let json = r#"{"endian":"Big","ecuname":"EMS_TEST","obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8"},
+        "devices":[],
+        "requests":[
+          {"name":"OilReset","sentbytes":"31 01 FF 00","receivebyte_dataitems":{"Status":{"firstbyte":5}}},
+          {"name":"ReadEngineSpeed","sentbytes":"22 20 01","receivebyte_dataitems":{"EngineSpeed":{"firstbyte":4}}}
+        ],
+        "data":{
+          "Status":{"bitscount":8,"bytescount":1},
+          "EngineSpeed":{"bitscount":16,"bytescount":2,"scaled":true,"step":1,"offset":0,"divideby":4,"unit":"rpm"}
+        }}"#;
+        let db = EcuDatabase::parse_json(json).unwrap();
+        let brand = by_id("renault").unwrap();
+        let req_id = brand.ecus[0].request_id;
+
+        // Guided prep (extended session + SecurityAccess) happens inside
+        // the runner in sim mode, so the routine simply works.
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
+        let req = db.request_by_name("OilReset").unwrap();
+        let run = run_service_request(&mut client, &db, req, req_id, ServiceAction::Template).unwrap();
+        assert_eq!(run.request_name, "OilReset");
+        assert_eq!(run.routine_id, Some(0xFF00));
+        assert_eq!(run.response, vec![0x71, 0x01, 0xFF, 0x00, 0x01]);
+        assert_eq!(run.status, 1);
+        assert_eq!(run.items.len(), 1);
+        assert_eq!(run.items[0].raw_value, Some(1));
+
+        // Action override rewrites the RoutineControl subfunction byte.
+        let stopped = run_service_request(&mut client, &db, req, req_id, ServiceAction::Stop).unwrap();
+        assert_eq!(stopped.action, ServiceAction::Stop);
+        assert_eq!(stopped.response, vec![0x71, 0x02, 0xFF, 0x00, 0x02]);
+        assert_eq!(stopped.status, 2);
+        let results = run_service_request(&mut client, &db, req, req_id, ServiceAction::Results).unwrap();
+        assert_eq!(results.response, vec![0x71, 0x03, 0xFF, 0x00, 0x02]);
+        assert_eq!(ServiceAction::parse("START"), Some(ServiceAction::Start));
+        assert_eq!(ServiceAction::parse("template"), Some(ServiceAction::Template));
+        assert_eq!(ServiceAction::parse("bogus"), None);
+
+        // A plain read request also flows through the same runner; prep
+        // consumes 3 simulator ticks, so RPM reads 780 + 3*15 = 825.
+        let read_req = db.request_by_name("ReadEngineSpeed").unwrap();
+        let run = run_service_request(&mut client, &db, read_req, req_id, ServiceAction::Template).unwrap();
+        assert_eq!(run.routine_id, None);
+        assert_eq!(run.status, 0);
+        assert_eq!(run.items[0].text, "825 rpm");
+
+        // Real-vehicle read-only mode blocks the routine before the bus.
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::RealReadOnly);
+        match run_service_request(&mut client, &db, req, req_id, ServiceAction::Template) {
+            Err(crate::transport::Error::Blocked(_)) => {}
+            other => panic!("expected Blocked, got {other:?}"),
+        }
+        assert_eq!(client.read_vin(req_id).unwrap(), brand.vin);
     }
 
     #[test]

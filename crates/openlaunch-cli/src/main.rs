@@ -66,6 +66,7 @@ commands:\n\
   live-file <ecu.json|xml> <brand> <ecu_index> [request] [samples]  live signals from an imported ECU file\n\
   run-file <ecu.json|xml> <brand> <ecu_index> <request>  run one imported request, decode the response\n\
   service-catalog <ecu.json|xml>                     list RoutineControl requests in an imported ECU file\n\
+  function-file <ecu.json|xml> <brand> <ecu_index> <request> [start|stop|results|template]  run imported routine guided\n\
   ddt4all-list <projects.json> [filter]\n\
   ddt4all-ecus <projects.json> <project_code|name>\n\
 flags:\n\
@@ -1864,6 +1865,89 @@ fn run(parsed: &Parsed) -> Result<String> {
                 hex_spaced(&payload),
                 response_id,
                 hex_spaced(&data),
+                items_json.join(",")
+            ))
+        }
+        "function-file" => {
+            let path = args
+                .get(1)
+                .ok_or_else(|| Error::Protocol(format!("missing ECU file path\n{USAGE}")))?;
+            let input = std::fs::read_to_string(path)
+                .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+            let db = if input.trim_start().starts_with('{') {
+                openlaunch_core::ddt4all_ecu::EcuDatabase::parse_json(&input)?
+            } else {
+                openlaunch_core::ddt4all_ecu::EcuDatabase::parse(&input)?
+            };
+            let brand = brand(args.get(2))?;
+            let ecu_idx_raw = args
+                .get(3)
+                .ok_or_else(|| Error::Protocol(format!("missing ecu_index\n{USAGE}")))?;
+            let ecu_idx = ecu_idx_raw
+                .parse::<usize>()
+                .map_err(|_| Error::Protocol(format!("bad ecu_index '{ecu_idx_raw}'")))?;
+            let ecu = brand
+                .ecus
+                .get(ecu_idx)
+                .ok_or_else(|| Error::Protocol(format!("ecu_index {ecu_idx} out of range")))?;
+            let request_name = args
+                .get(4)
+                .ok_or_else(|| Error::Protocol(format!("missing request name\n{USAGE}")))?;
+            let request = db.request_by_name(request_name).ok_or_else(|| {
+                Error::Protocol(format!(
+                    "unknown request '{request_name}' in {path} (try: service-catalog {path})"
+                ))
+            })?;
+            let action = match args.get(5) {
+                Some(raw) => {
+                    openlaunch_core::ddt4all_ecu::ServiceAction::parse(raw).ok_or_else(|| {
+                        Error::Protocol(format!(
+                            "unknown action '{raw}' (start|stop|results|template)"
+                        ))
+                    })?
+                }
+                None => openlaunch_core::ddt4all_ecu::ServiceAction::Template,
+            };
+            let mut transport = open_transport(parsed, brand)?;
+            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let run = openlaunch_core::ddt4all_ecu::run_service_request(
+                &mut client,
+                &db,
+                request,
+                ecu.request_id,
+                action,
+            )?;
+            let items_json: Vec<String> = run
+                .items
+                .iter()
+                .map(|item| {
+                    format!(
+                        "{{\"name\":\"{}\",\"raw_value\":{},\"text\":\"{}\"}}",
+                        esc(&item.name),
+                        match item.raw_value {
+                            Some(v) => v.to_string(),
+                            None => "null".to_string(),
+                        },
+                        esc(&item.text)
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"function-file\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"protocol\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"request\":\"{}\",\"routine_id\":{},\"action\":\"{}\",\"status\":{},\"response\":\"{}\",\"items\":[{}]}}",
+                esc(path),
+                esc(&db.meta.name),
+                esc(&db.meta.protocol),
+                esc(brand.id),
+                parsed.mode.as_str(),
+                esc(ecu.name),
+                esc(&run.request_name),
+                match run.routine_id {
+                    Some(rid) => format!("\"0x{rid:04X}\""),
+                    None => "null".to_string(),
+                },
+                run.action.as_str(),
+                run.status,
+                hex_spaced(&run.response),
                 items_json.join(",")
             ))
         }

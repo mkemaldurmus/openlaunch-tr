@@ -430,6 +430,9 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- live-file data/ddt4all/ecu-j
 cargo run -p openlaunch-cli --bin openlaunch-cli -- run-file data/ddt4all/ecu-json/EMS3125.json renault 0 StartDiagnosticSession
 # List the file's RoutineControl (0x31) service requests with categories:
 cargo run -p openlaunch-cli --bin openlaunch-cli -- service-catalog data/ddt4all/ecu-json/EMS3125.json
+# Execute a catalog routine through the guided flow (session + security +
+# RoutineControl start/stop/results, response items decoded like run-file):
+cargo run -p openlaunch-cli --bin openlaunch-cli -- function-file data/ddt4all/ecu-json/EMS3125.json renault 0 StartRoutineByLocalIdentifier start
 ```
 
 Modern `ecu.zip` distributions (separate download, see upstream
