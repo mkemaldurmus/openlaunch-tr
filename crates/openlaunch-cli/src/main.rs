@@ -2672,6 +2672,28 @@ Mode <select id="mode"><option value="sim">sim</option><option value="real">real
 <div class="row" id="buttons"></div>
 <div class="row"><input id="cmd" size="60" placeholder="custom command, e.g. read-dtc renault 0">
 <button id="run">Run</button></div>
+<div class="row">Macro <select id="macroSel">
+<option value="oil_reset.json">oil_reset.json</option>
+<option value="coding_write.json">coding_write.json</option>
+<option value="obd_read.json">obd_read.json</option></select>
+<button id="runMacro">Run macro</button></div>
+<div class="row">ECU file <input id="ecufile" size="42" placeholder="data/ddt4all/ecu-json/EMS3125.json">
+Request <input id="reqname" size="24" placeholder="request name (run-file/function-file)">
+<button id="btnCatalog">Service catalog</button>
+<button id="btnRunFile">Run request</button>
+<button id="btnFunctionFile">Function-file start</button>
+<button id="btnLiveFile">Live-file</button>
+<button id="btnObdb">OBDb summary</button>
+<button id="btnLiveObdb">Live-OBDb</button></div>
+<div class="row">Actuate <select id="actSel">
+<option value="horn">horn</option>
+<option value="cooling-fan">cooling-fan</option>
+<option value="fuel-pump">fuel-pump</option>
+<option value="ac-clutch">ac-clutch</option>
+<option value="headlamp-low">headlamp-low</option>
+<option value="wiper">wiper</option></select>
+<input id="actVal" size="10" value="on" placeholder="on|off|0..100">
+<button id="btnActuate">Actuate</button></div>
 <pre id="out">Loading brands...</pre>
 <script>
 const $=id=>document.getElementById(id);
@@ -2704,6 +2726,17 @@ async function init(){
   mk('KWP DTC',()=>['kwp-dtc',sel()]);
   mk('Seedkeys',()=>['seedkeys']);
   $('run').onclick=()=>run($('cmd').value.trim().split(/\s+/).filter(Boolean));
+  const file=()=>$('ecufile').value.trim();
+  const req=()=>$('reqname').value.trim();
+  const needFile=()=>{ if(file()) return true; $('out').textContent='Enter an ECU file path first.'; return false; };
+  $('runMacro').onclick=()=>run(['macro',sel(),'macros/'+$('macroSel').value]);
+  $('btnActuate').onclick=()=>run(['actuate',sel(),$('actSel').value,$('actVal').value||'on']);
+  $('btnCatalog').onclick=()=>{ if(needFile()) run(['service-catalog',file()]); };
+  $('btnRunFile').onclick=()=>{ if(needFile()) run(['run-file',file(),sel(),'0',req()]); };
+  $('btnFunctionFile').onclick=()=>{ if(needFile()) run(['function-file',file(),sel(),'0',req(),'start']); };
+  $('btnLiveFile').onclick=()=>{ if(needFile()) run(['live-file',file(),sel(),'0']); };
+  $('btnObdb').onclick=()=>{ if(needFile()) run(['obdb',file()]); };
+  $('btnLiveObdb').onclick=()=>{ if(needFile()) run(['live-obdb',file(),sel(),'0']); };
   run(['health',sel()]);
 }
 init();
@@ -3027,6 +3060,66 @@ mod tests {
         let (status, _) =
             handle_http_request(b"POST /api/run HTTP/1.1\r\nContent-Length: 5\r\n\r\n{oops", &base);
         assert_eq!(status, 400);
+    }
+
+    #[test]
+    fn web_html_covers_file_macro_and_actuate_controls() {
+        for marker in [
+            "live-file",
+            "live-obdb",
+            "function-file",
+            "run-file",
+            "service-catalog",
+            "macro",
+            "actuate",
+            "ecufile",
+        ] {
+            assert!(WEB_HTML.contains(marker), "UI missing control: {marker}");
+        }
+    }
+
+    #[test]
+    fn web_api_runs_macro_and_live_file() {
+        let base = test_parsed(SafetyMode::Simulation);
+        let dir = std::env::temp_dir();
+        let macro_path = dir.join("openlaunch-web-smoke-macro.json");
+        std::fs::write(
+            &macro_path,
+            r#"{"name":"Smoke","steps":[{"name":"session","tx":"10 03","expect":"50 03"},{"name":"vin","tx":"22 F1 90","expect_prefix":"62 F1 90"}]}"#,
+        )
+        .unwrap();
+        let body = format!(
+            "{{\"args\":[\"macro\",\"renault\",\"{}\"]}}",
+            macro_path.display()
+        );
+        let req = format!(
+            "POST /api/run HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let (status, resp) = handle_http_request(req.as_bytes(), &base);
+        assert_eq!(status, 200);
+        assert!(resp.contains("\"ok\":true"), "{resp}");
+        assert!(resp.contains("\"passed\":true"), "{resp}");
+
+        let live_path = dir.join("openlaunch-web-smoke-live.json");
+        std::fs::write(
+            &live_path,
+            r#"{"endian":"Big","ecuname":"EMS_TEST","obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8"},"devices":[],"requests":[{"name":"ReadEngineSpeed","sentbytes":"22 20 01","receivebyte_dataitems":{"EngineSpeed":{"firstbyte":4}}}],"data":{"EngineSpeed":{"bitscount":16,"bytescount":2,"scaled":true,"step":1,"offset":0,"divideby":4,"unit":"rpm"}}}"#,
+        )
+        .unwrap();
+        let body = format!(
+            "{{\"args\":[\"live-file\",\"{}\",\"renault\",\"0\"]}}",
+            live_path.display()
+        );
+        let req = format!(
+            "POST /api/run HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let (status, resp) = handle_http_request(req.as_bytes(), &base);
+        assert_eq!(status, 200);
+        assert!(resp.contains("780 rpm"), "{resp}");
     }
 
     #[test]

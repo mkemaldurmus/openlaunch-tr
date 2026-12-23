@@ -156,13 +156,18 @@ printf 'brands\nscan renault\nread-vin renault 0\nexit\n' | \
 ### Web GUI (`web`)
 
 `web [host:port]` (default `127.0.0.1:8080`) serves a dependency-free
-browser front-end over std TCP: brand/mode selectors and one-click
-buttons (health report, scan, DTC, OBD status/live, live signals,
-guided functions, actuators, KWP, seedkeys) plus a free-form command
-box. Every action POSTs `{args, mode}` to `/api/run`, dispatched through
-the same command runner as the CLI/REPL, with launch-time transport
-flags (`--elm/--can/--doip`, default simulator) fixed server-side. This
-is the std-only stepping stone toward a native tablet/desktop UI.
+browser front-end over std TCP: brand/mode selectors, one-click buttons
+(health report, scan, DTC, OBD status/live, live signals, guided
+functions, actuators, KWP, seedkeys), a macro runner (bundled
+`macros/*.json`), ECU-file controls (service catalog, run-file,
+function-file, live-file, OBDb summary/live over ddt4all+OBDb files),
+actuation controls and a free-form command box. Every action POSTs
+`{args, mode}` to `/api/run`, dispatched through the same command
+runner as the CLI/REPL, with launch-time transport flags
+(`--elm/--can/--doip`, default simulator) fixed server-side — the GUI
+works identically over in-memory sim, SocketCAN (`--can vcan0`), DoIP
+or ELM transports. This is the std-only stepping stone toward a native
+tablet/desktop UI.
 
 ```sh
 ./target/release/openlaunch-cli web 127.0.0.1:8080

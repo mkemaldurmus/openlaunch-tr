@@ -151,6 +151,21 @@ jobs:
           ./target/release/openlaunch-cli macro renault macros/oil_reset.json --doip 127.0.0.1:13400
           ! ./target/release/openlaunch-cli write-did renault 0 F199 DEADBEEF --doip 127.0.0.1:13400 --mode real
 
+      - name: Smoke test web GUI over DoIP
+        run: |
+          ./target/release/openlaunch-doip-sim renault 127.0.0.1:13401 > /tmp/doip-sim2.log 2>&1 &
+          SIM_PID=$!
+          ./target/release/openlaunch-cli web 127.0.0.1:18083 --doip 127.0.0.1:13401 > /tmp/web-doip.log 2>&1 &
+          WEB_PID=$!
+          trap "kill $SIM_PID $WEB_PID" EXIT
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            if grep -q '"command":"serve"' /tmp/web-doip.log 2>/dev/null; then break; fi
+            sleep 0.2
+          done
+          curl -fsS http://127.0.0.1:18083/ | grep -q 'live-file'
+          curl -fsS -X POST -H 'Content-Type: application/json' -d '{"args":["macro","renault","macros/oil_reset.json"]}' http://127.0.0.1:18083/api/run | grep -q '"passed":true'
+          curl -fsS -X POST -H 'Content-Type: application/json' -d '{"args":["health","renault"]}' http://127.0.0.1:18083/api/run | grep -q '"overall"'
+
       - name: Smoke test SocketCAN vcan loopback
         run: |
           sudo modprobe vcan
