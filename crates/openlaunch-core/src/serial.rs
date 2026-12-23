@@ -6,7 +6,9 @@
 //! (`CreateFileA`/`GetCommState`/`SetCommState`/`SetCommTimeouts`),
 //! likewise with no external crates.
 
-use crate::transport::{Error, Result};
+use crate::transport::Result;
+#[cfg(unix)]
+use crate::transport::Error;
 #[cfg(unix)]
 use std::fs::File;
 #[cfg(unix)]
