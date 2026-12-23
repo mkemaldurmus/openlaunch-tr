@@ -4,6 +4,7 @@
 //! Multi-frame requests and real timing arrive with SocketCAN (Faz 2).
 
 use crate::brands::{BrandProfile, EcuProfile};
+use crate::dtc;
 use crate::isotp::{decode_single_frame, encode_flow_control, encode_frames, Reassembler};
 use crate::transport::{Error, Frame, Result, Transport};
 use std::collections::VecDeque;
@@ -42,36 +43,11 @@ fn nrc(sid: u8, code: u8) -> Vec<u8> {
     vec![0x7F, sid, code]
 }
 
-fn encode_dtc(code: &str) -> Result<[u8; 3]> {
-    let b = code.as_bytes();
-    if b.len() != 5 {
-        return Err(Error::Protocol(format!("bad DTC code {code}")));
-    }
-    let kind: u8 = match b[0] {
-        b'P' => 0,
-        b'C' => 1,
-        b'B' => 2,
-        b'U' => 3,
-        other => {
-            return Err(Error::Protocol(format!(
-                "bad DTC prefix {}",
-                other as char
-            )))
-        }
-    };
-    let digit = |c: u8| -> Result<u8> {
-        c.checked_sub(b'0')
-            .filter(|d| *d <= 9)
-            .ok_or_else(|| {
-                Error::Protocol(format!("bad DTC digit {}", c as char))
-            })
-    };
-    let d0 = digit(b[1])?;
-    let d1 = digit(b[2])?;
-    let d2 = digit(b[3])?;
-    let d3 = digit(b[4])?;
-    Ok([(kind << 6) | d0, (d1 << 4) | d2, d3 << 4])
-}
+/// DTC status byte used by the simulator: confirmed (bit 3), active (bit 0),
+/// test failed (bit 1), test failed this operation cycle (bit 2), MIL request
+/// (bit 7), warning indicator (bit 6) etc. 0x2F is the usual "stored + active
+/// + MIL" mask.
+pub const SIM_DTC_STATUS: u8 = 0x2F;
 
 pub struct SimEcu {
     pub profile: &'static EcuProfile,
@@ -243,8 +219,8 @@ fn handle_uds(ecu: &mut SimEcu, brand: &BrandProfile, payload: &[u8]) -> Result<
             let mut r = vec![0x59, 0x02, 0xFF];
             if !ecu.dtcs_cleared {
                 for (code, _) in brand.dtcs {
-                    r.extend_from_slice(&encode_dtc(code)?);
-                    r.push(0x08); // stored DTC status
+                    r.extend_from_slice(&dtc::encode_uds(code, 0x2F)?);
+                    r.push(SIM_DTC_STATUS);
                 }
             }
             r
@@ -258,12 +234,294 @@ fn handle_uds(ecu: &mut SimEcu, brand: &BrandProfile, payload: &[u8]) -> Result<
     Ok(resp)
 }
 
+/// PIDs the simulated engine ECU answers for generic OBD-II Mode 01.
+/// The next-block markers (0x20, 0x40) make the supported-PID bitmaps chain
+/// from 0x00 -> 0x20 -> 0x40 -> stop.
+pub const SIM_OBD_PIDS: &[u8] = &[
+    0x00, 0x01, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11,
+    0x13, 0x14, 0x15, 0x1C, 0x1F, 0x20, 0x21, 0x2C, 0x2E, 0x2F, 0x30, 0x31, 0x32, 0x33, 0x3C,
+    0x3F, 0x40, 0x41, 0x42, 0x46, 0x49, 0x4C, 0x4D, 0x4E, 0x51, 0x5C, 0x5E,
+];
+
+fn obd_supported_bitmap(base: u8) -> [u8; 4] {
+    let mut bm = [0u8; 4];
+    let next = base as u16 + 0x20;
+    for &pid in SIM_OBD_PIDS {
+        let pid16 = pid as u16;
+        if pid16 > base as u16 && pid16 <= next {
+            let idx = (pid16 - base as u16 - 1) as usize;
+            bm[idx / 8] |= 0x80 >> (idx % 8);
+        }
+    }
+    bm
+}
+
+fn be16(v: u16) -> [u8; 2] {
+    v.to_be_bytes()
+}
+
+fn pct_byte(percent: u16) -> u8 {
+    ((percent * 255 + 50) / 100).min(255) as u8
+}
+
+fn sim_calibration_id(brand: &BrandProfile) -> [u8; 16] {
+    let mut out = [b'0'; 16];
+    out[0] = b'O';
+    out[1] = b'L';
+    for (i, b) in brand.id.bytes().take(14).enumerate() {
+        out[2 + i] = b.to_ascii_uppercase();
+    }
+    out
+}
+
+fn sim_cvn(brand: &BrandProfile) -> [u8; 4] {
+    let mut out = [0u8; 4];
+    for (i, b) in brand.id.bytes().enumerate() {
+        out[i % 4] = out[i % 4].wrapping_add(b).wrapping_add(0x1D);
+    }
+    out
+}
+
+/// Simulated Mode 01 / Mode 02 PID data bytes (without the `41/42 <pid>` echo).
+fn sim_obd_pid(
+    pid: u8,
+    tick: u32,
+    brand: &BrandProfile,
+    cleared: bool,
+    freeze: bool,
+) -> Option<Vec<u8>> {
+    let dtc_count = if cleared { 0 } else { brand.dtcs.len().min(0x7f) as u8 };
+    let mil = dtc_count > 0;
+    let t = if freeze { 0 } else { tick };
+    match pid {
+        0x00 => Some(obd_supported_bitmap(0x00).to_vec()),
+        0x01 => {
+            // A: MIL + confirmed emission DTC count. B: spark ignition, common
+            // monitors supported & complete (bits 4-6 = 0). C: supported
+            // engine monitors (EGR, O2 heater, O2 sensor, evap, catalyst).
+            // D: 1 = incomplete; after a clear all supported monitors are
+            // incomplete until a drive cycle completes.
+            let mut a = dtc_count;
+            if mil {
+                a |= 0x80;
+            }
+            let b = 0x07;
+            let c = 0xE5;
+            let d = if cleared { c } else { 0x00 };
+            Some(vec![a, b, c, d])
+        }
+        0x03 => Some(vec![0x02, 0x00]),
+        0x04 => {
+            let load = if freeze { 45 } else { 22 };
+            Some(vec![pct_byte(load)])
+        }
+        0x05 => {
+            let temp: i32 = if freeze { 72 } else { 88 + (t % 3) as i32 };
+            Some(vec![(temp + 40) as u8])
+        }
+        0x06 => Some(vec![0x80]),
+        0x07 => Some(vec![0x82]),
+        0x0A => Some(vec![110]), // 330 kPa gauge
+        0x0B => Some(vec![101]),
+        0x0C => {
+            let rpm = if freeze { 1450 } else { 780 + (t % 12) * 15 };
+            Some(be16((rpm * 4) as u16).to_vec())
+        }
+        0x0D => Some(vec![if freeze { 42 } else { 0 }]),
+        0x0E => Some(vec![138]), // 5 deg BTDC
+        0x0F => {
+            let temp: i32 = if freeze { 18 } else { 24 };
+            Some(vec![(temp + 40) as u8])
+        }
+        0x10 => {
+            let maf_x100: u16 = if freeze { 1240 } else { 350 + (t % 10) as u16 * 4 };
+            Some(be16(maf_x100).to_vec())
+        }
+        0x11 => Some(vec![pct_byte(if freeze { 28 } else { 15 })]),
+        0x13 => Some(vec![0x03]), // Bank 1 Sensor 1 + Sensor 2
+        0x14 => {
+            let voltage_x200 = if freeze { 78 } else { 88 + (t % 5) as u8 * 2 };
+            Some(vec![voltage_x200, 0x80])
+        }
+        0x15 => Some(vec![140, 0xFF]),
+        0x1C => Some(vec![0x06]), // EOBD
+        0x1F => Some(be16((1200 + t) as u16).to_vec()),
+        0x20 => Some(obd_supported_bitmap(0x20).to_vec()),
+        0x21 => Some(be16(if mil { 120 } else { 0 }).to_vec()),
+        0x2C => Some(vec![pct_byte(if freeze { 20 } else { 0 })]),
+        0x2E => Some(vec![0]),
+        0x2F => Some(vec![pct_byte(62)]),
+        0x30 => Some(vec![if cleared { 0 } else { 14 }]),
+        0x31 => Some(be16(if cleared { 0 } else { 1520 }).to_vec()),
+        0x32 => {
+            let pa: i16 = if freeze { -120 } else { -80 };
+            Some(pa.to_be_bytes().to_vec())
+        }
+        0x33 => Some(vec![101]),
+        0x3C => {
+            let temp: i32 = if freeze { 380 } else { 450 };
+            Some(be16(((temp + 40) * 10) as u16).to_vec())
+        }
+        0x3F => {
+            let temp: i32 = if freeze { 300 } else { 320 };
+            Some(be16(((temp + 40) * 10) as u16).to_vec())
+        }
+        0x40 => Some(obd_supported_bitmap(0x40).to_vec()),
+        0x41 => {
+            let c = 0xE5;
+            let d = if cleared { c } else { 0x00 };
+            Some(vec![0x00, 0x07, c, d])
+        }
+        0x42 => {
+            let mv: u16 = if freeze { 13900 } else { 14100 - (t % 4) as u16 * 10 };
+            Some(be16(mv).to_vec())
+        }
+        0x46 => {
+            let temp: i32 = if freeze { 18 } else { 22 };
+            Some(vec![(temp + 40) as u8])
+        }
+        0x49 => Some(vec![pct_byte(if freeze { 30 } else { 15 })]),
+        0x4C => Some(vec![pct_byte(if freeze { 28 } else { 15 })]),
+        0x4D => Some(be16(if mil { 45 } else { 0 }).to_vec()),
+        0x4E => Some(be16(if cleared { 0 } else { 3200 }).to_vec()),
+        0x51 => Some(vec![0x01]), // gasoline
+        0x5C => {
+            let temp: i32 = if freeze { 80 } else { 95 };
+            Some(vec![(temp + 40) as u8])
+        }
+        0x5E => {
+            let lph_x20: u16 = if freeze { 32 } else { 24 + (t % 3) as u16 };
+            Some(be16(lph_x20).to_vec())
+        }
+        _ => None,
+    }
+}
+
+fn obd_dtc_pairs(brand: &BrandProfile) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(brand.dtcs.len() * 2);
+    for (code, _) in brand.dtcs {
+        out.extend_from_slice(&dtc::encode_sae(code)?);
+    }
+    Ok(out)
+}
+
+/// SAE J1979 handler (Modes 01, 02, 03, 04, 07, 09, 0A) for the simulator's
+/// engine ECU.
+fn handle_obd(ecu: &mut SimEcu, brand: &BrandProfile, payload: &[u8], tick: u32) -> Result<Vec<u8>> {
+    let sid = payload[0];
+    let cleared = ecu.dtcs_cleared;
+    let resp = match sid {
+        0x01 => {
+            if payload.len() < 2 {
+                nrc(0x01, 0x13)
+            } else {
+                let pid = payload[1];
+                match sim_obd_pid(pid, tick, brand, cleared, false) {
+                    Some(data) => {
+                        let mut r = vec![0x41, pid];
+                        r.extend_from_slice(&data);
+                        r
+                    }
+                    None => nrc(0x01, 0x12),
+                }
+            }
+        }
+        0x02 => {
+            if payload.len() < 3 {
+                nrc(0x02, 0x13)
+            } else {
+                let pid = payload[1];
+                if !cleared && pid == 0x02 {
+                    let mut r = vec![0x42, 0x02];
+                    r.extend_from_slice(&dtc::encode_sae(brand.dtcs[0].0)?);
+                    r
+                } else if !cleared && pid != 0x00 && pid != 0x20 && pid != 0x40 {
+                    match sim_obd_pid(pid, 0, brand, cleared, true) {
+                        Some(data) => {
+                            let mut r = vec![0x42, pid];
+                            r.extend_from_slice(&data);
+                            r
+                        }
+                        None => nrc(0x02, 0x12),
+                    }
+                } else if pid == 0x02 {
+                    // No freeze frame stored after a clear: PID 02 returns 0000.
+                    vec![0x42, 0x02, 0x00, 0x00]
+                } else {
+                    nrc(0x02, 0x31)
+                }
+            }
+        }
+        0x03 => {
+            let mut r = vec![0x43];
+            if !cleared {
+                r.extend_from_slice(&obd_dtc_pairs(brand)?);
+            }
+            r
+        }
+        0x04 => {
+            ecu.dtcs_cleared = true;
+            vec![0x44]
+        }
+        0x07 => {
+            let mut r = vec![0x47];
+            if !cleared {
+                r.extend_from_slice(&obd_dtc_pairs(brand)?);
+            }
+            r
+        }
+        0x09 => {
+            if payload.len() < 2 {
+                nrc(0x09, 0x13)
+            } else {
+                match payload[1] {
+                    0x00 => vec![0x49, 0x00, 0x54, 0x40, 0x00, 0x00],
+                    0x02 => {
+                        let mut r = vec![0x49, 0x02, 0x01];
+                        r.extend_from_slice(brand.vin.as_bytes());
+                        r
+                    }
+                    0x04 => {
+                        let mut r = vec![0x49, 0x04, 0x01];
+                        r.extend_from_slice(&sim_calibration_id(brand));
+                        r
+                    }
+                    0x06 => {
+                        let mut r = vec![0x49, 0x06, 0x01];
+                        r.extend_from_slice(&sim_cvn(brand));
+                        r
+                    }
+                    0x0A => {
+                        let mut name = [b' '; 20];
+                        let prefix = b"ECM-EngineControl";
+                        name[..prefix.len()].copy_from_slice(prefix);
+                        let mut r = vec![0x49, 0x0A, 0x01];
+                        r.extend_from_slice(&name);
+                        r
+                    }
+                    _ => nrc(0x09, 0x12),
+                }
+            }
+        }
+        0x0A => {
+            let mut r = vec![0x4A];
+            r.extend_from_slice(&obd_dtc_pairs(brand)?);
+            r
+        }
+        _ => nrc(sid, 0x11),
+    };
+    Ok(resp)
+}
+
 pub struct MockTransport {
     brand: &'static BrandProfile,
     ecus: Vec<SimEcu>,
     inbox: VecDeque<Frame>,
     /// In-progress multi-frame request: (ECU index, reassembler).
     rx_request: Option<(usize, Reassembler)>,
+    /// Counter that makes repeated Mode 01 reads return slightly changing
+    /// live values (RPM, coolant, MAF, ...).
+    obd_tick: u32,
 }
 
 impl MockTransport {
@@ -273,6 +531,7 @@ impl MockTransport {
             ecus: brand.ecus.iter().map(SimEcu::new).collect(),
             inbox: VecDeque::new(),
             rx_request: None,
+            obd_tick: 0,
         }
     }
 
@@ -281,9 +540,15 @@ impl MockTransport {
     }
 
     fn respond(&mut self, idx: usize, payload: &[u8]) -> Result<Vec<Frame>> {
-        let (response_id, response) = {
+        let response_id = self.ecus[idx].profile.response_id;
+        let response = if payload.first().is_some_and(|sid| *sid <= 0x0A) {
+            let tick = self.obd_tick;
+            self.obd_tick = self.obd_tick.wrapping_add(1);
             let ecu = &mut self.ecus[idx];
-            (ecu.profile.response_id, handle_uds(ecu, self.brand, payload)?)
+            handle_obd(ecu, self.brand, payload, tick)?
+        } else {
+            let ecu = &mut self.ecus[idx];
+            handle_uds(ecu, self.brand, payload)?
         };
         Ok(encode_frames(&response)?
             .into_iter()
@@ -292,7 +557,17 @@ impl MockTransport {
     }
 
     fn handle(&mut self, frame: &Frame) -> Result<Vec<Frame>> {
-        let Some(idx) = self.ecus.iter().position(|e| e.profile.request_id == frame.id) else {
+        // Physical requests target a brand ECU by request id; the functional
+        // OBD-II id 0x7DF is answered by the primary (engine) ECU.
+        let idx = if let Some(idx) = self
+            .ecus
+            .iter()
+            .position(|e| e.profile.request_id == frame.id)
+        {
+            idx
+        } else if frame.id == 0x7DF && !frame.extended {
+            0
+        } else {
             return Ok(Vec::new());
         };
         let Some(first) = frame.data.first().copied() else {

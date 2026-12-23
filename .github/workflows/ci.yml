@@ -29,7 +29,15 @@ jobs:
           ./target/release/openlaunch-cli sweep renault
           ./target/release/openlaunch-cli did-scan renault 0 F190 F199
           ./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF
+          ./target/release/openlaunch-cli obd-pids renault
+          ./target/release/openlaunch-cli obd-status renault
+          ./target/release/openlaunch-cli obd-read renault 0C
+          ./target/release/openlaunch-cli obd-live renault 0C,05,42 2 --interval-ms 10
+          ./target/release/openlaunch-cli obd-dtc renault all
+          ./target/release/openlaunch-cli obd-freeze renault
+          ./target/release/openlaunch-cli obd-info renault
           ./target/release/openlaunch-cli clear-dtc renault 0 --mode real || true
+          ! ./target/release/openlaunch-cli obd-clear-dtc renault --mode real
 
       - name: Smoke test ELM327 TCP loopback
         run: |
@@ -44,12 +52,28 @@ jobs:
           ./target/release/openlaunch-cli did-scan renault 0 F190 F199 --elm 127.0.0.1:35000
           ./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF --elm 127.0.0.1:35000
 
+      - name: Smoke test SocketCAN vcan loopback
+        run: |
+          sudo modprobe vcan
+          sudo ip link add dev vcan0 type vcan
+          sudo ip link set dev vcan0 up
+          ./target/release/openlaunch-can-sim renault vcan0 > /tmp/can-sim.log 2>&1 &
+          SIM_PID=$!
+          trap "kill $SIM_PID" EXIT
+          sleep 0.3
+          ./target/release/openlaunch-cli read-vin renault 0 --can vcan0
+          ./target/release/openlaunch-cli did-scan renault 0 F190 F199 --can vcan0
+          ./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF --can vcan0
+          ./target/release/openlaunch-cli obd-status renault --can vcan0
+          ./target/release/openlaunch-cli obd-info renault --can vcan0
+
       - uses: actions/upload-artifact@v4
         with:
           name: openlaunch-linux-x86_64
           path: |
             target/release/openlaunch-cli
             target/release/openlaunch-sim
+            target/release/openlaunch-can-sim
           if-no-files-found: error
 
   build-windows:
@@ -69,6 +93,7 @@ jobs:
           path: |
             target/release/openlaunch-cli.exe
             target/release/openlaunch-sim.exe
+            target/release/openlaunch-can-sim.exe
           if-no-files-found: error
 
   release:
@@ -89,6 +114,8 @@ jobs:
           mkdir -p release
           cp dist/openlaunch-linux-x86_64/openlaunch-cli release/openlaunch-cli-linux-x86_64
           cp dist/openlaunch-linux-x86_64/openlaunch-sim release/openlaunch-sim-linux-x86_64
+          cp dist/openlaunch-linux-x86_64/openlaunch-can-sim release/openlaunch-can-sim-linux-x86_64
           cp dist/openlaunch-windows-x86_64/openlaunch-cli.exe release/openlaunch-cli-windows-x86_64.exe
           cp dist/openlaunch-windows-x86_64/openlaunch-sim.exe release/openlaunch-sim-windows-x86_64.exe
+          cp dist/openlaunch-windows-x86_64/openlaunch-can-sim.exe release/openlaunch-can-sim-windows-x86_64.exe
           gh release create "${GITHUB_REF_NAME}" release/* --repo "${GITHUB_REPOSITORY}" --generate-notes

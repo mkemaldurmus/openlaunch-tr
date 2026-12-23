@@ -11,5 +11,9 @@ path = "src/main.rs"
 name = "openlaunch-sim"
 path = "src/bin/openlaunch-sim.rs"
 
+[[bin]]
+name = "openlaunch-can-sim"
+path = "src/bin/openlaunch-can-sim.rs"
+
 [dependencies]
 openlaunch-core = { path = "../openlaunch-core" }

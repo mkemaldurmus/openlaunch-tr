@@ -4,6 +4,7 @@
 //! asks for a write.
 
 use crate::brands::BrandProfile;
+use crate::dtc;
 use crate::isotp::{decode_flow_control, encode_frames, FlowControl, Reassembler};
 use crate::transport::{Error, Frame, Result, SafetyMode, Transport};
 
@@ -66,7 +67,7 @@ impl<'a, T: Transport> UdsClient<'a, T> {
         let sid = payload[0];
         if !self.mode.allows(sid) {
             return Err(Error::Blocked(format!(
-                "service 0x{sid:02X} is blocked in {:?} mode (read-only: 0x19, 0x22, 0x3E allowed)",
+                "service 0x{sid:02X} is blocked in {:?} mode (read-only: UDS 0x19/0x22/0x3E and OBD modes 01/02/03/06/07/09/0A allowed)",
                 self.mode
             )));
         }
@@ -233,18 +234,32 @@ impl<'a, T: Transport> UdsClient<'a, T> {
         self.routine_control(request_id, 0x03, routine_id, &[])
     }
 
-    /// Read DTCs (0x19 0x02). Returns 5-char codes like "P0301".
-    /// Sim-only DTC byte layout; real encoding lands with SocketCAN work.
-    pub fn read_dtcs(&mut self, request_id: u32) -> Result<Vec<String>> {
+    /// Read DTCs (0x19 0x02) with their status bytes (ISO 14229 layout:
+    /// 4 bytes per DTC = 3-byte DTC + status byte).
+    pub fn read_dtc_records(&mut self, request_id: u32) -> Result<Vec<DtcRecord>> {
         let data = self.request(request_id, &[0x19, 0x02, 0xFF])?;
         if data.len() < 3 || data[0] != 0x59 || data[1] != 0x02 {
             return Err(Error::Protocol("unexpected DTC response".into()));
         }
         let mut out = Vec::new();
         for chunk in data[3..].chunks_exact(4) {
-            out.push(decode_dtc(&chunk[..3])?);
+            let code = dtc::decode_uds(&chunk[..3])?;
+            out.push(DtcRecord {
+                code,
+                status: chunk[3],
+                failure_type: chunk[2],
+            });
         }
         Ok(out)
+    }
+
+    /// Read DTCs (0x19 0x02). Returns 5-char codes like "P0301".
+    pub fn read_dtcs(&mut self, request_id: u32) -> Result<Vec<String>> {
+        Ok(self
+            .read_dtc_records(request_id)?
+            .into_iter()
+            .map(|r| r.code)
+            .collect())
     }
 
     /// Clear DTCs (0x14). Blocked in RealReadOnly mode by the core gate.
@@ -254,23 +269,12 @@ impl<'a, T: Transport> UdsClient<'a, T> {
     }
 }
 
-fn decode_dtc(b: &[u8]) -> Result<String> {
-    if b.len() != 3 {
-        return Err(Error::Protocol("bad DTC record length".into()));
-    }
-    let prefix = match b[0] >> 6 {
-        0 => 'P',
-        1 => 'C',
-        2 => 'B',
-        _ => 'U',
-    };
-    Ok(format!(
-        "{prefix}{}{}{}{}",
-        b[0] & 0x3F,
-        b[1] >> 4,
-        b[1] & 0x0F,
-        b[2] >> 4
-    ))
+/// One UDS DTC record returned by ReadDTCInformation (0x19 0x02).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DtcRecord {
+    pub code: String,
+    pub status: u8,
+    pub failure_type: u8,
 }
 
 /// Scan a DID range with ReadDataByIdentifier (0x22, read-class so it also

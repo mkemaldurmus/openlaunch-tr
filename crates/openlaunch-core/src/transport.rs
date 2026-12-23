@@ -69,11 +69,17 @@ pub enum SafetyMode {
 }
 
 impl SafetyMode {
+    /// Service-id gate applied by the clients before any frame reaches the
+    /// transport. `RealReadOnly` permits read-class UDS services (0x19, 0x22,
+    /// 0x3E) and read-class SAE J1979 OBD-II modes (01, 02, 03, 06, 07, 09,
+    /// 0A). OBD clear (04) and all UDS write/control services stay blocked.
     pub fn allows(self, service_id: u8) -> bool {
         match self {
             SafetyMode::Simulation => true,
-            // ReadDTC (0x19), ReadDataByIdentifier (0x22), TesterPresent (0x3E).
-            SafetyMode::RealReadOnly => matches!(service_id, 0x19 | 0x22 | 0x3E),
+            SafetyMode::RealReadOnly => matches!(
+                service_id,
+                0x01 | 0x02 | 0x03 | 0x06 | 0x07 | 0x09 | 0x0A | 0x19 | 0x22 | 0x3E
+            ),
         }
     }
 

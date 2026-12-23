@@ -1,9 +1,13 @@
 pub mod brands;
 pub mod ddt4all;
+pub mod dtc;
 pub mod elm327;
 pub mod isotp;
 pub mod json;
+pub mod obd;
 pub mod serial;
 pub mod sim;
+#[cfg(target_os = "linux")]
+pub mod socketcan;
 pub mod transport;
 pub mod uds;

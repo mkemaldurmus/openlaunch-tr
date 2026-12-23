@@ -1,11 +1,15 @@
 use openlaunch_core::brands::{by_id, BrandProfile, EcuProfile, BRANDS};
 use openlaunch_core::ddt4all::{Ddt4allDb, Ddt4allProject};
+use openlaunch_core::dtc::{describe_or_generic, failure_type_name};
 use openlaunch_core::elm327::{CanBus, Elm327Stream, Elm327Transport};
+use openlaunch_core::obd::{pid_meta, ObdClient, PidReading};
 use openlaunch_core::sim::{routine_name, sim_key_for_seed, MockTransport, SESSION_EXTENDED};
+#[cfg(target_os = "linux")]
+use openlaunch_core::socketcan::SocketCanTransport;
 use openlaunch_core::transport::{Error, Frame, Result, SafetyMode, Transport};
 use openlaunch_core::uds::{autoscan, scan_dids, sweep, UdsClient, STANDARD_SWEEP_RANGES};
 
-const USAGE: &str = "usage: openlaunch-cli <command> [args] [--mode sim|real] [--elm addr]\n\
+const USAGE: &str = "usage: openlaunch-cli <command> [args] [--mode sim|real] [--elm addr | --can iface]\n\
 commands:\n\
   brands\n\
   scan <brand>\n\
@@ -18,6 +22,14 @@ commands:\n\
   read-dtc <brand> <ecu_index>\n\
   clear-dtc <brand> <ecu_index>\n\
   did-scan <brand> <ecu_index> <start_hex> <end_hex> (0x22 read-class DID discovery)\n\
+  obd-pids <brand>                                   supported OBD-II Mode 01 PIDs\n\
+  obd-status <brand>                                 MIL, DTC count and readiness monitors\n\
+  obd-read <brand> <pid_hex>                         read/decode one OBD-II PID\n\
+  obd-live <brand> <pid_hex,pid_hex,...> [samples]   sample PIDs (default 1; --interval-ms)\n\
+  obd-dtc <brand> [stored|pending|permanent|all]     generic OBD-II DTCs + descriptions\n\
+  obd-clear-dtc <brand>                              OBD Mode 04 (blocked in --mode real)\n\
+  obd-freeze <brand>                                 Mode 02 freeze-frame DTC + PIDs\n\
+  obd-info <brand>                                   Mode 09 VIN, calibration IDs, CVN, ECU name\n\
   ddt4all-list <projects.json> [filter]\n\
   ddt4all-ecus <projects.json> <project_code|name>\n\
 flags:\n\
@@ -25,21 +37,27 @@ flags:\n\
   --elm host:port        ELM327/STN ASCII over TCP (e.g. openlaunch-sim)\n\
   --elm /dev/ttyUSB0     ELM327/STN serial port (Unix; append @baud to override 115200)\n\
   --baud <n>             default serial baud rate (115200)\n\
-  --bus hs|ms            select HS-CAN (default) or Ford MS-CAN on an STN adapter";
+  --bus hs|ms            select HS-CAN (default) or Ford MS-CAN on an STN adapter\n\
+  --can <iface>          Linux SocketCAN raw transport (e.g. can0 or virtual vcan0)\n\
+  --interval-ms <n>      delay between obd-live samples (default 200)";
 
 struct Parsed {
     mode: SafetyMode,
     elm: Option<String>,
+    can: Option<String>,
     baud: u32,
     bus: CanBus,
+    interval_ms: u64,
     args: Vec<String>,
 }
 
 fn parse_args() -> Result<Parsed> {
     let mut mode = SafetyMode::Simulation;
     let mut elm = None;
+    let mut can = None;
     let mut baud = 115_200u32;
     let mut bus = CanBus::HighSpeed;
+    let mut interval_ms = 200u64;
     let mut args = Vec::new();
     let mut it = std::env::args().skip(1).peekable();
     while let Some(a) = it.next() {
@@ -57,6 +75,10 @@ fn parse_args() -> Result<Parsed> {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --elm".into()))?;
                 elm = Some(v);
             }
+            "--can" => {
+                let v = it.next().ok_or_else(|| Error::Protocol("missing value for --can".into()))?;
+                can = Some(v);
+            }
             "--baud" => {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --baud".into()))?;
                 baud = v
@@ -68,16 +90,29 @@ fn parse_args() -> Result<Parsed> {
                 bus = CanBus::parse(&v)
                     .ok_or_else(|| Error::Protocol(format!("unknown bus '{v}' (hs|ms)")))?;
             }
+            "--interval-ms" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --interval-ms".into()))?;
+                interval_ms = v
+                    .parse::<u64>()
+                    .map_err(|_| Error::Protocol(format!("bad interval_ms '{v}'")))?;
+            }
             "-h" | "--help" | "help" => return Err(Error::Protocol(USAGE.into())),
             other => args.push(other.to_string()),
         }
     }
-    Ok(Parsed { mode, elm, baud, bus, args })
+    if elm.is_some() && can.is_some() {
+        return Err(Error::Protocol("use either --elm or --can, not both".into()));
+    }
+    Ok(Parsed { mode, elm, can, baud, bus, interval_ms, args })
 }
 
 enum CliTransport {
     Sim(MockTransport),
     Elm(Elm327Transport<Elm327Stream>),
+    #[cfg(target_os = "linux")]
+    Can(SocketCanTransport),
 }
 
 impl Transport for CliTransport {
@@ -85,6 +120,8 @@ impl Transport for CliTransport {
         match self {
             CliTransport::Sim(t) => t.send(frame),
             CliTransport::Elm(t) => t.send(frame),
+            #[cfg(target_os = "linux")]
+            CliTransport::Can(t) => t.send(frame),
         }
     }
 
@@ -92,6 +129,8 @@ impl Transport for CliTransport {
         match self {
             CliTransport::Sim(t) => t.recv(),
             CliTransport::Elm(t) => t.recv(),
+            #[cfg(target_os = "linux")]
+            CliTransport::Can(t) => t.recv(),
         }
     }
 }
@@ -109,6 +148,19 @@ fn split_elm_addr(raw: &str, default_baud: u32) -> Result<(String, u32)> {
 }
 
 fn open_transport(parsed: &Parsed, brand: &'static BrandProfile) -> Result<CliTransport> {
+    if let Some(iface) = &parsed.can {
+        #[cfg(target_os = "linux")]
+        {
+            return Ok(CliTransport::Can(SocketCanTransport::open(iface)?));
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = iface;
+            return Err(Error::Protocol(
+                "--can (SocketCAN) is only supported on Linux; use --elm host:port elsewhere".into(),
+            ));
+        }
+    }
     match &parsed.elm {
         Some(raw) => {
             let (addr, baud) = split_elm_addr(raw, parsed.baud)?;
@@ -224,6 +276,22 @@ fn opt_hex(id: Option<u32>, width: usize) -> String {
         Some(v) => format!("\"0x{:0width$X}\"", v, width = width),
         None => "null".to_string(),
     }
+}
+
+fn pid_reading_json(r: &PidReading) -> String {
+    let value = match r.value {
+        Some(v) if v.is_finite() => format!("{v}"),
+        _ => "null".to_string(),
+    };
+    format!(
+        "{{\"pid\":\"0x{:02X}\",\"name\":\"{}\",\"value\":{},\"unit\":\"{}\",\"text\":\"{}\",\"raw\":\"{}\"}}",
+        r.pid,
+        esc(r.name),
+        value,
+        esc(r.unit),
+        esc(&r.text),
+        hex(&r.raw)
+    )
 }
 
 fn run(parsed: &Parsed) -> Result<String> {
@@ -394,13 +462,30 @@ fn run(parsed: &Parsed) -> Result<String> {
             let ecu = ecu_at(brand, args)?;
             let mut transport = open_transport(parsed, brand)?;
             let mut client = UdsClient::new(&mut transport, parsed.mode);
-            let dtcs = client.read_dtcs(ecu.request_id)?;
-            let list: Vec<String> = dtcs.iter().map(|d| format!("\"{}\"", esc(d))).collect();
+            let records = client.read_dtc_records(ecu.request_id)?;
+            let list: Vec<String> = records
+                .iter()
+                .map(|d| format!("\"{}\"", esc(&d.code)))
+                .collect();
+            let details: Vec<String> = records
+                .iter()
+                .map(|d| {
+                    format!(
+                        "{{\"code\":\"{}\",\"description\":\"{}\",\"failure_type\":\"0x{:02X}\",\"failure_type_name\":\"{}\",\"status\":\"0x{:02X}\"}}",
+                        esc(&d.code),
+                        esc(describe_or_generic(&d.code)),
+                        d.failure_type,
+                        esc(failure_type_name(d.failure_type)),
+                        d.status
+                    )
+                })
+                .collect();
             Ok(format!(
-                "{{\"command\":\"read-dtc\",\"brand\":\"{}\",\"ecu\":\"{}\",\"dtcs\":[{}]}}",
+                "{{\"command\":\"read-dtc\",\"brand\":\"{}\",\"ecu\":\"{}\",\"dtcs\":[{}],\"details\":[{}]}}",
                 esc(brand.id),
                 esc(ecu.name),
-                list.join(",")
+                list.join(","),
+                details.join(",")
             ))
         }
         "clear-dtc" => {
@@ -447,6 +532,235 @@ fn run(parsed: &Parsed) -> Result<String> {
                 end,
                 dids.len(),
                 dids.join(",")
+            ))
+        }
+        "obd-pids" => {
+            let brand = brand(args.get(1))?;
+            let mut transport = open_transport(parsed, brand)?;
+            let mut obd = ObdClient::new(&mut transport, parsed.mode);
+            let pids = obd.all_supported_pids()?;
+            let list: Vec<String> = pids
+                .iter()
+                .map(|pid| {
+                    let meta = pid_meta(*pid);
+                    format!(
+                        "{{\"pid\":\"0x{:02X}\",\"name\":\"{}\",\"bytes\":{}}}",
+                        pid,
+                        esc(meta.map(|m| m.name).unwrap_or("Manufacturer-specific / unknown")),
+                        meta.map(|m| m.bytes).unwrap_or(0)
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"obd-pids\",\"brand\":\"{}\",\"mode\":\"{}\",\"count\":{},\"pids\":[{}]}}",
+                esc(brand.id),
+                parsed.mode.as_str(),
+                pids.len(),
+                list.join(",")
+            ))
+        }
+        "obd-status" => {
+            let brand = brand(args.get(1))?;
+            let mut transport = open_transport(parsed, brand)?;
+            let mut obd = ObdClient::new(&mut transport, parsed.mode);
+            let status = obd.monitor_status()?;
+            let monitors: Vec<String> = status
+                .monitors
+                .iter()
+                .map(|m| {
+                    format!(
+                        "{{\"name\":\"{}\",\"supported\":{},\"complete\":{}}}",
+                        esc(m.name),
+                        m.supported,
+                        m.complete
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"obd-status\",\"brand\":\"{}\",\"mode\":\"{}\",\"mil\":{},\"dtc_count\":{},\"ignition\":\"{}\",\"readiness_complete\":{},\"monitors\":[{}]}}",
+                esc(brand.id),
+                parsed.mode.as_str(),
+                status.mil_on,
+                status.dtc_count,
+                if status.compression_ignition { "diesel" } else { "spark" },
+                status.readiness_complete(),
+                monitors.join(",")
+            ))
+        }
+        "obd-read" => {
+            let brand = brand(args.get(1))?;
+            let pid = parse_hex_u8(args, 2, "pid")?;
+            let mut transport = open_transport(parsed, brand)?;
+            let mut obd = ObdClient::new(&mut transport, parsed.mode);
+            let reading = obd.read_pid(pid)?;
+            Ok(format!(
+                "{{\"command\":\"obd-read\",\"brand\":\"{}\",\"mode\":\"{}\",\"reading\":{}}}",
+                esc(brand.id),
+                parsed.mode.as_str(),
+                pid_reading_json(&reading)
+            ))
+        }
+        "obd-live" => {
+            let brand = brand(args.get(1))?;
+            let raw_pids = args
+                .get(2)
+                .ok_or_else(|| Error::Protocol(format!("missing pid list\n{USAGE}")))?;
+            let mut pids = Vec::new();
+            for part in raw_pids.split(',') {
+                let part = part.trim();
+                if part.is_empty() {
+                    continue;
+                }
+                let pid = u8::from_str_radix(strip_hex(part), 16).map_err(|_| {
+                    Error::Protocol(format!("bad pid '{part}' (expected hex byte, e.g. 0C)"))
+                })?;
+                pids.push(pid);
+            }
+            if pids.is_empty() {
+                return Err(Error::Protocol("obd-live needs at least one PID".into()));
+            }
+            let samples = match args.get(3) {
+                Some(raw) => raw
+                    .parse::<u32>()
+                    .map_err(|_| Error::Protocol(format!("bad sample count '{raw}'")))?,
+                None => 1,
+            };
+            if samples == 0 {
+                return Err(Error::Protocol("sample count must be >= 1".into()));
+            }
+            if samples > 1 && parsed.interval_ms > 0 {
+                // Cap runaway values while still allowing slow logging.
+                if parsed.interval_ms > 3_600_000 {
+                    return Err(Error::Protocol("--interval-ms is too large".into()));
+                }
+            }
+            let mut transport = open_transport(parsed, brand)?;
+            let mut obd = ObdClient::new(&mut transport, parsed.mode);
+            let mut rows = Vec::new();
+            for i in 0..samples {
+                if i > 0 && parsed.interval_ms > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(parsed.interval_ms));
+                }
+                let mut readings = Vec::new();
+                for &pid in &pids {
+                    let reading = obd.read_pid(pid)?;
+                    readings.push(pid_reading_json(&reading));
+                }
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0);
+                rows.push(format!(
+                    "{{\"t_ms\":{ts},\"readings\":[{}]}}",
+                    readings.join(",")
+                ));
+            }
+            Ok(format!(
+                "{{\"command\":\"obd-live\",\"brand\":\"{}\",\"mode\":\"{}\",\"samples\":[{}]}}",
+                esc(brand.id),
+                parsed.mode.as_str(),
+                rows.join(",")
+            ))
+        }
+        "obd-dtc" => {
+            let brand = brand(args.get(1))?;
+            let kind = args.get(2).map(|s| s.as_str()).unwrap_or("stored");
+            if !matches!(kind, "stored" | "pending" | "permanent" | "all") {
+                return Err(Error::Protocol(format!(
+                    "unknown obd-dtc kind '{kind}' (stored|pending|permanent|all)"
+                )));
+            }
+            let mut transport = open_transport(parsed, brand)?;
+            let mut obd = ObdClient::new(&mut transport, parsed.mode);
+            let mut sections = Vec::new();
+            let mut pairs: Vec<(&str, Vec<String>)> = Vec::new();
+            if kind == "stored" || kind == "all" {
+                pairs.push(("stored", obd.stored_dtcs()?));
+            }
+            if kind == "pending" || kind == "all" {
+                pairs.push(("pending", obd.pending_dtcs()?));
+            }
+            if kind == "permanent" || kind == "all" {
+                pairs.push(("permanent", obd.permanent_dtcs()?));
+            }
+            for (name, codes) in pairs {
+                let list: Vec<String> = codes
+                    .iter()
+                    .map(|code| {
+                        format!(
+                            "{{\"code\":\"{}\",\"description\":\"{}\"}}",
+                            esc(code),
+                            esc(describe_or_generic(code))
+                        )
+                    })
+                    .collect();
+                sections.push(format!("\"{name}\":[{}]", list.join(",")));
+            }
+            Ok(format!(
+                "{{\"command\":\"obd-dtc\",\"brand\":\"{}\",\"mode\":\"{}\",{}}}",
+                esc(brand.id),
+                parsed.mode.as_str(),
+                sections.join(",")
+            ))
+        }
+        "obd-clear-dtc" => {
+            let brand = brand(args.get(1))?;
+            let mut transport = open_transport(parsed, brand)?;
+            let mut obd = ObdClient::new(&mut transport, parsed.mode);
+            obd.clear_dtcs()?;
+            Ok(format!(
+                "{{\"command\":\"obd-clear-dtc\",\"brand\":\"{}\",\"mode\":\"{}\",\"cleared\":true}}",
+                esc(brand.id),
+                parsed.mode.as_str()
+            ))
+        }
+        "obd-freeze" => {
+            let brand = brand(args.get(1))?;
+            let mut transport = open_transport(parsed, brand)?;
+            let mut obd = ObdClient::new(&mut transport, parsed.mode);
+            let frame = obd.read_freeze_frame()?;
+            let json = match frame {
+                Some(ff) => {
+                    let readings: Vec<String> =
+                        ff.pids.iter().map(pid_reading_json).collect();
+                    format!(
+                        "{{\"dtc\":\"{}\",\"dtc_description\":\"{}\",\"pids\":[{}]}}",
+                        esc(&ff.dtc),
+                        esc(describe_or_generic(&ff.dtc)),
+                        readings.join(",")
+                    )
+                }
+                None => "null".to_string(),
+            };
+            Ok(format!(
+                "{{\"command\":\"obd-freeze\",\"brand\":\"{}\",\"mode\":\"{}\",\"freeze_frame\":{json}}}",
+                esc(brand.id),
+                parsed.mode.as_str()
+            ))
+        }
+        "obd-info" => {
+            let brand = brand(args.get(1))?;
+            let mut transport = open_transport(parsed, brand)?;
+            let mut obd = ObdClient::new(&mut transport, parsed.mode);
+            let info = obd.vehicle_info()?;
+            let cals: Vec<String> = info
+                .calibration_ids
+                .iter()
+                .map(|c| format!("\"{}\"", esc(c)))
+                .collect();
+            let cvns: Vec<String> = info
+                .cvns
+                .iter()
+                .map(|c| format!("\"{}\"", hex(c)))
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"obd-info\",\"brand\":\"{}\",\"mode\":\"{}\",\"vin\":\"{}\",\"calibration_ids\":[{}],\"cvns\":[{}],\"ecu_name\":\"{}\"}}",
+                esc(brand.id),
+                parsed.mode.as_str(),
+                esc(&info.vin),
+                cals.join(","),
+                cvns.join(","),
+                esc(&info.ecu_name)
             ))
         }
         "ddt4all-list" => {

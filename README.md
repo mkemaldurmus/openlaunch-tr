@@ -1,4 +1,4 @@
-# OpenLaunch-TR (base skeleton)
+# OpenLaunch-TR
 
 Personal project: an open diagnostic alternative approaching a professional
 multi-brand scan tool (reference: Launch X-431 PAD9 LINK) for Linux/Windows,
@@ -6,13 +6,17 @@ with Turkey-market brand priority.
 
 ## Decisions locked
 
-- Platform: Linux + Windows desktop (Tauri UI later; CLI first).
+- Platform: Linux first, Windows build kept working (Tauri UI later; CLI first).
 - Brands: brand-pack profiles, Turkey priority order:
   Renault/Dacia, Fiat/Stellantis, Ford, VAG, Hyundai, Kia, Toyota, Opel,
   BMW, Mercedes-Benz.
 - Safety: simulator mode allows full write tests
   (DTC clear, write-by-identifier, routines). Real-vehicle mode is
-  read-only, enforced in core: only read services (0x19, 0x22, 0x3E).
+  read-only, enforced in core: read-class UDS services (0x19, 0x22, 0x3E)
+  and read-class OBD-II modes (01, 02, 03, 06, 07, 09, 0A) are allowed;
+  OBD Mode 04 clear and all UDS write/control services are blocked.
+- Zero-download Linux path: std-only Rust, no external crates, all tests run
+  offline with `cargo test --workspace --offline --locked`.
 
 ## Base code
 
@@ -20,15 +24,20 @@ Dependency-free Rust (std only) so it builds/tests offline with no downloads:
 
 - `crates/openlaunch-core` — transport trait, ISO-TP framing (SF/FF/CF +
   FlowControl with block size), UDS client (session control, tester present,
-  SecurityAccess, read/write DID, DTC read/clear, RoutineControl, VIN
-  autoscan, ID sweep, DID-range scan), ELM327/STN ASCII transport over TCP or
+  SecurityAccess, read/write DID, DTC read/clear with status + failure type,
+  RoutineControl, VIN autoscan, ID sweep, DID-range scan), generic SAE J1979
+  OBD-II client (Modes 01/02/03/04/07/09/0A, live PID decoders, supported-PID
+  bitmap walk, readiness monitors, freeze frame, VIN/CVN/CalID/ECU name),
+  offline DTC description lookup, Linux SocketCAN raw transport (direct libc
+  FFI, no crates) + virtual-ECU server, ELM327/STN ASCII transport over TCP or
   serial (11-bit and 29-bit CAN, STN HS-CAN/MS-CAN switching, std-only Unix
   serial via `stty`) + TCP server, ddt4all `projects.json` importer
   (std-only JSON parser), brand profiles, in-memory simulator (session +
   security gating, writable coding DID, simulated routines, multi-frame
-  request reassembly).
-- `crates/openlaunch-cli` — `openlaunch-cli` (diagnostic CLI) and
-  `openlaunch-sim` (ELM327 ASCII over TCP simulator server).
+  request reassembly, live OBD-II data with changing samples).
+- `crates/openlaunch-cli` — `openlaunch-cli` (diagnostic CLI),
+  `openlaunch-sim` (ELM327 ASCII over TCP simulator server) and
+  `openlaunch-can-sim` (raw SocketCAN virtual-ECU server on Linux).
 
 ```sh
 cargo test --offline
@@ -47,6 +56,62 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- clear-dtc renault 0         
 cargo run -p openlaunch-cli --bin openlaunch-cli -- clear-dtc renault 0 --mode real # blocked
 cargo run -p openlaunch-cli --bin openlaunch-cli -- write-did renault 0 F199 DEADBEEF --mode real # blocked
 ```
+
+### Generic OBD-II / EOBD (SAE J1979)
+
+The `obd-*` commands use functional CAN id `0x7DF` (answer from `0x7E8`;
+simulator answers via its engine ECU). In `--mode real` only read modes are
+allowed; `obd-clear-dtc` is rejected by the core gate before any frame is sent.
+
+```sh
+cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-pids renault
+cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-status renault      # MIL, DTC count, readiness
+cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-read renault 0C    # RPM
+cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-live renault 0C,05,42 5 --interval-ms 200
+cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-dtc renault all    # stored + pending + permanent
+cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-freeze renault
+cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-info renault       # VIN, CalID, CVN, ECU name
+cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-clear-dtc renault  # sim: works
+cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-clear-dtc renault --mode real # blocked
+```
+
+### Linux SocketCAN / vcan lab
+
+`--can <iface>` opens a raw SocketCAN socket using direct libc FFI (no crates).
+`openlaunch-can-sim` serves the same in-memory virtual ECUs as raw ISO-TP CAN
+frames on a virtual or real CAN interface. Create a local `vcan0` bus once
+(needs root or an unprivileged user+network namespace):
+
+```sh
+sudo modprobe vcan
+sudo ip link add dev vcan0 type vcan
+sudo ip link set up vcan0
+
+# Terminal 1: raw SocketCAN virtual ECU (defaults: renault vcan0)
+./target/release/openlaunch-can-sim renault vcan0
+
+# Terminal 2: CLI directly on the CAN bus
+./target/release/openlaunch-cli read-vin renault 0 --can vcan0
+./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF --can vcan0
+./target/release/openlaunch-cli obd-status renault --can vcan0
+./target/release/openlaunch-cli obd-info renault --can vcan0
+```
+
+Without root, the same smoke test runs inside an unprivileged namespace:
+
+```sh
+unshare -Urn bash -c '
+  ip link add dev vcan0 type vcan; ip link set dev vcan0 up
+  ./target/release/openlaunch-can-sim renault vcan0 & SIM=$!; trap "kill $SIM" EXIT
+  sleep 0.3
+  ./target/release/openlaunch-cli obd-status renault --can vcan0
+'
+```
+
+On a real vehicle, `--can can0` works with any SocketCAN interface (e.g.
+Peak PCAN-USB with `can0`, or `slcan` for CANable) and `--mode real` is
+required for read-only enforcement (default CLI mode is `sim`). SocketCAN is
+Linux-only; on Windows use `--elm host:port` or the in-process simulator.
 
 ### ELM327 over TCP (local emulator lab)
 
@@ -130,15 +195,18 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- ddt4all-ecus data/ddt4all/pr
 ## CI
 
 `.github/workflows/ci.yml` runs tests and release builds on Ubuntu + Windows,
+smokes the CLI, the ELM327 TCP loopback and a Linux `vcan0` SocketCAN loopback,
 uploads the CLI + simulator binaries as artifacts, and creates a GitHub
-Release on `v*` tags. The repo is public, so GitHub-hosted Actions run free;
-CI is green on Linux and Windows.
+Release on `v*` tags. The repo is public, so GitHub-hosted Actions run free.
 
 ## Next spikes
 
-- Windows native serial HAL (Win32 COM port configuration) and Linux
-  SocketCAN/vcan transport without external crates.
+- Recorded TX/RX macro runner (JSON service routines from serial sniffing) and
+  vehicle health report / live-data logging.
+- Windows native serial HAL (Win32 COM port configuration); Linux SocketCAN is
+  in place.
 - ddt4all ECU DID/parameter database importer (`ecu.zip`/XML, separate from
   `projects.json`; the upstream archive is large, so ask before downloading).
-- Recorded TX/RX macro runner (JSON service routines from serial sniffing).
+- DoIP transport, advanced UDS services (0x11 reset, 0x2F IO control,
+  snapshots/extended DTC data, sim-gated), production DTC database.
 - Tauri v2 + React/TS UI, Android build (big downloads; defer until WiFi).
