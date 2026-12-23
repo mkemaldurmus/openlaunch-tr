@@ -11,6 +11,7 @@ pub mod isotp;
 pub mod json;
 pub mod kwp;
 pub mod macro_runner;
+pub mod seedkey;
 pub mod obd;
 pub mod serial;
 pub mod signals;

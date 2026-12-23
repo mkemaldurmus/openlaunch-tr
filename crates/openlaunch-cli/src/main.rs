@@ -32,6 +32,8 @@ commands:\n\
   kwp-dtc <brand>                                    KWP2000 read DTCs (0x18) via kwp-sim\n\
   kwp-live <brand> <local_id_hex>                    KWP2000 live data (0x21) via kwp-sim\n\
   kwp-clear <brand>                                  KWP2000 clear DTCs (0x14, blocked in --mode real)\n\
+  seedkeys                                           list SecurityAccess seed-key algorithms (UnlockECU ports)\n\
+  seedkey <algo> <seed_hex> [param_hex]              derive a SecurityAccess key from a seed\n\
   health <brand> [out.json]                          read-only full vehicle health report\n\
   raw <brand> <ecu_index> <hex_payload>              raw UDS request via ISO-TP (mode-gated)\n\
   obd-raw <brand> <hex_payload>                      raw OBD-II request via functional 0x7DF\n\
@@ -557,6 +559,55 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .map(|b| format!("\"{}\"", esc(b.id)))
                 .collect();
             Ok(format!("{{\"brands\":[{}]}}", ids.join(",")))
+        }
+        "seedkeys" => {
+            let list: Vec<String> = openlaunch_core::seedkey::SEEDKEY_ALGOS
+                .iter()
+                .map(|a| {
+                    format!(
+                        "{{\"id\":\"{}\",\"name\":\"{}\",\"seed_len\":{},\"key_len\":{},\"params\":\"{}\",\"description\":\"{}\"}}",
+                        esc(a.id),
+                        esc(a.name),
+                        a.seed_len,
+                        a.key_len,
+                        esc(a.param_desc),
+                        esc(a.description)
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"seedkeys\",\"count\":{},\"algorithms\":[{}]}}",
+                list.len(),
+                list.join(",")
+            ))
+        }
+        "seedkey" => {
+            let algo = args
+                .get(1)
+                .ok_or_else(|| Error::Protocol(format!("missing algorithm\n{USAGE}")))?;
+            let seed = parse_hex_bytes(args, 2, "seed")?;
+            let params = match args.get(3) {
+                Some(_) => parse_hex_bytes(args, 3, "params")?,
+                None => Vec::new(),
+            };
+            let spec = openlaunch_core::seedkey::by_id(algo).ok_or_else(|| {
+                Error::Protocol(format!("unknown seed-key algorithm '{algo}' (try: seedkeys)"))
+            })?;
+            let key = openlaunch_core::seedkey::unlock(spec.id, &seed, &params).ok_or_else(|| {
+                Error::Protocol(format!(
+                    "algorithm '{}' rejected seed/params (seed {} bytes, params: {})",
+                    spec.id,
+                    seed.len(),
+                    spec.param_desc
+                ))
+            })?;
+            Ok(format!(
+                "{{\"command\":\"seedkey\",\"algo\":\"{}\",\"name\":\"{}\",\"seed\":\"{}\",\"key\":\"{}\"}}",
+                esc(spec.id),
+                esc(spec.name),
+                hex_spaced(&seed),
+                hex_spaced(&key)
+            ))
         }
         "kwp-start" | "kwp-dtc" | "kwp-live" | "kwp-clear" => {
             let brand = brand(args.get(1))?;

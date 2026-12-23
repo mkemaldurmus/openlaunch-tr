@@ -472,6 +472,24 @@ extract (5,674 ECU JSON files, kept local-only under `data/`):
 signals across 797 read requests out of 3,086 data definitions and
 1,428 requests.
 
+### SecurityAccess seed-key algorithms
+
+`seedkey.rs` ports 13 seed→key algorithms from
+[UnlockECU](https://github.com/jglim/UnlockECU) (MIT, attributed in the
+module header) — ESP9212/ESP level-1, VGS, Daimler standard, Honda,
+Hyundai SIMK, Marquardt, Bosch/Continental powertrain, the VW matrix
+powertrain algorithm and generic XOR/reverse/identity — plus this
+crate's `sim` simulator key. They plug straight into the existing flow:
+`UdsClient::security_access(id, level, |seed| unlock(algo, seed, params))`.
+Test vectors were cross-checked against the upstream C# logic.
+
+```sh
+cargo run -p openlaunch-cli --bin openlaunch-cli -- seedkeys
+cargo run -p openlaunch-cli --bin openlaunch-cli -- seedkey esp9212 BEEF
+cargo run -p openlaunch-cli --bin openlaunch-cli -- seedkey vgs DEADBEEF 11223344
+cargo run -p openlaunch-cli --bin openlaunch-cli -- seedkey sim 12345678   # B7 6E F3 22, matches the simulator
+```
+
 ### KWP2000 (ISO 14230) for pre-2012 vehicles
 
 Early-2000s ECUs (Fiat Linea/Punto/Doblo, Renault Megane II/Clio III,
