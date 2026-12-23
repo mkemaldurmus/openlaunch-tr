@@ -27,6 +27,10 @@ commands:\n\
   brands\n\
   decode-vin <vin>                                   decode a VIN and match its brand pack (WMI)\n\
   identify <brand>                                   sweep ECUs, read VIN, auto-match brand profile\n\
+  kwp-start <brand>                                  KWP2000 StartCommunication (0x10) via kwp-sim\n\
+  kwp-dtc <brand>                                    KWP2000 read DTCs (0x18) via kwp-sim\n\
+  kwp-live <brand> <local_id_hex>                    KWP2000 live data (0x21) via kwp-sim\n\
+  kwp-clear <brand>                                  KWP2000 clear DTCs (0x14, blocked in --mode real)\n\
   health <brand> [out.json]                          read-only full vehicle health report\n\
   raw <brand> <ecu_index> <hex_payload>              raw UDS request via ISO-TP (mode-gated)\n\
   obd-raw <brand> <hex_payload>                      raw OBD-II request via functional 0x7DF\n\
@@ -535,6 +539,82 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .map(|b| format!("\"{}\"", esc(b.id)))
                 .collect();
             Ok(format!("{{\"brands\":[{}]}}", ids.join(",")))
+        }
+        "kwp-start" | "kwp-dtc" | "kwp-live" | "kwp-clear" => {
+            let brand = brand(args.get(1))?;
+            let mut link = openlaunch_core::kwp::KwpSimLink::new(brand);
+            let mut client =
+                openlaunch_core::kwp::KwpClient::new(&mut link, parsed.mode);
+            let session = client.start_communication()?;
+            match cmd {
+                "kwp-start" => Ok(format!(
+                    "{{\"command\":\"kwp-start\",\"brand\":\"{}\",\"transport\":\"kwp-sim\",\"mode\":\"{}\",\"kb1\":\"0x{:02X}\",\"kb2\":\"0x{:02X}\"}}",
+                    esc(brand.id),
+                    parsed.mode.as_str(),
+                    session.kb1,
+                    session.kb2
+                )),
+                "kwp-dtc" => {
+                    let dtcs = client.read_dtcs()?;
+                    let list: Vec<String> = dtcs
+                        .iter()
+                        .map(|d| {
+                            format!(
+                                "{{\"code\":\"{}\",\"description\":\"{}\",\"description_tr\":\"{}\",\"status\":\"0x{:02X}\"}}",
+                                esc(&d.code),
+                                esc(describe_or_generic(&d.code)),
+                                esc(describe_or_generic_tr(&d.code)),
+                                d.status
+                            )
+                        })
+                        .collect();
+                    Ok(format!(
+                        "{{\"command\":\"kwp-dtc\",\"brand\":\"{}\",\"transport\":\"kwp-sim\",\"mode\":\"{}\",\"count\":{},\"dtcs\":[{}]}}",
+                        esc(brand.id),
+                        parsed.mode.as_str(),
+                        list.len(),
+                        list.join(",")
+                    ))
+                }
+                "kwp-live" => {
+                    let local_id = parse_hex_u16(args, 2, "local_id")?;
+                    let data = client.read_data(local_id)?;
+                    let decoded = match signals::by_did(local_id) {
+                        Some(def) => match signals::decode_signal(def, &data) {
+                            Ok(r) => format!(
+                                "{{\"name\":\"{}\",\"value\":{},\"unit\":\"{}\",\"text\":\"{}\",\"raw_value\":{}}}",
+                                esc(r.def.name),
+                                if r.value.is_finite() {
+                                    format!("{}", r.value)
+                                } else {
+                                    "null".to_string()
+                                },
+                                esc(r.def.unit),
+                                esc(&r.text),
+                                r.raw_value
+                            ),
+                            Err(_) => "null".to_string(),
+                        },
+                        None => "null".to_string(),
+                    };
+                    Ok(format!(
+                        "{{\"command\":\"kwp-live\",\"brand\":\"{}\",\"transport\":\"kwp-sim\",\"mode\":\"{}\",\"local_id\":\"0x{:04X}\",\"raw\":\"{}\",\"decoded\":{}}}",
+                        esc(brand.id),
+                        parsed.mode.as_str(),
+                        local_id,
+                        hex(&data),
+                        decoded
+                    ))
+                }
+                _ => {
+                    client.clear_dtcs()?;
+                    Ok(format!(
+                        "{{\"command\":\"kwp-clear\",\"brand\":\"{}\",\"transport\":\"kwp-sim\",\"mode\":\"{}\",\"cleared\":true}}",
+                        esc(brand.id),
+                        parsed.mode.as_str()
+                    ))
+                }
+            }
         }
         "decode-vin" => {
             let raw = args

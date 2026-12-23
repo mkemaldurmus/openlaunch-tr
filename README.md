@@ -443,6 +443,28 @@ extract (5,674 ECU JSON files, kept local-only under `data/`):
 signals across 797 read requests out of 3,086 data definitions and
 1,428 requests.
 
+### KWP2000 (ISO 14230) for pre-2012 vehicles
+
+Early-2000s ECUs (Fiat Linea/Punto/Doblo, Renault Megane II/Clio III,
+older Fords) speak KWP2000 instead of UDS. The `kwp.rs` module implements
+the ISO 14230 frame format (`Fmt/Tgt/Src/payload/checksum`, extended
+length byte >= 63 bytes) with StartCommunication (`0x10 0x81` → keyword
+bytes), ReadDTC (`0x18`), ReadDataByLocalIdentifier (`0x21`, decoded
+through the same signal catalog when the local id matches) and ClearDTC
+(`0x14`). A KWP-specific safety gate allows read-class services in
+`--mode real` and blocks clears/writes before the bus. Simulator-first:
+the byte-oriented `KwpLink` currently lands on the in-memory KWP ECU
+(`transport:"kwp-sim"` in output); a physical K-line/ELM adapter plugs in
+behind the same trait later.
+
+```sh
+cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp-start fiat
+cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp-dtc fiat
+cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp-live fiat 2001
+cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp-clear renault            # sim: works
+cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp-clear renault --mode real # blocked
+```
+
 ## License
 
 GPL-3.0 (see `LICENSE`). External reference data/code (ddt4all projects
