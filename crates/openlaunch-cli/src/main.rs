@@ -25,6 +25,7 @@ use openlaunch_core::uds::{autoscan, scan_dids, sweep, UdsClient, STANDARD_SWEEP
 const USAGE: &str = "usage: openlaunch-cli <command> [args] [--mode sim|real] [--elm addr | --can iface]\n\
 commands:\n\
   brands\n\
+  repl                                               interactive terminal (stdin lines as commands; exit/quit to leave)\n\
   decode-vin <vin>                                   decode a VIN and match its brand pack (WMI)\n\
   identify <brand>                                   sweep ECUs, read VIN, auto-match brand profile\n\
   kwp-start <brand>                                  KWP2000 StartCommunication (0x10) via kwp-sim\n\
@@ -83,6 +84,7 @@ flags:\n\
   --doip host:port       ISO 13400 DoIP over TCP (e.g. openlaunch-doip-sim)\n\
   --interval-ms <n>      delay between obd-live samples (default 200)";
 
+#[derive(Clone)]
 struct Parsed {
     mode: SafetyMode,
     elm: Option<String>,
@@ -1766,9 +1768,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             if run.passed {
                 Ok(json)
             } else {
-                println!("{json}");
-                let _ = std::io::Write::flush(&mut std::io::stdout());
-                std::process::exit(2);
+                Err(Error::Raw(json))
             }
         }
         "live-file" => {
@@ -2254,13 +2254,169 @@ fn run(parsed: &Parsed) -> Result<String> {
     }
 }
 
+/// Interactive terminal: read command lines from stdin and dispatch each
+/// through the normal command runner with the base flags (mode/transport)
+/// fixed at launch. Lines are split on whitespace (no quoting in v1);
+/// `exit`/`quit` or EOF ends the session. Each line opens its own
+/// transport, matching one-shot command semantics.
+fn repl(base: &Parsed) -> Result<()> {
+    use std::io::{IsTerminal, Write};
+    let stdin = std::io::stdin();
+    let interactive = stdin.is_terminal();
+    let mut out = std::io::stdout();
+    if interactive {
+        writeln!(
+            out,
+            "openlaunch-tr repl — one command per line, 'exit' to quit (global flags like --mode go before 'repl')"
+        )
+        .map_err(|e| Error::Io(e.to_string()))?;
+        out.flush().map_err(|e| Error::Io(e.to_string()))?;
+    }
+    repl_loop(stdin.lock(), &mut out, base, interactive);
+    Ok(())
+}
+
+fn repl_loop<R: std::io::BufRead, W: std::io::Write>(
+    input: R,
+    out: &mut W,
+    base: &Parsed,
+    prompt: bool,
+) -> usize {
+    let mut executed = 0usize;
+    for line in input.lines() {
+        let Ok(line) = line else { break };
+        if prompt {
+            let _ = write!(out, "> ");
+            let _ = out.flush();
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed == "exit" || trimmed == "quit" {
+            break;
+        }
+        let tokens: Vec<String> =
+            trimmed.split_whitespace().map(|s| s.to_string()).collect();
+        if tokens.is_empty() {
+            continue;
+        }
+        let mut line_parsed = base.clone();
+        line_parsed.args = tokens;
+        executed += 1;
+        match run(&line_parsed) {
+            Ok(text) => {
+                let _ = writeln!(out, "{text}");
+            }
+            Err(Error::Raw(text)) => {
+                let _ = writeln!(out, "{text}");
+            }
+            Err(e) => {
+                let _ = writeln!(out, "{{\"error\":\"{}\"}}", esc(&e.to_string()));
+            }
+        }
+        let _ = out.flush();
+    }
+    executed
+}
+
 fn main() {
-    let output = parse_args().and_then(|p| run(&p));
-    match output {
-        Ok(line) => println!("{line}"),
+    let parsed = match parse_args() {
+        Ok(p) => p,
         Err(e) => {
             eprintln!("{{\"error\":\"{}\"}}", esc(&e.to_string()));
             std::process::exit(2);
         }
+    };
+    if parsed.args.first().map(|s| s.as_str()) == Some("repl") {
+        if let Err(e) = repl(&parsed) {
+            eprintln!("{{\"error\":\"{}\"}}", esc(&e.to_string()));
+            std::process::exit(2);
+        }
+        return;
+    }
+    match run(&parsed) {
+        Ok(line) => println!("{line}"),
+        Err(Error::Raw(text)) => {
+            println!("{text}");
+            std::process::exit(2);
+        }
+        Err(e) => {
+            eprintln!("{{\"error\":\"{}\"}}", esc(&e.to_string()));
+            std::process::exit(2);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn test_parsed(mode: SafetyMode) -> Parsed {
+        Parsed {
+            mode,
+            elm: None,
+            can: None,
+            doip: None,
+            baud: 115_200,
+            bus: CanBus::HighSpeed,
+            interval_ms: 200,
+            args: Vec::new(),
+        }
+    }
+
+    fn run_repl(input: &str, mode: SafetyMode) -> (usize, String) {
+        let base = test_parsed(mode);
+        let mut out: Vec<u8> = Vec::new();
+        let count = repl_loop(Cursor::new(input.as_bytes()), &mut out, &base, false);
+        (count, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn repl_dispatches_lines_until_exit() {
+        let (count, out) = run_repl(
+            "brands\nscan renault\nexit\nbrands\n",
+            SafetyMode::Simulation,
+        );
+        assert_eq!(count, 2);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("\"brands\""));
+        assert!(lines[1].contains("\"command\":\"scan\""));
+    }
+
+    #[test]
+    fn repl_continues_after_command_errors() {
+        let (count, out) = run_repl(
+            "read-vin renault 99\nbrands\n\n",
+            SafetyMode::Simulation,
+        );
+        assert_eq!(count, 2);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("\"error\""));
+        assert!(lines[1].contains("\"brands\""));
+    }
+
+    #[test]
+    fn repl_macro_failure_does_not_exit_session() {
+        let (count, out) = run_repl(
+            "macro renault ../../macros/coding_write.json\nbrands\n",
+            SafetyMode::RealReadOnly,
+        );
+        assert_eq!(count, 2);
+        assert!(out.contains("\"passed\":false"), "macro trace missing: {out}");
+        assert!(out.contains("\"brands\""));
+    }
+
+    #[test]
+    fn repl_quit_and_eof() {
+        let (count, out) = run_repl("quit\nbrands\n", SafetyMode::Simulation);
+        assert_eq!(count, 0);
+        assert!(out.is_empty());
+        let (count, out) = run_repl("brands\n", SafetyMode::Simulation);
+        assert_eq!(count, 1);
+        assert!(out.contains("\"brands\""));
     }
 }

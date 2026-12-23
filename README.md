@@ -137,6 +137,22 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- live renault 0 3 --interval-
 cargo run -p openlaunch-cli --bin openlaunch-cli -- live renault 0 2001 --mode real
 ```
 
+### Interactive terminal (`repl`)
+
+`repl` loops over stdin lines and dispatches each through the normal
+command runner with the launch-time flags fixed (put `--mode`, `--elm`,
+`--can`, `--doip` before `repl`). Lines are whitespace-split (no quoting
+in v1); empty lines are skipped, `exit`/`quit` or EOF ends the session,
+and a failing command prints its error JSON but the session continues.
+Each line opens its own transport, matching one-shot semantics. This is
+the std-only stepping stone toward a GUI front-end.
+
+```sh
+printf 'brands\nscan renault\nread-vin renault 0\nexit\n' | \
+  ./target/release/openlaunch-cli repl
+./target/release/openlaunch-cli --mode real repl   # interactive, read-only
+```
+
 ### Actuation tests and advanced UDS services
 
 `actuators <brand>` lists the bi-directional controls available for a brand;

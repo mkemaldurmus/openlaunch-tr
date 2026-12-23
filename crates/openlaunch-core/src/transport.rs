@@ -11,6 +11,9 @@ pub enum Error {
     Protocol(String),
     /// Negative response from an ECU: UDS NRC for a given service id.
     Nrc { service: u8, code: u8 },
+    /// Pre-formatted output to print verbatim (macro failure trace);
+    /// callers must not wrap it in an error envelope.
+    Raw(String),
 }
 
 impl fmt::Display for Error {
@@ -23,6 +26,7 @@ impl fmt::Display for Error {
             Error::Nrc { service, code } => {
                 write!(f, "NRC 0x{code:02X} for service 0x{service:02X}")
             }
+            Error::Raw(m) => write!(f, "{m}"),
         }
     }
 }

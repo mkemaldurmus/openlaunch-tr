@@ -25,6 +25,10 @@ jobs:
       - name: Smoke test CLI
         run: |
           ./target/release/openlaunch-cli brands
+          printf 'brands\nscan renault\nexit\nscan fiat\n' | ./target/release/openlaunch-cli repl > /tmp/repl-out.txt
+          test "$(wc -l < /tmp/repl-out.txt)" -eq 2
+          printf 'obd-clear-dtc renault\nbrands\n' | ./target/release/openlaunch-cli --mode real repl > /tmp/repl-real-out.txt
+          test "$(wc -l < /tmp/repl-real-out.txt)" -eq 2
           ./target/release/openlaunch-cli decode-vin VF112345678901234
           ./target/release/openlaunch-cli identify renault
           ./target/release/openlaunch-cli identify bmw --mode real
