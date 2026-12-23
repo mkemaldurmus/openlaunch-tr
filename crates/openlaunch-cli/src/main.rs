@@ -61,6 +61,7 @@ commands:\n\
   doip-info <brand>                                DoIP discovery: announcement, entity status, alive check (--doip required)\n\
   macro <brand> <macro.json> [ecu_index]             run a recorded TX/RX JSON macro (exit 2 if failed)\n\
   ddt4all-ecu <ecu.xml>                              parse one ddt4all ECU XML file (meta/data/requests)\n\
+  live-file <ecu.json|xml> <brand> <ecu_index> [request] [samples]  live signals from an imported ECU file\n\
   ddt4all-list <projects.json> [filter]\n\
   ddt4all-ecus <projects.json> <project_code|name>\n\
 flags:\n\
@@ -1680,6 +1681,109 @@ fn run(parsed: &Parsed) -> Result<String> {
                 let _ = std::io::Write::flush(&mut std::io::stdout());
                 std::process::exit(2);
             }
+        }
+        "live-file" => {
+            let path = args
+                .get(1)
+                .ok_or_else(|| Error::Protocol(format!("missing ECU file path\n{USAGE}")))?;
+            let input = std::fs::read_to_string(path)
+                .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+            let db = if input.trim_start().starts_with('{') {
+                openlaunch_core::ddt4all_ecu::EcuDatabase::parse_json(&input)?
+            } else {
+                openlaunch_core::ddt4all_ecu::EcuDatabase::parse(&input)?
+            };
+            let brand = brand(args.get(2))?;
+            let ecu_idx_raw = args
+                .get(3)
+                .ok_or_else(|| Error::Protocol(format!("missing ecu_index\n{USAGE}")))?;
+            let ecu_idx = ecu_idx_raw
+                .parse::<usize>()
+                .map_err(|_| Error::Protocol(format!("bad ecu_index '{ecu_idx_raw}'")))?;
+            let ecu = brand
+                .ecus
+                .get(ecu_idx)
+                .ok_or_else(|| Error::Protocol(format!("ecu_index {ecu_idx} out of range")))?;
+            let (request, samples_raw) = match args.get(4) {
+                Some(raw) if db.request_by_name(raw).is_some() => {
+                    (db.request_by_name(raw).unwrap(), args.get(5))
+                }
+                Some(raw) if raw.parse::<u32>().is_ok() => (
+                    db.first_live_request().ok_or_else(|| {
+                        Error::Protocol("no live-read request in ECU file".into())
+                    })?,
+                    args.get(4),
+                ),
+                Some(raw) => {
+                    return Err(Error::Protocol(format!(
+                        "unknown request '{raw}' in {path} (try: ddt4all-ecu {path})"
+                    )))
+                }
+                None => (db.first_live_request().ok_or_else(|| {
+                    Error::Protocol("no live-read request in ECU file".into())
+                })?, None),
+            };
+            let defs = db.request_signals(request);
+            if defs.is_empty() {
+                return Err(Error::Protocol(format!(
+                    "request '{}' has no byte-aligned live signals",
+                    request.name
+                )));
+            }
+            let samples = parse_samples(samples_raw)?;
+            let def_refs: Vec<&SignalDef> = defs.iter().collect();
+            let mut transport = open_transport(parsed, brand)?;
+            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut rows: Vec<String> = Vec::new();
+            for i in 0..samples {
+                sample_delay(parsed, i)?;
+                let readings =
+                    signals::read_live_signals(&mut client, ecu.request_id, &def_refs)?;
+                let items: Vec<String> = readings
+                    .iter()
+                    .map(|r| {
+                        let value = if r.value.is_finite() {
+                            format!("{}", r.value)
+                        } else {
+                            "null".to_string()
+                        };
+                        format!(
+                            "{{\"did\":\"0x{:04X}\",\"name\":\"{}\",\"value\":{},\"unit\":\"{}\",\"text\":\"{}\",\"raw_value\":{}}}",
+                            r.def.did,
+                            esc(r.def.name),
+                            value,
+                            esc(r.def.unit),
+                            esc(&r.text),
+                            r.raw_value
+                        )
+                    })
+                    .collect();
+                rows.push(format!(
+                    "{{\"t_ms\":{},\"readings\":[{}]}}",
+                    now_ms(),
+                    items.join(",")
+                ));
+            }
+            let signal_names: Vec<String> = defs
+                .iter()
+                .map(|d| format!("\"{}\"", esc(d.name)))
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"live-file\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"protocol\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"request\":\"{}\",\"did\":{},\"signals\":[{}],\"samples\":[{}]}}",
+                esc(path),
+                esc(&db.meta.name),
+                esc(&db.meta.protocol),
+                esc(brand.id),
+                parsed.mode.as_str(),
+                esc(ecu.name),
+                esc(&request.name),
+                match request.read_did() {
+                    Some(did) => format!("\"0x{did:04X}\""),
+                    None => "null".to_string(),
+                },
+                signal_names.join(","),
+                rows.join(",")
+            ))
         }
         "ddt4all-ecu" => {
             let path = args

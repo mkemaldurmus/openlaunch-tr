@@ -33,6 +33,7 @@ jobs:
           ./target/release/openlaunch-cli ddt4all-ecu /tmp/ems3125.xml
           printf '%s' '{"endian":"Big","ecuname":"EMS312x_TEST","obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8","baudrate":500000,"funcaddr":"7A","funcname":"Injection"},"devices":[],"requests":[{"name":"ReadEngineSpeed","sentbytes":"22 20 01","receivebyte_dataitems":{"EngineSpeed":{"firstbyte":4}}}],"data":{"EngineSpeed":{"bitscount":16,"bytescount":2,"scaled":true,"step":1,"offset":0,"divideby":4,"unit":"rpm"}}}' > /tmp/ems3125.json
           ./target/release/openlaunch-cli ddt4all-ecu /tmp/ems3125.json
+          ./target/release/openlaunch-cli live-file /tmp/ems3125.json renault 0
           ./target/release/openlaunch-cli sweep renault
           ./target/release/openlaunch-cli did-scan renault 0 F190 F199
           ./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF

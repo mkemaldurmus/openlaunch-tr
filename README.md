@@ -420,6 +420,9 @@ stream; `0x22` responses carry a 3-byte SID+DID header).
 
 ```sh
 cargo run -p openlaunch-cli --bin openlaunch-cli -- ddt4all-ecu data/ddt4all/ecu/EMS3125.xml
+# Live-read the signals of one imported request (default: first live
+# request in the file) — needs an ECU that answers its DIDs:
+cargo run -p openlaunch-cli --bin openlaunch-cli -- live-file data/ddt4all/ecu-json/EMS3125.json renault 0 ReadEngineSpeed 5
 ```
 
 Modern `ecu.zip` distributions (separate download, see upstream

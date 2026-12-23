@@ -493,6 +493,30 @@ impl EcuDatabase {
         }
         out
     }
+
+    /// Byte-aligned live signals of one request, ready for
+    /// [`crate::signals::read_live_signals`].
+    pub fn request_signals<'a>(
+        &'a self,
+        request: &'a EcuRequestDef,
+    ) -> Vec<SignalDef<'a>> {
+        self.resolve_request(request)
+            .into_iter()
+            .filter_map(|resolved| resolved.signal)
+            .collect()
+    }
+
+    /// First request (file order) that reads a DID and resolves to at
+    /// least one live signal.
+    pub fn first_live_request(&self) -> Option<&EcuRequestDef> {
+        self.requests.iter().find(|request| {
+            request.read_did().is_some()
+                && self
+                    .resolve_request(request)
+                    .iter()
+                    .any(|resolved| resolved.signal.is_some())
+        })
+    }
 }
 
 fn jstr<'x>(value: Option<&'x Json>) -> Option<&'x str> {
@@ -989,6 +1013,41 @@ mod tests {
         let sig = resolved[1].signal.as_ref().expect("coolant signal");
         assert_eq!(sig.byte_offset, 2);
         assert_eq!(sig.offset, -40.0);
+    }
+
+    #[test]
+    fn imported_request_signals_read_against_simulator() {
+        use crate::brands::by_id;
+        use crate::sim::MockTransport;
+        use crate::transport::SafetyMode;
+        use crate::uds::UdsClient;
+
+        let db = EcuDatabase::parse_json(JSON_FIXTURE).unwrap();
+        let req = db.request_by_name("ReadEngineSpeed").unwrap();
+        let defs = db.request_signals(req);
+        assert_eq!(defs.len(), 2);
+        assert_eq!(defs[0].did, 0x2001);
+        assert_eq!(defs[0].name, "EngineSpeed");
+        assert_eq!(defs[0].scale, 0.25);
+        assert_eq!(defs[1].name, "CoolantTemp");
+        assert_eq!(defs[1].offset, -40.0);
+
+        let first = db.first_live_request().unwrap();
+        assert_eq!(first.name, "ReadEngineSpeed");
+        assert!(EcuDatabase::default().first_live_request().is_none());
+
+        // End-to-end: the imported RPM definition decodes the simulator's
+        // DID 0x2001 record (tick 0 -> 780 rpm).
+        let brand = by_id("renault").unwrap();
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
+        let refs: Vec<&SignalDef> = defs.iter().take(1).collect();
+        let readings =
+            crate::signals::read_live_signals(&mut client, brand.ecus[0].request_id, &refs)
+                .unwrap();
+        assert_eq!(readings.len(), 1);
+        assert_eq!(readings[0].value, 780.0);
+        assert_eq!(readings[0].text, "780 rpm");
     }
 
     #[test]
