@@ -578,8 +578,8 @@ Release on `v*` tags. The repo is public, so GitHub-hosted Actions run free.
 - Real brand DID/DTC data on top of the 8–9 ECU topology packs (external
   importers below); `service <id> --auto` alias with post-run DTC clear;
   interactive terminal and desktop UI.
-- Windows native serial HAL (Win32 COM port configuration); Linux SocketCAN
-  and cross-platform DoIP are in place.
+- J2534 Pass-Thru (Windows DLL loading) for hardware-ISO-TP VCIs;
+  native Win32 COM serial and Linux SocketCAN are in place.
 - Use imported ddt4all DID definitions against the simulator/real ECUs
   (live-data screens from imported files, routine/actuator catalogs from
   imported requests); `ecu.zip` data stays local-only under `data/`.

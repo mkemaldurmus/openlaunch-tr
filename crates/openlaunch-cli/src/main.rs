@@ -3090,7 +3090,7 @@ mod tests {
         .unwrap();
         let body = format!(
             "{{\"args\":[\"macro\",\"renault\",\"{}\"]}}",
-            macro_path.display()
+            macro_path.display().to_string().replace('\\', "\\\\")
         );
         let req = format!(
             "POST /api/run HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
@@ -3110,7 +3110,7 @@ mod tests {
         .unwrap();
         let body = format!(
             "{{\"args\":[\"live-file\",\"{}\",\"renault\",\"0\"]}}",
-            live_path.display()
+            live_path.display().to_string().replace('\\', "\\\\")
         );
         let req = format!(
             "POST /api/run HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
