@@ -55,6 +55,8 @@ jobs:
           ./target/release/openlaunch-cli live renault 0 2001,2002,2008 2 --interval-ms 10
           ./target/release/openlaunch-cli live renault 0 2001 --mode real
           ./target/release/openlaunch-cli obd-dtc renault all
+          ./target/release/openlaunch-cli read-dtc renault 0 | grep -q description_tr
+          ./target/release/openlaunch-cli dtc-info renault 0 | grep -q description_tr
           ./target/release/openlaunch-cli obd-freeze renault
           ./target/release/openlaunch-cli obd-info renault
           ./target/release/openlaunch-cli macro renault macros/oil_reset.json

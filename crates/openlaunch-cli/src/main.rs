@@ -2,7 +2,9 @@ use openlaunch_core::actuation::{self as actuation, run_actuation};
 use openlaunch_core::brands::{by_id, BrandProfile, EcuProfile, BRANDS};
 use openlaunch_core::ddt4all::{Ddt4allDb, Ddt4allProject};
 use openlaunch_core::doip::DoipTransport;
-use openlaunch_core::dtc::{describe_or_generic, failure_type_name};
+use openlaunch_core::dtc::{
+    describe_or_generic, describe_or_generic_tr, failure_type_name, failure_type_name_tr,
+};
 use openlaunch_core::elm327::{CanBus, Elm327Stream, Elm327Transport};
 use openlaunch_core::functions::{self as functions, FunctionAction};
 use openlaunch_core::health::build_health_report;
@@ -943,12 +945,14 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .iter()
                 .map(|d| {
                     format!(
-                        "{{\"code\":\"{}\",\"description\":\"{}\",\"status\":\"0x{:02X}\",\"failure_type\":\"0x{:02X}\",\"failure_type_name\":\"{}\"}}",
+                        "{{\"code\":\"{}\",\"description\":\"{}\",\"description_tr\":\"{}\",\"status\":\"0x{:02X}\",\"failure_type\":\"0x{:02X}\",\"failure_type_name\":\"{}\",\"failure_type_name_tr\":\"{}\"}}",
                         esc(&d.code),
                         esc(describe_or_generic(&d.code)),
+                        esc(describe_or_generic_tr(&d.code)),
                         d.status,
                         d.failure_type,
-                        esc(failure_type_name(d.failure_type))
+                        esc(failure_type_name(d.failure_type)),
+                        esc(failure_type_name_tr(d.failure_type))
                     )
                 })
                 .collect();
@@ -1214,11 +1218,13 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .iter()
                 .map(|d| {
                     format!(
-                        "{{\"code\":\"{}\",\"description\":\"{}\",\"failure_type\":\"0x{:02X}\",\"failure_type_name\":\"{}\",\"status\":\"0x{:02X}\"}}",
+                        "{{\"code\":\"{}\",\"description\":\"{}\",\"description_tr\":\"{}\",\"failure_type\":\"0x{:02X}\",\"failure_type_name\":\"{}\",\"failure_type_name_tr\":\"{}\",\"status\":\"0x{:02X}\"}}",
                         esc(&d.code),
                         esc(describe_or_generic(&d.code)),
+                        esc(describe_or_generic_tr(&d.code)),
                         d.failure_type,
                         esc(failure_type_name(d.failure_type)),
+                        esc(failure_type_name_tr(d.failure_type)),
                         d.status
                     )
                 })

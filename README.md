@@ -44,6 +44,7 @@ Dependency-free Rust (std only) so it builds/tests offline with no downloads:
   report (all UDS modules + DTCs + OBD readiness/freeze frame/live PIDs),
   JSON Lines live-data logger, raw UDS/OBD request commands with the same
   read-only safety gate, std-only JSON stringifier, offline DTC description
+  lookup in English and Turkish (codes + failure types),
   lookup, VIN decoding with WMI brand matching and sweep-based vehicle
   identification, live-data signal catalog with scale/offset decoding and batched
   multi-DID `0x22` reads, Linux SocketCAN raw transport (direct libc

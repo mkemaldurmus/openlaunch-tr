@@ -161,6 +161,162 @@ pub fn failure_type_name(ftb: u8) -> &'static str {
     }
 }
 
+/// Türkçe DTC açıklamaları — `DTC_DESCRIPTIONS` ile birebir aynı kod seti
+/// (test ile doğrulanır).
+const DTC_TR_DESCRIPTIONS: &[(&str, &str)] = &[
+    ("P0011", "Emme eksantrik mili zamanlaması aşırı ileride veya sistem performansı (bank 1)"),
+    ("P0016", "Krank mili/eksantrik mili konum uyumsuzluğu (bank 1 sensör A)"),
+    ("P0030", "Isıtmalı oksijen sensörü ısıtıcı kontrol devresi (bank 1 sensör 1)"),
+    ("P0100", "Hava akış ölçer devresi arızası"),
+    ("P0101", "Hava akış ölçer devresi aralık/performans sorunu"),
+    ("P0102", "Hava akış ölçer devresi düşük giriş"),
+    ("P0103", "Hava akış ölçer devresi yüksek giriş"),
+    ("P0106", "Emme manifoldu mutlak basıncı/barometrik basınç devresi aralık/performans sorunu"),
+    ("P0107", "Emme manifoldu mutlak basıncı/barometrik basınç devresi düşük giriş"),
+    ("P0108", "Emme manifoldu mutlak basıncı/barometrik basınç devresi yüksek giriş"),
+    ("P0110", "Emme havası sıcaklık sensörü devresi arızası"),
+    ("P0112", "Emme havası sıcaklık sensörü devresi düşük giriş"),
+    ("P0113", "Emme havası sıcaklık sensörü devresi yüksek giriş"),
+    ("P0115", "Motor soğutma suyu sıcaklık sensörü devresi arızası"),
+    ("P0116", "Motor soğutma suyu sıcaklık sensörü devresi aralık/performans sorunu"),
+    ("P0117", "Motor soğutma suyu sıcaklık sensörü devresi düşük giriş"),
+    ("P0118", "Motor soğutma suyu sıcaklık sensörü devresi yüksek giriş"),
+    ("P0120", "Gaz kelebeği/pedal konum sensörü A devresi arızası"),
+    ("P0121", "Gaz kelebeği/pedal konum sensörü A devresi aralık/performans sorunu"),
+    ("P0122", "Gaz kelebeği/pedal konum sensörü A devresi düşük giriş"),
+    ("P0123", "Gaz kelebeği/pedal konum sensörü A devresi yüksek giriş"),
+    ("P0125", "Kapalı devre yakıt kontrolü için soğutma suyu sıcaklığı yetersiz"),
+    ("P0128", "Termostat (soğutma suyu sıcaklığı düzenleme sıcaklığının altında)"),
+    ("P0130", "Oksijen sensörü devresi arızası (bank 1 sensör 1)"),
+    ("P0131", "Oksijen sensörü devresi düşük voltaj (bank 1 sensör 1)"),
+    ("P0132", "Oksijen sensörü devresi yüksek voltaj (bank 1 sensör 1)"),
+    ("P0133", "Oksijen sensörü devresi yavaş tepki (bank 1 sensör 1)"),
+    ("P0134", "Oksijen sensörü devresinde aktivite algılanmadı (bank 1 sensör 1)"),
+    ("P0135", "Oksijen sensörü ısıtıcı devresi arızası (bank 1 sensör 1)"),
+    ("P0136", "Oksijen sensörü devresi arızası (bank 1 sensör 2)"),
+    ("P0141", "Oksijen sensörü ısıtıcı devresi arızası (bank 1 sensör 2)"),
+    ("P0171", "Sistem çok fakir (bank 1)"),
+    ("P0172", "Sistem çok zengin (bank 1)"),
+    ("P0174", "Sistem çok fakir (bank 2)"),
+    ("P0175", "Sistem çok zengin (bank 2)"),
+    ("P0200", "Enjektör devresi arızası"),
+    ("P0201", "Enjektör devresi/açık devre - silindir 1"),
+    ("P0202", "Enjektör devresi/açık devre - silindir 2"),
+    ("P0203", "Enjektör devresi/açık devre - silindir 3"),
+    ("P0204", "Enjektör devresi/açık devre - silindir 4"),
+    ("P0230", "Yakıt pompası primer devresi arızası"),
+    ("P0234", "Turbo aşırı basınç durumu"),
+    ("P0243", "Turbo wastegate solenoid A"),
+    ("P0299", "Turbo düşük basınç durumu"),
+    ("P0300", "Rastgele/çoklu silindir ateşleme hatası algılandı"),
+    ("P0301", "Silindir 1 ateşleme hatası algılandı"),
+    ("P0302", "Silindir 2 ateşleme hatası algılandı"),
+    ("P0303", "Silindir 3 ateşleme hatası algılandı"),
+    ("P0304", "Silindir 4 ateşleme hatası algılandı"),
+    ("P0305", "Silindir 5 ateşleme hatası algılandı"),
+    ("P0306", "Silindir 6 ateşleme hatası algılandı"),
+    ("P0307", "Silindir 7 ateşleme hatası algılandı"),
+    ("P0308", "Silindir 8 ateşleme hatası algılandı"),
+    ("P0325", "Vuruntu sensörü 1 devresi arızası (bank 1 veya tek sensör)"),
+    ("P0335", "Krank mili konum sensörü A devresi arızası"),
+    ("P0340", "Eksantrik mili konum sensörü A devresi arızası (bank 1 veya tek sensör)"),
+    ("P0350", "Ateşleme bobini primer/sekunder devre arızası"),
+    ("P0351", "Ateşleme bobini A primer/sekunder devre arızası"),
+    ("P0352", "Ateşleme bobini B primer/sekunder devre arızası"),
+    ("P0353", "Ateşleme bobini C primer/sekunder devre arızası"),
+    ("P0354", "Ateşleme bobini D primer/sekunder devre arızası"),
+    ("P0400", "Egzoz gaz devridaim (EGR) akış arızası"),
+    ("P0401", "Egzoz gaz devridaim (EGR) akışı yetersiz algılandı"),
+    ("P0402", "Egzoz gaz devridaim (EGR) akışı aşırı algılandı"),
+    ("P0420", "Katalizör sistemi verimi eşik altında (bank 1)"),
+    ("P0430", "Katalizör sistemi verimi eşik altında (bank 2)"),
+    ("P0440", "Evaporatif emisyon kontrol sistemi arızası"),
+    ("P0441", "Evaporatif emisyon kontrol sistemi yanlış purj akışı"),
+    ("P0442", "Evaporatif emisyon sisteminde kaçak algılandı (küçük kaçak)"),
+    ("P0443", "Evaporatif emisyon kontrol sistemi purj kontrol valfi devresi"),
+    ("P0446", "Evaporatif emisyon kontrol sistemi havalandırma kontrol devresi"),
+    ("P0455", "Evaporatif emisyon sisteminde kaçak algılandı (büyük kaçak)"),
+    ("P0456", "Evaporatif emisyon sisteminde kaçak algılandı (çok küçük kaçak)"),
+    ("P0500", "Araç hız sensörü arızası"),
+    ("P0505", "Rölanti kontrol sistemi arızası"),
+    ("P0506", "Rölanti kontrol sistemi devri beklenenden düşük"),
+    ("P0507", "Rölanti kontrol sistemi devri beklenenden yüksek"),
+    ("P0560", "Sistem voltajı arızası"),
+    ("P0562", "Sistem voltajı düşük"),
+    ("P0563", "Sistem voltajı yüksek"),
+    ("P0571", "Fren müşiri A devresi arızası"),
+    ("P0600", "Seri iletişim hattı arızası"),
+    ("P0601", "İç kontrol modülü bellek sağlama toplamı hatası"),
+    ("P0603", "İç kontrol modülü KAM (keep alive memory) hatası"),
+    ("P0604", "İç kontrol modülü RAM hatası"),
+    ("P0606", "ECM/PCM işlemci arızası"),
+    ("P0620", "Şarj alternatörü kontrol devresi arızası"),
+    ("P0625", "Şarj alternatörü alan terminali devre düşük"),
+    ("P0700", "Şanzıman kontrol sistemi arızası (MIL isteği)"),
+    ("P0705", "Şanzıman konum sensörü devresi arızası"),
+    ("P0715", "Giriş/türbin hız sensörü A devresi arızası"),
+    ("P0720", "Çıkış hız sensörü devre arızası"),
+    ("P0740", "Tork konvertör kavraması devre arızası"),
+    ("P0741", "Tork konvertör kavraması performans sorunu veya takılı kaldı"),
+    ("P0750", "Vites solenoid A arızası"),
+    ("P0755", "Vites solenoid B arızası"),
+    ("P0760", "Vites solenoid C arızası"),
+    ("P0A80", "Hibrit batarya paketi değiştirilmeli"),
+    ("C0035", "Sol ön tekerlek hız sensörü devre arızası"),
+    ("C0040", "Sağ ön tekerlek hız sensörü devre arızası"),
+    ("C0110", "Pompa motoru devre arızası"),
+    ("C1200", "Sol ön tekerlek hız sensörü arızası"),
+    ("C1234", "Tekerlek hız sensörü giriş sinyali eksik"),
+    ("B1000", "Elektronik kontrol ünitesi arızası"),
+    ("U0001", "Yüksek hızlı CAN iletişim hattı"),
+    ("U0073", "Kontrol modülü iletişim hattı A kapalı"),
+    ("U0100", "ECM/PCM A ile iletişim koptu"),
+    ("U0101", "Şanzıman kontrol modülü (TCM) ile iletişim koptu"),
+    ("U0121", "ABS kontrol modülü ile iletişim koptu"),
+    ("U0155", "Gösterge paneli (IPC) kontrol modülü ile iletişim koptu"),
+    ("U0401", "ECM/PCM A'dan geçersiz veri alındı"),
+];
+
+/// Türkçe DTC açıklaması, kod tabloda varsa.
+pub fn describe_tr(code: &str) -> Option<&'static str> {
+    let upper = code.to_ascii_uppercase();
+    DTC_TR_DESCRIPTIONS
+        .iter()
+        .find(|(c, _)| *c == upper)
+        .map(|(_, d)| *d)
+}
+
+/// Türkçe açıklama veya kategori karşılığı genel ifade.
+pub fn describe_or_generic_tr(code: &str) -> &'static str {
+    if let Some(d) = describe_tr(code) {
+        return d;
+    }
+    match code.as_bytes().first().map(|b| b.to_ascii_uppercase()) {
+        Some(b'P') => "Güç aktarma organı kodu (üreticiye özgü veya çevrimdışı tabloda yok)",
+        Some(b'C') => "Şasi kodu (üreticiye özgü veya çevrimdışı tabloda yok)",
+        Some(b'B') => "Gövde kodu (üreticiye özgü veya çevrimdışı tabloda yok)",
+        Some(b'U') => "Ağ/iletişim kodu (üreticiye özgü veya çevrimdışı tabloda yok)",
+        _ => "Bilinmeyen DTC",
+    }
+}
+
+/// UDS Arıza Tipi Baytı (FTB) Türkçe adı.
+pub fn failure_type_name_tr(ftb: u8) -> &'static str {
+    match ftb {
+        0x00 => "Alt tip bilgisi yok",
+        0x11 => "Devre Şaseye kısa devre",
+        0x12 => "Devre beslemeye kısa devre",
+        0x13 => "Devre açık (kopuk)",
+        0x14 => "Devre Şaseye kısa devre veya açık",
+        0x15 => "Devre aküye kısa devre veya açık",
+        0x16 => "Devre voltajı eşik altında",
+        0x17 => "Devre voltajı eşik üstünde",
+        0x1F => "Devre aralıklı arıza",
+        0x2F => "Sinyal geçersiz / genel arıza",
+        _ => "Alt arıza tipi",
+    }
+}
+
 fn digit_value(b: u8) -> Result<u8> {
     match b {
         b'0'..=b'9' => Ok(b - b'0'),
@@ -237,6 +393,40 @@ pub fn decode_uds(bytes: &[u8]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turkish_descriptions_cover_every_code() {
+        let en: std::collections::BTreeSet<&str> = DTC_DESCRIPTIONS.iter().map(|(c, _)| *c).collect();
+        let tr: std::collections::BTreeSet<&str> =
+            DTC_TR_DESCRIPTIONS.iter().map(|(c, _)| *c).collect();
+        assert_eq!(en, tr, "TR table must cover exactly the EN codes");
+        for (code, text) in DTC_TR_DESCRIPTIONS {
+            assert!(!text.is_empty(), "{code} TR text empty");
+            assert_eq!(describe_tr(code), Some(*text));
+        }
+        assert!(describe_tr("P0301").unwrap().contains("Silindir 1"));
+        assert!(describe_tr("p0171").unwrap().contains("fakir"));
+        assert!(describe_tr("P0420").unwrap().contains("Katalizör"));
+        assert!(describe_tr("C1234").unwrap().contains("Tekerlek"));
+        assert!(describe_tr("U0100").is_some());
+        assert!(describe_tr("P9999").is_none());
+        let generic = describe_or_generic_tr("P9999");
+        assert!(generic.contains("Güç"), "unexpected generic TR: {generic}");
+        assert_eq!(describe_or_generic_tr("X0000"), "Bilinmeyen DTC");
+    }
+
+    #[test]
+    fn turkish_failure_type_names() {
+        assert!(failure_type_name_tr(0x2F).contains("geçersiz"));
+        assert!(failure_type_name_tr(0x13).contains("açık"));
+        assert!(failure_type_name_tr(0x11).contains("Şaseye"));
+        assert!(!failure_type_name_tr(0x00).is_empty());
+        assert_eq!(failure_type_name_tr(0x77), "Alt arıza tipi");
+        // Every EN-mapped FTB has a non-default TR name.
+        for ftb in [0x00, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x1F, 0x2F] {
+            assert_ne!(failure_type_name_tr(ftb), "Alt arıza tipi", "ftb 0x{ftb:02X}");
+        }
+    }
 
     #[test]
     fn sae_roundtrip() {
