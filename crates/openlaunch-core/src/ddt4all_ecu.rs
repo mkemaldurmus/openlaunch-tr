@@ -729,6 +729,19 @@ impl ServiceAction {
     }
 }
 
+/// Unified-catalog action mapping: the built-in guided `Run` flow maps to
+/// the imported template as-is; the single-step actions map 1:1.
+impl From<crate::functions::FunctionAction> for ServiceAction {
+    fn from(action: crate::functions::FunctionAction) -> Self {
+        match action {
+            crate::functions::FunctionAction::Run => ServiceAction::Template,
+            crate::functions::FunctionAction::Start => ServiceAction::Start,
+            crate::functions::FunctionAction::Stop => ServiceAction::Stop,
+            crate::functions::FunctionAction::Status => ServiceAction::Results,
+        }
+    }
+}
+
 /// Result of executing one imported request through the guided flow.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImportedRun {
@@ -1541,6 +1554,27 @@ mod tests {
             other => panic!("expected Blocked, got {other:?}"),
         }
         assert_eq!(client.read_vin(req_id).unwrap(), brand.vin);
+    }
+
+    #[test]
+    fn function_action_maps_to_service_action() {
+        use crate::functions::FunctionAction;
+        assert_eq!(
+            ServiceAction::from(FunctionAction::Run),
+            ServiceAction::Template
+        );
+        assert_eq!(
+            ServiceAction::from(FunctionAction::Start),
+            ServiceAction::Start
+        );
+        assert_eq!(
+            ServiceAction::from(FunctionAction::Stop),
+            ServiceAction::Stop
+        );
+        assert_eq!(
+            ServiceAction::from(FunctionAction::Status),
+            ServiceAction::Results
+        );
     }
 
     #[test]

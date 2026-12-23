@@ -82,6 +82,7 @@ flags:\n\
   --bus hs|ms            select HS-CAN (default) or Ford MS-CAN on an STN adapter\n\
   --can <iface>          Linux SocketCAN raw transport (e.g. can0 or virtual vcan0)\n\
   --doip host:port       ISO 13400 DoIP over TCP (e.g. openlaunch-doip-sim)\n\
+  --ecu-file <path>      imported ddt4all ECU file merged into functions/function catalogs\n\
   --interval-ms <n>      delay between obd-live samples (default 200)";
 
 #[derive(Clone)]
@@ -90,6 +91,7 @@ struct Parsed {
     elm: Option<String>,
     can: Option<String>,
     doip: Option<String>,
+    ecu_file: Option<String>,
     baud: u32,
     bus: CanBus,
     interval_ms: u64,
@@ -101,6 +103,7 @@ fn parse_args() -> Result<Parsed> {
     let mut elm = None;
     let mut can = None;
     let mut doip = None;
+    let mut ecu_file = None;
     let mut baud = 115_200u32;
     let mut bus = CanBus::HighSpeed;
     let mut interval_ms = 200u64;
@@ -128,6 +131,10 @@ fn parse_args() -> Result<Parsed> {
             "--doip" => {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --doip".into()))?;
                 doip = Some(v);
+            }
+            "--ecu-file" => {
+                let v = it.next().ok_or_else(|| Error::Protocol("missing value for --ecu-file".into()))?;
+                ecu_file = Some(v);
             }
             "--baud" => {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --baud".into()))?;
@@ -161,7 +168,7 @@ fn parse_args() -> Result<Parsed> {
             "use only one transport: --elm, --can or --doip".into(),
         ));
     }
-    Ok(Parsed { mode, elm, can, doip, baud, bus, interval_ms, args })
+    Ok(Parsed { mode, elm, can, doip, ecu_file, baud, bus, interval_ms, args })
 }
 
 enum CliTransport {
@@ -204,6 +211,15 @@ fn split_elm_addr(raw: &str, default_baud: u32) -> Result<(String, u32)> {
         }
     }
     Ok((raw.to_string(), default_baud))
+}
+
+/// Load an imported ddt4all ECU database (JSON or XML, auto-detected).
+fn load_ecu_db(input: &str) -> Result<openlaunch_core::ddt4all_ecu::EcuDatabase> {
+    if input.trim_start().starts_with('{') {
+        openlaunch_core::ddt4all_ecu::EcuDatabase::parse_json(input)
+    } else {
+        openlaunch_core::ddt4all_ecu::EcuDatabase::parse(input)
+    }
 }
 
 fn open_transport(parsed: &Parsed, brand: &'static BrandProfile) -> Result<CliTransport> {
@@ -722,7 +738,7 @@ fn run(parsed: &Parsed) -> Result<String> {
         }
         "functions" => {
             let brand = brand(args.get(1))?;
-            let list: Vec<String> = functions::for_brand(brand.id)
+            let mut list: Vec<String> = functions::for_brand(brand.id)
                 .into_iter()
                 .map(|f| {
                     let (idx, ecu_name, request_id) =
@@ -738,7 +754,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                             None => ("null".into(), "null".into(), "null".into()),
                         };
                     format!(
-                        "{{\"id\":\"{}\",\"name\":\"{}\",\"description\":\"{}\",\"routine_id\":\"0x{:04X}\",\"ecu_role\":\"{}\",\"ecu_index\":{},\"ecu_name\":{},\"request_id\":{},\"requires_security\":{},\"notes\":\"{}\"}}",
+                        "{{\"id\":\"{}\",\"source\":\"builtin\",\"name\":\"{}\",\"description\":\"{}\",\"routine_id\":\"0x{:04X}\",\"ecu_role\":\"{}\",\"ecu_index\":{},\"ecu_name\":{},\"request_id\":{},\"requires_security\":{},\"notes\":\"{}\"}}",
                         esc(f.id),
                         esc(f.name),
                         esc(f.description),
@@ -752,9 +768,33 @@ fn run(parsed: &Parsed) -> Result<String> {
                     )
                 })
                 .collect();
+            if let Some(path) = &parsed.ecu_file {
+                let input = std::fs::read_to_string(path)
+                    .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+                let db = load_ecu_db(&input)?;
+                for s in db.service_requests() {
+                    list.push(format!(
+                        "{{\"id\":\"{}\",\"source\":\"ddt4all\",\"name\":\"{}\",\"category\":\"{}\",\"routine_id\":{},\"sent_bytes\":\"{}\",\"received\":{},\"ecu_file\":\"{}\"}}",
+                        esc(&s.request.name),
+                        esc(&s.request.name),
+                        s.category,
+                        match s.routine_id {
+                            Some(rid) => format!("\"0x{rid:04X}\""),
+                            None => "null".to_string(),
+                        },
+                        hex_spaced(&s.request.sent_bytes),
+                        s.request.received_items.len(),
+                        esc(path)
+                    ));
+                }
+            }
             Ok(format!(
-                "{{\"command\":\"functions\",\"brand\":\"{}\",\"count\":{},\"functions\":[{}]}}",
+                "{{\"command\":\"functions\",\"brand\":\"{}\",\"ecu_file\":{},\"count\":{},\"functions\":[{}]}}",
                 esc(brand.id),
+                match &parsed.ecu_file {
+                    Some(p) => format!("\"{}\"", esc(p)),
+                    None => "null".to_string(),
+                },
                 list.len(),
                 list.join(",")
             ))
@@ -764,12 +804,91 @@ fn run(parsed: &Parsed) -> Result<String> {
             let id = args
                 .get(2)
                 .ok_or_else(|| Error::Protocol(format!("missing function_id\n{USAGE}")))?;
-            let f = functions::by_id(id).ok_or_else(|| {
-                Error::Protocol(format!(
+            let f = functions::by_id(id);
+            if f.is_none() {
+                // Unified catalog: fall back to an imported ddt4all
+                // request of the same name from --ecu-file.
+                if let Some(path) = &parsed.ecu_file {
+                    let input = std::fs::read_to_string(path)
+                        .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+                    let db = load_ecu_db(&input)?;
+                    if let Some(request) = db.request_by_name(id) {
+                        let action = match args.get(3) {
+                            Some(raw) => FunctionAction::parse(raw).ok_or_else(|| {
+                                Error::Protocol(format!(
+                                    "unknown function action '{raw}' (run|start|stop|status)"
+                                ))
+                            })?,
+                            None => FunctionAction::Run,
+                        };
+                        let ecu_override = match args.get(4) {
+                            Some(raw) => Some(raw.parse::<usize>().map_err(|_| {
+                                Error::Protocol(format!("bad ecu_index '{raw}'"))
+                            })?),
+                            None => None,
+                        };
+                        let ecu_idx = ecu_override.unwrap_or(0);
+                        let ecu = brand.ecus.get(ecu_idx).ok_or_else(|| {
+                            Error::Protocol(format!("ecu_index {ecu_idx} out of range"))
+                        })?;
+                        let service_action =
+                            openlaunch_core::ddt4all_ecu::ServiceAction::from(action);
+                        let category = db
+                            .service_requests()
+                            .iter()
+                            .find(|s| s.request.name == request.name)
+                            .map(|s| s.category)
+                            .unwrap_or("request");
+                        let mut transport = open_transport(parsed, brand)?;
+                        let mut client = UdsClient::new(&mut transport, parsed.mode);
+                        let run = openlaunch_core::ddt4all_ecu::run_service_request(
+                            &mut client,
+                            &db,
+                            request,
+                            ecu.request_id,
+                            service_action,
+                        )?;
+                        let items_json: Vec<String> = run
+                            .items
+                            .iter()
+                            .map(|item| {
+                                format!(
+                                    "{{\"name\":\"{}\",\"raw_value\":{},\"text\":\"{}\"}}",
+                                    esc(&item.name),
+                                    match item.raw_value {
+                                        Some(v) => v.to_string(),
+                                        None => "null".to_string(),
+                                    },
+                                    esc(&item.text)
+                                )
+                            })
+                            .collect();
+                        return Ok(format!(
+                            "{{\"command\":\"function\",\"source\":\"ddt4all\",\"brand\":\"{}\",\"mode\":\"{}\",\"id\":\"{}\",\"name\":\"{}\",\"category\":\"{}\",\"routine_id\":{},\"ecu_index\":{},\"ecu_name\":\"{}\",\"action\":\"{}\",\"status\":{},\"response\":\"{}\",\"items\":[{}]}}",
+                            esc(brand.id),
+                            parsed.mode.as_str(),
+                            esc(&run.request_name),
+                            esc(&run.request_name),
+                            category,
+                            match run.routine_id {
+                                Some(rid) => format!("\"0x{rid:04X}\""),
+                                None => "null".to_string(),
+                            },
+                            ecu_idx,
+                            esc(ecu.name),
+                            service_action.as_str(),
+                            run.status,
+                            hex_spaced(&run.response),
+                            items_json.join(",")
+                        ));
+                    }
+                }
+                return Err(Error::Protocol(format!(
                     "unknown service function '{id}' (try: functions {})",
                     brand.id
-                ))
-            })?;
+                )));
+            }
+            let f = f.unwrap();
             if !f.brands.iter().any(|b| b.eq_ignore_ascii_case(brand.id)) {
                 return Err(Error::Protocol(format!(
                     "function '{}' is not offered for brand '{}' (try: functions {})",
@@ -1777,11 +1896,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .ok_or_else(|| Error::Protocol(format!("missing ECU file path\n{USAGE}")))?;
             let input = std::fs::read_to_string(path)
                 .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
-            let db = if input.trim_start().starts_with('{') {
-                openlaunch_core::ddt4all_ecu::EcuDatabase::parse_json(&input)?
-            } else {
-                openlaunch_core::ddt4all_ecu::EcuDatabase::parse(&input)?
-            };
+            let db = load_ecu_db(&input)?;
             let brand = brand(args.get(2))?;
             let ecu_idx_raw = args
                 .get(3)
@@ -1880,11 +1995,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .ok_or_else(|| Error::Protocol(format!("missing ECU file path\n{USAGE}")))?;
             let input = std::fs::read_to_string(path)
                 .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
-            let db = if input.trim_start().starts_with('{') {
-                openlaunch_core::ddt4all_ecu::EcuDatabase::parse_json(&input)?
-            } else {
-                openlaunch_core::ddt4all_ecu::EcuDatabase::parse(&input)?
-            };
+            let db = load_ecu_db(&input)?;
             let brand = brand(args.get(2))?;
             let ecu_idx_raw = args
                 .get(3)
@@ -1954,11 +2065,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .ok_or_else(|| Error::Protocol(format!("missing ECU file path\n{USAGE}")))?;
             let input = std::fs::read_to_string(path)
                 .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
-            let db = if input.trim_start().starts_with('{') {
-                openlaunch_core::ddt4all_ecu::EcuDatabase::parse_json(&input)?
-            } else {
-                openlaunch_core::ddt4all_ecu::EcuDatabase::parse(&input)?
-            };
+            let db = load_ecu_db(&input)?;
             let brand = brand(args.get(2))?;
             let ecu_idx_raw = args
                 .get(3)
@@ -2037,11 +2144,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .ok_or_else(|| Error::Protocol(format!("missing ECU file path\n{USAGE}")))?;
             let input = std::fs::read_to_string(path)
                 .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
-            let db = if input.trim_start().starts_with('{') {
-                openlaunch_core::ddt4all_ecu::EcuDatabase::parse_json(&input)?
-            } else {
-                openlaunch_core::ddt4all_ecu::EcuDatabase::parse(&input)?
-            };
+            let db = load_ecu_db(&input)?;
             let services = db.service_requests();
             let list: Vec<String> = services
                 .iter()
@@ -2074,11 +2177,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .ok_or_else(|| Error::Protocol(format!("missing ECU XML path\n{USAGE}")))?;
             let input = std::fs::read_to_string(path)
                 .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
-            let db = if input.trim_start().starts_with('{') {
-                openlaunch_core::ddt4all_ecu::EcuDatabase::parse_json(&input)?
-            } else {
-                openlaunch_core::ddt4all_ecu::EcuDatabase::parse(&input)?
-            };
+            let db = load_ecu_db(&input)?;
             let opt_u32 = |v: Option<u32>| match v {
                 Some(n) => format!("{n}"),
                 None => "null".to_string(),
@@ -2359,6 +2458,7 @@ mod tests {
             elm: None,
             can: None,
             doip: None,
+            ecu_file: None,
             baud: 115_200,
             bus: CanBus::HighSpeed,
             interval_ms: 200,

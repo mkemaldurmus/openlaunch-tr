@@ -227,6 +227,19 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- function fiat proxy-alignmen
 cargo run -p openlaunch-cli --bin openlaunch-cli -- function renault dpf-regen --mode real # blocked
 ```
 
+With `--ecu-file <path>` the catalog unifies: `functions` appends the
+file's imported RoutineControl requests (`"source":"ddt4all"`) to the
+built-in entries (`"source":"builtin"`), and `function <brand> <name>`
+falls back to an imported request of that name, executed through the
+same guided flow (`run|start|stop|status` mapped to template/start/stop/
+results; ECU defaults to index 0 unless overridden). Built-in ids win
+on name collisions.
+
+```sh
+cargo run -p openlaunch-cli --bin openlaunch-cli -- functions renault --ecu-file data/ddt4all/ecu-json/EMS3125.json
+cargo run -p openlaunch-cli --bin openlaunch-cli -- function renault OilReset --ecu-file /tmp/run-fixture.json
+```
+
 Brand-specific functions are filtered per brand: `gearbox-adaptation` (VAG),
 `proxy-alignment` (Fiat/Opel), `bsi-reset` (Renault), `nox-reset` /
 `adblue-reset` (SCR brands), `air-suspension-calibration` (VAG/BMW/Mercedes);
