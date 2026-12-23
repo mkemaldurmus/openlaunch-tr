@@ -2,9 +2,12 @@ use openlaunch_core::brands::{by_id, BrandProfile, EcuProfile, BRANDS};
 use openlaunch_core::ddt4all::{Ddt4allDb, Ddt4allProject};
 use openlaunch_core::dtc::{describe_or_generic, failure_type_name};
 use openlaunch_core::elm327::{CanBus, Elm327Stream, Elm327Transport};
+use openlaunch_core::functions::{self as functions, FunctionAction};
 use openlaunch_core::macro_runner::{run_macro, Macro, MacroRun};
 use openlaunch_core::obd::{pid_meta, ObdClient, PidReading};
-use openlaunch_core::sim::{routine_name, sim_key_for_seed, MockTransport, SESSION_EXTENDED};
+use openlaunch_core::sim::{
+    routine_name, routine_status_name, sim_key_for_seed, MockTransport, SESSION_EXTENDED,
+};
 #[cfg(target_os = "linux")]
 use openlaunch_core::socketcan::SocketCanTransport;
 use openlaunch_core::transport::{Error, Frame, Result, SafetyMode, Transport};
@@ -13,6 +16,8 @@ use openlaunch_core::uds::{autoscan, scan_dids, sweep, UdsClient, STANDARD_SWEEP
 const USAGE: &str = "usage: openlaunch-cli <command> [args] [--mode sim|real] [--elm addr | --can iface]\n\
 commands:\n\
   brands\n\
+  functions <brand>                                  guided service functions offered for brand\n\
+  function <brand> <function_id> [run|start|stop|status] [ecu_index]  run guided function\n\
   scan <brand>\n\
   sweep <brand>\n\
   session <brand> <ecu_index> <session_hex>          (e.g. 03 extended)\n\
@@ -386,6 +391,112 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .map(|b| format!("\"{}\"", esc(b.id)))
                 .collect();
             Ok(format!("{{\"brands\":[{}]}}", ids.join(",")))
+        }
+        "functions" => {
+            let brand = brand(args.get(1))?;
+            let list: Vec<String> = functions::for_brand(brand.id)
+                .into_iter()
+                .map(|f| {
+                    let (idx, ecu_name, request_id) =
+                        match functions::resolve_ecu_index(brand, f.role) {
+                            Some(i) => {
+                                let e = &brand.ecus[i];
+                                (
+                                    i.to_string(),
+                                    format!("\"{}\"", esc(e.name)),
+                                    format!("\"0x{:03X}\"", e.request_id),
+                                )
+                            }
+                            None => ("null".into(), "null".into(), "null".into()),
+                        };
+                    format!(
+                        "{{\"id\":\"{}\",\"name\":\"{}\",\"description\":\"{}\",\"routine_id\":\"0x{:04X}\",\"ecu_role\":\"{}\",\"ecu_index\":{},\"ecu_name\":{},\"request_id\":{},\"requires_security\":{},\"notes\":\"{}\"}}",
+                        esc(f.id),
+                        esc(f.name),
+                        esc(f.description),
+                        f.routine_id,
+                        f.role.as_str(),
+                        idx,
+                        ecu_name,
+                        request_id,
+                        f.requires_security,
+                        esc(f.notes)
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"functions\",\"brand\":\"{}\",\"count\":{},\"functions\":[{}]}}",
+                esc(brand.id),
+                list.len(),
+                list.join(",")
+            ))
+        }
+        "function" => {
+            let brand = brand(args.get(1))?;
+            let id = args
+                .get(2)
+                .ok_or_else(|| Error::Protocol(format!("missing function_id\n{USAGE}")))?;
+            let f = functions::by_id(id).ok_or_else(|| {
+                Error::Protocol(format!(
+                    "unknown service function '{id}' (try: functions {})",
+                    brand.id
+                ))
+            })?;
+            if !f.brands.iter().any(|b| b.eq_ignore_ascii_case(brand.id)) {
+                return Err(Error::Protocol(format!(
+                    "function '{}' is not offered for brand '{}' (try: functions {})",
+                    f.id, brand.id, brand.id
+                )));
+            }
+            let action = match args.get(3) {
+                Some(raw) => FunctionAction::parse(raw).ok_or_else(|| {
+                    Error::Protocol(format!(
+                        "unknown function action '{raw}' (run|start|stop|status)"
+                    ))
+                })?,
+                None => FunctionAction::Run,
+            };
+            let ecu_override = match args.get(4) {
+                Some(raw) => Some(raw.parse::<usize>().map_err(|_| {
+                    Error::Protocol(format!("bad ecu_index '{raw}'"))
+                })?),
+                None => None,
+            };
+            let mut transport = open_transport(parsed, brand)?;
+            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let run =
+                functions::run_function(&mut client, brand, f, action, ecu_override)?;
+            let stages: Vec<String> = run
+                .stages
+                .iter()
+                .map(|s| {
+                    format!(
+                        "{{\"action\":\"{}\",\"status\":{},\"status_name\":\"{}\",\"record\":\"{}\"}}",
+                        s.action,
+                        s.status,
+                        routine_status_name(s.status),
+                        hex_spaced(&s.record)
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"function\",\"brand\":\"{}\",\"mode\":\"{}\",\"id\":\"{}\",\"name\":\"{}\",\"description\":\"{}\",\"routine_id\":\"0x{:04X}\",\"ecu_index\":{},\"ecu_name\":\"{}\",\"action\":\"{}\",\"status\":{},\"status_name\":\"{}\",\"record\":\"{}\",\"stages\":[{}],\"requires_security\":{},\"notes\":\"{}\"}}",
+                esc(brand.id),
+                parsed.mode.as_str(),
+                esc(run.function_id),
+                esc(run.function_name),
+                esc(f.description),
+                run.routine_id,
+                run.ecu_index,
+                esc(run.ecu_name),
+                run.action.as_str(),
+                run.status,
+                routine_status_name(run.status),
+                hex_spaced(&run.record),
+                stages.join(","),
+                f.requires_security,
+                esc(f.notes)
+            ))
         }
         "scan" => {
             let brand = brand(args.get(1))?;

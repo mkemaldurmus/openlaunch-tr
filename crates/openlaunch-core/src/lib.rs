@@ -2,6 +2,7 @@ pub mod brands;
 pub mod ddt4all;
 pub mod dtc;
 pub mod elm327;
+pub mod functions;
 pub mod isotp;
 pub mod json;
 pub mod macro_runner;

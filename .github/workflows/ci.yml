@@ -39,9 +39,14 @@ jobs:
           ./target/release/openlaunch-cli macro renault macros/oil_reset.json
           ./target/release/openlaunch-cli macro renault macros/coding_write.json
           ./target/release/openlaunch-cli macro renault macros/obd_read.json --mode real
+          ./target/release/openlaunch-cli functions renault
+          ./target/release/openlaunch-cli function renault oil-reset
+          ./target/release/openlaunch-cli function renault steering-angle-calibration
+          ./target/release/openlaunch-cli function vag gearbox-adaptation
           ./target/release/openlaunch-cli clear-dtc renault 0 --mode real || true
           ! ./target/release/openlaunch-cli obd-clear-dtc renault --mode real
           ! ./target/release/openlaunch-cli macro renault macros/coding_write.json --mode real
+          ! ./target/release/openlaunch-cli function renault oil-reset --mode real
 
       - name: Smoke test ELM327 TCP loopback
         run: |

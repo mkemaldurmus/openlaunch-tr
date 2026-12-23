@@ -29,7 +29,12 @@ Dependency-free Rust (std only) so it builds/tests offline with no downloads:
   OBD-II client (Modes 01/02/03/04/07/09/0A, live PID decoders, supported-PID
   bitmap walk, readiness monitors, freeze frame, VIN/CVN/CalID/ECU name),
   JSON TX/RX macro runner (recorded service routines with exact/prefix/contains
-  response checks and core read-only gating per step), offline DTC description
+  response checks and core read-only gating per step), guided service-function
+  catalog (21 workshop functions: oil reset, DPF regen/replacement reset, EPB
+  service/calibration, battery registration, throttle relearn, SAS calibration,
+  ABS bleed, TPMS reset, injector coding, gearbox adaptation, A/C calibration,
+  CKP learn, NOx/AdBlue reset, fuel-filter reset, air-suspension calibration,
+  window normalization, proxy alignment, BSI reset), offline DTC description
   lookup, Linux SocketCAN raw transport (direct libc
   FFI, no crates) + virtual-ECU server, ELM327/STN ASCII transport over TCP or
   serial (11-bit and 29-bit CAN, STN HS-CAN/MS-CAN switching, std-only Unix
@@ -76,6 +81,31 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-info renault       # VIN
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-clear-dtc renault  # sim: works
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-clear-dtc renault --mode real # blocked
 ```
+
+### Guided service functions ("special functions")
+
+`functions <brand>` lists the Launch-style special functions offered for a
+brand; `function <brand> <id>` runs the full guided flow (extended session,
+SecurityAccess, RoutineControl start, status poll, finalize on the simulator)
+and prints the stage trace. `start`, `stop` and `status` run individual
+RoutineControl subfunctions instead. In `--mode real` all guided functions are
+blocked by the core read-only gate.
+
+```sh
+cargo run -p openlaunch-cli --bin openlaunch-cli -- functions renault
+cargo run -p openlaunch-cli --bin openlaunch-cli -- function renault oil-reset
+cargo run -p openlaunch-cli --bin openlaunch-cli -- function renault steering-angle-calibration
+cargo run -p openlaunch-cli --bin openlaunch-cli -- function vag gearbox-adaptation
+cargo run -p openlaunch-cli --bin openlaunch-cli -- function fiat proxy-alignment
+cargo run -p openlaunch-cli --bin openlaunch-cli -- function renault dpf-regen --mode real # blocked
+```
+
+Brand-specific functions are filtered per brand: `gearbox-adaptation` (VAG),
+`proxy-alignment` (Fiat/Opel), `bsi-reset` (Renault), `nox-reset` /
+`adblue-reset` (SCR brands), `air-suspension-calibration` (VAG/BMW/Mercedes);
+the rest are offered across the ten brand packs. ECU selection uses the brand
+pack's module roles (engine/ABS/body/gearbox) and can be overridden with the
+optional trailing `ecu_index`.
 
 ### Recorded TX/RX macros (JSON service routines)
 
@@ -238,7 +268,7 @@ Release on `v*` tags. The repo is public, so GitHub-hosted Actions run free.
 ## Next spikes
 
 - Vehicle health report / live-data logging and an interactive UDS/OBD
-  terminal, plus guided service-function catalog built on macros.
+  terminal; expand brand packs beyond 3 ECUs and add real brand DID data.
 - Windows native serial HAL (Win32 COM port configuration); Linux SocketCAN is
   in place.
 - ddt4all ECU DID/parameter database importer (`ecu.zip`/XML, separate from

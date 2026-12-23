@@ -22,15 +22,61 @@ pub const SIM_SEED: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
 pub const ROUTINE_OIL_RESET: u16 = 0xFF00;
 pub const ROUTINE_DPF_REGEN: u16 = 0xFF01;
 pub const ROUTINE_EPB_RETRACT: u16 = 0xFF02;
+pub const ROUTINE_EPB_CALIBRATION: u16 = 0xFF03;
+pub const ROUTINE_BATTERY_REGISTRATION: u16 = 0xFF04;
+pub const ROUTINE_THROTTLE_RELEARN: u16 = 0xFF05;
+pub const ROUTINE_STEERING_ANGLE_CALIBRATION: u16 = 0xFF06;
+pub const ROUTINE_ABS_BRAKE_BLEED: u16 = 0xFF07;
+pub const ROUTINE_TPMS_RESET: u16 = 0xFF08;
+pub const ROUTINE_INJECTOR_CODING: u16 = 0xFF09;
+pub const ROUTINE_GEARBOX_ADAPTATION: u16 = 0xFF0A;
+pub const ROUTINE_AC_CALIBRATION: u16 = 0xFF0B;
+pub const ROUTINE_CKP_LEARN: u16 = 0xFF0C;
+pub const ROUTINE_NOX_RESET: u16 = 0xFF0D;
+pub const ROUTINE_ADBLUE_RESET: u16 = 0xFF0E;
+pub const ROUTINE_FUEL_FILTER_RESET: u16 = 0xFF0F;
+pub const ROUTINE_AIR_SUSPENSION_CALIBRATION: u16 = 0xFF10;
+pub const ROUTINE_WINDOW_NORMALIZATION: u16 = 0xFF11;
+pub const ROUTINE_PROXY_ALIGNMENT: u16 = 0xFF12;
+pub const ROUTINE_BSI_RESET: u16 = 0xFF13;
+pub const ROUTINE_DPF_REPLACEMENT_RESET: u16 = 0xFF14;
 
 pub static ROUTINES: &[(u16, &str)] = &[
     (ROUTINE_OIL_RESET, "Oil service reset"),
     (ROUTINE_DPF_REGEN, "DPF regeneration"),
-    (ROUTINE_EPB_RETRACT, "EPB retract"),
+    (ROUTINE_EPB_RETRACT, "EPB service mode (retract)"),
+    (ROUTINE_EPB_CALIBRATION, "EPB calibration"),
+    (ROUTINE_BATTERY_REGISTRATION, "Battery registration / BMS reset"),
+    (ROUTINE_THROTTLE_RELEARN, "Electronic throttle relearn"),
+    (ROUTINE_STEERING_ANGLE_CALIBRATION, "Steering angle sensor calibration"),
+    (ROUTINE_ABS_BRAKE_BLEED, "ABS brake bleed"),
+    (ROUTINE_TPMS_RESET, "TPMS reset / learn"),
+    (ROUTINE_INJECTOR_CODING, "Injector coding"),
+    (ROUTINE_GEARBOX_ADAPTATION, "Gearbox adaptation reset"),
+    (ROUTINE_AC_CALIBRATION, "A/C actuator calibration"),
+    (ROUTINE_CKP_LEARN, "Crankshaft position sensor learn"),
+    (ROUTINE_NOX_RESET, "NOx sensor / SCR reset"),
+    (ROUTINE_ADBLUE_RESET, "AdBlue / DEF reset"),
+    (ROUTINE_FUEL_FILTER_RESET, "Fuel filter / water-in-fuel reset"),
+    (ROUTINE_AIR_SUSPENSION_CALIBRATION, "Air suspension calibration"),
+    (ROUTINE_WINDOW_NORMALIZATION, "Power window normalization"),
+    (ROUTINE_PROXY_ALIGNMENT, "Proxy alignment (Stellantis)"),
+    (ROUTINE_BSI_RESET, "BSI reset (Renault)"),
+    (ROUTINE_DPF_REPLACEMENT_RESET, "DPF replacement reset"),
 ];
 
 pub fn routine_name(id: u16) -> Option<&'static str> {
     ROUTINES.iter().find(|(rid, _)| *rid == id).map(|(_, name)| *name)
+}
+
+/// Human-readable simulator routine status: 0 idle, 1 running, 2 completed.
+pub fn routine_status_name(status: u8) -> &'static str {
+    match status {
+        0 => "idle",
+        1 => "running",
+        2 => "completed",
+        _ => "unknown",
+    }
 }
 
 /// Simulator key derivation for SecurityAccess level 1 (seed -> key).
