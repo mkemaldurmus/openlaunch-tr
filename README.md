@@ -404,6 +404,24 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- ddt4all-list data/ddt4all/pr
 cargo run -p openlaunch-cli --bin openlaunch-cli -- ddt4all-ecus data/ddt4all/projects.json X52
 ```
 
+### ddt4all ECU XML importer (`ecu.zip` data)
+
+The DID/parameter/command definitions live in per-ECU XML files inside
+ddt4all's `ecu.zip` (GPL-3.0 data — keep it local like `projects.json`,
+e.g. extracted under `data/ddt4all/ecu/`). The std-only importer
+(`xml.rs` + `ddt4all_ecu.rs`, built test-first against the upstream
+format) parses ECU metadata (protocol CAN/KWP2000/ISO8, CAN IDs, baudrate,
+projects, auto-idents, KWP keywords), named data definitions (size,
+signedness, `(raw*step+offset)/divideby` scaling, value lists, ASCII) and
+requests (sent-bytes templates, sent/received data items). Byte-aligned
+read-request fields resolve into the same [`SignalDef`] live-data schema
+used by the built-in catalog (`FirstByte` is 1-based over the response
+stream; `0x22` responses carry a 3-byte SID+DID header).
+
+```sh
+cargo run -p openlaunch-cli --bin openlaunch-cli -- ddt4all-ecu data/ddt4all/ecu/EMS3125.xml
+```
+
 ## License
 
 GPL-3.0 (see `LICENSE`). External reference data/code (ddt4all projects

@@ -29,11 +29,11 @@ impl Endian {
 
 /// One named live-data signal inside a DID record.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SignalDef {
+pub struct SignalDef<'a> {
     /// DID this signal is read from (0x22).
     pub did: u16,
-    pub name: &'static str,
-    pub unit: &'static str,
+    pub name: &'a str,
+    pub unit: &'a str,
     /// Byte offset within the DID data record (after the DID echo).
     pub byte_offset: usize,
     /// Field length in bytes (1..=8).
@@ -48,7 +48,7 @@ pub struct SignalDef {
 /// One decoded live-data reading.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SignalReading<'a> {
-    pub def: &'a SignalDef,
+    pub def: &'a SignalDef<'a>,
     /// Integer field value before scale/offset.
     pub raw_value: i64,
     /// Converted physical value.
@@ -196,18 +196,18 @@ pub static SIGNAL_CATALOG: &[SignalDef] = &[
 ];
 
 /// Signals defined for one DID, in catalog order.
-pub fn signals_for_did(did: u16) -> Vec<&'static SignalDef> {
+pub fn signals_for_did(did: u16) -> Vec<&'static SignalDef<'static>> {
     SIGNAL_CATALOG.iter().filter(|s| s.did == did).collect()
 }
 
 /// Find a signal definition by DID (first definition on that DID).
-pub fn by_did(did: u16) -> Option<&'static SignalDef> {
+pub fn by_did(did: u16) -> Option<&'static SignalDef<'static>> {
     SIGNAL_CATALOG.iter().find(|s| s.did == did)
 }
 
 /// Find a signal definition by name (case-insensitive) or DID hex text
 /// such as `"2001"` / `"0x2001"`.
-pub fn find(query: &str) -> Option<&'static SignalDef> {
+pub fn find(query: &str) -> Option<&'static SignalDef<'static>> {
     let q = query.trim();
     if let Some(def) = SIGNAL_CATALOG
         .iter()
@@ -237,7 +237,7 @@ fn fmt_value(v: f64) -> String {
 }
 
 /// Decode one signal from its DID data record (bytes after the DID echo).
-pub fn decode_signal<'a>(def: &'a SignalDef, data: &[u8]) -> Result<SignalReading<'a>> {
+pub fn decode_signal<'a>(def: &'a SignalDef<'a>, data: &[u8]) -> Result<SignalReading<'a>> {
     let start = def.byte_offset;
     let end = start
         .checked_add(def.byte_length)
@@ -287,11 +287,11 @@ pub fn decode_signal<'a>(def: &'a SignalDef, data: &[u8]) -> Result<SignalReadin
 /// DIDs are de-duplicated (catalog order of first appearance) and fetched
 /// with a single multi-DID ReadDataByIdentifier; every definition then
 /// decodes its field from the matching record.
-pub fn read_live_signals<T: Transport>(
+pub fn read_live_signals<'a, T: Transport>(
     client: &mut UdsClient<T>,
     request_id: u32,
-    defs: &[&'static SignalDef],
-) -> Result<Vec<SignalReading<'static>>> {
+    defs: &[&'a SignalDef<'a>],
+) -> Result<Vec<SignalReading<'a>>> {
     if defs.is_empty() {
         return Err(Error::Protocol("no signals to read".into()));
     }

@@ -29,6 +29,8 @@ jobs:
           ./target/release/openlaunch-cli identify renault
           ./target/release/openlaunch-cli identify bmw --mode real
           ./target/release/openlaunch-cli scan renault
+          printf '%s' '<ECU><Target Name="EMS3125"><CAN BaudRate="500000"><SendId><CANId Value="1824"/></SendId><ReceiveId><CANId Value="1848"/></ReceiveId></CAN></Target><Requests Endian="Big"><Request Name="ReadEngineSpeed"><Sent><SentBytes>22 20 01</SentBytes></Sent><Received><DataItem Name="EngineSpeed" FirstByte="4"/></Received></Request><Data Name="EngineSpeed"><Bits count="16"><Scaled Step="1" Offset="0" DivideBy="4" Unit="rpm"/></Bits></Data></Requests></ECU>' > /tmp/ems3125.xml
+          ./target/release/openlaunch-cli ddt4all-ecu /tmp/ems3125.xml
           ./target/release/openlaunch-cli sweep renault
           ./target/release/openlaunch-cli did-scan renault 0 F190 F199
           ./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF

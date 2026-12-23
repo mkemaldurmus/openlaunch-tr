@@ -60,6 +60,7 @@ commands:\n\
   obd-info <brand>                                   Mode 09 VIN, calibration IDs, CVN, ECU name\n\
   doip-info <brand>                                DoIP discovery: announcement, entity status, alive check (--doip required)\n\
   macro <brand> <macro.json> [ecu_index]             run a recorded TX/RX JSON macro (exit 2 if failed)\n\
+  ddt4all-ecu <ecu.xml>                              parse one ddt4all ECU XML file (meta/data/requests)\n\
   ddt4all-list <projects.json> [filter]\n\
   ddt4all-ecus <projects.json> <project_code|name>\n\
 flags:\n\
@@ -422,12 +423,12 @@ fn parse_pid_list(raw: &str) -> Result<Vec<u8>> {
     Ok(pids)
 }
 
-fn parse_signal_list(raw: &str) -> Result<Vec<&'static SignalDef>> {
+fn parse_signal_list(raw: &str) -> Result<Vec<&'static SignalDef<'static>>> {
     if raw.trim().eq_ignore_ascii_case("all") {
         return Ok(signals::SIGNAL_CATALOG.iter().collect());
     }
-    let mut out: Vec<&'static SignalDef> = Vec::new();
-    let push = |def: &'static SignalDef, out: &mut Vec<&'static SignalDef>| {
+    let mut out: Vec<&'static SignalDef<'static>> = Vec::new();
+    let push = |def: &'static SignalDef<'static>, out: &mut Vec<&'static SignalDef<'static>>| {
         if !out.iter().any(|d| d.did == def.did && d.name == def.name) {
             out.push(def);
         }
@@ -1310,7 +1311,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             let ecu = ecu_at(brand, args)?;
             // Optional args: [did_csv|all] [samples]. A lone decimal token
             // is treated as the sample count.
-            let (defs, samples_raw): (Vec<&'static SignalDef>, Option<&String>) =
+            let (defs, samples_raw): (Vec<&'static SignalDef<'static>>, Option<&String>) =
                 match (args.get(3), args.get(4)) {
                     (Some(first), Some(second)) => (parse_signal_list(first)?, Some(second)),
                     (Some(first), None) => {
@@ -1679,6 +1680,111 @@ fn run(parsed: &Parsed) -> Result<String> {
                 let _ = std::io::Write::flush(&mut std::io::stdout());
                 std::process::exit(2);
             }
+        }
+        "ddt4all-ecu" => {
+            let path = args
+                .get(1)
+                .ok_or_else(|| Error::Protocol(format!("missing ECU XML path\n{USAGE}")))?;
+            let input = std::fs::read_to_string(path)
+                .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+            let db = openlaunch_core::ddt4all_ecu::EcuDatabase::parse(&input)?;
+            let opt_u32 = |v: Option<u32>| match v {
+                Some(n) => format!("{n}"),
+                None => "null".to_string(),
+            };
+            let opt_hex = |v: Option<u32>| match v {
+                Some(n) => format!("\"0x{n:X}\""),
+                None => "null".to_string(),
+            };
+            let projects: Vec<String> = db
+                .meta
+                .projects
+                .iter()
+                .map(|p| format!("\"{}\"", esc(p)))
+                .collect();
+            let autoidents: Vec<String> = db
+                .meta
+                .autoidents
+                .iter()
+                .map(|a| {
+                    format!(
+                        "{{\"diag_version\":\"{}\",\"supplier\":\"{}\",\"soft\":\"{}\",\"version\":\"{}\"}}",
+                        esc(&a.diag_version),
+                        esc(&a.supplier),
+                        esc(&a.soft),
+                        esc(&a.version)
+                    )
+                })
+                .collect();
+            let kw = |v: Option<u32>| match v {
+                Some(n) => format!("\"0x{n:02X}\""),
+                None => "null".to_string(),
+            };
+            let data_list: Vec<String> = db
+                .data
+                .iter()
+                .map(|d| {
+                    format!(
+                        "{{\"name\":\"{}\",\"unit\":\"{}\",\"bytescount\":{},\"bitscount\":{},\"signed\":{},\"scaled\":{},\"scale\":{},\"offset\":{},\"ascii\":{},\"binary\":{},\"lists\":{}}}",
+                        esc(&d.name),
+                        esc(&d.unit),
+                        d.bytescount,
+                        d.bitscount,
+                        d.signed,
+                        d.scaled,
+                        d.scale(),
+                        d.signal_offset(),
+                        d.bytes_ascii,
+                        d.binary,
+                        d.lists.len()
+                    )
+                })
+                .collect();
+            let requests: Vec<String> = db
+                .requests
+                .iter()
+                .map(|r| {
+                    let resolved = db.resolve_request(r);
+                    let signals: Vec<String> = resolved
+                        .iter()
+                        .filter(|x| x.signal.is_some())
+                        .map(|x| format!("\"{}\"", esc(&x.data.name)))
+                        .collect();
+                    format!(
+                        "{{\"name\":\"{}\",\"did\":{},\"sent_bytes\":\"{}\",\"received\":{},\"signals\":[{}],\"manual_send\":{}}}",
+                        esc(&r.name),
+                        match r.read_did() {
+                            Some(did) => format!("\"0x{did:04X}\""),
+                            None => "null".to_string(),
+                        },
+                        esc(&r.sent_bytes_raw),
+                        r.received_items.len(),
+                        signals.join(","),
+                        r.manual_send
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"ddt4all-ecu\",\"file\":\"{}\",\"name\":\"{}\",\"protocol\":\"{}\",\"send_id\":{},\"recv_id\":{},\"baudrate\":{},\"endianness\":\"{}\",\"func_name\":\"{}\",\"func_addr\":{},\"kw1\":{},\"kw2\":{},\"fastinit\":{},\"projects\":[{}],\"autoidents\":[{}],\"data_count\":{},\"request_count\":{},\"data\":[{}],\"requests\":[{}]}}",
+                esc(path),
+                esc(&db.meta.name),
+                esc(&db.meta.protocol),
+                opt_hex(db.meta.send_id),
+                opt_hex(db.meta.recv_id),
+                opt_u32(db.meta.baudrate),
+                db.endianness.as_str(),
+                esc(&db.meta.func_name),
+                opt_u32(db.meta.func_addr),
+                kw(db.meta.kw1),
+                kw(db.meta.kw2),
+                db.meta.fastinit,
+                projects.join(","),
+                autoidents.join(","),
+                data_list.len(),
+                requests.len(),
+                data_list.join(","),
+                requests.join(",")
+            ))
         }
         "ddt4all-list" => {
             let db = read_ddt4all(args)?;
