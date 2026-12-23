@@ -18,6 +18,21 @@ pub struct FoundEcu {
     pub vin: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SweptEcu {
+    pub request_id: u32,
+    pub response_id: u32,
+}
+
+/// Physical request ID ranges swept by [`sweep`]:
+/// OBD/UDS engine+powertrain range, legacy 11-bit range, and the 0x300
+/// range used by the BMW/Mercedes brand packs.
+pub const STANDARD_SWEEP_RANGES: &[(u32, u32)] = &[
+    (0x7E0, 0x7EF),
+    (0x700, 0x77F),
+    (0x300, 0x3FF),
+];
+
 impl<'a, T: Transport> UdsClient<'a, T> {
     pub fn new(transport: &'a mut T, mode: SafetyMode) -> Self {
         UdsClient { transport, mode }
@@ -27,9 +42,14 @@ impl<'a, T: Transport> UdsClient<'a, T> {
         self.mode
     }
 
-    /// Send one UDS request (single-frame ISO-TP) and return the response
-    /// payload. NRCs (0x7F) become Protocol errors carrying the NRC code.
+    /// Send one UDS request (single-frame ISO-TP) and return the response payload.
     pub fn request(&mut self, request_id: u32, payload: &[u8]) -> Result<Vec<u8>> {
+        self.request_with_id(request_id, payload).map(|(_, data)| data)
+    }
+
+    /// Like [`request`](Self::request) but also reports the responder's
+    /// frame ID (the `response_id` in the brand profiles).
+    pub fn request_with_id(&mut self, request_id: u32, payload: &[u8]) -> Result<(u32, Vec<u8>)> {
         if payload.is_empty() {
             return Err(Error::Protocol("empty UDS request".into()));
         }
@@ -49,24 +69,123 @@ impl<'a, T: Transport> UdsClient<'a, T> {
             if let Some(data) = reassembler.push(&resp.data)? {
                 if data.first() == Some(&0x7F) {
                     let nrc = data.get(2).copied().unwrap_or(0);
-                    return Err(Error::Protocol(format!(
-                        "NRC 0x{nrc:02X} for service 0x{sid:02X}"
-                    )));
+                    return Err(Error::Nrc { service: sid, code: nrc });
                 }
-                return Ok(data);
+                return Ok((resp.id, data));
             }
         }
         Err(Error::Timeout)
     }
 
+    /// DiagnosticSessionControl (0x10). Common sessions: 0x01 default, 0x03 extended.
+    pub fn diagnostic_session_control(&mut self, request_id: u32, session: u8) -> Result<()> {
+        let data = self.request(request_id, &[0x10, session])?;
+        if data.len() < 2 || data[0] != 0x50 || data[1] != session {
+            return Err(Error::Protocol("unexpected session control response".into()));
+        }
+        Ok(())
+    }
+
+    /// TesterPresent (0x3E 0x00). Read-class, so allowed in both modes.
+    pub fn tester_present(&mut self, request_id: u32) -> Result<()> {
+        let data = self.request(request_id, &[0x3E, 0x00])?;
+        if data.len() < 2 || data[0] != 0x7E || data[1] != 0x00 {
+            return Err(Error::Protocol("unexpected tester present response".into()));
+        }
+        Ok(())
+    }
+
+    /// ReadDataByIdentifier (0x22). Returns the raw data record.
+    pub fn read_did(&mut self, request_id: u32, did: u16) -> Result<Vec<u8>> {
+        let [hi, lo] = did.to_be_bytes();
+        let data = self.request(request_id, &[0x22, hi, lo])?;
+        if data.len() < 3 || data[0] != 0x62 || data[1] != hi || data[2] != lo {
+            return Err(Error::Protocol(format!(
+                "unexpected read DID response for 0x{did:04X}"
+            )));
+        }
+        Ok(data[3..].to_vec())
+    }
+
     /// Read VIN (DID 0xF190).
     pub fn read_vin(&mut self, request_id: u32) -> Result<String> {
-        let data = self.request(request_id, &[0x22, 0xF1, 0x90])?;
-        if data.len() < 3 || data[0] != 0x62 || data[1] != 0xF1 || data[2] != 0x90 {
-            return Err(Error::Protocol("unexpected VIN response".into()));
-        }
-        let vin = String::from_utf8_lossy(&data[3..]).trim_matches('\0').to_string();
+        let bytes = self.read_did(request_id, 0xF190)?;
+        let vin = String::from_utf8_lossy(&bytes).trim_matches('\0').to_string();
         Ok(vin)
+    }
+
+    /// WriteDataByIdentifier (0x2E). Blocked in RealReadOnly mode by the core gate.
+    pub fn write_did(&mut self, request_id: u32, did: u16, value: &[u8]) -> Result<()> {
+        let [hi, lo] = did.to_be_bytes();
+        let mut payload = vec![0x2E, hi, lo];
+        payload.extend_from_slice(value);
+        let data = self.request(request_id, &payload)?;
+        if data.len() < 3 || data[0] != 0x6E || data[1] != hi || data[2] != lo {
+            return Err(Error::Protocol(format!(
+                "unexpected write DID response for 0x{did:04X}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// SecurityAccess (0x27) for the given seed subfunction (odd, e.g. 0x01
+    /// = level 1). Requests a seed, derives the key via `derive_key`, and
+    /// sends it back with `level + 1`.
+    pub fn security_access(
+        &mut self,
+        request_id: u32,
+        level: u8,
+        derive_key: impl FnOnce(&[u8]) -> Vec<u8>,
+    ) -> Result<()> {
+        let data = self.request(request_id, &[0x27, level])?;
+        if data.len() < 2 || data[0] != 0x67 || data[1] != level {
+            return Err(Error::Protocol("unexpected seed response".into()));
+        }
+        let key = derive_key(&data[2..]);
+        let mut payload = vec![0x27, level + 1];
+        payload.extend_from_slice(&key);
+        let data = self.request(request_id, &payload)?;
+        if data.len() < 2 || data[0] != 0x67 || data[1] != level + 1 {
+            return Err(Error::Protocol("unexpected security access response".into()));
+        }
+        Ok(())
+    }
+
+    /// RoutineControl (0x31). Returns any routine status/result record bytes.
+    pub fn routine_control(
+        &mut self,
+        request_id: u32,
+        sub: u8,
+        routine_id: u16,
+        option: &[u8],
+    ) -> Result<Vec<u8>> {
+        let [hi, lo] = routine_id.to_be_bytes();
+        let mut payload = vec![0x31, sub, hi, lo];
+        payload.extend_from_slice(option);
+        let data = self.request(request_id, &payload)?;
+        if data.len() < 4
+            || data[0] != 0x71
+            || data[1] != sub
+            || data[2] != hi
+            || data[3] != lo
+        {
+            return Err(Error::Protocol(format!(
+                "unexpected routine control response for 0x{routine_id:04X}"
+            )));
+        }
+        Ok(data[4..].to_vec())
+    }
+
+    pub fn start_routine(&mut self, request_id: u32, routine_id: u16) -> Result<Vec<u8>> {
+        self.routine_control(request_id, 0x01, routine_id, &[])
+    }
+
+    pub fn stop_routine(&mut self, request_id: u32, routine_id: u16) -> Result<Vec<u8>> {
+        self.routine_control(request_id, 0x02, routine_id, &[])
+    }
+
+    pub fn routine_results(&mut self, request_id: u32, routine_id: u16) -> Result<Vec<u8>> {
+        self.routine_control(request_id, 0x03, routine_id, &[])
     }
 
     /// Read DTCs (0x19 0x02). Returns 5-char codes like "P0301".
@@ -128,11 +247,45 @@ pub fn autoscan<T: Transport>(
     Ok(found)
 }
 
+/// Sweep physical request IDs in the given inclusive ranges with
+/// TesterPresent (0x3E 0x00) and return every responder with the frame ID
+/// it answered from. TesterPresent is read-class, so this also works in
+/// RealReadOnly mode.
+pub fn sweep<T: Transport>(
+    client: &mut UdsClient<T>,
+    ranges: &[(u32, u32)],
+) -> Result<Vec<SweptEcu>> {
+    let mut found = Vec::new();
+    for &(start, end) in ranges {
+        for req in start..=end {
+            match client.request_with_id(req, &[0x3E, 0x00]) {
+                Ok((source, data)) if data.first() == Some(&0x7E) => {
+                    found.push(SweptEcu { request_id: req, response_id: source });
+                }
+                Ok(_) | Err(Error::Timeout) | Err(Error::Nrc { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    found.sort_by_key(|e| e.request_id);
+    Ok(found)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::brands::by_id;
-    use crate::sim::MockTransport;
+    use crate::sim::{
+        sim_key_for_seed, MockTransport, ROUTINE_OIL_RESET, SESSION_DEFAULT, SESSION_EXTENDED,
+        WRITABLE_CODING_DID,
+    };
+
+    fn unlock<T: Transport>(client: &mut UdsClient<T>, req: u32) {
+        client.diagnostic_session_control(req, SESSION_EXTENDED).unwrap();
+        client
+            .security_access(req, 0x01, |seed| sim_key_for_seed(seed))
+            .unwrap();
+    }
 
     #[test]
     fn sim_autoscan_finds_all_ecus_and_reads_vin() {
@@ -169,5 +322,122 @@ mod tests {
         }
         // Nothing was sent, so the simulator DTCs are untouched.
         assert!(!client.read_dtcs(req).unwrap().is_empty());
+    }
+
+    #[test]
+    fn real_readonly_blocks_writes_and_routines_but_allows_tester_present() {
+        let brand = by_id("renault").unwrap();
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::RealReadOnly);
+        let req = brand.ecus[0].request_id;
+        assert!(matches!(
+            client.write_did(req, WRITABLE_CODING_DID, &[1, 2, 3, 4]),
+            Err(Error::Blocked(_))
+        ));
+        assert!(matches!(
+            client.start_routine(req, ROUTINE_OIL_RESET),
+            Err(Error::Blocked(_))
+        ));
+        client.tester_present(req).unwrap();
+        let found = sweep(&mut client, &[(0x7E0, 0x7EF)]).unwrap();
+        assert_eq!(found, vec![SweptEcu { request_id: 0x7E0, response_id: 0x7E8 }]);
+    }
+
+    #[test]
+    fn sim_write_did_requires_extended_session_and_security() {
+        let brand = by_id("renault").unwrap();
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
+        let req = brand.ecus[0].request_id;
+
+        // Default session: service not supported in active session.
+        assert_eq!(
+            client.write_did(req, WRITABLE_CODING_DID, &[0xDE, 0xAD, 0xBE, 0xEF]),
+            Err(Error::Nrc { service: 0x2E, code: 0x7F })
+        );
+
+        // Extended session but locked.
+        client.diagnostic_session_control(req, SESSION_EXTENDED).unwrap();
+        assert_eq!(
+            client.write_did(req, WRITABLE_CODING_DID, &[0xDE, 0xAD, 0xBE, 0xEF]),
+            Err(Error::Nrc { service: 0x2E, code: 0x33 })
+        );
+
+        // Wrong key is rejected with invalidKey.
+        assert_eq!(
+            client.security_access(req, 0x01, |_| vec![0, 0, 0, 0]),
+            Err(Error::Nrc { service: 0x27, code: 0x35 })
+        );
+
+        // Correct key unlocks, write persists and reads back.
+        client
+            .security_access(req, 0x01, |seed| sim_key_for_seed(seed))
+            .unwrap();
+        client
+            .write_did(req, WRITABLE_CODING_DID, &[0xDE, 0xAD, 0xBE, 0xEF])
+            .unwrap();
+        assert_eq!(
+            client.read_did(req, WRITABLE_CODING_DID).unwrap(),
+            vec![0xDE, 0xAD, 0xBE, 0xEF]
+        );
+
+        // Unknown DID is rejected as requestOutOfRange.
+        assert_eq!(
+            client.write_did(req, 0x1234, &[0x00]),
+            Err(Error::Nrc { service: 0x2E, code: 0x31 })
+        );
+    }
+
+    #[test]
+    fn sim_switching_back_to_default_session_relocks() {
+        let brand = by_id("renault").unwrap();
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
+        let req = brand.ecus[0].request_id;
+        unlock(&mut client, req);
+        client.clear_dtcs(req).unwrap();
+        client.diagnostic_session_control(req, SESSION_DEFAULT).unwrap();
+        assert_eq!(
+            client.write_did(req, WRITABLE_CODING_DID, &[1, 2, 3, 4]),
+            Err(Error::Nrc { service: 0x2E, code: 0x7F })
+        );
+    }
+
+    #[test]
+    fn sim_routine_control_flow() {
+        let brand = by_id("renault").unwrap();
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
+        let req = brand.ecus[0].request_id;
+        unlock(&mut client, req);
+
+        assert_eq!(client.start_routine(req, ROUTINE_OIL_RESET).unwrap(), vec![0x01]);
+        assert_eq!(client.routine_results(req, ROUTINE_OIL_RESET).unwrap(), vec![0x01]);
+        assert_eq!(client.stop_routine(req, ROUTINE_OIL_RESET).unwrap(), vec![0x02]);
+        assert_eq!(client.routine_results(req, ROUTINE_OIL_RESET).unwrap(), vec![0x02]);
+        assert_eq!(
+            client.start_routine(req, 0x1234),
+            Err(Error::Nrc { service: 0x31, code: 0x31 })
+        );
+    }
+
+    #[test]
+    fn sim_sweep_finds_brand_topology() {
+        let brand = by_id("renault").unwrap();
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
+        let found = sweep(&mut client, STANDARD_SWEEP_RANGES).unwrap();
+        let ids: Vec<(u32, u32)> = found.iter().map(|e| (e.request_id, e.response_id)).collect();
+        assert_eq!(ids, vec![(0x720, 0x728), (0x760, 0x768), (0x7E0, 0x7E8)]);
+    }
+
+    #[test]
+    fn sim_sweep_finds_300_range_brand_ecus() {
+        let brand = by_id("bmw").unwrap();
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
+        let found = sweep(&mut client, STANDARD_SWEEP_RANGES).unwrap();
+        let ids: Vec<(u32, u32)> = found.iter().map(|e| (e.request_id, e.response_id)).collect();
+        assert_eq!(ids, vec![(0x300, 0x308), (0x330, 0x338), (0x360, 0x368)]);
     }
 }

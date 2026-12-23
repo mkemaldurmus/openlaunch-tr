@@ -9,6 +9,8 @@ pub enum Error {
     /// A write service was attempted in real-vehicle read-only mode.
     Blocked(String),
     Protocol(String),
+    /// Negative response from an ECU: UDS NRC for a given service id.
+    Nrc { service: u8, code: u8 },
 }
 
 impl fmt::Display for Error {
@@ -18,6 +20,9 @@ impl fmt::Display for Error {
             Error::Timeout => write!(f, "timeout: no response from ECU"),
             Error::Blocked(m) => write!(f, "blocked: {m}"),
             Error::Protocol(m) => write!(f, "protocol error: {m}"),
+            Error::Nrc { service, code } => {
+                write!(f, "NRC 0x{code:02X} for service 0x{service:02X}")
+            }
         }
     }
 }
