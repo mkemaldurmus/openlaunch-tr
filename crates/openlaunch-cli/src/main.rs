@@ -62,6 +62,7 @@ commands:\n\
   macro <brand> <macro.json> [ecu_index]             run a recorded TX/RX JSON macro (exit 2 if failed)\n\
   ddt4all-ecu <ecu.xml>                              parse one ddt4all ECU XML file (meta/data/requests)\n\
   live-file <ecu.json|xml> <brand> <ecu_index> [request] [samples]  live signals from an imported ECU file\n\
+  run-file <ecu.json|xml> <brand> <ecu_index> <request>  run one imported request, decode the response\n\
   ddt4all-list <projects.json> [filter]\n\
   ddt4all-ecus <projects.json> <project_code|name>\n\
 flags:\n\
@@ -1783,6 +1784,80 @@ fn run(parsed: &Parsed) -> Result<String> {
                 },
                 signal_names.join(","),
                 rows.join(",")
+            ))
+        }
+        "run-file" => {
+            let path = args
+                .get(1)
+                .ok_or_else(|| Error::Protocol(format!("missing ECU file path\n{USAGE}")))?;
+            let input = std::fs::read_to_string(path)
+                .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+            let db = if input.trim_start().starts_with('{') {
+                openlaunch_core::ddt4all_ecu::EcuDatabase::parse_json(&input)?
+            } else {
+                openlaunch_core::ddt4all_ecu::EcuDatabase::parse(&input)?
+            };
+            let brand = brand(args.get(2))?;
+            let ecu_idx_raw = args
+                .get(3)
+                .ok_or_else(|| Error::Protocol(format!("missing ecu_index\n{USAGE}")))?;
+            let ecu_idx = ecu_idx_raw
+                .parse::<usize>()
+                .map_err(|_| Error::Protocol(format!("bad ecu_index '{ecu_idx_raw}'")))?;
+            let ecu = brand
+                .ecus
+                .get(ecu_idx)
+                .ok_or_else(|| Error::Protocol(format!("ecu_index {ecu_idx} out of range")))?;
+            let request_name = args
+                .get(4)
+                .ok_or_else(|| Error::Protocol(format!("missing request name\n{USAGE}")))?;
+            let request = db.request_by_name(request_name).ok_or_else(|| {
+                Error::Protocol(format!(
+                    "unknown request '{request_name}' in {path} (try: ddt4all-ecu {path})"
+                ))
+            })?;
+            let payload = db.build_sent_payload(request);
+            if payload.is_empty() {
+                return Err(Error::Protocol(format!(
+                    "request '{}' has no send bytes",
+                    request.name
+                )));
+            }
+            let mut transport = open_transport(parsed, brand)?;
+            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            if parsed.mode == SafetyMode::Simulation {
+                client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
+                client.security_access(ecu.request_id, 0x01, sim_key_for_seed)?;
+            }
+            let (response_id, data) = client.request_with_id(ecu.request_id, &payload)?;
+            let items = db.decode_received(request, &data);
+            let items_json: Vec<String> = items
+                .iter()
+                .map(|item| {
+                    format!(
+                        "{{\"name\":\"{}\",\"raw_value\":{},\"text\":\"{}\"}}",
+                        esc(&item.name),
+                        match item.raw_value {
+                            Some(v) => v.to_string(),
+                            None => "null".to_string(),
+                        },
+                        esc(&item.text)
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"run-file\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"protocol\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"request\":\"{}\",\"tx\":\"{}\",\"response_id\":\"0x{:03X}\",\"response\":\"{}\",\"items\":[{}]}}",
+                esc(path),
+                esc(&db.meta.name),
+                esc(&db.meta.protocol),
+                esc(brand.id),
+                parsed.mode.as_str(),
+                esc(ecu.name),
+                esc(&request.name),
+                hex_spaced(&payload),
+                response_id,
+                hex_spaced(&data),
+                items_json.join(",")
             ))
         }
         "ddt4all-ecu" => {

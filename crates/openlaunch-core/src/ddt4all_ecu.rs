@@ -517,6 +517,150 @@ impl EcuDatabase {
                     .any(|resolved| resolved.signal.is_some())
         })
     }
+
+    /// Build the on-wire payload for a request: the `SentBytes` template
+    /// with every sent data item's field zero-filled (v1 takes no user
+    /// input values), extended when items reach past the template.
+    pub fn build_sent_payload(&self, request: &EcuRequestDef) -> Vec<u8> {
+        let mut buf = request.sent_bytes.clone();
+        for item in &request.sent_items {
+            let Some(data) = self.data_by_name(&item.name) else {
+                continue;
+            };
+            let start = item.first_byte.saturating_sub(1);
+            let end = start + data.bytescount.max(1);
+            if buf.len() < end {
+                buf.resize(end, 0);
+            }
+            for byte in &mut buf[start..end] {
+                *byte = 0;
+            }
+        }
+        buf
+    }
+
+    /// Decode a response payload against a request's received items:
+    /// scaled values, list labels and ASCII strings; out-of-range or
+    /// unknown fields yield `raw_value: None` with empty text.
+    pub fn decode_received(
+        &self,
+        request: &EcuRequestDef,
+        response: &[u8],
+    ) -> Vec<DecodedItem> {
+        request
+            .received_items
+            .iter()
+            .map(|item| {
+                let name = item.name.clone();
+                let Some(data) = self.data_by_name(&item.name) else {
+                    return DecodedItem {
+                        name,
+                        raw_value: None,
+                        text: String::new(),
+                    };
+                };
+                if item.first_byte == 0 {
+                    return DecodedItem {
+                        name,
+                        raw_value: None,
+                        text: String::new(),
+                    };
+                }
+                let start = item.first_byte - 1;
+                let field = response.get(start..start + data.bytescount.max(1));
+                if data.bytes_ascii {
+                    let text = field
+                        .map(|bytes| {
+                            String::from_utf8_lossy(bytes)
+                                .trim_matches('\0')
+                                .trim()
+                                .to_string()
+                        })
+                        .unwrap_or_default();
+                    return DecodedItem {
+                        name,
+                        raw_value: None,
+                        text,
+                    };
+                }
+                let Some(field) = field else {
+                    return DecodedItem {
+                        name,
+                        raw_value: None,
+                        text: String::new(),
+                    };
+                };
+                let endian = item.endian.unwrap_or(self.endianness);
+                let mut raw: u64 = 0;
+                match endian {
+                    Endian::Big => {
+                        for b in field {
+                            raw = (raw << 8) | *b as u64;
+                        }
+                    }
+                    Endian::Little => {
+                        for b in field.iter().rev() {
+                            raw = (raw << 8) | *b as u64;
+                        }
+                    }
+                }
+                let raw_value: i64 = if data.signed && data.bytescount <= 8 {
+                    let shift = 64 - (data.bytescount as u32) * 8;
+                    ((raw << shift) as i64) >> shift
+                } else {
+                    raw as i64
+                };
+                let text = if let Some((_, label)) =
+                    data.lists.iter().find(|(value, _)| *value == raw_value)
+                {
+                    label.clone()
+                } else if data.scaled && data.divideby != 0.0 {
+                    let value =
+                        (raw_value as f64 * data.step + data.offset) / data.divideby;
+                    let formatted = fmt_value(value);
+                    if data.unit.is_empty() {
+                        formatted
+                    } else {
+                        format!("{formatted} {}", data.unit)
+                    }
+                } else {
+                    let raw_text = raw_value.to_string();
+                    if data.unit.is_empty() {
+                        raw_text
+                    } else {
+                        format!("{raw_text} {}", data.unit)
+                    }
+                };
+                DecodedItem {
+                    name,
+                    raw_value: Some(raw_value),
+                    text,
+                }
+            })
+            .collect()
+    }
+}
+
+/// One decoded received field of a request response.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DecodedItem {
+    pub name: String,
+    pub raw_value: Option<i64>,
+    pub text: String,
+}
+
+fn fmt_value(v: f64) -> String {
+    if !v.is_finite() {
+        return "null".into();
+    }
+    let mut s = format!("{v:.3}");
+    if s.contains('.') {
+        s = s.trim_end_matches('0').trim_end_matches('.').to_string();
+    }
+    if s == "-0" {
+        s = "0".into();
+    }
+    s
 }
 
 fn jstr<'x>(value: Option<&'x Json>) -> Option<&'x str> {
@@ -1048,6 +1192,109 @@ mod tests {
         assert_eq!(readings.len(), 1);
         assert_eq!(readings[0].value, 780.0);
         assert_eq!(readings[0].text, "780 rpm");
+    }
+
+    fn make_data(name: &str, bytescount: usize, bitscount: usize) -> EcuDataDef {
+        EcuDataDef {
+            name: name.to_string(),
+            description: String::new(),
+            comment: String::new(),
+            unit: String::new(),
+            byte_oriented: false,
+            bytescount,
+            bitscount,
+            bytes_ascii: false,
+            binary: false,
+            signed: false,
+            scaled: false,
+            step: 1.0,
+            offset: 0.0,
+            divideby: 1.0,
+            format: String::new(),
+            lists: Vec::new(),
+        }
+    }
+
+    fn make_item(name: &str, first_byte: usize) -> DataItemDef {
+        DataItemDef {
+            name: name.to_string(),
+            first_byte,
+            bit_offset: 0,
+            endian: None,
+            is_ref: false,
+        }
+    }
+
+    #[test]
+    fn build_payload_zero_fills_sent_items_and_extends() {
+        let mut db = EcuDatabase::default();
+        db.data.push(make_data("SessionName", 1, 8));
+        db.data.push(make_data("Wide", 2, 16));
+        let req = EcuRequestDef {
+            name: "StartDiagnosticSession".to_string(),
+            sent_bytes: vec![0x10, 0xC0],
+            sent_items: vec![make_item("SessionName", 2)],
+            ..EcuRequestDef::default()
+        };
+        // Template byte at the item position is zero-filled (v1 inputs).
+        assert_eq!(db.build_sent_payload(&req), vec![0x10, 0x00]);
+
+        // Payload grows to cover items beyond the template.
+        let req2 = EcuRequestDef {
+            name: "Write".to_string(),
+            sent_bytes: vec![0x22],
+            sent_items: vec![make_item("Wide", 4)],
+            ..EcuRequestDef::default()
+        };
+        assert_eq!(db.build_sent_payload(&req2), vec![0x22, 0, 0, 0, 0]);
+
+        // Unknown data items are skipped, template untouched.
+        let req3 = EcuRequestDef {
+            name: "Read".to_string(),
+            sent_bytes: vec![0x22, 0x20, 0x01],
+            sent_items: vec![make_item("Missing", 2)],
+            ..EcuRequestDef::default()
+        };
+        assert_eq!(db.build_sent_payload(&req3), vec![0x22, 0x20, 0x01]);
+    }
+
+    #[test]
+    fn decode_received_scaled_list_ascii_and_out_of_range() {
+        let mut db = EcuDatabase::default();
+        let mut rpm = make_data("EngineSpeed", 2, 16);
+        rpm.scaled = true;
+        rpm.step = 1.0;
+        rpm.divideby = 4.0;
+        rpm.unit = "rpm".to_string();
+        let mut gear = make_data("GearState", 1, 8);
+        gear.lists = vec![(0, "Park".to_string()), (1, "Drive".to_string())];
+        let mut vin = make_data("Vin", 17, 136);
+        vin.bytes_ascii = true;
+        db.data = vec![rpm, gear, vin];
+        let req = EcuRequestDef {
+            name: "Mixed".to_string(),
+            received_items: vec![
+                make_item("EngineSpeed", 4),
+                make_item("GearState", 6),
+                make_item("Vin", 7),
+                make_item("EngineSpeed", 99),
+                make_item("UnknownDef", 4),
+            ],
+            ..EcuRequestDef::default()
+        };
+        let mut response = vec![0x62, 0x20, 0x01, 0x0C, 0x30, 0x01];
+        response.extend_from_slice(b"VF112345678901234");
+        let decoded = db.decode_received(&req, &response);
+        assert_eq!(decoded.len(), 5);
+        assert_eq!(decoded[0].raw_value, Some(3120));
+        assert_eq!(decoded[0].text, "780 rpm");
+        assert_eq!(decoded[1].raw_value, Some(1));
+        assert_eq!(decoded[1].text, "Drive");
+        assert_eq!(decoded[2].raw_value, None);
+        assert_eq!(decoded[2].text, "VF112345678901234");
+        assert_eq!(decoded[3].raw_value, None);
+        assert_eq!(decoded[3].text, "");
+        assert_eq!(decoded[4].raw_value, None);
     }
 
     #[test]

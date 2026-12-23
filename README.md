@@ -423,6 +423,10 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- ddt4all-ecu data/ddt4all/ecu
 # Live-read the signals of one imported request (default: first live
 # request in the file) — needs an ECU that answers its DIDs:
 cargo run -p openlaunch-cli --bin openlaunch-cli -- live-file data/ddt4all/ecu-json/EMS3125.json renault 0 ReadEngineSpeed 5
+# Run one imported request (sent template with zero-filled input fields;
+# in sim mode preceded by extended session + SecurityAccess) and decode
+# the response fields (scaling, value lists, ASCII):
+cargo run -p openlaunch-cli --bin openlaunch-cli -- run-file data/ddt4all/ecu-json/EMS3125.json renault 0 StartDiagnosticSession
 ```
 
 Modern `ecu.zip` distributions (separate download, see upstream
