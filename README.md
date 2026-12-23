@@ -413,10 +413,13 @@ Notes:
 
 ### Real adapters: serial + STN bus switching
 
-`--elm` also accepts a serial device path on Unix (for a Vgate vLinker FS /
-OBDLink EX or ELM327 clone). The port is configured raw 8N1 via the system
-`stty`; the default baud rate is 115200 and can be overridden with `@baud` or
-`--baud`. STN adapters switch buses with `STP33` (HS-CAN) / `STP53` (Ford
+`--elm` also accepts a serial device path (for a Vgate vLinker FS /
+OBDLink EX or ELM327 clone; `COMx` on Windows). On Unix the port is
+configured raw 8N1 via the system `stty`; on Windows a native Win32 HAL
+(`CreateFileA`/`SetCommState`/`SetCommTimeouts` FFI in `serial.rs`, no
+external crates) does the same — so ELM CAN and KWP2000 K-line flows
+work over real COM ports on both platforms. The default baud rate is
+115200 and can be overridden with `@baud` or `--baud`. STN adapters switch buses with `STP33` (HS-CAN) / `STP53` (Ford
 MS-CAN, select with `--bus ms`); plain ELM327 clones fall back to `ATSP6` for
 HS-CAN only.
 
