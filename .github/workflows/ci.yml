@@ -27,8 +27,22 @@ jobs:
           ./target/release/openlaunch-cli brands
           ./target/release/openlaunch-cli scan renault
           ./target/release/openlaunch-cli sweep renault
+          ./target/release/openlaunch-cli did-scan renault 0 F190 F199
           ./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF
           ./target/release/openlaunch-cli clear-dtc renault 0 --mode real || true
+
+      - name: Smoke test ELM327 TCP loopback
+        run: |
+          ./target/release/openlaunch-sim renault 127.0.0.1:35000 > /tmp/sim.log 2>&1 &
+          SIM_PID=$!
+          trap "kill $SIM_PID" EXIT
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            if grep -q '"command":"serve"' /tmp/sim.log 2>/dev/null; then break; fi
+            sleep 0.2
+          done
+          ./target/release/openlaunch-cli read-vin renault 0 --elm 127.0.0.1:35000
+          ./target/release/openlaunch-cli did-scan renault 0 F190 F199 --elm 127.0.0.1:35000
+          ./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF --elm 127.0.0.1:35000
 
       - uses: actions/upload-artifact@v4
         with:

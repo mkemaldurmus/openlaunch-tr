@@ -1,6 +1,7 @@
-//! Synchronous UDS client over ISO-TP single frames (base skeleton).
-//! The SafetyMode gate runs before anything is put on the bus, so
-//! real-vehicle read-only is enforced even if a caller asks for a write.
+//! Synchronous UDS client over ISO-TP (single- and multi-frame requests,
+//! 11-bit and 29-bit CAN ids). The SafetyMode gate runs before anything is
+//! put on the bus, so real-vehicle read-only is enforced even if a caller
+//! asks for a write.
 
 use crate::brands::BrandProfile;
 use crate::isotp::{decode_flow_control, encode_frames, FlowControl, Reassembler};
@@ -57,6 +58,11 @@ impl<'a, T: Transport> UdsClient<'a, T> {
         if payload.is_empty() {
             return Err(Error::Protocol("empty UDS request".into()));
         }
+        if request_id > 0x1FFF_FFFF {
+            return Err(Error::Protocol(format!(
+                "CAN id 0x{request_id:X} out of range"
+            )));
+        }
         let sid = payload[0];
         if !self.mode.allows(sid) {
             return Err(Error::Blocked(format!(
@@ -66,10 +72,10 @@ impl<'a, T: Transport> UdsClient<'a, T> {
         }
         let frames = encode_frames(payload)?;
         if frames.len() == 1 {
-            self.transport.send(&Frame::standard(request_id, frames[0].clone()))?;
+            self.transport.send(&Frame::for_id(request_id, frames[0].clone()))?;
         } else {
             // First frame, then wait for Flow Control before sending CFs.
-            self.transport.send(&Frame::standard(request_id, frames[0].clone()))?;
+            self.transport.send(&Frame::for_id(request_id, frames[0].clone()))?;
             let mut fc = self.wait_flow_control()?;
             let mut sent_in_block: u16 = 0;
             for cf in &frames[1..] {
@@ -77,7 +83,7 @@ impl<'a, T: Transport> UdsClient<'a, T> {
                     fc = self.wait_flow_control()?;
                     sent_in_block = 0;
                 }
-                self.transport.send(&Frame::standard(request_id, cf.clone()))?;
+                self.transport.send(&Frame::for_id(request_id, cf.clone()))?;
                 sent_in_block += 1;
             }
         }
@@ -265,6 +271,26 @@ fn decode_dtc(b: &[u8]) -> Result<String> {
         b[1] & 0x0F,
         b[2] >> 4
     ))
+}
+
+/// Scan a DID range with ReadDataByIdentifier (0x22, read-class so it also
+/// works in RealReadOnly mode). Negative responses and timeouts are skipped;
+/// transport errors abort the scan.
+pub fn scan_dids<T: Transport>(
+    client: &mut UdsClient<T>,
+    request_id: u32,
+    start: u16,
+    end: u16,
+) -> Result<Vec<(u16, Vec<u8>)>> {
+    let mut found = Vec::new();
+    for did in start..=end {
+        match client.read_did(request_id, did) {
+            Ok(data) => found.push((did, data)),
+            Err(Error::Nrc { .. }) | Err(Error::Timeout) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(found)
 }
 
 /// Probe every ECU in a brand pack by reading its VIN.
@@ -478,6 +504,21 @@ mod tests {
         let found = sweep(&mut client, STANDARD_SWEEP_RANGES).unwrap();
         let ids: Vec<(u32, u32)> = found.iter().map(|e| (e.request_id, e.response_id)).collect();
         assert_eq!(ids, vec![(0x300, 0x308), (0x330, 0x338), (0x360, 0x368)]);
+    }
+
+    #[test]
+    fn sim_did_scan_finds_known_dids_in_both_modes() {
+        let brand = by_id("renault").unwrap();
+        let req = brand.ecus[0].request_id;
+        for mode in [SafetyMode::Simulation, SafetyMode::RealReadOnly] {
+            let mut mock = MockTransport::new(brand);
+            let mut client = UdsClient::new(&mut mock, mode);
+            let found = scan_dids(&mut client, req, 0xF180, 0xF1FF).unwrap();
+            let dids: Vec<u16> = found.iter().map(|(d, _)| *d).collect();
+            assert_eq!(dids, vec![0xF190, WRITABLE_CODING_DID]);
+            assert_eq!(found[0].1, brand.vin.as_bytes());
+            assert_eq!(found[1].1, vec![0x00, 0x00, 0x00, 0x00]);
+        }
     }
 
     #[test]

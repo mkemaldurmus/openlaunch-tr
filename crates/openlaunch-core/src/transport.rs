@@ -41,6 +41,16 @@ impl Frame {
     pub fn standard(id: u32, data: Vec<u8>) -> Self {
         Frame { id, extended: false, data }
     }
+
+    pub fn extended(id: u32, data: Vec<u8>) -> Self {
+        Frame { id, extended: true, data }
+    }
+
+    /// Build a frame from an id alone: 11-bit ids are standard CAN frames,
+    /// larger ids are 29-bit extended frames.
+    pub fn for_id(id: u32, data: Vec<u8>) -> Self {
+        Frame { id, extended: id > 0x7FF, data }
+    }
 }
 
 /// Raw-frame transport. Implementations: in-memory simulator (now),

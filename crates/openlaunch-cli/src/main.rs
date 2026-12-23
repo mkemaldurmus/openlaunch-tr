@@ -1,11 +1,11 @@
 use openlaunch_core::brands::{by_id, BrandProfile, EcuProfile, BRANDS};
 use openlaunch_core::ddt4all::{Ddt4allDb, Ddt4allProject};
-use openlaunch_core::elm327::Elm327Transport;
+use openlaunch_core::elm327::{CanBus, Elm327Stream, Elm327Transport};
 use openlaunch_core::sim::{routine_name, sim_key_for_seed, MockTransport, SESSION_EXTENDED};
 use openlaunch_core::transport::{Error, Frame, Result, SafetyMode, Transport};
-use openlaunch_core::uds::{autoscan, sweep, UdsClient, STANDARD_SWEEP_RANGES};
+use openlaunch_core::uds::{autoscan, scan_dids, sweep, UdsClient, STANDARD_SWEEP_RANGES};
 
-const USAGE: &str = "usage: openlaunch-cli <command> [args] [--mode sim|real] [--elm host:port]\n\
+const USAGE: &str = "usage: openlaunch-cli <command> [args] [--mode sim|real] [--elm addr]\n\
 commands:\n\
   brands\n\
   scan <brand>\n\
@@ -17,21 +17,29 @@ commands:\n\
   routine <brand> <ecu_index> <start|stop|results> <routine_id_hex>\n\
   read-dtc <brand> <ecu_index>\n\
   clear-dtc <brand> <ecu_index>\n\
+  did-scan <brand> <ecu_index> <start_hex> <end_hex> (0x22 read-class DID discovery)\n\
   ddt4all-list <projects.json> [filter]\n\
   ddt4all-ecus <projects.json> <project_code|name>\n\
 flags:\n\
   --mode sim|real        sim = full write tests, real = core-enforced read-only\n\
-  --elm host:port       use ELM327 ASCII over TCP instead of the in-process simulator";
+  --elm host:port        ELM327/STN ASCII over TCP (e.g. openlaunch-sim)\n\
+  --elm /dev/ttyUSB0     ELM327/STN serial port (Unix; append @baud to override 115200)\n\
+  --baud <n>             default serial baud rate (115200)\n\
+  --bus hs|ms            select HS-CAN (default) or Ford MS-CAN on an STN adapter";
 
 struct Parsed {
     mode: SafetyMode,
     elm: Option<String>,
+    baud: u32,
+    bus: CanBus,
     args: Vec<String>,
 }
 
 fn parse_args() -> Result<Parsed> {
     let mut mode = SafetyMode::Simulation;
     let mut elm = None;
+    let mut baud = 115_200u32;
+    let mut bus = CanBus::HighSpeed;
     let mut args = Vec::new();
     let mut it = std::env::args().skip(1).peekable();
     while let Some(a) = it.next() {
@@ -49,16 +57,27 @@ fn parse_args() -> Result<Parsed> {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --elm".into()))?;
                 elm = Some(v);
             }
+            "--baud" => {
+                let v = it.next().ok_or_else(|| Error::Protocol("missing value for --baud".into()))?;
+                baud = v
+                    .parse::<u32>()
+                    .map_err(|_| Error::Protocol(format!("bad baud rate '{v}'")))?;
+            }
+            "--bus" => {
+                let v = it.next().ok_or_else(|| Error::Protocol("missing value for --bus".into()))?;
+                bus = CanBus::parse(&v)
+                    .ok_or_else(|| Error::Protocol(format!("unknown bus '{v}' (hs|ms)")))?;
+            }
             "-h" | "--help" | "help" => return Err(Error::Protocol(USAGE.into())),
             other => args.push(other.to_string()),
         }
     }
-    Ok(Parsed { mode, elm, args })
+    Ok(Parsed { mode, elm, baud, bus, args })
 }
 
 enum CliTransport {
     Sim(MockTransport),
-    Elm(Elm327Transport<std::net::TcpStream>),
+    Elm(Elm327Transport<Elm327Stream>),
 }
 
 impl Transport for CliTransport {
@@ -77,9 +96,28 @@ impl Transport for CliTransport {
     }
 }
 
+fn split_elm_addr(raw: &str, default_baud: u32) -> Result<(String, u32)> {
+    if !raw.contains(':') {
+        if let Some((path, baud)) = raw.rsplit_once('@') {
+            let baud = baud
+                .parse::<u32>()
+                .map_err(|_| Error::Protocol(format!("bad serial baud '{baud}' in --elm")))?;
+            return Ok((path.to_string(), baud));
+        }
+    }
+    Ok((raw.to_string(), default_baud))
+}
+
 fn open_transport(parsed: &Parsed, brand: &'static BrandProfile) -> Result<CliTransport> {
     match &parsed.elm {
-        Some(addr) => Elm327Transport::connect_tcp(addr).map(CliTransport::Elm),
+        Some(raw) => {
+            let (addr, baud) = split_elm_addr(raw, parsed.baud)?;
+            let mut elm = Elm327Transport::connect(&addr, baud)?;
+            if parsed.bus == CanBus::MsCan {
+                elm.set_can_bus(CanBus::MsCan)?;
+            }
+            Ok(CliTransport::Elm(elm))
+        }
         None => Ok(CliTransport::Sim(MockTransport::new(brand))),
     }
 }
@@ -375,6 +413,40 @@ fn run(parsed: &Parsed) -> Result<String> {
                 "{{\"command\":\"clear-dtc\",\"brand\":\"{}\",\"ecu\":\"{}\",\"cleared\":true}}",
                 esc(brand.id),
                 esc(ecu.name)
+            ))
+        }
+        "did-scan" => {
+            let brand = brand(args.get(1))?;
+            let ecu = ecu_at(brand, args)?;
+            let start = parse_hex_u16(args, 3, "start_did")?;
+            let end = parse_hex_u16(args, 4, "end_did")?;
+            if start > end {
+                return Err(Error::Protocol(format!(
+                    "start_did 0x{start:04X} is greater than end_did 0x{end:04X}"
+                )));
+            }
+            let mut transport = open_transport(parsed, brand)?;
+            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let found = scan_dids(&mut client, ecu.request_id, start, end)?;
+            let dids: Vec<String> = found
+                .iter()
+                .map(|(did, data)| {
+                    format!(
+                        "{{\"did\":\"0x{:04X}\",\"data\":\"{}\"}}",
+                        did,
+                        hex(data)
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"did-scan\",\"brand\":\"{}\",\"ecu\":\"{}\",\"mode\":\"{}\",\"range\":[\"0x{:04X}\",\"0x{:04X}\"],\"count\":{},\"dids\":[{}]}}",
+                esc(brand.id),
+                esc(ecu.name),
+                parsed.mode.as_str(),
+                start,
+                end,
+                dids.len(),
+                dids.join(",")
             ))
         }
         "ddt4all-list" => {
