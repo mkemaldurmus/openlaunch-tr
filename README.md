@@ -34,7 +34,13 @@ Dependency-free Rust (std only) so it builds/tests offline with no downloads:
   service/calibration, battery registration, throttle relearn, SAS calibration,
   ABS bleed, TPMS reset, injector coding, gearbox adaptation, A/C calibration,
   CKP learn, NOx/AdBlue reset, fuel-filter reset, air-suspension calibration,
-  window normalization, proxy alignment, BSI reset), read-only vehicle health
+  window normalization, proxy alignment, BSI reset), actuation tests
+  (10 bi-directional IO controls: fuel pump, cooling fan, A/C clutch, horn,
+  headlamp, turn signal, wiper, brake lamps, door lock, window), advanced UDS
+  services (ECUReset 0x11, InputOutputControlByIdentifier 0x2F,
+  CommunicationControl 0x28, ControlDTCSetting 0x85, ReadDTCInformation 0x19
+  subfunctions 01/02/04/06/0A with DTC snapshots and extended data records),
+  standard ECU identification DIDs, read-only vehicle health
   report (all UDS modules + DTCs + OBD readiness/freeze frame/live PIDs),
   JSON Lines live-data logger, raw UDS/OBD request commands with the same
   read-only safety gate, std-only JSON stringifier, offline DTC description
@@ -85,6 +91,44 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- raw renault 0 22F190       #
 cargo run -p openlaunch-cli --bin openlaunch-cli -- raw renault 0 2EF199DEADBEEF --mode real # blocked
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-raw renault 010C       # raw OBD request via 0x7DF
 ```
+
+### Actuation tests and advanced UDS services
+
+`actuators <brand>` lists the bi-directional controls available for a brand;
+`actuate <brand> <id> <value>` runs the extended session + SecurityAccess +
+InputOutputControlByIdentifier (`0x2F`) sequence in the simulator. Toggle
+actuators accept `on`/`off`, percent actuators `0..100` (`on` = 100,
+`off` = 0); `release`, `reset` and `freeze` send IO-control parameters
+0x00/0x01/0x02 back to the ECU. `io-control` exposes the raw `0x2F` call,
+`ecu-reset` sends `0x11`, and `control-dtc` sends `0x85`.
+
+DTC information goes beyond the basic list: `dtc-info` reads the DTC count by
+status mask (`0x19 0x01`) plus the supported-DTC list (`0x19 0x0A`), and
+`dtc-detail` reads the snapshot/freeze-frame record (`0x19 0x04`, decoded into
+live readings) and extended data record (`0x19 0x06`: occurrence counter,
+aging counter, odometer and battery voltage at failure). All are read-class,
+so they work in `--mode real`; every control service above is blocked there
+by the core gate.
+
+```sh
+cargo run -p openlaunch-cli --bin openlaunch-cli -- actuators renault
+cargo run -p openlaunch-cli --bin openlaunch-cli -- actuate renault horn on
+cargo run -p openlaunch-cli --bin openlaunch-cli -- actuate renault cooling-fan 55
+cargo run -p openlaunch-cli --bin openlaunch-cli -- actuate renault cooling-fan release
+cargo run -p openlaunch-cli --bin openlaunch-cli -- io-control renault 0 F002 adjust 37
+cargo run -p openlaunch-cli --bin openlaunch-cli -- ecu-reset renault 0 hard
+cargo run -p openlaunch-cli --bin openlaunch-cli -- control-dtc renault 0 off
+cargo run -p openlaunch-cli --bin openlaunch-cli -- dtc-info renault 0
+cargo run -p openlaunch-cli --bin openlaunch-cli -- dtc-detail renault 0 P0301
+cargo run -p openlaunch-cli --bin openlaunch-cli -- actuate renault horn on --mode real # blocked
+```
+
+The simulator also answers the standard ECU identification DIDs in
+`0xF180..0xF1FF`: active session (`F186`), part number (`F187`), software
+number/version (`F188`/`F189`), supplier (`F18A`), serial number (`F18C`),
+VIN (`F190`), hardware/supplier versions (`F193`/`F195`), system name
+(`F197`) and the writable coding DID (`F199`), so `did-scan` finds all of
+them.
 
 ### Generic OBD-II / EOBD (SAE J1979)
 
@@ -289,8 +333,8 @@ Release on `v*` tags. The repo is public, so GitHub-hosted Actions run free.
 
 ## Next spikes
 
-- Expand brand packs beyond 3 ECUs and add real brand DID/DTC data; add an
-  interactive UDS/OBD terminal, DTC freeze-frame/snapshot records and DoIP.
+- Expand brand packs beyond 3 ECUs and add real brand DID/DTC data; add DoIP
+  transport, an interactive UDS/OBD terminal and a desktop UI.
 - Windows native serial HAL (Win32 COM port configuration); Linux SocketCAN is
   in place.
 - ddt4all ECU DID/parameter database importer (`ecu.zip`/XML, separate from

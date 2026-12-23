@@ -267,14 +267,204 @@ impl<'a, T: Transport> UdsClient<'a, T> {
         self.request(request_id, &[0x14, 0xFF, 0xFF, 0xFF])?;
         Ok(())
     }
+
+    /// ECUReset (0x11). Reset types: 0x01 hard, 0x02 key-off-on, 0x03 soft.
+    /// Blocked in RealReadOnly mode by the core gate.
+    pub fn ecu_reset(&mut self, request_id: u32, reset_type: u8) -> Result<()> {
+        let data = self.request(request_id, &[0x11, reset_type])?;
+        if data.len() < 2 || data[0] != 0x51 || data[1] != reset_type {
+            return Err(Error::Protocol("unexpected ECU reset response".into()));
+        }
+        Ok(())
+    }
+
+    /// InputOutputControlByIdentifier (0x2F). `control` is 0x00 return
+    /// control to ECU, 0x01 reset to default, 0x02 freeze current state or
+    /// 0x03 short-term adjustment (with `state`). Returns the response bytes
+    /// after the `6F <did>` echo: `[control, state...]`.
+    pub fn input_output_control(
+        &mut self,
+        request_id: u32,
+        did: u16,
+        control: u8,
+        state: &[u8],
+    ) -> Result<Vec<u8>> {
+        let [hi, lo] = did.to_be_bytes();
+        let mut payload = vec![0x2F, hi, lo, control];
+        payload.extend_from_slice(state);
+        let data = self.request(request_id, &payload)?;
+        if data.len() < 4 || data[0] != 0x6F || data[1] != hi || data[2] != lo {
+            return Err(Error::Protocol(format!(
+                "unexpected IO control response for DID 0x{did:04X}"
+            )));
+        }
+        Ok(data[3..].to_vec())
+    }
+
+    /// ControlDTCSetting (0x85): 0x01 on, 0x02 off. Blocked in real mode.
+    pub fn control_dtc_setting(&mut self, request_id: u32, setting: u8) -> Result<()> {
+        let data = self.request(request_id, &[0x85, setting])?;
+        if data.len() < 2 || data[0] != 0xC5 || data[1] != setting {
+            return Err(Error::Protocol(
+                "unexpected control DTC setting response".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// CommunicationControl (0x28): control type (0x00..0x03) and
+    /// communication type (0x01 normal, 0x02 network, 0x03 both).
+    pub fn communication_control(
+        &mut self,
+        request_id: u32,
+        control_type: u8,
+        communication_type: u8,
+    ) -> Result<()> {
+        let data = self.request(
+            request_id,
+            &[0x28, control_type, communication_type],
+        )?;
+        if data.len() < 2 || data[0] != 0x68 || data[1] != control_type {
+            return Err(Error::Protocol(
+                "unexpected communication control response".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// ReadDTCInformation (0x19) subfunction 0x01:
+    /// reportNumberOfDTCByStatusMask.
+    pub fn dtc_count(&mut self, request_id: u32, status_mask: u8) -> Result<DtcCount> {
+        let data = self.request(request_id, &[0x19, 0x01, status_mask])?;
+        if data.len() < 6 || data[0] != 0x59 || data[1] != 0x01 {
+            return Err(Error::Protocol("unexpected DTC count response".into()));
+        }
+        Ok(DtcCount {
+            availability_mask: data[2],
+            format: data[3],
+            count: u16::from_be_bytes([data[4], data[5]]),
+        })
+    }
+
+    /// ReadDTCInformation (0x19) subfunction 0x0A: reportSupportedDTC.
+    /// Includes DTCs whose status byte is 0x00 (supported but not stored).
+    pub fn read_supported_dtcs(&mut self, request_id: u32) -> Result<Vec<DtcRecord>> {
+        let data = self.request(request_id, &[0x19, 0x0A])?;
+        parse_dtc_list(&data, 0x0A)
+    }
+
+    fn read_dtc_detail(
+        &mut self,
+        request_id: u32,
+        sub: u8,
+        code: &str,
+        record: u8,
+    ) -> Result<(String, u8, u8, u8, Vec<u8>)> {
+        let dtc_bytes = dtc::encode_uds(code, 0x2F)?;
+        let data = self.request(
+            request_id,
+            &[0x19, sub, dtc_bytes[0], dtc_bytes[1], dtc_bytes[2], record],
+        )?;
+        if data.len() < 7 || data[0] != 0x59 || data[1] != sub {
+            return Err(Error::Protocol(format!(
+                "unexpected DTC detail response for subfunction 0x{sub:02X}"
+            )));
+        }
+        if data[2..5] != dtc_bytes {
+            return Err(Error::Protocol(
+                "DTC detail response echoes a different DTC".into(),
+            ));
+        }
+        Ok((
+            code.to_ascii_uppercase(),
+            data[4],
+            data[5],
+            data[6],
+            data[7..].to_vec(),
+        ))
+    }
+
+    /// ReadDTCInformation (0x19) subfunction 0x04:
+    /// reportDTCSnapshotRecordByDTCNumber. Returns the raw snapshot record
+    /// data bytes (after DTC status and record number).
+    pub fn read_dtc_snapshot(
+        &mut self,
+        request_id: u32,
+        code: &str,
+        record: u8,
+    ) -> Result<DtcSnapshotRecord> {
+        let (code, failure_type, status, record, data) =
+            self.read_dtc_detail(request_id, 0x04, code, record)?;
+        Ok(DtcSnapshotRecord { code, failure_type, status, record, data })
+    }
+
+    /// ReadDTCInformation (0x19) subfunction 0x06:
+    /// reportDTCExtDataRecordByDTCNumber. Returns the raw extended data
+    /// bytes after the echoed DTC status and record number.
+    pub fn read_dtc_extended_data(
+        &mut self,
+        request_id: u32,
+        code: &str,
+        record: u8,
+    ) -> Result<DtcExtendedDataRecord> {
+        let (code, failure_type, status, record, data) =
+            self.read_dtc_detail(request_id, 0x06, code, record)?;
+        Ok(DtcExtendedDataRecord { code, failure_type, status, record, data })
+    }
 }
 
-/// One UDS DTC record returned by ReadDTCInformation (0x19 0x02).
+fn parse_dtc_list(data: &[u8], sub: u8) -> Result<Vec<DtcRecord>> {
+    if data.len() < 3 || data[0] != 0x59 || data[1] != sub {
+        return Err(Error::Protocol(format!(
+            "unexpected DTC list response for subfunction 0x{sub:02X}"
+        )));
+    }
+    let mut out = Vec::new();
+    for chunk in data[3..].chunks_exact(4) {
+        let code = dtc::decode_uds(&chunk[..3])?;
+        out.push(DtcRecord {
+            code,
+            status: chunk[3],
+            failure_type: chunk[2],
+        });
+    }
+    Ok(out)
+}
+
+/// One UDS DTC record returned by ReadDTCInformation (0x19 0x02 / 0x0A).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DtcRecord {
     pub code: String,
     pub status: u8,
     pub failure_type: u8,
+}
+
+/// Result of ReadDTCInformation 0x19 0x01 (number of DTCs by status mask).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DtcCount {
+    pub availability_mask: u8,
+    pub format: u8,
+    pub count: u16,
+}
+
+/// Result of ReadDTCInformation 0x19 0x04 (snapshot / freeze-frame record).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DtcSnapshotRecord {
+    pub code: String,
+    pub failure_type: u8,
+    pub status: u8,
+    pub record: u8,
+    pub data: Vec<u8>,
+}
+
+/// Result of ReadDTCInformation 0x19 0x06 (extended data record).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DtcExtendedDataRecord {
+    pub code: String,
+    pub failure_type: u8,
+    pub status: u8,
+    pub record: u8,
+    pub data: Vec<u8>,
 }
 
 /// Scan a DID range with ReadDataByIdentifier (0x22, read-class so it also
@@ -519,10 +709,215 @@ mod tests {
             let mut client = UdsClient::new(&mut mock, mode);
             let found = scan_dids(&mut client, req, 0xF180, 0xF1FF).unwrap();
             let dids: Vec<u16> = found.iter().map(|(d, _)| *d).collect();
-            assert_eq!(dids, vec![0xF190, WRITABLE_CODING_DID]);
-            assert_eq!(found[0].1, brand.vin.as_bytes());
-            assert_eq!(found[1].1, vec![0x00, 0x00, 0x00, 0x00]);
+            assert_eq!(
+                dids,
+                vec![
+                    0xF186, 0xF187, 0xF188, 0xF189, 0xF18A, 0xF18C, 0xF190, 0xF193, 0xF195,
+                    0xF197, WRITABLE_CODING_DID
+                ]
+            );
+            let value = |did: u16| -> Vec<u8> {
+                found.iter().find(|(d, _)| *d == did).unwrap().1.clone()
+            };
+            assert_eq!(value(0xF186), vec![SESSION_DEFAULT]);
+            assert_eq!(value(0xF190), brand.vin.as_bytes());
+            assert_eq!(value(WRITABLE_CODING_DID), vec![0x00, 0x00, 0x00, 0x00]);
+            assert_eq!(value(0xF187).len(), 16);
+            assert_eq!(value(0xF18C).len(), 16);
+            assert_eq!(value(0xF197), {
+                let mut name = vec![b' '; 20];
+                name[..6].copy_from_slice(b"Engine");
+                name
+            });
         }
+    }
+
+    #[test]
+    fn sim_advanced_uds_ecu_reset_and_io_control() {
+        let brand = by_id("renault").unwrap();
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
+        let req = brand.ecus[0].request_id;
+
+        // Reset is rejected with an unknown reset type.
+        assert_eq!(
+            client.ecu_reset(req, 0x7F),
+            Err(Error::Nrc { service: 0x11, code: 0x12 })
+        );
+        unlock(&mut client, req);
+        client.write_did(req, WRITABLE_CODING_DID, &[1, 2, 3, 4]).unwrap();
+
+        // IO control before security/after unlock; need fresh session+security.
+        let fan = crate::sim::IO_COOLING_FAN;
+        let rec = client.input_output_control(req, fan, 0x03, &[75]).unwrap();
+        assert_eq!(rec, vec![0x03, 75]);
+        assert_eq!(
+            client.input_output_control(req, fan, 0x03, &[101]),
+            Err(Error::Nrc { service: 0x2F, code: 0x31 })
+        );
+        assert_eq!(
+            client.input_output_control(req, 0x1234, 0x03, &[1]),
+            Err(Error::Nrc { service: 0x2F, code: 0x31 })
+        );
+        assert_eq!(
+            client.input_output_control(req, fan, 0x07, &[1]),
+            Err(Error::Nrc { service: 0x2F, code: 0x12 })
+        );
+        assert_eq!(
+            client.input_output_control(req, fan, 0x03, &[]),
+            Err(Error::Nrc { service: 0x2F, code: 0x13 })
+        );
+        assert_eq!(
+            client.input_output_control(req, fan, 0x02, &[]).unwrap(),
+            vec![0x02, 75]
+        );
+        assert_eq!(
+            client.input_output_control(req, fan, 0x01, &[]).unwrap(),
+            vec![0x01, 0]
+        );
+        assert_eq!(
+            client.input_output_control(req, fan, 0x00, &[]).unwrap(),
+            vec![0x00]
+        );
+
+        // Harsh reset returns to default session and relocks; coding persists.
+        client.ecu_reset(req, crate::sim::RESET_HARD).unwrap();
+        assert_eq!(
+            client.write_did(req, WRITABLE_CODING_DID, &[9]),
+            Err(Error::Nrc { service: 0x2E, code: 0x7F })
+        );
+        assert_eq!(
+            client.read_did(req, WRITABLE_CODING_DID).unwrap(),
+            vec![1, 2, 3, 4]
+        );
+        assert_eq!(client.read_did(req, 0xF186).unwrap(), vec![SESSION_DEFAULT]);
+    }
+
+    #[test]
+    fn sim_advanced_uds_control_services() {
+        let brand = by_id("fiat").unwrap();
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
+        let req = brand.ecus[0].request_id;
+
+        // Session-gated services need extended session.
+        assert_eq!(
+            client.control_dtc_setting(req, 0x02),
+            Err(Error::Nrc { service: 0x85, code: 0x7F })
+        );
+        assert_eq!(
+            client.communication_control(req, 0x00, 0x01),
+            Err(Error::Nrc { service: 0x28, code: 0x7F })
+        );
+        client.diagnostic_session_control(req, SESSION_EXTENDED).unwrap();
+        client.control_dtc_setting(req, 0x02).unwrap();
+        assert_eq!(
+            client.control_dtc_setting(req, 0x09),
+            Err(Error::Nrc { service: 0x85, code: 0x12 })
+        );
+        client.communication_control(req, 0x03, 0x01).unwrap();
+        assert_eq!(
+            client.communication_control(req, 0x00, 0x09),
+            Err(Error::Nrc { service: 0x28, code: 0x12 })
+        );
+
+        // Real mode blocks every control service, including communication.
+        drop(client);
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::RealReadOnly);
+        for (result, service) in [
+            (client.ecu_reset(req, crate::sim::RESET_SOFT).map(|_| ()), 0x11),
+            (
+                client
+                    .control_dtc_setting(req, 0x02)
+                    .map(|_| ()),
+                0x85,
+            ),
+            (
+                client.communication_control(req, 0x00, 0x01).map(|_| ()),
+                0x28,
+            ),
+            (
+                client
+                    .input_output_control(req, crate::sim::IO_HORN, 0x03, &[1])
+                    .map(|_| ()),
+                0x2F,
+            ),
+        ] {
+            assert!(
+                matches!(result, Err(Error::Blocked(_))),
+                "service 0x{service:02X} should be blocked, got {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sim_dtc_information_subfunctions_snapshots_and_extended_data() {
+        let brand = by_id("renault").unwrap();
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
+        let req = brand.ecus[0].request_id;
+        let code = brand.dtcs[0].0;
+
+        let count = client.dtc_count(req, 0xFF).unwrap();
+        assert_eq!(count.count as usize, brand.dtcs.len());
+        assert_eq!(count.availability_mask, 0xFF);
+        assert_eq!(count.format, 0x01);
+        assert_eq!(client.dtc_count(req, 0x00).unwrap().count, 0);
+
+        let supported = client.read_supported_dtcs(req).unwrap();
+        assert_eq!(supported.len(), brand.dtcs.len());
+        assert!(supported.iter().all(|d| d.status == crate::sim::SIM_DTC_STATUS));
+
+        let snapshot = client.read_dtc_snapshot(req, code, 0x01).unwrap();
+        assert_eq!(snapshot.code, code);
+        assert_eq!(snapshot.record, 0x01);
+        assert_eq!(snapshot.status, crate::sim::SIM_DTC_STATUS);
+        let entries =
+            crate::obd::snapshot_entries(&snapshot.data).expect("snapshot layout");
+        assert_eq!(entries.len(), 4);
+        let dids: Vec<u16> = entries.iter().map(|(d, _)| *d).collect();
+        assert_eq!(dids, vec![0x0104, 0x0105, 0x010C, 0x010D]);
+        let rpm = crate::obd::decode_pid(0x0C, &entries[2].1).unwrap();
+        assert_eq!(rpm.value, Some(1450.0));
+        let coolant = crate::obd::decode_pid(0x05, &entries[1].1).unwrap();
+        assert_eq!(coolant.value, Some(72.0));
+        // Whole-record request (0xFF) is accepted too.
+        assert_eq!(
+            client.read_dtc_snapshot(req, code, 0xFF).unwrap().record,
+            0xFF
+        );
+        assert_eq!(
+            client.read_dtc_snapshot(req, "P0999", 0x01),
+            Err(Error::Nrc { service: 0x19, code: 0x31 })
+        );
+
+        let ext = client.read_dtc_extended_data(req, code, 0x01).unwrap();
+        assert_eq!(ext.code, code);
+        assert!(ext.data.len() >= 8);
+        assert_eq!(ext.data[0], 3); // occurrence counter
+        assert_eq!(ext.data[1], 15); // aging counter
+        assert_eq!(
+            u32::from_be_bytes([ext.data[2], ext.data[3], ext.data[4], ext.data[5]]),
+            123_456
+        );
+
+        // Reading with a required session extended and unlocked: 0x19 is read-class.
+        // After clear, supported DTCs remain with status 0.
+        client.clear_dtcs(req).unwrap();
+        let after = client.read_supported_dtcs(req).unwrap();
+        assert!(after.iter().all(|d| d.status == 0x00));
+        assert_eq!(client.dtc_count(req, 0xFF).unwrap().count, 0);
+        assert_eq!(
+            client.read_dtc_snapshot(req, code, 0x01),
+            Err(Error::Nrc { service: 0x19, code: 0x31 })
+        );
+        assert!(client.read_dtc_records(req).unwrap().is_empty());
+        // Unsupported subfunction -> incorrectSubFunction.
+        assert_eq!(
+            client.request(req, &[0x19, 0x03]),
+            Err(Error::Nrc { service: 0x19, code: 0x12 })
+        );
     }
 
     #[test]

@@ -16,6 +16,41 @@ pub const SESSION_EXTENDED: u8 = 0x03;
 pub const WRITABLE_CODING_DID: u16 = 0xF199;
 pub const DEFAULT_CODING: [u8; 4] = [0x00, 0x00, 0x00, 0x00];
 
+/// ECUReset (0x11) reset types.
+pub const RESET_HARD: u8 = 0x01;
+pub const RESET_KEY_OFF_ON: u8 = 0x02;
+pub const RESET_SOFT: u8 = 0x03;
+
+/// Simulated InputOutputControlByIdentifier (0x2F) actuator DIDs.
+pub const IO_FUEL_PUMP: u16 = 0xF001;
+pub const IO_COOLING_FAN: u16 = 0xF002;
+pub const IO_AC_CLUTCH: u16 = 0xF003;
+pub const IO_HORN: u16 = 0xF004;
+pub const IO_HEADLAMP_LOW: u16 = 0xF005;
+pub const IO_TURN_SIGNAL_LEFT: u16 = 0xF006;
+pub const IO_WIPER: u16 = 0xF007;
+pub const IO_BRAKE_LAMP: u16 = 0xF008;
+pub const IO_DOOR_LOCK: u16 = 0xF009;
+pub const IO_WINDOW_FRONT: u16 = 0xF00A;
+
+/// Actuator metadata for an IO-control DID: `(name, max_state_value)`.
+/// Toggle actuators use 0/1; percent actuators accept 0..=100.
+pub fn io_control_meta(did: u16) -> Option<(&'static str, u8)> {
+    match did {
+        IO_FUEL_PUMP => Some(("Fuel pump relay", 1)),
+        IO_COOLING_FAN => Some(("Cooling fan speed", 100)),
+        IO_AC_CLUTCH => Some(("A/C compressor clutch", 1)),
+        IO_HORN => Some(("Horn", 1)),
+        IO_HEADLAMP_LOW => Some(("Low beam headlamp", 1)),
+        IO_TURN_SIGNAL_LEFT => Some(("Left turn signal", 1)),
+        IO_WIPER => Some(("Wiper speed", 100)),
+        IO_BRAKE_LAMP => Some(("Brake lamps", 1)),
+        IO_DOOR_LOCK => Some(("Door lock actuators", 1)),
+        IO_WINDOW_FRONT => Some(("Front window motors", 100)),
+        _ => None,
+    }
+}
+
 /// Fixed seed used by the simulator's SecurityAccess level 1.
 pub const SIM_SEED: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
 
@@ -105,6 +140,12 @@ pub struct SimEcu {
     pub coding: Vec<u8>,
     /// Routine id -> status (0 idle, 1 running, 2 completed).
     pub routines: Vec<(u16, u8)>,
+    /// Last commanded IO-control state per actuator DID.
+    pub io_states: Vec<(u16, Vec<u8>)>,
+    /// ControlDTCSetting (0x85): 0x01 on, 0x02 off.
+    pub dtc_setting: u8,
+    /// Last CommunicationControl (0x28) control type.
+    pub comm_control: u8,
 }
 
 impl SimEcu {
@@ -117,7 +158,39 @@ impl SimEcu {
             seed_outstanding: false,
             coding: DEFAULT_CODING.to_vec(),
             routines: Vec::new(),
+            io_states: Vec::new(),
+            dtc_setting: 0x01,
+            comm_control: 0x00,
         }
+    }
+
+    fn reset(&mut self) {
+        self.session = SESSION_DEFAULT;
+        self.unlocked = false;
+        self.seed_outstanding = false;
+        self.routines.iter_mut().for_each(|(_, s)| *s = 0);
+        self.io_states.clear();
+        self.dtc_setting = 0x01;
+        self.comm_control = 0x00;
+    }
+
+    fn io_state(&self, did: u16) -> Option<&[u8]> {
+        self.io_states
+            .iter()
+            .find(|(d, _)| *d == did)
+            .map(|(_, s)| s.as_slice())
+    }
+
+    fn set_io_state(&mut self, did: u16, state: Vec<u8>) {
+        if let Some((_, s)) = self.io_states.iter_mut().find(|(d, _)| *d == did) {
+            *s = state;
+        } else {
+            self.io_states.push((did, state));
+        }
+    }
+
+    fn clear_io_state(&mut self, did: u16) {
+        self.io_states.retain(|(d, _)| *d != did);
     }
 
     fn set_routine(&mut self, rid: u16, status: u8) {
@@ -135,7 +208,97 @@ impl SimEcu {
             .map(|(_, s)| *s)
             .unwrap_or(0)
     }
+}
 
+fn ascii_field(text: &str, len: usize, pad: u8) -> Vec<u8> {
+    let mut out = vec![pad; len];
+    let bytes = text.as_bytes();
+    let n = bytes.len().min(len);
+    out[..n].copy_from_slice(&bytes[..n]);
+    out
+}
+
+fn sim_serial(brand: &BrandProfile, ecu: &SimEcu) -> Vec<u8> {
+    let mut h1: u32 = 0x811C_9DC5;
+    let mut h2: u32 = 0x0100_0193;
+    for b in brand.id.bytes().chain(ecu.profile.name.bytes()) {
+        h1 = (h1 ^ b as u32).wrapping_mul(0x0100_0193);
+        h2 = (h2 ^ (b as u32).rotate_left(3)).wrapping_mul(0x0100_0193);
+    }
+    format!("{h1:08X}{h2:08X}").into_bytes()
+}
+
+/// Simulated value for one ReadDataByIdentifier (0x22) DID.
+fn sim_did_value(ecu: &SimEcu, brand: &BrandProfile, did: u16) -> Option<Vec<u8>> {
+    let id_upper = brand.id.to_ascii_uppercase();
+    let ecu_short: String = ecu
+        .profile
+        .name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(4)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    match did {
+        0xF186 => Some(vec![ecu.session]),
+        0xF187 => Some(ascii_field(&format!("OL-{id_upper}-PN"), 16, b'0')),
+        0xF188 => Some(ascii_field(
+            &format!("SW-{id_upper}-{ecu_short}"),
+            16,
+            b'0',
+        )),
+        0xF189 => Some(ascii_field("01.0", 4, b' ')),
+        0xF18A => Some(ascii_field("OPENLAUNCH-SIM", 16, b' ')),
+        0xF18C => Some(sim_serial(brand, ecu)),
+        0xF190 => Some(brand.vin.as_bytes().to_vec()),
+        0xF193 => Some(ascii_field("H1.0", 4, b' ')),
+        0xF195 => Some(ascii_field("S1.0", 4, b' ')),
+        0xF197 => Some(ascii_field(ecu.profile.name, 20, b' ')),
+        WRITABLE_CODING_DID => Some(ecu.coding.clone()),
+        _ => None,
+    }
+}
+
+fn sim_dtc_by_code<'a>(
+    brand: &'a BrandProfile,
+    code: &str,
+) -> Option<(usize, &'a (&'static str, &'static str))> {
+    brand
+        .dtcs
+        .iter()
+        .enumerate()
+        .find(|(_, (c, _))| c.eq_ignore_ascii_case(code))
+}
+
+/// Simulated DTC snapshot record data (record number 0x01), using snapshot
+/// DIDs `0x01xx` whose low byte is the matching OBD Mode 01 PID:
+/// `[count, DID hi, DID lo, value...]`.
+fn sim_dtc_snapshot(dtc_index: usize) -> Vec<u8> {
+    let i = dtc_index as u8;
+    let load = 45u8.saturating_add(i.saturating_mul(5));
+    let coolant = 72u8.saturating_add(i.saturating_mul(3)) + 40;
+    let rpm: u16 = 1450 + dtc_index as u16 * 120;
+    let speed = 42u8.saturating_add(i.saturating_mul(4));
+    let mut out = vec![0x04];
+    out.extend_from_slice(&[0x01, 0x04, load]);
+    out.extend_from_slice(&[0x01, 0x05, coolant]);
+    out.extend_from_slice(&[0x01, 0x0C]);
+    out.extend_from_slice(&rpm.wrapping_mul(4).to_be_bytes());
+    out.extend_from_slice(&[0x01, 0x0D, speed]);
+    out
+}
+
+/// Simulated extended data record (record number 0x01):
+/// `[occurrence_counter, aging_counter, odometer_km u32 BE, battery_mv u16 BE]`.
+fn sim_dtc_ext_data(dtc_index: usize) -> Vec<u8> {
+    let occurrence = 3u8.saturating_add(dtc_index as u8);
+    let aging = 15u8.saturating_sub(dtc_index as u8);
+    let odometer: u32 = 123_456 + dtc_index as u32 * 1_250;
+    let battery_mv: u16 = 14_100 - dtc_index as u16 * 150;
+    let mut out = vec![occurrence, aging];
+    out.extend_from_slice(&odometer.to_be_bytes());
+    out.extend_from_slice(&battery_mv.to_be_bytes());
+    out
 }
 
 fn handle_uds(ecu: &mut SimEcu, brand: &BrandProfile, payload: &[u8]) -> Result<Vec<u8>> {
@@ -163,23 +326,93 @@ fn handle_uds(ecu: &mut SimEcu, brand: &BrandProfile, payload: &[u8]) -> Result<
                 vec![0x7E, payload[1]]
             }
         }
+        0x11 => {
+            if payload.len() < 2 {
+                nrc(0x11, 0x13)
+            } else {
+                match payload[1] {
+                    RESET_HARD | RESET_KEY_OFF_ON | RESET_SOFT => {
+                        let sub = payload[1];
+                        ecu.reset();
+                        vec![0x51, sub]
+                    }
+                    _ => nrc(0x11, 0x12),
+                }
+            }
+        }
         0x22 => {
             if payload.len() < 3 {
                 nrc(0x22, 0x13)
             } else {
                 let did = u16::from_be_bytes([payload[1], payload[2]]);
-                match did {
-                    0xF190 => {
-                        let mut r = vec![0x62, 0xF1, 0x90];
-                        r.extend_from_slice(brand.vin.as_bytes());
-                        r
-                    }
-                    WRITABLE_CODING_DID => {
+                match sim_did_value(ecu, brand, did) {
+                    Some(value) => {
                         let mut r = vec![0x62, payload[1], payload[2]];
-                        r.extend_from_slice(&ecu.coding);
+                        r.extend_from_slice(&value);
                         r
                     }
-                    _ => nrc(0x22, 0x31),
+                    None => nrc(0x22, 0x31),
+                }
+            }
+        }
+        0x28 => {
+            if ecu.session != SESSION_EXTENDED {
+                nrc(0x28, 0x7F)
+            } else if payload.len() < 3 {
+                nrc(0x28, 0x13)
+            } else {
+                let control = payload[1];
+                let comm_type = payload[2];
+                if control <= 0x03 && (1..=3).contains(&comm_type) {
+                    ecu.comm_control = control;
+                    vec![0x68, control]
+                } else {
+                    nrc(0x28, 0x12)
+                }
+            }
+        }
+        0x2F => {
+            if ecu.session != SESSION_EXTENDED {
+                nrc(0x2F, 0x7F)
+            } else if !ecu.unlocked {
+                nrc(0x2F, 0x33)
+            } else if payload.len() < 4 {
+                nrc(0x2F, 0x13)
+            } else {
+                let did = u16::from_be_bytes([payload[1], payload[2]]);
+                let control = payload[3];
+                let state = &payload[4..];
+                match io_control_meta(did) {
+                    None => nrc(0x2F, 0x31),
+                    Some((_, max)) => match control {
+                        0x00 => {
+                            ecu.clear_io_state(did);
+                            vec![0x6F, payload[1], payload[2], 0x00]
+                        }
+                        0x01 => {
+                            ecu.set_io_state(did, vec![0]);
+                            vec![0x6F, payload[1], payload[2], 0x01, 0x00]
+                        }
+                        0x02 => {
+                            let current = ecu.io_state(did).map(|s| s.to_vec()).unwrap_or(vec![0]);
+                            let mut r = vec![0x6F, payload[1], payload[2], 0x02];
+                            r.extend_from_slice(&current);
+                            r
+                        }
+                        0x03 => {
+                            if state.len() != 1 {
+                                nrc(0x2F, 0x13)
+                            } else if state[0] > max {
+                                nrc(0x2F, 0x31)
+                            } else {
+                                ecu.set_io_state(did, state.to_vec());
+                                let mut r = vec![0x6F, payload[1], payload[2], 0x03];
+                                r.extend_from_slice(state);
+                                r
+                            }
+                        }
+                        _ => nrc(0x2F, 0x12),
+                    },
                 }
             }
         }
@@ -262,14 +495,102 @@ fn handle_uds(ecu: &mut SimEcu, brand: &BrandProfile, payload: &[u8]) -> Result<
             }
         }
         0x19 => {
-            let mut r = vec![0x59, 0x02, 0xFF];
-            if !ecu.dtcs_cleared {
-                for (code, _) in brand.dtcs {
-                    r.extend_from_slice(&dtc::encode_uds(code, 0x2F)?);
-                    r.push(SIM_DTC_STATUS);
+            let sub = payload.get(1).copied().unwrap_or(0);
+            match sub {
+                // reportNumberOfDTCByStatusMask
+                0x01 => {
+                    if payload.len() < 3 {
+                        nrc(0x19, 0x13)
+                    } else {
+                        let mask = payload[2];
+                        let count = if ecu.dtcs_cleared {
+                            0
+                        } else if SIM_DTC_STATUS & mask != 0 {
+                            brand.dtcs.len()
+                        } else {
+                            0
+                        };
+                        let mut r = vec![0x59, 0x01, 0xFF, 0x01];
+                        r.extend_from_slice(&(count as u16).to_be_bytes());
+                        r
+                    }
+                }
+                // reportDTCByStatusMask
+                0x02 => {
+                    let mask = payload.get(2).copied().unwrap_or(0xFF);
+                    let mut r = vec![0x59, 0x02, 0xFF];
+                    if !ecu.dtcs_cleared && SIM_DTC_STATUS & mask != 0 {
+                        for (code, _) in brand.dtcs {
+                            r.extend_from_slice(&dtc::encode_uds(code, 0x2F)?);
+                            r.push(SIM_DTC_STATUS);
+                        }
+                    }
+                    r
+                }
+                // reportDTCSnapshotRecordByDTCNumber
+                0x04 => {
+                    if payload.len() < 6 {
+                        nrc(0x19, 0x13)
+                    } else {
+                        let code = dtc::decode_uds(&payload[2..5])?;
+                        let record = payload[5];
+                        match sim_dtc_by_code(brand, &code) {
+                            Some((idx, _))
+                                if !ecu.dtcs_cleared && (record == 0x01 || record == 0xFF) =>
+                            {
+                                let mut r = vec![0x59, 0x04, payload[2], payload[3], payload[4], SIM_DTC_STATUS, record];
+                                r.extend_from_slice(&sim_dtc_snapshot(idx));
+                                r
+                            }
+                            _ => nrc(0x19, 0x31),
+                        }
+                    }
+                }
+                // reportDTCExtDataRecordByDTCNumber
+                0x06 => {
+                    if payload.len() < 6 {
+                        nrc(0x19, 0x13)
+                    } else {
+                        let code = dtc::decode_uds(&payload[2..5])?;
+                        let record = payload[5];
+                        match sim_dtc_by_code(brand, &code) {
+                            Some((idx, _))
+                                if !ecu.dtcs_cleared && (record == 0x01 || record == 0xFF) =>
+                            {
+                                let mut r = vec![0x59, 0x06, payload[2], payload[3], payload[4], SIM_DTC_STATUS, record];
+                                r.extend_from_slice(&sim_dtc_ext_data(idx));
+                                r
+                            }
+                            _ => nrc(0x19, 0x31),
+                        }
+                    }
+                }
+                // reportSupportedDTC
+                0x0A => {
+                    let mut r = vec![0x59, 0x0A, 0xFF];
+                    for (code, _) in brand.dtcs {
+                        r.extend_from_slice(&dtc::encode_uds(code, 0x2F)?);
+                        r.push(if ecu.dtcs_cleared { 0x00 } else { SIM_DTC_STATUS });
+                    }
+                    r
+                }
+                _ => nrc(0x19, 0x12),
+            }
+        }
+        0x85 => {
+            if ecu.session != SESSION_EXTENDED {
+                nrc(0x85, 0x7F)
+            } else if payload.len() < 2 {
+                nrc(0x85, 0x13)
+            } else {
+                match payload[1] {
+                    0x01 | 0x02 => {
+                        ecu.dtc_setting = payload[1];
+                        vec![0xC5, payload[1]]
+                    }
+                    _ => nrc(0x85, 0x12),
                 }
             }
-            r
         }
         0x14 => {
             ecu.dtcs_cleared = true;

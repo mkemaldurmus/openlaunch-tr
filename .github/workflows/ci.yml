@@ -49,11 +49,24 @@ jobs:
           ./target/release/openlaunch-cli function renault oil-reset
           ./target/release/openlaunch-cli function renault steering-angle-calibration
           ./target/release/openlaunch-cli function vag gearbox-adaptation
+          ./target/release/openlaunch-cli actuators renault
+          ./target/release/openlaunch-cli actuate renault horn on
+          ./target/release/openlaunch-cli actuate renault cooling-fan 55
+          ./target/release/openlaunch-cli actuate renault cooling-fan release
+          ./target/release/openlaunch-cli io-control renault 0 F002 adjust 37
+          ./target/release/openlaunch-cli ecu-reset renault 0 hard
+          ./target/release/openlaunch-cli control-dtc renault 0 off
+          ./target/release/openlaunch-cli dtc-info renault 0
+          ./target/release/openlaunch-cli dtc-detail renault 0 P0301
           ./target/release/openlaunch-cli clear-dtc renault 0 --mode real || true
           ! ./target/release/openlaunch-cli obd-clear-dtc renault --mode real
           ! ./target/release/openlaunch-cli macro renault macros/coding_write.json --mode real
           ! ./target/release/openlaunch-cli function renault oil-reset --mode real
           ! ./target/release/openlaunch-cli raw renault 0 2EF199DEADBEEF --mode real
+          ! ./target/release/openlaunch-cli actuate renault horn on --mode real
+          ! ./target/release/openlaunch-cli ecu-reset renault 0 hard --mode real
+          ! ./target/release/openlaunch-cli control-dtc renault 0 off --mode real
+          ! ./target/release/openlaunch-cli io-control renault 0 F002 adjust 37 --mode real
 
       - name: Smoke test ELM327 TCP loopback
         run: |

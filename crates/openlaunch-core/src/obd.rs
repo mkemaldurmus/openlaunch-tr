@@ -591,6 +591,35 @@ pub fn decode_pid(pid: u8, data: &[u8]) -> Result<PidReading> {
     })
 }
 
+/// Parse a UDS DTC snapshot record whose snapshot DIDs are `0x01xx` (low
+/// byte = matching OBD Mode 01 PID): `[count, DID hi, DID lo, value...]`.
+/// Returns `None` if the data does not follow that layout.
+pub fn snapshot_entries(data: &[u8]) -> Option<Vec<(u16, Vec<u8>)>> {
+    let count = *data.first()? as usize;
+    let mut pos = 1usize;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        if pos + 2 > data.len() {
+            return None;
+        }
+        let did = u16::from_be_bytes([data[pos], data[pos + 1]]);
+        if did >> 8 != 0x01 {
+            return None;
+        }
+        let meta = pid_meta((did & 0xFF) as u8)?;
+        pos += 2;
+        if pos + meta.bytes > data.len() {
+            return None;
+        }
+        out.push((did, data[pos..pos + meta.bytes].to_vec()));
+        pos += meta.bytes;
+    }
+    if pos != data.len() {
+        return None;
+    }
+    Some(out)
+}
+
 // ---------------------------------------------------------------------------
 // Client
 // ---------------------------------------------------------------------------

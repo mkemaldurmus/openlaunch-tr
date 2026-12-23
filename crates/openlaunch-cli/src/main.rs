@@ -1,3 +1,4 @@
+use openlaunch_core::actuation::{self as actuation, run_actuation};
 use openlaunch_core::brands::{by_id, BrandProfile, EcuProfile, BRANDS};
 use openlaunch_core::ddt4all::{Ddt4allDb, Ddt4allProject};
 use openlaunch_core::dtc::{describe_or_generic, failure_type_name};
@@ -5,7 +6,9 @@ use openlaunch_core::elm327::{CanBus, Elm327Stream, Elm327Transport};
 use openlaunch_core::functions::{self as functions, FunctionAction};
 use openlaunch_core::health::build_health_report;
 use openlaunch_core::macro_runner::{run_macro, Macro, MacroRun};
-use openlaunch_core::obd::{pid_meta, ObdClient, PidReading};
+use openlaunch_core::obd::{
+    decode_pid, pid_meta, snapshot_entries, ObdClient, PidReading,
+};
 use openlaunch_core::sim::{
     routine_name, routine_status_name, sim_key_for_seed, MockTransport, SESSION_EXTENDED,
 };
@@ -22,6 +25,13 @@ commands:\n\
   obd-raw <brand> <hex_payload>                      raw OBD-II request via functional 0x7DF\n\
   functions <brand>                                  guided service functions offered for brand\n\
   function <brand> <function_id> [run|start|stop|status] [ecu_index]  run guided function\n\
+  actuators <brand>                                  actuation tests (bi-directional controls)\n\
+  actuate <brand> <actuator_id> <on|off|0..100|release|reset|freeze> [ecu_index]\n\
+  io-control <brand> <ecu_index> <did_hex> <return|reset|freeze|adjust> [state_hex]\n\
+  ecu-reset <brand> <ecu_index> [hard|key-off-on|soft]\n\
+  control-dtc <brand> <ecu_index> <on|off>           ControlDTCSetting (0x85)\n\
+  dtc-info <brand> <ecu_index> [status_mask_hex]     DTC count + supported DTC list\n\
+  dtc-detail <brand> <ecu_index> <dtc_code>          snapshot + extended data records\n\
   scan <brand>\n\
   sweep <brand>\n\
   session <brand> <ecu_index> <session_hex>          (e.g. 03 extended)\n\
@@ -594,6 +604,317 @@ fn run(parsed: &Parsed) -> Result<String> {
                 stages.join(","),
                 f.requires_security,
                 esc(f.notes)
+            ))
+        }
+        "actuators" => {
+            let brand = brand(args.get(1))?;
+            let list: Vec<String> = actuation::for_brand(brand)
+                .into_iter()
+                .map(|a| {
+                    let (idx, ecu_name, request_id) =
+                        match functions::resolve_ecu_index(brand, a.role) {
+                            Some(i) => {
+                                let e = &brand.ecus[i];
+                                (
+                                    i.to_string(),
+                                    format!("\"{}\"", esc(e.name)),
+                                    format!("\"0x{:03X}\"", e.request_id),
+                                )
+                            }
+                            None => ("null".into(), "null".into(), "null".into()),
+                        };
+                    format!(
+                        "{{\"id\":\"{}\",\"name\":\"{}\",\"description\":\"{}\",\"did\":\"0x{:04X}\",\"kind\":\"{}\",\"ecu_role\":\"{}\",\"ecu_index\":{},\"ecu_name\":{},\"request_id\":{},\"notes\":\"{}\"}}",
+                        esc(a.id),
+                        esc(a.name),
+                        esc(a.description),
+                        a.did,
+                        a.kind.as_str(),
+                        a.role.as_str(),
+                        idx,
+                        ecu_name,
+                        request_id,
+                        esc(a.notes)
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"actuators\",\"brand\":\"{}\",\"count\":{},\"actuators\":[{}]}}",
+                esc(brand.id),
+                list.len(),
+                list.join(",")
+            ))
+        }
+        "actuate" => {
+            let brand = brand(args.get(1))?;
+            let id = args
+                .get(2)
+                .ok_or_else(|| Error::Protocol(format!("missing actuator_id\n{USAGE}")))?;
+            let a = actuation::by_id(id).ok_or_else(|| {
+                Error::Protocol(format!(
+                    "unknown actuator '{id}' (try: actuators {})",
+                    brand.id
+                ))
+            })?;
+            let command = args
+                .get(3)
+                .ok_or_else(|| Error::Protocol(format!("missing actuator value\n{USAGE}")))?;
+            let ecu_override = match args.get(4) {
+                Some(raw) => Some(raw.parse::<usize>().map_err(|_| {
+                    Error::Protocol(format!("bad ecu_index '{raw}'"))
+                })?),
+                None => None,
+            };
+            let mut transport = open_transport(parsed, brand)?;
+            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let run = run_actuation(&mut client, brand, a, command, ecu_override)?;
+            Ok(format!(
+                "{{\"command\":\"actuate\",\"brand\":\"{}\",\"mode\":\"{}\",\"id\":\"{}\",\"name\":\"{}\",\"did\":\"0x{:04X}\",\"ecu_index\":{},\"ecu_name\":\"{}\",\"requested\":\"{}\",\"control\":\"0x{:02X}\",\"state\":\"{}\",\"record\":\"{}\",\"notes\":\"{}\"}}",
+                esc(brand.id),
+                parsed.mode.as_str(),
+                esc(run.actuator_id),
+                esc(run.actuator_name),
+                run.did,
+                run.ecu_index,
+                esc(run.ecu_name),
+                esc(&run.command),
+                run.control,
+                hex_spaced(&run.state),
+                hex_spaced(&run.record),
+                esc(a.notes)
+            ))
+        }
+        "io-control" => {
+            let brand = brand(args.get(1))?;
+            let ecu = ecu_at(brand, args)?;
+            let did = parse_hex_u16(args, 3, "did")?;
+            let action = args
+                .get(4)
+                .ok_or_else(|| Error::Protocol(format!("missing io action\n{USAGE}")))?;
+            let (action_name, control) = match action.to_ascii_lowercase().as_str() {
+                "return" | "return-control" => ("return", 0x00u8),
+                "reset" | "reset-default" => ("reset", 0x01),
+                "freeze" => ("freeze", 0x02),
+                "adjust" | "set" => ("adjust", 0x03),
+                other => {
+                    return Err(Error::Protocol(format!(
+                        "unknown io action '{other}' (return|reset|freeze|adjust)"
+                    )))
+                }
+            };
+            let state = if control == 0x03 {
+                parse_hex_bytes(args, 5, "state")?
+            } else {
+                if args.get(5).is_some() {
+                    return Err(Error::Protocol(
+                        "state bytes are only valid with the 'adjust' action".into(),
+                    ));
+                }
+                Vec::new()
+            };
+            let mut transport = open_transport(parsed, brand)?;
+            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            if parsed.mode == SafetyMode::Simulation {
+                client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
+                client.security_access(ecu.request_id, 0x01, sim_key_for_seed)?;
+            }
+            let record = client.input_output_control(ecu.request_id, did, control, &state)?;
+            Ok(format!(
+                "{{\"command\":\"io-control\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"did\":\"0x{:04X}\",\"did_name\":{},\"action\":\"{}\",\"control\":\"0x{:02X}\",\"state\":\"{}\",\"record\":\"{}\"}}",
+                esc(brand.id),
+                parsed.mode.as_str(),
+                esc(ecu.name),
+                did,
+                opt_str_json(openlaunch_core::sim::io_control_meta(did).map(|(n, _)| n)),
+                action_name,
+                control,
+                hex_spaced(&state),
+                hex_spaced(&record)
+            ))
+        }
+        "ecu-reset" => {
+            let brand = brand(args.get(1))?;
+            let ecu = ecu_at(brand, args)?;
+            let (name, code) = match args.get(3).map(|s| s.to_ascii_lowercase()) {
+                None => ("hard".to_string(), 0x01u8),
+                Some(raw) => match raw.as_str() {
+                    "hard" | "hard-reset" | "1" => ("hard".to_string(), 0x01),
+                    "key-off-on" | "keyoffon" | "key-off-on-reset" | "2" => {
+                        ("key-off-on".to_string(), 0x02)
+                    }
+                    "soft" | "soft-reset" | "3" => ("soft".to_string(), 0x03),
+                    other => {
+                        return Err(Error::Protocol(format!(
+                            "unknown reset type '{other}' (hard|key-off-on|soft)"
+                        )))
+                    }
+                },
+            };
+            let mut transport = open_transport(parsed, brand)?;
+            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            client.ecu_reset(ecu.request_id, code)?;
+            Ok(format!(
+                "{{\"command\":\"ecu-reset\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"reset_type\":\"{}\",\"reset_code\":\"0x{:02X}\",\"reset\":true}}",
+                esc(brand.id),
+                parsed.mode.as_str(),
+                esc(ecu.name),
+                name,
+                code
+            ))
+        }
+        "control-dtc" => {
+            let brand = brand(args.get(1))?;
+            let ecu = ecu_at(brand, args)?;
+            let raw = args
+                .get(3)
+                .ok_or_else(|| Error::Protocol(format!("missing on|off\n{USAGE}")))?;
+            let (name, setting) = match raw.to_ascii_lowercase().as_str() {
+                "on" | "enable" | "1" => ("on", 0x01u8),
+                "off" | "disable" | "2" => ("off", 0x02),
+                other => {
+                    return Err(Error::Protocol(format!(
+                        "unknown DTC setting '{other}' (on|off)"
+                    )))
+                }
+            };
+            let mut transport = open_transport(parsed, brand)?;
+            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            if parsed.mode == SafetyMode::Simulation {
+                client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
+            }
+            client.control_dtc_setting(ecu.request_id, setting)?;
+            Ok(format!(
+                "{{\"command\":\"control-dtc\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"setting\":\"{}\",\"setting_code\":\"0x{:02X}\"}}",
+                esc(brand.id),
+                parsed.mode.as_str(),
+                esc(ecu.name),
+                name,
+                setting
+            ))
+        }
+        "dtc-info" => {
+            let brand = brand(args.get(1))?;
+            let ecu = ecu_at(brand, args)?;
+            let mask = match args.get(3) {
+                Some(raw) => u8::from_str_radix(strip_hex(raw), 16).map_err(|_| {
+                    Error::Protocol(format!("bad status mask '{raw}' (hex byte, e.g. FF)"))
+                })?,
+                None => 0xFF,
+            };
+            let mut transport = open_transport(parsed, brand)?;
+            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let count = client.dtc_count(ecu.request_id, mask)?;
+            let supported = client.read_supported_dtcs(ecu.request_id)?;
+            let list: Vec<String> = supported
+                .iter()
+                .map(|d| {
+                    format!(
+                        "{{\"code\":\"{}\",\"description\":\"{}\",\"status\":\"0x{:02X}\",\"failure_type\":\"0x{:02X}\",\"failure_type_name\":\"{}\"}}",
+                        esc(&d.code),
+                        esc(describe_or_generic(&d.code)),
+                        d.status,
+                        d.failure_type,
+                        esc(failure_type_name(d.failure_type))
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"dtc-info\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"status_mask\":\"0x{:02X}\",\"dtc_count\":{},\"availability_mask\":\"0x{:02X}\",\"format\":\"0x{:02X}\",\"supported\":[{}]}}",
+                esc(brand.id),
+                parsed.mode.as_str(),
+                esc(ecu.name),
+                mask,
+                count.count,
+                count.availability_mask,
+                count.format,
+                list.join(",")
+            ))
+        }
+        "dtc-detail" => {
+            let brand = brand(args.get(1))?;
+            let ecu = ecu_at(brand, args)?;
+            let raw_code = args
+                .get(3)
+                .ok_or_else(|| Error::Protocol(format!("missing DTC code\n{USAGE}")))?;
+            let code = raw_code.to_ascii_uppercase();
+            let mut transport = open_transport(parsed, brand)?;
+            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let snapshot = client.read_dtc_snapshot(ecu.request_id, &code, 0x01)?;
+            let ext = client.read_dtc_extended_data(ecu.request_id, &code, 0x01)?;
+            let entries_json = match snapshot_entries(&snapshot.data) {
+                Some(entries) => {
+                    let items: Vec<String> = entries
+                        .iter()
+                        .map(|(did, bytes)| {
+                            let pid = (*did & 0xFF) as u8;
+                            match decode_pid(pid, bytes) {
+                                Ok(r) => {
+                                    let value = match r.value {
+                                        Some(v) if v.is_finite() => format!("{v}"),
+                                        _ => "null".into(),
+                                    };
+                                    format!(
+                                        "{{\"did\":\"0x{:04X}\",\"pid\":\"0x{:02X}\",\"name\":\"{}\",\"value\":{},\"unit\":\"{}\",\"text\":\"{}\",\"raw\":\"{}\"}}",
+                                        did,
+                                        pid,
+                                        esc(r.name),
+                                        value,
+                                        esc(r.unit),
+                                        esc(&r.text),
+                                        hex(&bytes)
+                                    )
+                                }
+                                Err(_) => format!(
+                                    "{{\"did\":\"0x{:04X}\",\"raw\":\"{}\"}}",
+                                    did,
+                                    hex(bytes)
+                                ),
+                            }
+                        })
+                        .collect();
+                    format!("[{}]", items.join(","))
+                }
+                None => "null".to_string(),
+            };
+            let (occ, aging, odo, battery_mv) = if ext.data.len() >= 8 {
+                (
+                    Some(ext.data[0]),
+                    Some(ext.data[1]),
+                    Some(u32::from_be_bytes([
+                        ext.data[2], ext.data[3], ext.data[4], ext.data[5],
+                    ])),
+                    Some(u16::from_be_bytes([ext.data[6], ext.data[7]])),
+                )
+            } else {
+                (None, None, None, None)
+            };
+            let opt_u32 = |v: Option<u32>| match v {
+                Some(n) => n.to_string(),
+                None => "null".into(),
+            };
+            let opt_u16 = |v: Option<u16>| match v {
+                Some(n) => n.to_string(),
+                None => "null".into(),
+            };
+            Ok(format!(
+                "{{\"command\":\"dtc-detail\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"code\":\"{}\",\"description\":\"{}\",\"status\":\"0x{:02X}\",\"failure_type\":\"0x{:02X}\",\"failure_type_name\":\"{}\",\"snapshot\":{{\"record\":{},\"entries\":{},\"raw\":\"{}\"}},\"extended\":{{\"record\":{},\"raw\":\"{}\",\"occurrence_counter\":{},\"aging_counter\":{},\"odometer_km\":{},\"battery_mv\":{}}}}}",
+                esc(brand.id),
+                parsed.mode.as_str(),
+                esc(ecu.name),
+                esc(&snapshot.code),
+                esc(describe_or_generic(&snapshot.code)),
+                snapshot.status,
+                snapshot.failure_type,
+                esc(failure_type_name(snapshot.failure_type)),
+                snapshot.record,
+                entries_json,
+                hex(&snapshot.data),
+                ext.record,
+                hex(&ext.data),
+                opt_u32(occ.map(|v| v as u32)),
+                opt_u32(aging.map(|v| v as u32)),
+                opt_u32(odo),
+                opt_u16(battery_mv)
             ))
         }
         "scan" => {
