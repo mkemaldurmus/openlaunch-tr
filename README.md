@@ -51,7 +51,9 @@ Dependency-free Rust (std only) so it builds/tests offline with no downloads:
   ELM327/STN ASCII transport over TCP or
   serial (11-bit and 29-bit CAN, STN HS-CAN/MS-CAN switching, std-only Unix
   serial via `stty`) + TCP server, ddt4all `projects.json` importer
-  (std-only JSON parser), brand profiles, in-memory simulator (session +
+  (std-only JSON parser), brand profiles with 8–9 ECU topology packs
+  (engine/powertrain, gearbox, ABS, SRS airbag, instrument cluster, EPS
+  steering, HVAC, parking assist, body), in-memory simulator (session +
   security gating, writable coding DID, simulated routines, multi-frame
   request reassembly, live OBD-II data with changing samples).
 - `crates/openlaunch-cli` — `openlaunch-cli` (diagnostic CLI),
@@ -374,7 +376,7 @@ Release on `v*` tags. The repo is public, so GitHub-hosted Actions run free.
 
 ## Next spikes
 
-- Expand brand packs beyond 3 ECUs and add real brand DID/DTC data; add an
+- Add real brand DID/DTC data on top of the 8–9 ECU topology packs; add an
   interactive UDS/OBD terminal and a desktop UI.
 - Windows native serial HAL (Win32 COM port configuration); Linux SocketCAN
   and cross-platform DoIP are in place.

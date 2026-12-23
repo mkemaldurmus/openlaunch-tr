@@ -599,7 +599,13 @@ mod tests {
         ));
         client.tester_present(req).unwrap();
         let found = sweep(&mut client, &[(0x7E0, 0x7EF)]).unwrap();
-        assert_eq!(found, vec![SweptEcu { request_id: 0x7E0, response_id: 0x7E8 }]);
+        assert_eq!(
+            found,
+            vec![
+                SweptEcu { request_id: 0x7E0, response_id: 0x7E8 },
+                SweptEcu { request_id: 0x7E1, response_id: 0x7E9 },
+            ]
+        );
     }
 
     #[test]
@@ -687,7 +693,10 @@ mod tests {
         let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
         let found = sweep(&mut client, STANDARD_SWEEP_RANGES).unwrap();
         let ids: Vec<(u32, u32)> = found.iter().map(|e| (e.request_id, e.response_id)).collect();
-        assert_eq!(ids, vec![(0x720, 0x728), (0x760, 0x768), (0x7E0, 0x7E8)]);
+        assert_eq!(
+            ids,
+            vec![(0x720, 0x728), (0x760, 0x768), (0x7E0, 0x7E8), (0x7E1, 0x7E9)]
+        );
     }
 
     #[test]
@@ -697,7 +706,14 @@ mod tests {
         let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
         let found = sweep(&mut client, STANDARD_SWEEP_RANGES).unwrap();
         let ids: Vec<(u32, u32)> = found.iter().map(|e| (e.request_id, e.response_id)).collect();
-        assert_eq!(ids, vec![(0x300, 0x308), (0x330, 0x338), (0x360, 0x368)]);
+        assert_eq!(
+            ids,
+            vec![
+                (0x300, 0x308), (0x310, 0x318), (0x330, 0x338), (0x340, 0x348),
+                (0x350, 0x358), (0x360, 0x368), (0x370, 0x378), (0x380, 0x388),
+                (0x390, 0x398),
+            ]
+        );
     }
 
     #[test]
