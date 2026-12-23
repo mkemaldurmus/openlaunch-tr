@@ -69,6 +69,73 @@ pub fn parse(input: &str) -> Result<Json> {
     Ok(value)
 }
 
+/// Escape a string for embedding in JSON (quotes included).
+pub fn quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{0008}' => out.push_str("\\b"),
+            '\u{000C}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Serialize a [`Json`] value to compact JSON text (std-only, no serde).
+pub fn stringify(value: &Json) -> String {
+    let mut out = String::new();
+    write_json(value, &mut out);
+    out
+}
+
+fn write_json(value: &Json, out: &mut String) {
+    match value {
+        Json::Null => out.push_str("null"),
+        Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Json::Number(n) => {
+            if !n.is_finite() {
+                out.push_str("null");
+            } else if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 {
+                out.push_str(&format!("{}", *n as i64));
+            } else {
+                out.push_str(&format!("{n}"));
+            }
+        }
+        Json::String(s) => out.push_str(&quote(s)),
+        Json::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_json(item, out);
+            }
+            out.push(']');
+        }
+        Json::Object(entries) => {
+            out.push('{');
+            for (i, (key, val)) in entries.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&quote(key));
+                out.push(':');
+                write_json(val, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
@@ -324,5 +391,18 @@ mod tests {
         assert!(parse(r#""unterminated"#).is_err());
         assert!(parse("1 trailing").is_err());
         assert!(parse("").is_err());
+    }
+
+    #[test]
+    fn stringifies_and_roundtrips_json() {
+        let value = parse(r#"{"a": [1, -2.5, true, false, null], "b": "x\n\"y\"\\é", "c": {"d": 3}}"#)
+            .unwrap();
+        let text = stringify(&value);
+        let again = parse(&text).unwrap();
+        assert_eq!(value, again);
+        assert!(text.contains(r#""b":"x\n\"y\"\\é""#));
+        assert!(text.contains(r#""a":[1,-2.5,true,false,null]"#));
+        assert_eq!(quote("\u{0001}\t"), "\"\\u0001\\t\"");
+        assert_eq!(stringify(&Json::Number(f64::NAN)), "null");
     }
 }

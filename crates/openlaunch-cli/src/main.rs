@@ -3,6 +3,7 @@ use openlaunch_core::ddt4all::{Ddt4allDb, Ddt4allProject};
 use openlaunch_core::dtc::{describe_or_generic, failure_type_name};
 use openlaunch_core::elm327::{CanBus, Elm327Stream, Elm327Transport};
 use openlaunch_core::functions::{self as functions, FunctionAction};
+use openlaunch_core::health::build_health_report;
 use openlaunch_core::macro_runner::{run_macro, Macro, MacroRun};
 use openlaunch_core::obd::{pid_meta, ObdClient, PidReading};
 use openlaunch_core::sim::{
@@ -16,6 +17,9 @@ use openlaunch_core::uds::{autoscan, scan_dids, sweep, UdsClient, STANDARD_SWEEP
 const USAGE: &str = "usage: openlaunch-cli <command> [args] [--mode sim|real] [--elm addr | --can iface]\n\
 commands:\n\
   brands\n\
+  health <brand> [out.json]                          read-only full vehicle health report\n\
+  raw <brand> <ecu_index> <hex_payload>              raw UDS request via ISO-TP (mode-gated)\n\
+  obd-raw <brand> <hex_payload>                      raw OBD-II request via functional 0x7DF\n\
   functions <brand>                                  guided service functions offered for brand\n\
   function <brand> <function_id> [run|start|stop|status] [ecu_index]  run guided function\n\
   scan <brand>\n\
@@ -32,6 +36,7 @@ commands:\n\
   obd-status <brand>                                 MIL, DTC count and readiness monitors\n\
   obd-read <brand> <pid_hex>                         read/decode one OBD-II PID\n\
   obd-live <brand> <pid_hex,pid_hex,...> [samples]   sample PIDs (default 1; --interval-ms)\n\
+  obd-log <brand> <pid_hex,...> <samples> <out.jsonl> log live PID samples as JSON Lines\n\
   obd-dtc <brand> [stored|pending|permanent|all]     generic OBD-II DTCs + descriptions\n\
   obd-clear-dtc <brand>                              OBD Mode 04 (blocked in --mode real)\n\
   obd-freeze <brand>                                 Mode 02 freeze-frame DTC + PIDs\n\
@@ -362,6 +367,54 @@ fn macro_run_json(
     )
 }
 
+fn parse_pid_list(raw: &str) -> Result<Vec<u8>> {
+    let mut pids = Vec::new();
+    for part in raw.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let pid = u8::from_str_radix(strip_hex(part), 16).map_err(|_| {
+            Error::Protocol(format!("bad pid '{part}' (expected hex byte, e.g. 0C)"))
+        })?;
+        pids.push(pid);
+    }
+    if pids.is_empty() {
+        return Err(Error::Protocol("at least one PID is required".into()));
+    }
+    Ok(pids)
+}
+
+fn parse_samples(raw: Option<&String>) -> Result<u32> {
+    let samples = match raw {
+        Some(raw) => raw
+            .parse::<u32>()
+            .map_err(|_| Error::Protocol(format!("bad sample count '{raw}'")))?,
+        None => 1,
+    };
+    if samples == 0 {
+        return Err(Error::Protocol("sample count must be >= 1".into()));
+    }
+    Ok(samples)
+}
+
+fn sample_delay(parsed: &Parsed, index: u32) -> Result<()> {
+    if index > 0 && parsed.interval_ms > 0 {
+        if parsed.interval_ms > 3_600_000 {
+            return Err(Error::Protocol("--interval-ms is too large".into()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(parsed.interval_ms));
+    }
+    Ok(())
+}
+
+fn now_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
 fn pid_reading_json(r: &PidReading) -> String {
     let value = match r.value {
         Some(v) if v.is_finite() => format!("{v}"),
@@ -391,6 +444,51 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .map(|b| format!("\"{}\"", esc(b.id)))
                 .collect();
             Ok(format!("{{\"brands\":[{}]}}", ids.join(",")))
+        }
+        "health" => {
+            let brand = brand(args.get(1))?;
+            let mut transport = open_transport(parsed, brand)?;
+            let report = build_health_report(&mut transport, brand, parsed.mode);
+            let text = report.to_json_string();
+            if let Some(path) = args.get(2) {
+                std::fs::write(path, format!("{text}\n"))
+                    .map_err(|e| Error::Io(format!("write {path}: {e}")))?;
+            }
+            Ok(text)
+        }
+        "raw" => {
+            let brand = brand(args.get(1))?;
+            let ecu = ecu_at(brand, args)?;
+            let payload = parse_hex_bytes(args, 3, "payload")?;
+            let mut transport = open_transport(parsed, brand)?;
+            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let (response_id, data) = client.request_with_id(ecu.request_id, &payload)?;
+            Ok(format!(
+                "{{\"command\":\"raw\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"request_id\":\"0x{:03X}\",\"tx\":\"{}\",\"response_id\":\"0x{:03X}\",\"response\":\"{}\"}}",
+                esc(brand.id),
+                parsed.mode.as_str(),
+                esc(ecu.name),
+                ecu.request_id,
+                hex_spaced(&payload),
+                response_id,
+                hex_spaced(&data)
+            ))
+        }
+        "obd-raw" => {
+            let brand = brand(args.get(1))?;
+            let payload = parse_hex_bytes(args, 2, "payload")?;
+            let mut transport = open_transport(parsed, brand)?;
+            let mut obd = ObdClient::new(&mut transport, parsed.mode);
+            let (response_id, data) = obd.raw_request(&payload)?;
+            Ok(format!(
+                "{{\"command\":\"obd-raw\",\"brand\":\"{}\",\"mode\":\"{}\",\"request_id\":\"0x{:03X}\",\"tx\":\"{}\",\"response_id\":\"0x{:03X}\",\"response\":\"{}\"}}",
+                esc(brand.id),
+                parsed.mode.as_str(),
+                obd.request_id(),
+                hex_spaced(&payload),
+                response_id,
+                hex_spaced(&data)
+            ))
         }
         "functions" => {
             let brand = brand(args.get(1))?;
@@ -790,66 +888,68 @@ fn run(parsed: &Parsed) -> Result<String> {
                 pid_reading_json(&reading)
             ))
         }
-        "obd-live" => {
+        "obd-live" | "obd-log" => {
+            let log_mode = cmd == "obd-log";
             let brand = brand(args.get(1))?;
             let raw_pids = args
                 .get(2)
                 .ok_or_else(|| Error::Protocol(format!("missing pid list\n{USAGE}")))?;
-            let mut pids = Vec::new();
-            for part in raw_pids.split(',') {
-                let part = part.trim();
-                if part.is_empty() {
-                    continue;
-                }
-                let pid = u8::from_str_radix(strip_hex(part), 16).map_err(|_| {
-                    Error::Protocol(format!("bad pid '{part}' (expected hex byte, e.g. 0C)"))
-                })?;
-                pids.push(pid);
-            }
-            if pids.is_empty() {
-                return Err(Error::Protocol("obd-live needs at least one PID".into()));
-            }
-            let samples = match args.get(3) {
-                Some(raw) => raw
-                    .parse::<u32>()
-                    .map_err(|_| Error::Protocol(format!("bad sample count '{raw}'")))?,
-                None => 1,
+            let pids = parse_pid_list(raw_pids)?;
+            let samples = parse_samples(args.get(3))?;
+            let log_path = if log_mode {
+                Some(
+                    args.get(4)
+                        .ok_or_else(|| Error::Protocol(format!("missing out.jsonl\n{USAGE}")))?,
+                )
+            } else {
+                None
             };
-            if samples == 0 {
-                return Err(Error::Protocol("sample count must be >= 1".into()));
-            }
-            if samples > 1 && parsed.interval_ms > 0 {
-                // Cap runaway values while still allowing slow logging.
-                if parsed.interval_ms > 3_600_000 {
-                    return Err(Error::Protocol("--interval-ms is too large".into()));
-                }
-            }
             let mut transport = open_transport(parsed, brand)?;
             let mut obd = ObdClient::new(&mut transport, parsed.mode);
-            let mut rows = Vec::new();
+            let mut rows: Vec<(u128, String)> = Vec::new();
             for i in 0..samples {
-                if i > 0 && parsed.interval_ms > 0 {
-                    std::thread::sleep(std::time::Duration::from_millis(parsed.interval_ms));
-                }
+                sample_delay(parsed, i)?;
                 let mut readings = Vec::new();
                 for &pid in &pids {
                     let reading = obd.read_pid(pid)?;
                     readings.push(pid_reading_json(&reading));
                 }
-                let ts = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0);
-                rows.push(format!(
-                    "{{\"t_ms\":{ts},\"readings\":[{}]}}",
-                    readings.join(",")
+                rows.push((now_ms(), readings.join(",")));
+            }
+            if let Some(path) = log_path {
+                let mut file = String::new();
+                for (ts, readings) in &rows {
+                    file.push_str(&format!(
+                        "{{\"t_ms\":{ts},\"brand\":\"{}\",\"mode\":\"{}\",\"readings\":[{}]}}\n",
+                        esc(brand.id),
+                        parsed.mode.as_str(),
+                        readings
+                    ));
+                }
+                std::fs::write(path, file)
+                    .map_err(|e| Error::Io(format!("write {path}: {e}")))?;
+                let pid_labels: Vec<String> = pids
+                    .iter()
+                    .map(|p| format!("\"0x{p:02X}\""))
+                    .collect();
+                return Ok(format!(
+                    "{{\"command\":\"obd-log\",\"brand\":\"{}\",\"mode\":\"{}\",\"file\":\"{}\",\"samples\":{},\"pids\":[{}]}}",
+                    esc(brand.id),
+                    parsed.mode.as_str(),
+                    esc(path),
+                    samples,
+                    pid_labels.join(",")
                 ));
             }
+            let json_rows: Vec<String> = rows
+                .iter()
+                .map(|(ts, readings)| format!("{{\"t_ms\":{ts},\"readings\":[{readings}]}}"))
+                .collect();
             Ok(format!(
                 "{{\"command\":\"obd-live\",\"brand\":\"{}\",\"mode\":\"{}\",\"samples\":[{}]}}",
                 esc(brand.id),
                 parsed.mode.as_str(),
-                rows.join(",")
+                json_rows.join(",")
             ))
         }
         "obd-dtc" => {

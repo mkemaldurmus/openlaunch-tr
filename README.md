@@ -34,7 +34,10 @@ Dependency-free Rust (std only) so it builds/tests offline with no downloads:
   service/calibration, battery registration, throttle relearn, SAS calibration,
   ABS bleed, TPMS reset, injector coding, gearbox adaptation, A/C calibration,
   CKP learn, NOx/AdBlue reset, fuel-filter reset, air-suspension calibration,
-  window normalization, proxy alignment, BSI reset), offline DTC description
+  window normalization, proxy alignment, BSI reset), read-only vehicle health
+  report (all UDS modules + DTCs + OBD readiness/freeze frame/live PIDs),
+  JSON Lines live-data logger, raw UDS/OBD request commands with the same
+  read-only safety gate, std-only JSON stringifier, offline DTC description
   lookup, Linux SocketCAN raw transport (direct libc
   FFI, no crates) + virtual-ECU server, ELM327/STN ASCII transport over TCP or
   serial (11-bit and 29-bit CAN, STN HS-CAN/MS-CAN switching, std-only Unix
@@ -62,6 +65,25 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- read-dtc ford 1
 cargo run -p openlaunch-cli --bin openlaunch-cli -- clear-dtc renault 0            # sim: works
 cargo run -p openlaunch-cli --bin openlaunch-cli -- clear-dtc renault 0 --mode real # blocked
 cargo run -p openlaunch-cli --bin openlaunch-cli -- write-did renault 0 F199 DEADBEEF --mode real # blocked
+```
+
+### Vehicle health report and live-data logging
+
+`health <brand> [out.json]` is a read-only full-vehicle scan: every brand-pack
+module is probed for UDS DTC records and VIN, and the OBD-II layer adds Mode 09
+vehicle info, Mode 01 monitor status/readiness, Mode 03/07/0A DTCs, Mode 02
+freeze frame and a set of live Mode 01 PIDs. The report is compact JSON with a
+top-level rating (`faults`, `attention`, `healthy`) and summary counts; saving
+to a file writes the same JSON.
+
+```sh
+cargo run -p openlaunch-cli --bin openlaunch-cli -- health renault
+cargo run -p openlaunch-cli --bin openlaunch-cli -- health fiat /tmp/fiat-health.json
+cargo run -p openlaunch-cli --bin openlaunch-cli -- health renault --mode real  # read-only, allowed
+cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-log renault 0C,05,42 5 /tmp/live.jsonl --interval-ms 200
+cargo run -p openlaunch-cli --bin openlaunch-cli -- raw renault 0 22F190       # raw UDS request via ISO-TP
+cargo run -p openlaunch-cli --bin openlaunch-cli -- raw renault 0 2EF199DEADBEEF --mode real # blocked
+cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-raw renault 010C       # raw OBD request via 0x7DF
 ```
 
 ### Generic OBD-II / EOBD (SAE J1979)
@@ -267,8 +289,8 @@ Release on `v*` tags. The repo is public, so GitHub-hosted Actions run free.
 
 ## Next spikes
 
-- Vehicle health report / live-data logging and an interactive UDS/OBD
-  terminal; expand brand packs beyond 3 ECUs and add real brand DID data.
+- Expand brand packs beyond 3 ECUs and add real brand DID/DTC data; add an
+  interactive UDS/OBD terminal, DTC freeze-frame/snapshot records and DoIP.
 - Windows native serial HAL (Win32 COM port configuration); Linux SocketCAN is
   in place.
 - ddt4all ECU DID/parameter database importer (`ecu.zip`/XML, separate from

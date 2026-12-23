@@ -642,6 +642,26 @@ impl<'a, T: Transport> ObdClient<'a, T> {
         Ok(data)
     }
 
+    /// Send an arbitrary OBD-II request payload through the same safety gate
+    /// and return the responder id plus raw response bytes (e.g. Mode 06).
+    pub fn raw_request(&mut self, payload: &[u8]) -> Result<(u32, Vec<u8>)> {
+        if payload.is_empty() {
+            return Err(Error::Protocol("empty OBD request".into()));
+        }
+        let sid = payload[0];
+        let (response_id, data) = self.uds.request_with_id(self.request_id, payload)?;
+        let expected = sid.wrapping_add(0x40);
+        if data.is_empty() || data[0] != expected {
+            return Err(Error::Protocol(format!(
+                "unexpected OBD response SID (expected 0x{expected:02X}, got {})",
+                data.first()
+                    .map(|b| format!("0x{b:02X}"))
+                    .unwrap_or_else(|| "empty".into())
+            )));
+        }
+        Ok((response_id, data))
+    }
+
     /// Mode 01: read raw PID bytes (without the `41 <pid>` echo).
     pub fn read_pid_raw(&mut self, pid: u8) -> Result<Vec<u8>> {
         let data = self.obd_request(&[0x01, pid])?;
@@ -795,13 +815,42 @@ impl<'a, T: Transport> ObdClient<'a, T> {
             .to_string())
     }
 
-    /// Collect all Mode 09 vehicle information supported by the ECU.
+    /// Collect Mode 09 vehicle information supported by the ECU. VIN is
+    /// required; calibration IDs, CVNs and ECU name are best-effort so a
+    /// missing optional PID does not fail the whole info read.
     pub fn vehicle_info(&mut self) -> Result<VehicleInfo> {
+        let supported = match self.supported_info_pids() {
+            Ok(pids) => pids,
+            Err(Error::Nrc { .. }) | Err(Error::Timeout) => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        let wants = |pid: u8| supported.is_empty() || supported.contains(&pid);
+        if !supported.is_empty() && !supported.contains(&0x02) {
+            return Err(Error::Protocol(
+                "ECU does not advertise Mode 09 VIN (PID 02)".into(),
+            ));
+        }
+        let vin = self.read_vin()?;
+        let calibration_ids = if wants(0x04) {
+            self.read_calibration_ids().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let cvns = if wants(0x06) {
+            self.read_cvns().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let ecu_name = if wants(0x0A) {
+            self.read_ecu_name().unwrap_or_default()
+        } else {
+            String::new()
+        };
         Ok(VehicleInfo {
-            vin: self.read_vin()?,
-            calibration_ids: self.read_calibration_ids()?,
-            cvns: self.read_cvns()?,
-            ecu_name: self.read_ecu_name()?,
+            vin,
+            calibration_ids,
+            cvns,
+            ecu_name,
         })
     }
 
