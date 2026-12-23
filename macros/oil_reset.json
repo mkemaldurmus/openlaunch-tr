@@ -1,0 +1,36 @@
+{
+  "name": "Oil service reset (simulator)",
+  "description": "Extended session, SecurityAccess level 1 and RoutineControl FF00 against the in-memory simulator.",
+  "brand": "renault",
+  "steps": [
+    {
+      "name": "enter extended session",
+      "tx": "10 03",
+      "expect": "50 03"
+    },
+    {
+      "name": "request security seed",
+      "tx": "27 01",
+      "expect": "67 01 12 34 56 78"
+    },
+    {
+      "name": "send security key",
+      "tx": "27 02 B7 6E F3 22",
+      "expect": "67 02",
+      "save": "security_unlocked"
+    },
+    {
+      "name": "start oil service reset routine",
+      "tx": "31 01 FF 00",
+      "expect": "71 01 FF 00 01",
+      "save": "routine_started"
+    },
+    {
+      "name": "poll routine result",
+      "tx": "31 03 FF 00",
+      "expect_prefix": "71 03 FF 00",
+      "expect_min_len": 5,
+      "save": "routine_result"
+    }
+  ]
+}

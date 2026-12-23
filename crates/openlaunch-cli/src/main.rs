@@ -2,6 +2,7 @@ use openlaunch_core::brands::{by_id, BrandProfile, EcuProfile, BRANDS};
 use openlaunch_core::ddt4all::{Ddt4allDb, Ddt4allProject};
 use openlaunch_core::dtc::{describe_or_generic, failure_type_name};
 use openlaunch_core::elm327::{CanBus, Elm327Stream, Elm327Transport};
+use openlaunch_core::macro_runner::{run_macro, Macro, MacroRun};
 use openlaunch_core::obd::{pid_meta, ObdClient, PidReading};
 use openlaunch_core::sim::{routine_name, sim_key_for_seed, MockTransport, SESSION_EXTENDED};
 #[cfg(target_os = "linux")]
@@ -30,6 +31,7 @@ commands:\n\
   obd-clear-dtc <brand>                              OBD Mode 04 (blocked in --mode real)\n\
   obd-freeze <brand>                                 Mode 02 freeze-frame DTC + PIDs\n\
   obd-info <brand>                                   Mode 09 VIN, calibration IDs, CVN, ECU name\n\
+  macro <brand> <macro.json> [ecu_index]             run a recorded TX/RX JSON macro (exit 2 if failed)\n\
   ddt4all-list <projects.json> [filter]\n\
   ddt4all-ecus <projects.json> <project_code|name>\n\
 flags:\n\
@@ -276,6 +278,83 @@ fn opt_hex(id: Option<u32>, width: usize) -> String {
         Some(v) => format!("\"0x{:0width$X}\"", v, width = width),
         None => "null".to_string(),
     }
+}
+
+fn hex_spaced(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn opt_str_json(value: Option<&str>) -> String {
+    match value {
+        Some(s) => format!("\"{}\"", esc(s)),
+        None => "null".to_string(),
+    }
+}
+
+fn opt_hex_json(id: Option<u32>) -> String {
+    match id {
+        Some(v) => format!("\"0x{v:X}\""),
+        None => "null".to_string(),
+    }
+}
+
+fn macro_run_json(
+    run: &MacroRun,
+    brand: &BrandProfile,
+    file: &str,
+    mode: SafetyMode,
+    ecu_name: &str,
+) -> String {
+    let steps: Vec<String> = run
+        .steps
+        .iter()
+        .map(|s| {
+            format!(
+                "{{\"index\":{},\"name\":\"{}\",\"request_id\":{},\"tx\":{},\"response_id\":{},\"response\":{},\"ok\":{},\"error\":{},\"failure_allowed\":{},\"saved_as\":{},\"elapsed_ms\":{}}}",
+                s.index,
+                esc(&s.name),
+                opt_hex_json(s.request_id),
+                s.tx.as_deref()
+                    .map(|b| format!("\"{}\"", hex_spaced(b)))
+                    .unwrap_or_else(|| "null".into()),
+                opt_hex_json(s.response_id),
+                s.response
+                    .as_deref()
+                    .map(|b| format!("\"{}\"", hex_spaced(b)))
+                    .unwrap_or_else(|| "null".into()),
+                s.ok,
+                opt_str_json(s.error.as_deref()),
+                s.failure_allowed,
+                opt_str_json(s.saved_as.as_deref()),
+                s.elapsed_ms
+            )
+        })
+        .collect();
+    let failed_index = run.steps.iter().position(|s| !s.ok);
+    let failed_json = match failed_index {
+        Some(i) => format!(
+            "{{\"index\":{},\"name\":\"{}\"}}",
+            run.steps[i].index,
+            esc(&run.steps[i].name)
+        ),
+        None => "null".to_string(),
+    };
+    format!(
+        "{{\"command\":\"macro\",\"brand\":\"{}\",\"ecu\":\"{}\",\"file\":\"{}\",\"name\":\"{}\",\"mode\":\"{}\",\"passed\":{},\"failed_step\":{},\"elapsed_ms\":{},\"steps\":[{}]}}",
+        esc(brand.id),
+        esc(ecu_name),
+        esc(file),
+        esc(&run.name),
+        mode.as_str(),
+        run.passed,
+        failed_json,
+        run.elapsed_ms,
+        steps.join(",")
+    )
 }
 
 fn pid_reading_json(r: &PidReading) -> String {
@@ -762,6 +841,35 @@ fn run(parsed: &Parsed) -> Result<String> {
                 cvns.join(","),
                 esc(&info.ecu_name)
             ))
+        }
+        "macro" => {
+            let brand = brand(args.get(1))?;
+            let path = args.get(2).ok_or_else(|| {
+                Error::Protocol(format!("missing macro JSON path\n{USAGE}"))
+            })?;
+            let input = std::fs::read_to_string(path)
+                .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+            let m = Macro::parse(&input)?;
+            let ecu_idx = match args.get(3) {
+                Some(raw) => raw
+                    .parse::<usize>()
+                    .map_err(|_| Error::Protocol(format!("bad ecu_index '{raw}'")))?,
+                None => m.ecu.unwrap_or(0),
+            };
+            let ecu = brand.ecus.get(ecu_idx).ok_or_else(|| {
+                Error::Protocol(format!("ecu_index {ecu_idx} out of range"))
+            })?;
+            let mut transport = open_transport(parsed, brand)?;
+            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let run = run_macro(&mut client, &m, ecu.request_id);
+            let json = macro_run_json(&run, brand, path, parsed.mode, ecu.name);
+            if run.passed {
+                Ok(json)
+            } else {
+                println!("{json}");
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+                std::process::exit(2);
+            }
         }
         "ddt4all-list" => {
             let db = read_ddt4all(args)?;

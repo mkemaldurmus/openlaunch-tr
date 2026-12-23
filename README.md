@@ -28,7 +28,9 @@ Dependency-free Rust (std only) so it builds/tests offline with no downloads:
   RoutineControl, VIN autoscan, ID sweep, DID-range scan), generic SAE J1979
   OBD-II client (Modes 01/02/03/04/07/09/0A, live PID decoders, supported-PID
   bitmap walk, readiness monitors, freeze frame, VIN/CVN/CalID/ECU name),
-  offline DTC description lookup, Linux SocketCAN raw transport (direct libc
+  JSON TX/RX macro runner (recorded service routines with exact/prefix/contains
+  response checks and core read-only gating per step), offline DTC description
+  lookup, Linux SocketCAN raw transport (direct libc
   FFI, no crates) + virtual-ECU server, ELM327/STN ASCII transport over TCP or
   serial (11-bit and 29-bit CAN, STN HS-CAN/MS-CAN switching, std-only Unix
   serial via `stty`) + TCP server, ddt4all `projects.json` importer
@@ -73,6 +75,40 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-freeze renault
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-info renault       # VIN, CalID, CVN, ECU name
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-clear-dtc renault  # sim: works
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-clear-dtc renault --mode real # blocked
+```
+
+### Recorded TX/RX macros (JSON service routines)
+
+Macros are recorded request/response sequences (from serial or CAN sniffing)
+or hand-written steps. Each step sends one raw payload through ISO-TP and can
+check the response with `expect` (exact), `expect_prefix`, `expect_contains`
+and `expect_min_len`; `save` labels a captured response in the trace,
+`delay_ms` waits (or is a pure delay when `tx` is absent), and
+`allow_failure` continues after a failed step for diagnostic sweeps.
+
+```json
+{
+  "name": "Oil service reset",
+  "steps": [
+    {"name": "extended session", "tx": "10 03", "expect": "50 03"},
+    {"name": "request seed", "tx": "27 01", "expect_prefix": "67 01"},
+    {"name": "send key", "tx": "27 02 B7 6E F3 22", "expect": "67 02"},
+    {"name": "start routine", "tx": "31 01 FF 00", "expect_prefix": "71 01 FF 00"}
+  ]
+}
+```
+
+`request_id` (top-level or per step) overrides the brand ECU's request id; a
+macro can also set `ecu` as the default brand-pack ECU index. The CLI prints a
+JSON trace with `passed`, `failed_step` and every step's TX/RX/error, and exits
+with status 2 when a step fails. Every request goes through the UDS client, so
+`--mode real` blocks write services before they reach the bus.
+
+```sh
+cargo run -p openlaunch-cli --bin openlaunch-cli -- macro renault macros/oil_reset.json
+cargo run -p openlaunch-cli --bin openlaunch-cli -- macro renault macros/coding_write.json
+cargo run -p openlaunch-cli --bin openlaunch-cli -- macro renault macros/obd_read.json --mode real
+cargo run -p openlaunch-cli --bin openlaunch-cli -- macro renault macros/coding_write.json --mode real # blocked, exit 2
 ```
 
 ### Linux SocketCAN / vcan lab
@@ -201,8 +237,8 @@ Release on `v*` tags. The repo is public, so GitHub-hosted Actions run free.
 
 ## Next spikes
 
-- Recorded TX/RX macro runner (JSON service routines from serial sniffing) and
-  vehicle health report / live-data logging.
+- Vehicle health report / live-data logging and an interactive UDS/OBD
+  terminal, plus guided service-function catalog built on macros.
 - Windows native serial HAL (Win32 COM port configuration); Linux SocketCAN is
   in place.
 - ddt4all ECU DID/parameter database importer (`ecu.zip`/XML, separate from

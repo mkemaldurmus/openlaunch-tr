@@ -4,6 +4,7 @@ pub mod dtc;
 pub mod elm327;
 pub mod isotp;
 pub mod json;
+pub mod macro_runner;
 pub mod obd;
 pub mod serial;
 pub mod sim;

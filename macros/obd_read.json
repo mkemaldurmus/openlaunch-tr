@@ -1,0 +1,28 @@
+{
+  "name": "Generic OBD-II read-only snapshot",
+  "description": "Read-only Mode 01 RPM/coolant and Mode 09 VIN over functional CAN id 0x7DF. Safe in --mode real.",
+  "request_id": "0x7DF",
+  "steps": [
+    {
+      "name": "Mode 01 PID 0C engine speed",
+      "tx": "01 0C",
+      "expect_prefix": "41 0C",
+      "expect_min_len": 4,
+      "save": "rpm"
+    },
+    {
+      "name": "Mode 01 PID 05 coolant temperature",
+      "tx": "01 05",
+      "expect_prefix": "41 05",
+      "expect_min_len": 3,
+      "save": "coolant"
+    },
+    {
+      "name": "Mode 09 PID 02 VIN",
+      "tx": "09 02",
+      "expect_prefix": "49 02 01",
+      "expect_min_len": 20,
+      "save": "vin"
+    }
+  ]
+}

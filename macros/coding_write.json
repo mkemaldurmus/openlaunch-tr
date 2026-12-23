@@ -1,0 +1,33 @@
+{
+  "name": "Coding DID write + readback (simulator)",
+  "description": "Writes DE AD BE EF to writable coding DID F199 in the simulator and verifies the readback. Blocked in --mode real.",
+  "brand": "renault",
+  "steps": [
+    {
+      "name": "enter extended session",
+      "tx": "10 03",
+      "expect": "50 03"
+    },
+    {
+      "name": "request security seed",
+      "tx": "27 01",
+      "expect_prefix": "67 01"
+    },
+    {
+      "name": "send security key",
+      "tx": "27 02 B7 6E F3 22",
+      "expect": "67 02"
+    },
+    {
+      "name": "write coding DID F199",
+      "tx": "2E F1 99 DE AD BE EF",
+      "expect": "6E F1 99"
+    },
+    {
+      "name": "read back coding DID F199",
+      "tx": "22 F1 99",
+      "expect": "62 F1 99 DE AD BE EF",
+      "save": "coding_readback"
+    }
+  ]
+}
