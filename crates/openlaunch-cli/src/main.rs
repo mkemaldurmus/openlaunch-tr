@@ -1,6 +1,7 @@
 use openlaunch_core::actuation::{self as actuation, run_actuation};
 use openlaunch_core::brands::{by_id, BrandProfile, EcuProfile, BRANDS};
 use openlaunch_core::ddt4all::{Ddt4allDb, Ddt4allProject};
+use openlaunch_core::doip::DoipTransport;
 use openlaunch_core::dtc::{describe_or_generic, failure_type_name};
 use openlaunch_core::elm327::{CanBus, Elm327Stream, Elm327Transport};
 use openlaunch_core::functions::{self as functions, FunctionAction};
@@ -51,6 +52,7 @@ commands:\n\
   obd-clear-dtc <brand>                              OBD Mode 04 (blocked in --mode real)\n\
   obd-freeze <brand>                                 Mode 02 freeze-frame DTC + PIDs\n\
   obd-info <brand>                                   Mode 09 VIN, calibration IDs, CVN, ECU name\n\
+  doip-info <brand>                                DoIP discovery: announcement, entity status, alive check (--doip required)\n\
   macro <brand> <macro.json> [ecu_index]             run a recorded TX/RX JSON macro (exit 2 if failed)\n\
   ddt4all-list <projects.json> [filter]\n\
   ddt4all-ecus <projects.json> <project_code|name>\n\
@@ -61,12 +63,14 @@ flags:\n\
   --baud <n>             default serial baud rate (115200)\n\
   --bus hs|ms            select HS-CAN (default) or Ford MS-CAN on an STN adapter\n\
   --can <iface>          Linux SocketCAN raw transport (e.g. can0 or virtual vcan0)\n\
+  --doip host:port       ISO 13400 DoIP over TCP (e.g. openlaunch-doip-sim)\n\
   --interval-ms <n>      delay between obd-live samples (default 200)";
 
 struct Parsed {
     mode: SafetyMode,
     elm: Option<String>,
     can: Option<String>,
+    doip: Option<String>,
     baud: u32,
     bus: CanBus,
     interval_ms: u64,
@@ -77,6 +81,7 @@ fn parse_args() -> Result<Parsed> {
     let mut mode = SafetyMode::Simulation;
     let mut elm = None;
     let mut can = None;
+    let mut doip = None;
     let mut baud = 115_200u32;
     let mut bus = CanBus::HighSpeed;
     let mut interval_ms = 200u64;
@@ -101,6 +106,10 @@ fn parse_args() -> Result<Parsed> {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --can".into()))?;
                 can = Some(v);
             }
+            "--doip" => {
+                let v = it.next().ok_or_else(|| Error::Protocol("missing value for --doip".into()))?;
+                doip = Some(v);
+            }
             "--baud" => {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --baud".into()))?;
                 baud = v
@@ -124,10 +133,16 @@ fn parse_args() -> Result<Parsed> {
             other => args.push(other.to_string()),
         }
     }
-    if elm.is_some() && can.is_some() {
-        return Err(Error::Protocol("use either --elm or --can, not both".into()));
+    let transports = [elm.is_some(), can.is_some(), doip.is_some()]
+        .iter()
+        .filter(|b| **b)
+        .count();
+    if transports > 1 {
+        return Err(Error::Protocol(
+            "use only one transport: --elm, --can or --doip".into(),
+        ));
     }
-    Ok(Parsed { mode, elm, can, baud, bus, interval_ms, args })
+    Ok(Parsed { mode, elm, can, doip, baud, bus, interval_ms, args })
 }
 
 enum CliTransport {
@@ -135,6 +150,7 @@ enum CliTransport {
     Elm(Elm327Transport<Elm327Stream>),
     #[cfg(target_os = "linux")]
     Can(SocketCanTransport),
+    Doip(DoipTransport),
 }
 
 impl Transport for CliTransport {
@@ -144,6 +160,7 @@ impl Transport for CliTransport {
             CliTransport::Elm(t) => t.send(frame),
             #[cfg(target_os = "linux")]
             CliTransport::Can(t) => t.send(frame),
+            CliTransport::Doip(t) => t.send(frame),
         }
     }
 
@@ -153,6 +170,7 @@ impl Transport for CliTransport {
             CliTransport::Elm(t) => t.recv(),
             #[cfg(target_os = "linux")]
             CliTransport::Can(t) => t.recv(),
+            CliTransport::Doip(t) => t.recv(),
         }
     }
 }
@@ -170,6 +188,9 @@ fn split_elm_addr(raw: &str, default_baud: u32) -> Result<(String, u32)> {
 }
 
 fn open_transport(parsed: &Parsed, brand: &'static BrandProfile) -> Result<CliTransport> {
+    if let Some(addr) = &parsed.doip {
+        return Ok(CliTransport::Doip(DoipTransport::connect(addr, brand)?));
+    }
     if let Some(iface) = &parsed.can {
         #[cfg(target_os = "linux")]
         {
@@ -1372,6 +1393,48 @@ fn run(parsed: &Parsed) -> Result<String> {
                 cals.join(","),
                 cvns.join(","),
                 esc(&info.ecu_name)
+            ))
+        }
+        "doip-info" => {
+            let brand = brand(args.get(1))?;
+            let addr = parsed
+                .doip
+                .as_deref()
+                .ok_or_else(|| Error::Protocol("doip-info needs --doip host:port".into()))?;
+            let mut transport = DoipTransport::connect(addr, brand)?;
+            let status = transport.entity_status()?;
+            transport.alive_check()?;
+            let (vin, logical) = match transport.announcement() {
+                Some(a) => (a.vin.clone(), Some(a.logical_address)),
+                None => (String::new(), None),
+            };
+            let ecus: Vec<String> = brand
+                .ecus
+                .iter()
+                .enumerate()
+                .map(|(i, e)| {
+                    format!(
+                        "{{\"index\":{},\"name\":\"{}\",\"logical_address\":\"0x{:04X}\",\"request_id\":\"0x{:03X}\",\"response_id\":\"0x{:03X}\"}}",
+                        i,
+                        esc(e.name),
+                        openlaunch_core::doip::ecu_logical_address(i),
+                        e.request_id,
+                        e.response_id
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"doip-info\",\"brand\":\"{}\",\"addr\":\"{}\",\"announcement_vin\":\"{}\",\"gateway_logical_address\":{},\"entity_status\":\"0x{:02X}\",\"alive\":true,\"tester_logical_address\":\"0x{:04X}\",\"ecus\":[{}]}}",
+                esc(brand.id),
+                esc(addr),
+                esc(&vin),
+                match logical {
+                    Some(v) => format!("\"0x{v:04X}\""),
+                    None => "null".to_string(),
+                },
+                status,
+                transport.tester_logical_address(),
+                ecus.join(",")
             ))
         }
         "macro" => {

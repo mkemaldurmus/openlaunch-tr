@@ -45,15 +45,19 @@ Dependency-free Rust (std only) so it builds/tests offline with no downloads:
   JSON Lines live-data logger, raw UDS/OBD request commands with the same
   read-only safety gate, std-only JSON stringifier, offline DTC description
   lookup, Linux SocketCAN raw transport (direct libc
-  FFI, no crates) + virtual-ECU server, ELM327/STN ASCII transport over TCP or
+  FFI, no crates) + virtual-ECU server, ISO 13400 DoIP client transport over
+  TCP (vehicle announcement, routing activation, entity status, alive check,
+  diagnostic messages with ACK/NACK) + DoIP vehicle-gateway simulator,
+  ELM327/STN ASCII transport over TCP or
   serial (11-bit and 29-bit CAN, STN HS-CAN/MS-CAN switching, std-only Unix
   serial via `stty`) + TCP server, ddt4all `projects.json` importer
   (std-only JSON parser), brand profiles, in-memory simulator (session +
   security gating, writable coding DID, simulated routines, multi-frame
   request reassembly, live OBD-II data with changing samples).
 - `crates/openlaunch-cli` — `openlaunch-cli` (diagnostic CLI),
-  `openlaunch-sim` (ELM327 ASCII over TCP simulator server) and
-  `openlaunch-can-sim` (raw SocketCAN virtual-ECU server on Linux).
+  `openlaunch-sim` (ELM327 ASCII over TCP simulator server),
+  `openlaunch-can-sim` (raw SocketCAN virtual-ECU server on Linux) and
+  `openlaunch-doip-sim` (DoIP/TCP virtual-ECU gateway server).
 
 ```sh
 cargo test --offline
@@ -245,6 +249,42 @@ Peak PCAN-USB with `can0`, or `slcan` for CANable) and `--mode real` is
 required for read-only enforcement (default CLI mode is `sim`). SocketCAN is
 Linux-only; on Windows use `--elm host:port` or the in-process simulator.
 
+### DoIP over TCP (ISO 13400, Ethernet diagnostics)
+
+`--doip host:port` speaks ISO 13400-2 diagnostics over IP (std TCP, no
+crates): vehicle announcement, routing activation (0x0005/0x0006), entity
+status (0x0003/0x0004), alive check (0x0007/0x0008) and diagnostic messages
+(0x8001 with ACK 0x8002 / NACK 0x8003). The tester uses logical address
+`0x0E00`; brand-pack ECUs are mapped to `0x0100 + index * 0x10`, and the
+functional id `0x7DF` targets ECU 0. Outgoing ISO-TP frames are reassembled
+into UDS payloads inside diagnostic messages, so **every existing command
+works unchanged over DoIP** — including multi-frame transfers (synthetic
+Flow Control), health reports, macros and guided functions. The core
+read-only gate still blocks writes in `--mode real` before anything is sent.
+
+`openlaunch-doip-sim [brand] [host:port]` serves the in-memory virtual ECUs
+as a DoIP entity (replies to routing activation, entity status and alive
+check, and bridges diagnostic messages into the same simulator behind the
+other transports):
+
+```sh
+# Terminal 1: DoIP vehicle gateway simulator (default renault 127.0.0.1:13400)
+./target/release/openlaunch-doip-sim renault 127.0.0.1:13400
+
+# Terminal 2: discovery + CLI over Ethernet
+./target/release/openlaunch-cli doip-info renault --doip 127.0.0.1:13400
+./target/release/openlaunch-cli read-vin renault 0 --doip 127.0.0.1:13400
+./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF --doip 127.0.0.1:13400
+./target/release/openlaunch-cli obd-status renault --doip 127.0.0.1:13400
+./target/release/openlaunch-cli health renault --doip 127.0.0.1:13400
+./target/release/openlaunch-cli macro renault macros/oil_reset.json --doip 127.0.0.1:13400
+```
+
+On a real vehicle, `--doip <gateway-ip>:13400` targets any ISO 13400
+entity (vehicle gateway / Ethernet OBD interface); `--mode real` enforces
+read-only exactly as with the CAN transports. DoIP works on Linux and
+Windows (plain TCP), and is mutually exclusive with `--elm`/`--can`.
+
 ### ELM327 over TCP (local emulator lab)
 
 `openlaunch-sim` serves the in-memory simulator as ELM327 ASCII on TCP
@@ -327,18 +367,18 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- ddt4all-ecus data/ddt4all/pr
 ## CI
 
 `.github/workflows/ci.yml` runs tests and release builds on Ubuntu + Windows,
-smokes the CLI, the ELM327 TCP loopback and a Linux `vcan0` SocketCAN loopback,
+smokes the CLI, the ELM327 TCP loopback, the DoIP TCP loopback and a Linux
+`vcan0` SocketCAN loopback,
 uploads the CLI + simulator binaries as artifacts, and creates a GitHub
 Release on `v*` tags. The repo is public, so GitHub-hosted Actions run free.
 
 ## Next spikes
 
-- Expand brand packs beyond 3 ECUs and add real brand DID/DTC data; add DoIP
-  transport, an interactive UDS/OBD terminal and a desktop UI.
-- Windows native serial HAL (Win32 COM port configuration); Linux SocketCAN is
-  in place.
+- Expand brand packs beyond 3 ECUs and add real brand DID/DTC data; add an
+  interactive UDS/OBD terminal and a desktop UI.
+- Windows native serial HAL (Win32 COM port configuration); Linux SocketCAN
+  and cross-platform DoIP are in place.
 - ddt4all ECU DID/parameter database importer (`ecu.zip`/XML, separate from
   `projects.json`; the upstream archive is large, so ask before downloading).
-- DoIP transport, advanced UDS services (0x11 reset, 0x2F IO control,
-  snapshots/extended DTC data, sim-gated), production DTC database.
+- Production DTC database and UDS service coverage beyond the current set.
 - Tauri v2 + React/TS UI, Android build (big downloads; defer until WiFi).

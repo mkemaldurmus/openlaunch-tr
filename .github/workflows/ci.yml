@@ -81,6 +81,23 @@ jobs:
           ./target/release/openlaunch-cli did-scan renault 0 F190 F199 --elm 127.0.0.1:35000
           ./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF --elm 127.0.0.1:35000
 
+      - name: Smoke test DoIP TCP loopback
+        run: |
+          ./target/release/openlaunch-doip-sim renault 127.0.0.1:13400 > /tmp/doip-sim.log 2>&1 &
+          SIM_PID=$!
+          trap "kill $SIM_PID" EXIT
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            if grep -q '"command":"serve"' /tmp/doip-sim.log 2>/dev/null; then break; fi
+            sleep 0.2
+          done
+          ./target/release/openlaunch-cli doip-info renault --doip 127.0.0.1:13400
+          ./target/release/openlaunch-cli read-vin renault 0 --doip 127.0.0.1:13400
+          ./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF --doip 127.0.0.1:13400
+          ./target/release/openlaunch-cli obd-status renault --doip 127.0.0.1:13400
+          ./target/release/openlaunch-cli health renault --doip 127.0.0.1:13400
+          ./target/release/openlaunch-cli macro renault macros/oil_reset.json --doip 127.0.0.1:13400
+          ! ./target/release/openlaunch-cli write-did renault 0 F199 DEADBEEF --doip 127.0.0.1:13400 --mode real
+
       - name: Smoke test SocketCAN vcan loopback
         run: |
           sudo modprobe vcan
@@ -103,6 +120,7 @@ jobs:
             target/release/openlaunch-cli
             target/release/openlaunch-sim
             target/release/openlaunch-can-sim
+            target/release/openlaunch-doip-sim
           if-no-files-found: error
 
   build-windows:
@@ -123,6 +141,7 @@ jobs:
             target/release/openlaunch-cli.exe
             target/release/openlaunch-sim.exe
             target/release/openlaunch-can-sim.exe
+            target/release/openlaunch-doip-sim.exe
           if-no-files-found: error
 
   release:
@@ -144,7 +163,9 @@ jobs:
           cp dist/openlaunch-linux-x86_64/openlaunch-cli release/openlaunch-cli-linux-x86_64
           cp dist/openlaunch-linux-x86_64/openlaunch-sim release/openlaunch-sim-linux-x86_64
           cp dist/openlaunch-linux-x86_64/openlaunch-can-sim release/openlaunch-can-sim-linux-x86_64
+          cp dist/openlaunch-linux-x86_64/openlaunch-doip-sim release/openlaunch-doip-sim-linux-x86_64
           cp dist/openlaunch-windows-x86_64/openlaunch-cli.exe release/openlaunch-cli-windows-x86_64.exe
           cp dist/openlaunch-windows-x86_64/openlaunch-sim.exe release/openlaunch-sim-windows-x86_64.exe
           cp dist/openlaunch-windows-x86_64/openlaunch-can-sim.exe release/openlaunch-can-sim-windows-x86_64.exe
+          cp dist/openlaunch-windows-x86_64/openlaunch-doip-sim.exe release/openlaunch-doip-sim-windows-x86_64.exe
           gh release create "${GITHUB_REF_NAME}" release/* --repo "${GITHUB_REPOSITORY}" --generate-notes

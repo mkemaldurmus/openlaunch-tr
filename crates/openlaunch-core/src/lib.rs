@@ -1,6 +1,7 @@
 pub mod actuation;
 pub mod brands;
 pub mod ddt4all;
+pub mod doip;
 pub mod dtc;
 pub mod elm327;
 pub mod functions;
