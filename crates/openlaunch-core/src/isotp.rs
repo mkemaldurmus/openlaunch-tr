@@ -60,6 +60,34 @@ pub fn decode_single_frame(payload: &[u8]) -> Result<Vec<u8>> {
     Ok(payload[1..1 + len].to_vec())
 }
 
+/// ISO-TP Flow Control frame fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlowControl {
+    /// 0 = continue to send (CTS), 1 = wait, 2 = overflow.
+    pub status: u8,
+    /// Block size: 0 = send all remaining CFs without another FC.
+    pub block_size: u8,
+    /// Separation time minimum (ignored by the in-memory simulator).
+    pub st_min: u8,
+}
+
+/// Encode a Flow Control frame payload (`30 | status`, block size, STmin).
+pub fn encode_flow_control(status: u8, block_size: u8, st_min: u8) -> Vec<u8> {
+    vec![0x30 | (status & 0x0F), block_size, st_min]
+}
+
+/// Decode a Flow Control frame payload.
+pub fn decode_flow_control(payload: &[u8]) -> Result<FlowControl> {
+    if payload.len() < 3 || payload[0] >> 4 != 3 {
+        return Err(Error::Protocol("not a flow control frame".into()));
+    }
+    Ok(FlowControl {
+        status: payload[0] & 0x0F,
+        block_size: payload[1],
+        st_min: payload[2],
+    })
+}
+
 /// Minimal ISO-TP reassembler for SF/FF/CF (receiver side).
 /// Flow-control frames are not produced here; they belong to transports.
 #[derive(Default)]
@@ -168,5 +196,15 @@ mod tests {
         let mut r = Reassembler::new();
         r.push(&[0x10, 0x0A, 1, 2, 3, 4, 5, 6]).unwrap();
         assert!(r.push(&[0x22, 7]).is_err());
+    }
+
+    #[test]
+    fn flow_control_roundtrip() {
+        let raw = encode_flow_control(0, 4, 0);
+        assert_eq!(raw, vec![0x30, 4, 0]);
+        let fc = decode_flow_control(&raw).unwrap();
+        assert_eq!(fc, FlowControl { status: 0, block_size: 4, st_min: 0 });
+        assert!(decode_flow_control(&[0x21, 0, 0]).is_err());
+        assert!(decode_flow_control(&[0x30, 0]).is_err());
     }
 }

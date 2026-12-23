@@ -4,7 +4,7 @@
 //! Multi-frame requests and real timing arrive with SocketCAN (Faz 2).
 
 use crate::brands::{BrandProfile, EcuProfile};
-use crate::isotp::{decode_single_frame, encode_frames};
+use crate::isotp::{decode_single_frame, encode_flow_control, encode_frames, Reassembler};
 use crate::transport::{Error, Frame, Result, Transport};
 use std::collections::VecDeque;
 
@@ -262,6 +262,8 @@ pub struct MockTransport {
     brand: &'static BrandProfile,
     ecus: Vec<SimEcu>,
     inbox: VecDeque<Frame>,
+    /// In-progress multi-frame request: (ECU index, reassembler).
+    rx_request: Option<(usize, Reassembler)>,
 }
 
 impl MockTransport {
@@ -270,6 +272,7 @@ impl MockTransport {
             brand,
             ecus: brand.ecus.iter().map(SimEcu::new).collect(),
             inbox: VecDeque::new(),
+            rx_request: None,
         }
     }
 
@@ -277,22 +280,72 @@ impl MockTransport {
         self.brand
     }
 
-    fn handle(&mut self, frame: &Frame) -> Result<Vec<Frame>> {
-        let Some(idx) = self.ecus.iter().position(|e| e.profile.request_id == frame.id) else {
-            return Ok(Vec::new());
-        };
-        let payload = decode_single_frame(&frame.data)?;
-        if payload.is_empty() {
-            return Ok(Vec::new());
-        }
+    fn respond(&mut self, idx: usize, payload: &[u8]) -> Result<Vec<Frame>> {
         let (response_id, response) = {
             let ecu = &mut self.ecus[idx];
-            (ecu.profile.response_id, handle_uds(ecu, self.brand, &payload)?)
+            (ecu.profile.response_id, handle_uds(ecu, self.brand, payload)?)
         };
         Ok(encode_frames(&response)?
             .into_iter()
             .map(|data| Frame::standard(response_id, data))
             .collect())
+    }
+
+    fn handle(&mut self, frame: &Frame) -> Result<Vec<Frame>> {
+        let Some(idx) = self.ecus.iter().position(|e| e.profile.request_id == frame.id) else {
+            return Ok(Vec::new());
+        };
+        let Some(first) = frame.data.first().copied() else {
+            return Ok(Vec::new());
+        };
+        match first >> 4 {
+            // Single frame request.
+            0 => {
+                let payload = decode_single_frame(&frame.data)?;
+                if payload.is_empty() {
+                    return Ok(Vec::new());
+                }
+                self.respond(idx, &payload)
+            }
+            // First frame of a multi-frame request: reply with Flow Control (CTS).
+            1 => {
+                let mut reassembler = Reassembler::new();
+                match reassembler.push(&frame.data)? {
+                    Some(payload) => {
+                        self.rx_request = None;
+                        self.respond(idx, &payload)
+                    }
+                    None => {
+                        self.rx_request = Some((idx, reassembler));
+                        let response_id = self.ecus[idx].profile.response_id;
+                        Ok(vec![Frame::standard(
+                            response_id,
+                            encode_flow_control(0, 0, 0),
+                        )])
+                    }
+                }
+            }
+            // Consecutive frame: keep reassembling until complete.
+            2 => {
+                let Some((pending_idx, mut reassembler)) = self.rx_request.take() else {
+                    return Err(Error::Protocol("consecutive frame without first frame".into()));
+                };
+                if pending_idx != idx {
+                    self.rx_request = Some((pending_idx, reassembler));
+                    return Err(Error::Protocol(
+                        "consecutive frame on unexpected request id".into(),
+                    ));
+                }
+                match reassembler.push(&frame.data)? {
+                    Some(payload) => self.respond(idx, &payload),
+                    None => {
+                        self.rx_request = Some((pending_idx, reassembler));
+                        Ok(Vec::new())
+                    }
+                }
+            }
+            _ => Err(Error::Protocol("unexpected ISO-TP PCI on request".into())),
+        }
     }
 }
 

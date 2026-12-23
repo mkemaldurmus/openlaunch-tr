@@ -3,7 +3,7 @@
 //! real-vehicle read-only is enforced even if a caller asks for a write.
 
 use crate::brands::BrandProfile;
-use crate::isotp::{encode_single_frame, Reassembler};
+use crate::isotp::{decode_flow_control, encode_frames, FlowControl, Reassembler};
 use crate::transport::{Error, Frame, Result, SafetyMode, Transport};
 
 pub struct UdsClient<'a, T: Transport> {
@@ -49,6 +49,10 @@ impl<'a, T: Transport> UdsClient<'a, T> {
 
     /// Like [`request`](Self::request) but also reports the responder's
     /// frame ID (the `response_id` in the brand profiles).
+    ///
+    /// Payloads up to 7 bytes go out as one ISO-TP single frame. Larger
+    /// payloads use FF + CFs with Flow Control (FF/CF block size honoured;
+    /// STmin ignored).
     pub fn request_with_id(&mut self, request_id: u32, payload: &[u8]) -> Result<(u32, Vec<u8>)> {
         if payload.is_empty() {
             return Err(Error::Protocol("empty UDS request".into()));
@@ -56,15 +60,30 @@ impl<'a, T: Transport> UdsClient<'a, T> {
         let sid = payload[0];
         if !self.mode.allows(sid) {
             return Err(Error::Blocked(format!(
-                "service 0x{sid:02X} is write-class and blocked in {:?} mode",
+                "service 0x{sid:02X} is blocked in {:?} mode (read-only: 0x19, 0x22, 0x3E allowed)",
                 self.mode
             )));
         }
-        let frame = Frame::standard(request_id, encode_single_frame(payload)?);
-        self.transport.send(&frame)?;
+        let frames = encode_frames(payload)?;
+        if frames.len() == 1 {
+            self.transport.send(&Frame::standard(request_id, frames[0].clone()))?;
+        } else {
+            // First frame, then wait for Flow Control before sending CFs.
+            self.transport.send(&Frame::standard(request_id, frames[0].clone()))?;
+            let mut fc = self.wait_flow_control()?;
+            let mut sent_in_block: u16 = 0;
+            for cf in &frames[1..] {
+                if fc.block_size > 0 && sent_in_block == fc.block_size as u16 {
+                    fc = self.wait_flow_control()?;
+                    sent_in_block = 0;
+                }
+                self.transport.send(&Frame::standard(request_id, cf.clone()))?;
+                sent_in_block += 1;
+            }
+        }
         // Reassemble SF/FF/CF until one full message arrives.
         let mut reassembler = Reassembler::new();
-        for _ in 0..64 {
+        for _ in 0..1024 {
             let resp = self.transport.recv()?.ok_or(Error::Timeout)?;
             if let Some(data) = reassembler.push(&resp.data)? {
                 if data.first() == Some(&0x7F) {
@@ -72,6 +91,26 @@ impl<'a, T: Transport> UdsClient<'a, T> {
                     return Err(Error::Nrc { service: sid, code: nrc });
                 }
                 return Ok((resp.id, data));
+            }
+        }
+        Err(Error::Timeout)
+    }
+
+    /// Wait for a Flow Control frame with CTS status; WAIT loops, OVERFLOW
+    /// is an error.
+    fn wait_flow_control(&mut self) -> Result<FlowControl> {
+        for _ in 0..16 {
+            let frame = self.transport.recv()?.ok_or(Error::Timeout)?;
+            let fc = decode_flow_control(&frame.data)?;
+            match fc.status {
+                0 => return Ok(fc),
+                1 => continue,
+                2 => return Err(Error::Protocol("ISO-TP flow control overflow".into())),
+                other => {
+                    return Err(Error::Protocol(format!(
+                        "unknown ISO-TP flow control status {other}"
+                    )))
+                }
             }
         }
         Err(Error::Timeout)
@@ -439,5 +478,19 @@ mod tests {
         let found = sweep(&mut client, STANDARD_SWEEP_RANGES).unwrap();
         let ids: Vec<(u32, u32)> = found.iter().map(|e| (e.request_id, e.response_id)).collect();
         assert_eq!(ids, vec![(0x300, 0x308), (0x330, 0x338), (0x360, 0x368)]);
+    }
+
+    #[test]
+    fn sim_multiframe_write_and_read_did() {
+        let brand = by_id("renault").unwrap();
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
+        let req = brand.ecus[0].request_id;
+        unlock(&mut client, req);
+
+        // 3-byte header + 24 bytes = 27-byte payload: FF + 3 CFs.
+        let coding: Vec<u8> = (0..24u8).map(|i| 0xA0u8.wrapping_add(i)).collect();
+        client.write_did(req, WRITABLE_CODING_DID, &coding).unwrap();
+        assert_eq!(client.read_did(req, WRITABLE_CODING_DID).unwrap(), coding);
     }
 }

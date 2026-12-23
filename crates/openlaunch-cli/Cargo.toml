@@ -7,5 +7,9 @@ edition = "2021"
 name = "openlaunch-cli"
 path = "src/main.rs"
 
+[[bin]]
+name = "openlaunch-sim"
+path = "src/bin/openlaunch-sim.rs"
+
 [dependencies]
 openlaunch-core = { path = "../openlaunch-core" }

@@ -26,12 +26,16 @@ jobs:
         run: |
           ./target/release/openlaunch-cli brands
           ./target/release/openlaunch-cli scan renault
+          ./target/release/openlaunch-cli sweep renault
+          ./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF
           ./target/release/openlaunch-cli clear-dtc renault 0 --mode real || true
 
       - uses: actions/upload-artifact@v4
         with:
-          name: openlaunch-cli-linux-x86_64
-          path: target/release/openlaunch-cli
+          name: openlaunch-linux-x86_64
+          path: |
+            target/release/openlaunch-cli
+            target/release/openlaunch-sim
           if-no-files-found: error
 
   build-windows:
@@ -47,8 +51,10 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: openlaunch-cli-windows-x86_64
-          path: target/release/openlaunch-cli.exe
+          name: openlaunch-windows-x86_64
+          path: |
+            target/release/openlaunch-cli.exe
+            target/release/openlaunch-sim.exe
           if-no-files-found: error
 
   release:
@@ -67,6 +73,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p release
-          cp dist/openlaunch-cli-linux-x86_64/openlaunch-cli release/openlaunch-cli-linux-x86_64
-          cp dist/openlaunch-cli-windows-x86_64/openlaunch-cli.exe release/openlaunch-cli-windows-x86_64.exe
+          cp dist/openlaunch-linux-x86_64/openlaunch-cli release/openlaunch-cli-linux-x86_64
+          cp dist/openlaunch-linux-x86_64/openlaunch-sim release/openlaunch-sim-linux-x86_64
+          cp dist/openlaunch-windows-x86_64/openlaunch-cli.exe release/openlaunch-cli-windows-x86_64.exe
+          cp dist/openlaunch-windows-x86_64/openlaunch-sim.exe release/openlaunch-sim-windows-x86_64.exe
           gh release create "${GITHUB_REF_NAME}" release/* --repo "${GITHUB_REPOSITORY}" --generate-notes
