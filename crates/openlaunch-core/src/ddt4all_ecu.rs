@@ -12,8 +12,9 @@
 //! Display conversion in ddt4all is `(raw * step + offset) / divideby`;
 //! this module folds it into `scale`/`offset` for [`SignalDef`].
 
+use crate::json::{self, Json};
 use crate::signals::{Endian, SignalDef};
-use crate::transport::Result;
+use crate::transport::{Error, Result};
 use crate::xml::{self, Element};
 
 /// ECU identification entry (`<AutoIdent>`).
@@ -494,6 +495,225 @@ impl EcuDatabase {
     }
 }
 
+fn jstr<'x>(value: Option<&'x Json>) -> Option<&'x str> {
+    value.and_then(Json::as_str)
+}
+
+fn jnum(value: Option<&Json>) -> Option<f64> {
+    value.and_then(Json::as_f64)
+}
+
+fn jbool(value: Option<&Json>) -> bool {
+    matches!(value, Some(Json::Bool(true)))
+}
+
+/// CAN/function/KW ids in ddt4all JSON are hex strings ("7E0") or numbers.
+fn jhex_id(value: Option<&Json>) -> Option<u32> {
+    match value {
+        Some(Json::Number(n)) if *n >= 0.0 => Some(*n as u32),
+        Some(Json::String(s)) => {
+            let s = s.trim();
+            let hex = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
+            u32::from_str_radix(hex, 16).ok()
+        }
+        _ => None,
+    }
+}
+
+fn jdec_u32(value: Option<&Json>) -> Option<u32> {
+    match value {
+        Some(Json::Number(n)) if *n >= 0.0 => Some(*n as u32),
+        Some(Json::String(s)) => s.trim().parse::<u32>().ok(),
+        _ => None,
+    }
+}
+
+fn jstring_or_number(value: Option<&Json>) -> String {
+    match value {
+        Some(Json::String(s)) => s.clone(),
+        Some(Json::Number(n)) => {
+            if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 {
+                format!("{}", *n as i64)
+            } else {
+                format!("{n}")
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+fn json_data_items(value: Option<&Json>) -> Vec<DataItemDef> {
+    let Some(entries) = value.and_then(Json::as_object) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .map(|(name, item)| DataItemDef {
+            name: name.clone(),
+            first_byte: jnum(item.get("firstbyte")).unwrap_or(0.0) as usize,
+            bit_offset: jnum(item.get("bitoffset")).unwrap_or(0.0) as usize,
+            endian: jstr(item.get("endian")).and_then(Endian::from_ddt),
+            is_ref: jbool(item.get("ref")),
+        })
+        .collect()
+}
+
+fn json_request(value: &Json, fallback_name: Option<&str>) -> EcuRequestDef {
+    let raw_sent = jstr(value.get("sentbytes")).unwrap_or("").trim().to_string();
+    EcuRequestDef {
+        name: jstr(value.get("name"))
+            .or(fallback_name)
+            .unwrap_or("")
+            .to_string(),
+        manual_send: jbool(value.get("manualsend")),
+        shift_bytes_count: jnum(value.get("shiftbytescount")).unwrap_or(0.0) as usize,
+        reply_bytes: jstr(value.get("replybytes")).unwrap_or("").to_string(),
+        min_bytes: jnum(value.get("minbytes")).map(|n| n as usize),
+        sent_bytes_raw: raw_sent.clone(),
+        sent_bytes: parse_hex_bytes(&raw_sent),
+        sent_items: json_data_items(value.get("sendbyte_dataitems")),
+        received_items: json_data_items(value.get("receivebyte_dataitems")),
+        denied_access: value
+            .get("deny_sds")
+            .and_then(Json::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|i| i.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
+}
+
+fn json_data(name: &str, value: &Json) -> EcuDataDef {
+    let mut data = EcuDataDef {
+        name: name.to_string(),
+        description: jstr(value.get("description")).unwrap_or("").to_string(),
+        comment: jstr(value.get("comment")).unwrap_or("").to_string(),
+        unit: jstr(value.get("unit")).unwrap_or("").to_string(),
+        byte_oriented: jbool(value.get("byte")),
+        bytescount: 1,
+        bitscount: 8,
+        bytes_ascii: jbool(value.get("bytesascii")),
+        binary: jbool(value.get("binary")),
+        signed: jbool(value.get("signed")),
+        scaled: jbool(value.get("scaled")),
+        step: 1.0,
+        offset: 0.0,
+        divideby: 1.0,
+        format: jstr(value.get("format")).unwrap_or("").to_string(),
+        lists: Vec::new(),
+    };
+    if let Some(n) = jnum(value.get("bytescount")) {
+        if n > 0.0 {
+            data.bytescount = n as usize;
+        }
+    }
+    if let Some(n) = jnum(value.get("bitscount")) {
+        if n > 0.0 {
+            data.bitscount = n as usize;
+        }
+    }
+    if let Some(n) = jnum(value.get("step")) {
+        data.step = n;
+    }
+    if let Some(n) = jnum(value.get("offset")) {
+        data.offset = n;
+    }
+    if let Some(n) = jnum(value.get("divideby")) {
+        data.divideby = n;
+    }
+    if let Some(entries) = value.get("lists").and_then(Json::as_object) {
+        for (key, label) in entries {
+            if let Ok(raw) = key.trim().parse::<i64>() {
+                data.lists
+                    .push((raw, label.as_str().unwrap_or("").to_string()));
+            }
+        }
+    }
+    data
+}
+
+impl EcuDatabase {
+    /// Parse one ddt4all JSON ECU document (the `ecu.zip` internal format).
+    pub fn parse_json(input: &str) -> Result<Self> {
+        let value = json::parse(input)?;
+        Self::from_json(&value)
+    }
+
+    /// Build a database from an already-parsed JSON value.
+    pub fn from_json(root: &Json) -> Result<Self> {
+        if root.as_object().is_none() {
+            return Err(Error::Protocol(
+                "ddt4all JSON root must be an object".into(),
+            ));
+        }
+        let mut db = EcuDatabase::default();
+        if let Some(endian) = jstr(root.get("endian")).and_then(Endian::from_ddt) {
+            db.endianness = endian;
+        }
+        db.meta.name = jstr(root.get("ecuname")).unwrap_or("").to_string();
+        if let Some(obd) = root.get("obd") {
+            db.meta.protocol = jstr(obd.get("protocol")).unwrap_or("").to_string();
+            db.meta.send_id = jhex_id(obd.get("send_id"));
+            db.meta.recv_id = jhex_id(obd.get("recv_id"));
+            db.meta.baudrate = jdec_u32(obd.get("baudrate"));
+            db.meta.func_addr = jhex_id(obd.get("funcaddr"));
+            db.meta.func_name = jstr(obd.get("funcname")).unwrap_or("").to_string();
+            db.meta.fastinit = jbool(obd.get("fastinit"));
+            db.meta.kw1 = jhex_id(obd.get("kw1"));
+            db.meta.kw2 = jhex_id(obd.get("kw2"));
+        }
+        if let Some(items) = root.get("autoidents").and_then(Json::as_array) {
+            for item in items {
+                db.meta.autoidents.push(AutoIdent {
+                    diag_version: jstring_or_number(
+                        item.get("diagversion").or_else(|| item.get("diag_version")),
+                    ),
+                    supplier: jstring_or_number(item.get("supplier")),
+                    soft: jstring_or_number(item.get("soft")),
+                    version: jstring_or_number(item.get("version")),
+                });
+            }
+        }
+        if let Some(items) = root.get("devices").and_then(Json::as_array) {
+            db.devices = items
+                .iter()
+                .map(|d| jstr(d.get("name")).unwrap_or("").to_string())
+                .collect();
+        }
+        match root.get("requests") {
+            Some(Json::Array(items)) => {
+                db.requests = items.iter().map(|r| json_request(r, None)).collect();
+            }
+            Some(Json::Object(entries)) => {
+                db.requests = entries
+                    .iter()
+                    .map(|(name, r)| json_request(r, Some(name)))
+                    .collect();
+            }
+            _ => {}
+        }
+        match root.get("data") {
+            Some(Json::Object(entries)) => {
+                db.data = entries.iter().map(|(name, d)| json_data(name, d)).collect();
+            }
+            Some(Json::Array(items)) => {
+                db.data = items
+                    .iter()
+                    .map(|d| {
+                        let name = jstr(d.get("name")).unwrap_or("").to_string();
+                        json_data(&name, d)
+                    })
+                    .collect();
+            }
+            _ => {}
+        }
+        Ok(db)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -696,5 +916,88 @@ mod tests {
 
         assert!(EcuDatabase::parse("<ECU><Target>").is_err());
         assert!(EcuDatabase::parse("not xml").is_err());
+    }
+
+    /// Compact JSON fixture mirroring a real ecu.zip entry (internal
+    /// ddt4all 3.x format: hex-string CAN ids, dict-shaped data/items).
+    const JSON_FIXTURE: &str = r#"{
+  "endian": "Big",
+  "ecuname": "EMS312x_TEST",
+  "obd": {"protocol": "CAN", "send_id": "7E0", "recv_id": "7E8",
+          "baudrate": 500000, "funcaddr": "7A", "funcname": "Injection"},
+  "autoidents": [{"diagversion": "68", "supplier": "001", "soft": "00DC", "version": "1000"}],
+  "devices": [{"dtc": 1328, "dtctype": 0, "devicedata": {}, "name": "A/C Sensor"}],
+  "requests": [{
+    "name": "ReadEngineSpeed", "sentbytes": "22 20 01", "minbytes": 5,
+    "sendbyte_dataitems": {"Session": {"firstbyte": 2}},
+    "receivebyte_dataitems": {
+      "EngineSpeed": {"firstbyte": 4, "ref": true},
+      "CoolantTemp": {"firstbyte": 6}
+    }
+  }],
+  "data": {
+    "EngineSpeed": {"bitscount": 16, "bytescount": 2, "scaled": true,
+                    "step": 1, "offset": 0, "divideby": 4, "unit": "rpm"},
+    "CoolantTemp": {"bitscount": 8, "bytescount": 1, "scaled": true,
+                    "step": 1, "offset": -40, "divideby": 1, "unit": "°C",
+                    "lists": {"0": "off", "1": "on"}}
+  }
+}"#;
+
+    #[test]
+    fn parses_json_ecu_database() {
+        let db = EcuDatabase::parse_json(JSON_FIXTURE).unwrap();
+        assert_eq!(db.meta.name, "EMS312x_TEST");
+        assert_eq!(db.meta.protocol, "CAN");
+        assert_eq!(db.meta.send_id, Some(0x7E0)); // hex string "7E0"
+        assert_eq!(db.meta.recv_id, Some(0x7E8));
+        assert_eq!(db.meta.baudrate, Some(500_000));
+        assert_eq!(db.meta.func_addr, Some(0x7A));
+        assert_eq!(db.meta.func_name, "Injection");
+        assert_eq!(db.endianness, Endian::Big);
+        assert_eq!(db.meta.autoidents.len(), 1);
+        assert_eq!(db.meta.autoidents[0].diag_version, "68");
+        assert_eq!(db.meta.autoidents[0].soft, "00DC");
+        assert_eq!(db.devices, vec!["A/C Sensor".to_string()]);
+
+        let req = db.request_by_name("ReadEngineSpeed").unwrap();
+        assert_eq!(req.sent_bytes, vec![0x22, 0x20, 0x01]);
+        assert_eq!(req.read_did(), Some(0x2001));
+        assert_eq!(req.min_bytes, Some(5));
+        assert_eq!(req.sent_items.len(), 1);
+        assert_eq!(req.sent_items[0].name, "Session");
+        assert_eq!(req.received_items.len(), 2);
+        assert!(req.received_items[0].is_ref);
+
+        let rpm = db.data_by_name("EngineSpeed").unwrap();
+        assert!(rpm.scaled);
+        assert_eq!(rpm.scale(), 0.25);
+        let coolant = db.data_by_name("CoolantTemp").unwrap();
+        assert_eq!(coolant.signal_offset(), -40.0);
+        assert_eq!(
+            coolant.lists,
+            vec![(0, "off".to_string()), (1, "on".to_string())]
+        );
+
+        let resolved = db.resolve_request(req);
+        assert_eq!(resolved.len(), 2);
+        let sig = resolved[0].signal.as_ref().expect("rpm signal");
+        assert_eq!(sig.did, 0x2001);
+        assert_eq!(sig.byte_offset, 0);
+        assert_eq!(sig.byte_length, 2);
+        assert_eq!(sig.scale, 0.25);
+        let sig = resolved[1].signal.as_ref().expect("coolant signal");
+        assert_eq!(sig.byte_offset, 2);
+        assert_eq!(sig.offset, -40.0);
+    }
+
+    #[test]
+    fn json_parser_tolerant_defaults_and_errors() {
+        let empty = EcuDatabase::parse_json("{}").unwrap();
+        assert_eq!(empty.meta.name, "");
+        assert!(empty.requests.is_empty() && empty.data.is_empty());
+        assert!(EcuDatabase::parse_json("{not json").is_err());
+        assert!(EcuDatabase::parse_json("[]").is_err());
+        assert!(EcuDatabase::parse_json("42").is_err());
     }
 }

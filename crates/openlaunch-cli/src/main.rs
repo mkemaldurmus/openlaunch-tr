@@ -1687,7 +1687,11 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .ok_or_else(|| Error::Protocol(format!("missing ECU XML path\n{USAGE}")))?;
             let input = std::fs::read_to_string(path)
                 .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
-            let db = openlaunch_core::ddt4all_ecu::EcuDatabase::parse(&input)?;
+            let db = if input.trim_start().starts_with('{') {
+                openlaunch_core::ddt4all_ecu::EcuDatabase::parse_json(&input)?
+            } else {
+                openlaunch_core::ddt4all_ecu::EcuDatabase::parse(&input)?
+            };
             let opt_u32 = |v: Option<u32>| match v {
                 Some(n) => format!("{n}"),
                 None => "null".to_string(),

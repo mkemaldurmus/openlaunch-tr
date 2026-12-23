@@ -422,6 +422,14 @@ stream; `0x22` responses carry a 3-byte SID+DID header).
 cargo run -p openlaunch-cli --bin openlaunch-cli -- ddt4all-ecu data/ddt4all/ecu/EMS3125.xml
 ```
 
+Modern `ecu.zip` distributions (separate download, see upstream
+discussions) contain the **JSON** internal format instead of XML; the
+importer auto-detects JSON vs XML. Verified against a full `ecu.zip`
+extract (5,674 ECU JSON files, kept local-only under `data/`):
+**all 5,674 files parse**; e.g. the EMS312x file resolves 2,318 live
+signals across 797 read requests out of 3,086 data definitions and
+1,428 requests.
+
 ## License
 
 GPL-3.0 (see `LICENSE`). External reference data/code (ddt4all projects
@@ -444,7 +452,8 @@ Release on `v*` tags. The repo is public, so GitHub-hosted Actions run free.
   interactive terminal and desktop UI.
 - Windows native serial HAL (Win32 COM port configuration); Linux SocketCAN
   and cross-platform DoIP are in place.
-- ddt4all ECU DID/parameter database importer (`ecu.zip`/XML, separate from
-  `projects.json`; the upstream archive is large, so ask before downloading).
+- ddt4all `ecu.zip` data itself (importer is in place; the upstream archive
+  only ships inside 38–227 MB installers — ask before downloading), then
+  use imported DID definitions against the simulator/real ECUs.
 - Production DTC database and UDS service coverage beyond the current set.
 - Tauri v2 + React/TS UI, Android build (big downloads; defer until WiFi).
