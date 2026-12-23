@@ -613,14 +613,30 @@ fn run(parsed: &Parsed) -> Result<String> {
         }
         "kwp-start" | "kwp-dtc" | "kwp-live" | "kwp-clear" => {
             let brand = brand(args.get(1))?;
-            let mut link = openlaunch_core::kwp::KwpSimLink::new(brand);
+            let (mut link, transport_label): (
+                Box<dyn openlaunch_core::kwp::KwpLink>,
+                &str,
+            ) = match &parsed.elm {
+                Some(raw) => {
+                    let (addr, baud) = split_elm_addr(raw, parsed.baud)?;
+                    let stream = Elm327Stream::connect(&addr, baud)?;
+                    let mut elm = openlaunch_core::kwp::ElmKwpLink::new(stream);
+                    elm.init()?;
+                    (Box::new(elm), "kwp-elm")
+                }
+                None => (
+                    Box::new(openlaunch_core::kwp::KwpSimLink::new(brand)),
+                    "kwp-sim",
+                ),
+            };
             let mut client =
                 openlaunch_core::kwp::KwpClient::new(&mut link, parsed.mode);
             let session = client.start_communication()?;
             match cmd {
                 "kwp-start" => Ok(format!(
-                    "{{\"command\":\"kwp-start\",\"brand\":\"{}\",\"transport\":\"kwp-sim\",\"mode\":\"{}\",\"kb1\":\"0x{:02X}\",\"kb2\":\"0x{:02X}\"}}",
+                    "{{\"command\":\"kwp-start\",\"brand\":\"{}\",\"transport\":\"{}\",\"mode\":\"{}\",\"kb1\":\"0x{:02X}\",\"kb2\":\"0x{:02X}\"}}",
                     esc(brand.id),
+                    transport_label,
                     parsed.mode.as_str(),
                     session.kb1,
                     session.kb2
@@ -640,8 +656,9 @@ fn run(parsed: &Parsed) -> Result<String> {
                         })
                         .collect();
                     Ok(format!(
-                        "{{\"command\":\"kwp-dtc\",\"brand\":\"{}\",\"transport\":\"kwp-sim\",\"mode\":\"{}\",\"count\":{},\"dtcs\":[{}]}}",
+                        "{{\"command\":\"kwp-dtc\",\"brand\":\"{}\",\"transport\":\"{}\",\"mode\":\"{}\",\"count\":{},\"dtcs\":[{}]}}",
                         esc(brand.id),
+                        transport_label,
                         parsed.mode.as_str(),
                         list.len(),
                         list.join(",")
@@ -669,8 +686,9 @@ fn run(parsed: &Parsed) -> Result<String> {
                         None => "null".to_string(),
                     };
                     Ok(format!(
-                        "{{\"command\":\"kwp-live\",\"brand\":\"{}\",\"transport\":\"kwp-sim\",\"mode\":\"{}\",\"local_id\":\"0x{:04X}\",\"raw\":\"{}\",\"decoded\":{}}}",
+                        "{{\"command\":\"kwp-live\",\"brand\":\"{}\",\"transport\":\"{}\",\"mode\":\"{}\",\"local_id\":\"0x{:04X}\",\"raw\":\"{}\",\"decoded\":{}}}",
                         esc(brand.id),
+                        transport_label,
                         parsed.mode.as_str(),
                         local_id,
                         hex(&data),
@@ -680,8 +698,9 @@ fn run(parsed: &Parsed) -> Result<String> {
                 _ => {
                     client.clear_dtcs()?;
                     Ok(format!(
-                        "{{\"command\":\"kwp-clear\",\"brand\":\"{}\",\"transport\":\"kwp-sim\",\"mode\":\"{}\",\"cleared\":true}}",
+                        "{{\"command\":\"kwp-clear\",\"brand\":\"{}\",\"transport\":\"{}\",\"mode\":\"{}\",\"cleared\":true}}",
                         esc(brand.id),
+                        transport_label,
                         parsed.mode.as_str()
                     ))
                 }

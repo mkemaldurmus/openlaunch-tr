@@ -516,10 +516,13 @@ length byte >= 63 bytes) with StartCommunication (`0x10 0x81` → keyword
 bytes), ReadDTC (`0x18`), ReadDataByLocalIdentifier (`0x21`, decoded
 through the same signal catalog when the local id matches) and ClearDTC
 (`0x14`). A KWP-specific safety gate allows read-class services in
-`--mode real` and blocks clears/writes before the bus. Simulator-first:
-the byte-oriented `KwpLink` currently lands on the in-memory KWP ECU
-(`transport:"kwp-sim"` in output); a physical K-line/ELM adapter plugs in
-behind the same trait later.
+`--mode real` and blocks clears/writes before the bus. Behind the
+`KwpLink` trait there are two links: the in-memory simulator (default,
+`transport:"kwp-sim"`) and `ElmKwpLink`, a real ELM327/STN adapter in
+KWP mode (ATSP6 fast-init / ATSP5 5-baud, hex payloads, `>` prompt
+framing) selected with `--elm host:port` or `--elm /dev/ttyUSB0`
+(`transport:"kwp-elm"`). The ELM path is verified against a fake ELM in
+tests; no physical adapter was available during development.
 
 ```sh
 cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp-start fiat

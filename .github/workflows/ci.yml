@@ -78,6 +78,7 @@ jobs:
           ./target/release/openlaunch-cli kwp-live fiat 2001
           ./target/release/openlaunch-cli kwp-clear renault
           ! ./target/release/openlaunch-cli kwp-clear renault --mode real
+          ! ./target/release/openlaunch-cli kwp-dtc fiat --elm 127.0.0.1:9
           ./target/release/openlaunch-cli dtc-info renault 0 | grep -q description_tr
           ./target/release/openlaunch-cli obd-freeze renault
           ./target/release/openlaunch-cli obd-info renault

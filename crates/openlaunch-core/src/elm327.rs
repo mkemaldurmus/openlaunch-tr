@@ -253,19 +253,26 @@ impl Elm327Transport<SerialPort> {
     }
 }
 
+impl Elm327Stream {
+    /// Open `host:port` (TCP) or a serial device path (anything without a
+    /// colon) without running the CAN adapter initialization.
+    pub fn connect(addr: &str, baud: u32) -> Result<Self> {
+        if addr.contains(':') {
+            let stream = TcpStream::connect(addr)
+                .map_err(|e| Error::Io(format!("tcp connect {addr}: {e}")))?;
+            let _ = stream.set_nodelay(true);
+            Ok(Elm327Stream::Tcp(stream))
+        } else {
+            Ok(Elm327Stream::Serial(SerialPort::open(addr, baud)?))
+        }
+    }
+}
+
 impl Elm327Transport<Elm327Stream> {
     /// Connect to `host:port` (TCP) or a serial device path (anything without
     /// a colon), then initialize the adapter.
     pub fn connect(addr: &str, baud: u32) -> Result<Self> {
-        let stream = if addr.contains(':') {
-            let stream = TcpStream::connect(addr)
-                .map_err(|e| Error::Io(format!("tcp connect {addr}: {e}")))?;
-            let _ = stream.set_nodelay(true);
-            Elm327Stream::Tcp(stream)
-        } else {
-            Elm327Stream::Serial(SerialPort::open(addr, baud)?)
-        };
-        Self::new(stream)
+        Self::new(Elm327Stream::connect(addr, baud)?)
     }
 }
 

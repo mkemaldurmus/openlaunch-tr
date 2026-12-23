@@ -331,6 +331,132 @@ impl KwpLink for KwpSimLink {
     }
 }
 
+/// Real K-line adapter: an ELM327/STN speaking KWP2000 (protocol 5 =
+/// 5-baud init, 6 = fast init). The adapter sends only the data payload
+/// as hex; the ELM builds the header/checksum itself (`ATH0` keeps
+/// responses payload-only) and terminates output with the `>` prompt.
+/// Verified against a fake ELM in tests; no physical adapter was used.
+pub struct ElmKwpLink<S: std::io::Read + std::io::Write> {
+    stream: S,
+    tester: u8,
+    ecu: u8,
+    fast_init: bool,
+    rx_buf: Vec<u8>,
+}
+
+fn elm_io(e: std::io::Error) -> Error {
+    if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock {
+        Error::Timeout
+    } else {
+        Error::Io(format!("elm kwp: {e}"))
+    }
+}
+
+impl<S: std::io::Read + std::io::Write> ElmKwpLink<S> {
+    pub fn new(stream: S) -> Self {
+        Self::with_addresses(stream, TESTER_ADDRESS, DEFAULT_ECU_ADDRESS, true)
+    }
+
+    pub fn with_addresses(stream: S, tester: u8, ecu: u8, fast_init: bool) -> Self {
+        ElmKwpLink {
+            stream,
+            tester,
+            ecu,
+            fast_init,
+            rx_buf: Vec::new(),
+        }
+    }
+
+    /// Initialize the adapter for KWP2000: echo off, LF off, protocol
+    /// select (fast/5-baud init), headers off, header destination = ECU.
+    pub fn init(&mut self) -> Result<()> {
+        self.at_command("ATE0")?;
+        self.at_command("ATL0")?;
+        self.at_command(if self.fast_init { "ATSP6" } else { "ATSP5" })?;
+        self.at_command("ATH0")?;
+        self.at_command(&format!("ATSH{:02X}", self.ecu))?;
+        Ok(())
+    }
+
+    fn write_line(&mut self, line: &str) -> Result<()> {
+        self.stream
+            .write_all(line.as_bytes())
+            .map_err(elm_io)?;
+        self.stream.write_all(b"\r").map_err(elm_io)?;
+        self.stream.flush().map_err(elm_io)
+    }
+
+    fn read_until_prompt(&mut self) -> Result<String> {
+        let mut chunk = [0u8; 128];
+        loop {
+            if let Some(pos) = self.rx_buf.iter().position(|b| *b == b'>') {
+                let content: Vec<u8> = self.rx_buf.drain(..=pos).collect();
+                return Ok(
+                    String::from_utf8_lossy(&content[..content.len() - 1]).into_owned(),
+                );
+            }
+            let n = self.stream.read(&mut chunk).map_err(elm_io)?;
+            if n == 0 {
+                return Err(Error::Timeout);
+            }
+            self.rx_buf.extend_from_slice(&chunk[..n]);
+        }
+    }
+
+    fn at_command(&mut self, cmd: &str) -> Result<String> {
+        self.write_line(cmd)?;
+        self.read_until_prompt()
+    }
+}
+
+impl<S: std::io::Read + std::io::Write> KwpLink for ElmKwpLink<S> {
+    fn send_bytes(&mut self, bytes: &[u8]) -> Result<()> {
+        let (_, _, payload) = decode_kwp_frame(bytes)?;
+        let hex: String = payload.iter().map(|b| format!("{b:02X}")).collect();
+        self.write_line(&hex)
+    }
+
+    fn recv_bytes(&mut self) -> Result<Vec<u8>> {
+        let text = self.read_until_prompt()?;
+        let trimmed = text.trim();
+        if trimmed.contains("NO DATA") {
+            return Err(Error::Timeout);
+        }
+        if trimmed.contains("ERROR") || trimmed == "?" {
+            return Err(Error::Protocol(format!(
+                "ELM KWP error response: {trimmed}"
+            )));
+        }
+        let digits: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+        if digits.is_empty() {
+            return Err(Error::Timeout);
+        }
+        if digits.len() % 2 != 0 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(Error::Protocol(format!(
+                "bad ELM KWP response hex: {trimmed:?}"
+            )));
+        }
+        let mut payload = Vec::with_capacity(digits.len() / 2);
+        for i in (0..digits.len()).step_by(2) {
+            payload.push(
+                u8::from_str_radix(&digits[i..i + 2], 16)
+                    .map_err(|_| Error::Protocol(format!("bad ELM KWP response hex: {trimmed:?}")))?,
+            );
+        }
+        encode_kwp_frame(self.tester, self.ecu, &payload)
+    }
+}
+
+impl KwpLink for Box<dyn KwpLink> {
+    fn send_bytes(&mut self, bytes: &[u8]) -> Result<()> {
+        (**self).send_bytes(bytes)
+    }
+
+    fn recv_bytes(&mut self) -> Result<Vec<u8>> {
+        (**self).recv_bytes()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,6 +540,118 @@ mod tests {
 
         client.clear_dtcs().unwrap();
         assert!(client.read_dtcs().unwrap().is_empty());
+    }
+
+    /// Fake ELM327 in KWP mode (ATH0): AT commands answer OK, hex data
+    /// payloads are forwarded to the KWP simulator brain and answered
+    /// with hex payload + prompt. With `no_data`, data commands answer
+    /// "NO DATA" like a silent ECU.
+    #[cfg(unix)]
+    fn spawn_fake_elm(
+        brand: &'static BrandProfile,
+        no_data: bool,
+    ) -> std::os::unix::net::UnixStream {
+        use std::io::Write;
+        let (client_end, device_end) = std::os::unix::net::UnixStream::pair().unwrap();
+        std::thread::spawn(move || {
+            use std::io::Read as _;
+            let mut reader = device_end.try_clone().unwrap();
+            let mut writer = device_end;
+            let mut sim = KwpSimLink::new(brand);
+            'outer: loop {
+                // ELM commands are CR-terminated; read byte-wise to '\r'.
+                let mut line_bytes: Vec<u8> = Vec::new();
+                let mut byte = [0u8; 1];
+                loop {
+                    match reader.read(&mut byte) {
+                        Ok(0) | Err(_) => break 'outer,
+                        Ok(_) => {}
+                    }
+                    if byte[0] == b'\r' {
+                        break;
+                    }
+                    line_bytes.push(byte[0]);
+                }
+                let line = String::from_utf8_lossy(&line_bytes).into_owned();
+                let cmd = line.trim();
+                if cmd.is_empty() {
+                    continue;
+                }
+                if cmd.starts_with("AT") {
+                    let _ = writer.write_all(b"OK\r>");
+                    let _ = writer.flush();
+                    continue;
+                }
+                if no_data {
+                    let _ = writer.write_all(b"NO DATA\r>");
+                    let _ = writer.flush();
+                    continue;
+                }
+                // Hex payload -> simulator -> hex payload response.
+                let digits: String = cmd.chars().filter(|c| !c.is_whitespace()).collect();
+                let mut payload = Vec::new();
+                let mut i = 0;
+                while i + 1 < digits.len() {
+                    match u8::from_str_radix(&digits[i..i + 2], 16) {
+                        Ok(b) => payload.push(b),
+                        Err(_) => break,
+                    }
+                    i += 2;
+                }
+                let frame = match encode_kwp_frame(DEFAULT_ECU_ADDRESS, TESTER_ADDRESS, &payload) {
+                    Ok(f) => f,
+                    Err(_) => continue,
+                };
+                if sim.send_bytes(&frame).is_err() {
+                    continue;
+                }
+                match sim.recv_bytes() {
+                    Ok(resp) => {
+                        if let Ok((_, _, resp_payload)) = decode_kwp_frame(&resp) {
+                            let hex: String =
+                                resp_payload.iter().map(|b| format!("{b:02X}")).collect();
+                            let _ = writer.write_all(format!("{hex}\r>").as_bytes());
+                        }
+                    }
+                    Err(_) => {
+                        let _ = writer.write_all(b"NO DATA\r>");
+                    }
+                }
+                let _ = writer.flush();
+            }
+        });
+        client_end
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn elm_kwp_link_full_client_flow_against_fake_elm() {
+        let brand = by_id("fiat").unwrap();
+        let stream = spawn_fake_elm(brand, false);
+        let mut link = ElmKwpLink::new(stream);
+        link.init().unwrap();
+        let mut client = KwpClient::new(&mut link, SafetyMode::Simulation);
+        let session = client.start_communication().unwrap();
+        assert_eq!(session.kb1, 0x81);
+        let dtcs = client.read_dtcs().unwrap();
+        assert_eq!(dtcs.len(), brand.dtcs.len());
+        assert_eq!(client.read_data(0x2001).unwrap(), vec![0x0C, 0x30]);
+        client.clear_dtcs().unwrap();
+        assert!(client.read_dtcs().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn elm_kwp_link_no_data_maps_to_timeout() {
+        let brand = by_id("renault").unwrap();
+        let stream = spawn_fake_elm(brand, true);
+        let mut link = ElmKwpLink::new(stream);
+        link.init().unwrap();
+        let mut client = KwpClient::new(&mut link, SafetyMode::Simulation);
+        match client.start_communication() {
+            Err(Error::Timeout) => {}
+            other => panic!("expected Timeout, got {other:?}"),
+        }
     }
 
     #[test]
