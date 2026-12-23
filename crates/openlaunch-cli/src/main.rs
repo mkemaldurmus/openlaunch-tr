@@ -7,7 +7,7 @@ use openlaunch_core::dtc::{
 };
 use openlaunch_core::elm327::{CanBus, Elm327Stream, Elm327Transport};
 use openlaunch_core::functions::{self as functions, FunctionAction};
-use openlaunch_core::health::build_health_report;
+use openlaunch_core::health::{build_health_report, build_health_report_with_imported};
 use openlaunch_core::json::Json;
 use openlaunch_core::macro_runner::{run_macro, Macro, MacroRun};
 use openlaunch_core::obd::{
@@ -809,7 +809,20 @@ fn run(parsed: &Parsed) -> Result<String> {
         "health" => {
             let brand = brand(args.get(1))?;
             let mut transport = open_transport(parsed, brand)?;
-            let report = build_health_report(&mut transport, brand, parsed.mode);
+            let report = match &parsed.ecu_file {
+                Some(path) => {
+                    let input = std::fs::read_to_string(path)
+                        .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+                    let db = load_ecu_db(&input)?;
+                    build_health_report_with_imported(
+                        &mut transport,
+                        brand,
+                        parsed.mode,
+                        Some(&db),
+                    )
+                }
+                None => build_health_report(&mut transport, brand, parsed.mode),
+            };
             let text = report.to_json_string();
             if let Some(path) = args.get(2) {
                 std::fs::write(path, format!("{text}\n"))
@@ -1636,8 +1649,48 @@ fn run(parsed: &Parsed) -> Result<String> {
             let brand = brand(args.get(1))?;
             let ecu = ecu_at(brand, args)?;
             // Optional args: [did_csv|all] [samples]. A lone decimal token
-            // is treated as the sample count.
-            let (defs, samples_raw): (Vec<&'static SignalDef<'static>>, Option<&String>) =
+            // is treated as the sample count. With --ecu-file and no
+            // explicit signal list, signals come from the imported
+            // file's first live request (see live-file for full control).
+            let explicit_signals = match (args.get(3), args.get(4)) {
+                (Some(_), Some(_)) => true,
+                (Some(first), None) => {
+                    let hex_no_prefix = strip_hex(first);
+                    let looks_like_did = hex_no_prefix.len() == 4
+                        && hex_no_prefix.chars().all(|c| c.is_ascii_hexdigit());
+                    first.contains(',')
+                        || first.eq_ignore_ascii_case("all")
+                        || signals::find(first).is_some()
+                        || looks_like_did
+                }
+                _ => false,
+            };
+            #[allow(unused_assignments)]
+            let mut imported_db: Option<openlaunch_core::ddt4all_ecu::EcuDatabase> = None;
+            #[allow(unused_assignments)]
+            let mut imported_defs: Vec<SignalDef> = Vec::new();
+            let (defs, samples_raw) = if parsed.ecu_file.is_some() && !explicit_signals {
+                let path = parsed.ecu_file.as_deref().unwrap();
+                let input = std::fs::read_to_string(path)
+                    .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+                imported_db = Some(load_ecu_db(&input)?);
+                let db = imported_db.as_ref().unwrap();
+                let req = db.first_live_request().ok_or_else(|| {
+                    Error::Protocol(format!("no live-read request in ECU file {path}"))
+                })?;
+                imported_defs = db.request_signals(req);
+                if imported_defs.is_empty() {
+                    return Err(Error::Protocol(format!(
+                        "no convertible signals in first live request of {path}"
+                    )));
+                }
+                let samples_token = args
+                    .get(3)
+                    .filter(|r| r.parse::<u32>().is_ok())
+                    .or(args.get(4))
+                    .or(args.get(3));
+                (imported_defs.iter().collect::<Vec<&SignalDef>>(), samples_token)
+            } else {
                 match (args.get(3), args.get(4)) {
                     (Some(first), Some(second)) => (parse_signal_list(first)?, Some(second)),
                     (Some(first), None) => {
@@ -1659,7 +1712,8 @@ fn run(parsed: &Parsed) -> Result<String> {
                         }
                     }
                     (None, _) => (signals::SIGNAL_CATALOG.iter().collect(), None),
-                };
+                }
+            };
             let samples = parse_samples(samples_raw)?;
             let mut transport = open_transport(parsed, brand)?;
             let mut client = UdsClient::new(&mut transport, parsed.mode);

@@ -6,6 +6,7 @@
 //! real-vehicle read-only mode.
 
 use crate::brands::BrandProfile;
+use crate::ddt4all_ecu::EcuDatabase;
 use crate::dtc;
 use crate::json::{self, Json};
 use crate::obd::{FreezeFrame, MonitorStatus, ObdClient, PidReading, VehicleInfo};
@@ -59,6 +60,28 @@ pub struct ObdHealth {
     pub live_data: Vec<PidReading>,
 }
 
+/// One imported live-data reading inside a health report.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportedReading {
+    pub did: u16,
+    pub name: String,
+    pub value: Option<f64>,
+    pub unit: String,
+    pub text: String,
+    pub raw_value: i64,
+}
+
+/// Imported ddt4all live-data section of a health report.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportedHealth {
+    pub ecu_name: String,
+    pub ecu_index: usize,
+    pub request_name: String,
+    pub did: Option<u16>,
+    pub readings: Vec<ImportedReading>,
+    pub error: Option<String>,
+}
+
 /// Complete read-only vehicle health report.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HealthReport {
@@ -70,6 +93,8 @@ pub struct HealthReport {
     pub modules: Vec<ModuleHealth>,
     pub obd: Option<ObdHealth>,
     pub obd_error: Option<String>,
+    /// Imported ddt4all live section when an ECU file was supplied.
+    pub imported: Option<ImportedHealth>,
 }
 
 fn now_ms() -> u64 {
@@ -107,10 +132,92 @@ pub fn overall_rating(
 }
 
 /// Build a read-only health report over `transport`.
+/// Build a health report without imported sections.
 pub fn build_health_report<T: Transport>(
     transport: &mut T,
     brand: &'static BrandProfile,
     mode: SafetyMode,
+) -> HealthReport {
+    build_health_report_with_imported(transport, brand, mode, None)
+}
+
+/// Read the imported file's first live request against the matching
+/// brand-pack ECU (by `send_id`, else ECU 0). Errors are captured in
+/// the section, never propagated.
+pub fn read_imported_live<T: Transport>(
+    transport: &mut T,
+    brand: &'static BrandProfile,
+    mode: SafetyMode,
+    db: &EcuDatabase,
+) -> ImportedHealth {
+    let ecu_index = db
+        .meta
+        .send_id
+        .and_then(|id| brand.ecus.iter().position(|e| e.request_id == id))
+        .unwrap_or(0);
+    let base = ImportedHealth {
+        ecu_name: db.meta.name.clone(),
+        ecu_index,
+        request_name: String::new(),
+        did: None,
+        readings: Vec::new(),
+        error: None,
+    };
+    let ecu = &brand.ecus[ecu_index];
+    let Some(request) = db.first_live_request() else {
+        return ImportedHealth {
+            error: Some("no live-read request in ECU file".into()),
+            ..base
+        };
+    };
+    let defs = db.request_signals(request);
+    if defs.is_empty() {
+        return ImportedHealth {
+            request_name: request.name.clone(),
+            did: request.read_did(),
+            error: Some("no convertible signals in first live request".into()),
+            ..base
+        };
+    }
+    let def_refs: Vec<&crate::signals::SignalDef> = defs.iter().collect();
+    let mut uds = UdsClient::new(transport, mode);
+    match crate::signals::read_live_signals(&mut uds, ecu.request_id, &def_refs) {
+        Ok(readings) => ImportedHealth {
+            request_name: request.name.clone(),
+            did: request.read_did(),
+            readings: readings
+                .iter()
+                .map(|r| ImportedReading {
+                    did: r.def.did,
+                    name: r.def.name.to_string(),
+                    value: if r.value.is_finite() {
+                        Some(r.value)
+                    } else {
+                        None
+                    },
+                    unit: r.def.unit.to_string(),
+                    text: r.text.clone(),
+                    raw_value: r.raw_value,
+                })
+                .collect(),
+            ..base
+        },
+        Err(e) => ImportedHealth {
+            request_name: request.name.clone(),
+            did: request.read_did(),
+            error: Some(e.to_string()),
+            ..base
+        },
+    }
+}
+
+/// Build a health report, optionally with an imported ddt4all
+/// live-data section from `imported_db`.
+pub fn build_health_report_with_imported<T: Transport>(
+    transport: &mut T,
+    brand: &'static BrandProfile,
+    mode: SafetyMode,
+    imported_db: Option<&EcuDatabase>,
 ) -> HealthReport {
     let mut modules = Vec::with_capacity(brand.ecus.len());
     {
@@ -210,6 +317,8 @@ pub fn build_health_report<T: Transport>(
         offline_modules,
     );
 
+    let imported = imported_db.map(|db| read_imported_live(transport, brand, mode, db));
+
     HealthReport {
         brand_id: brand.id,
         brand_display: brand.display,
@@ -219,6 +328,7 @@ pub fn build_health_report<T: Transport>(
         modules,
         obd,
         obd_error,
+        imported,
     }
 }
 
@@ -353,6 +463,61 @@ fn vehicle_info_json(info: &VehicleInfo) -> Json {
     ])
 }
 
+fn imported_json(imported: Option<&ImportedHealth>) -> Json {
+    match imported {
+        None => Json::Null,
+        Some(imp) => Json::Object(vec![
+            ("ecu_name".into(), Json::String(imp.ecu_name.clone())),
+            (
+                "ecu_index".into(),
+                Json::Number(imp.ecu_index as f64),
+            ),
+            (
+                "request".into(),
+                Json::String(imp.request_name.clone()),
+            ),
+            (
+                "did".into(),
+                match imp.did {
+                    Some(did) => Json::String(format!("0x{did:04X}")),
+                    None => Json::Null,
+                },
+            ),
+            ("error".into(), opt_string(imp.error.as_deref())),
+            (
+                "readings".into(),
+                Json::Array(
+                    imp.readings
+                        .iter()
+                        .map(|r| {
+                            Json::Object(vec![
+                                (
+                                    "did".into(),
+                                    Json::String(format!("0x{:04X}", r.did)),
+                                ),
+                                ("name".into(), Json::String(r.name.clone())),
+                                (
+                                    "value".into(),
+                                    match r.value {
+                                        Some(v) => Json::Number(v),
+                                        None => Json::Null,
+                                    },
+                                ),
+                                ("unit".into(), Json::String(r.unit.clone())),
+                                ("text".into(), Json::String(r.text.clone())),
+                                (
+                                    "raw_value".into(),
+                                    Json::Number(r.raw_value as f64),
+                                ),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+        ]),
+    }
+}
+
 impl HealthReport {
     /// Serialize the report to the core JSON tree (also used for stringify).
     pub fn to_json(&self) -> Json {
@@ -461,6 +626,7 @@ impl HealthReport {
             ("modules".into(), Json::Array(modules)),
             ("obd".into(), obd_json),
             ("obd_error".into(), opt_string(self.obd_error.as_deref())),
+            ("imported".into(), imported_json(self.imported.as_ref())),
         ])
     }
 
@@ -585,6 +751,50 @@ mod tests {
         // Permanent DTCs and incomplete readiness remain -> attention.
         assert!(!obd.permanent_dtcs.is_empty());
         assert_eq!(report.overall, "attention");
+    }
+
+    #[test]
+    fn health_report_with_imported_signals() {
+        let brand = by_id("renault").unwrap();
+        let db = crate::ddt4all_ecu::EcuDatabase::parse_json(
+            r#"{"endian":"Big","ecuname":"EMS_TEST","obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8"},"devices":[],"requests":[{"name":"ReadEngineSpeed","sentbytes":"22 20 01","receivebyte_dataitems":{"EngineSpeed":{"firstbyte":4}}}],"data":{"EngineSpeed":{"bitscount":16,"bytescount":2,"scaled":true,"step":1,"offset":0,"divideby":4,"unit":"rpm"}}}"#,
+        )
+        .unwrap();
+        let mut mock = MockTransport::new(brand);
+        let report =
+            build_health_report_with_imported(&mut mock, brand, SafetyMode::Simulation, Some(&db));
+        let imp = report.imported.as_ref().expect("imported section");
+        assert_eq!(imp.ecu_name, "EMS_TEST");
+        assert_eq!(imp.ecu_index, 0); // send_id 0x7E0 matches Engine in the pack
+        assert_eq!(imp.request_name, "ReadEngineSpeed");
+        assert_eq!(imp.did, Some(0x2001));
+        assert!(imp.error.is_none(), "imported error: {:?}", imp.error);
+        assert_eq!(imp.readings.len(), 1);
+        assert_eq!(imp.readings[0].name, "EngineSpeed");
+        assert!(imp.readings[0].value.unwrap() > 0.0);
+        assert!(imp.readings[0].text.ends_with("rpm"));
+        assert!(report.to_json_string().contains("\"imported\":{"));
+
+        // Plain report carries an explicit null imported section.
+        let plain = build_health_report(
+            &mut MockTransport::new(brand),
+            brand,
+            SafetyMode::Simulation,
+        );
+        assert!(plain.imported.is_none());
+        assert!(plain.to_json_string().contains("\"imported\":null"));
+
+        // Database without a live request surfaces an error, not a panic.
+        let empty = crate::ddt4all_ecu::EcuDatabase::default();
+        let report = build_health_report_with_imported(
+            &mut MockTransport::new(brand),
+            brand,
+            SafetyMode::Simulation,
+            Some(&empty),
+        );
+        let imp = report.imported.as_ref().unwrap();
+        assert!(imp.error.is_some());
+        assert!(imp.readings.is_empty());
     }
 
     #[test]
