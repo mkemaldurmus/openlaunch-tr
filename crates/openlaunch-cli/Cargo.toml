@@ -1,0 +1,11 @@
+[package]
+name = "openlaunch-cli"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "openlaunch-cli"
+path = "src/main.rs"
+
+[dependencies]
+openlaunch-core = { path = "../openlaunch-core" }
