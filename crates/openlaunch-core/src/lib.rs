@@ -1,4 +1,5 @@
 pub mod actuation;
+pub mod adapter_doctor;
 pub mod automotive9;
 pub mod battery;
 pub mod bmw_mb_extra;
