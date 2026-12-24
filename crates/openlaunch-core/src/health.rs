@@ -271,39 +271,101 @@ pub fn read_imported_live<T: Transport>(
     }
 }
 
-/// Read an OBDb file's first convertible Mode-$22 command against the
-/// first pack ECU whose request id matches a command `hdr`.
+/// Read an OBDb file's first live command against the first pack ECU
+/// whose request id matches a command `hdr`: Mode-$22 commands are
+/// preferred (batched multi-DID read), otherwise any service mode whose
+/// response has a positive SID echo is read through
+/// [`crate::obdb::read_live_command`] (e.g. Mode-$21 Leaf battery
+/// records). If no command matches a pack ECU id, the file's first live
+/// command is used with its own `hdr` as the CAN request id (e.g. the
+/// Leaf SOH on 0x79B).
 pub fn read_imported_obdb_live<T: Transport>(
     transport: &mut T,
     brand: &'static BrandProfile,
     mode: SafetyMode,
     file: &crate::obdb::ObdbFile,
 ) -> ImportedHealth {
-    let chosen = brand.ecus.iter().enumerate().find_map(|(index, ecu)| {
-        file.first_live_command(Some(ecu.request_id))
-            .map(|command| (index, command))
+    let mut chosen: Option<(usize, u32, &crate::obdb::ObdbCommand)> = None;
+    for (index, ecu) in brand.ecus.iter().enumerate() {
+        if let Some(command) = file
+            .first_live_command(Some(ecu.request_id))
+            .or_else(|| file.live_command_matching(Some(ecu.request_id), &[]))
+        {
+            chosen = Some((index, ecu.request_id, command));
+            break;
+        }
+    }
+    let chosen = chosen.or_else(|| {
+        file.live_command_matching(None, &[]).map(|command| {
+            let request_id = command.hdr.unwrap_or(brand.ecus[0].request_id);
+            (0usize, request_id, command)
+        })
     });
-    let Some((ecu_index, command)) = chosen else {
+    let Some((ecu_index, request_id, command)) = chosen else {
         return ImportedHealth {
             ecu_name: "OBDb".to_string(),
             ecu_index: 0,
             request_name: String::new(),
             did: None,
             readings: Vec::new(),
-            error: Some("no convertible Mode-$22 command for any pack ECU".into()),
+            error: Some("no live OBDb command for any pack ECU".into()),
         };
     };
-    let ecu = &brand.ecus[ecu_index];
     let did = command.did();
-    let defs = command.to_signal_defs();
-    let bit_defs = command.to_bit_signal_defs();
     let request_name = match did {
         Some(d) => format!("OBDb DID 0x{d:04X}"),
-        None => "OBDb".to_string(),
+        None => {
+            let bytes: Vec<String> = command
+                .request_payload()
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect();
+            format!("OBDb {}", bytes.join(" "))
+        }
     };
+    let ecu_name = format!("OBDb 0x{:03X}", command.hdr.unwrap_or(request_id));
+    let mut uds = UdsClient::new(transport, mode);
+    if command.mode != 0x22 {
+        // Any other service mode: one command request (positive SID echo
+        // checked and decoded by the OBDb reader).
+        return match crate::obdb::read_live_command(&mut uds, request_id, command) {
+            Ok(readings) => ImportedHealth {
+                ecu_name,
+                ecu_index,
+                request_name,
+                did,
+                readings: readings
+                    .iter()
+                    .map(|r| ImportedReading {
+                        did: r.key,
+                        name: r.name.clone(),
+                        value: if r.value.is_finite() {
+                            Some(r.value)
+                        } else {
+                            None
+                        },
+                        unit: r.unit.clone(),
+                        text: r.text.clone(),
+                        raw_value: r.raw_value,
+                    })
+                    .collect(),
+                error: None,
+            },
+            Err(e) => ImportedHealth {
+                ecu_name,
+                ecu_index,
+                request_name,
+                did,
+                readings: Vec::new(),
+                error: Some(e.to_string()),
+            },
+        };
+    }
+    let defs = command.to_signal_defs();
+    let bit_defs = command.to_bit_signal_defs();
     if defs.is_empty() && bit_defs.is_empty() {
         return ImportedHealth {
-            ecu_name: format!("OBDb 0x{:03X}", command.hdr.unwrap_or(0)),
+            ecu_name,
             ecu_index,
             request_name,
             did,
@@ -312,11 +374,10 @@ pub fn read_imported_obdb_live<T: Transport>(
         };
     }
     let def_refs: Vec<&crate::signals::SignalDef> = defs.iter().collect();
-    let mut uds = UdsClient::new(transport, mode);
     let byte_readings = if defs.is_empty() {
         Ok(Vec::new())
     } else {
-        crate::signals::read_live_signals(&mut uds, ecu.request_id, &def_refs)
+        crate::signals::read_live_signals(&mut uds, request_id, &def_refs)
     };
     match byte_readings {
         Ok(readings) => {
@@ -335,9 +396,9 @@ pub fn read_imported_obdb_live<T: Transport>(
                     raw_value: r.raw_value,
                 })
                 .collect();
-            extend_with_bit_readings(&mut uds, ecu.request_id, &bit_defs, &mut all);
+            extend_with_bit_readings(&mut uds, request_id, &bit_defs, &mut all);
             ImportedHealth {
-                ecu_name: format!("OBDb 0x{:03X}", command.hdr.unwrap_or(0)),
+                ecu_name,
                 ecu_index,
                 request_name,
                 did,
@@ -346,7 +407,7 @@ pub fn read_imported_obdb_live<T: Transport>(
             }
         }
         Err(e) => ImportedHealth {
-            ecu_name: format!("OBDb 0x{:03X}", command.hdr.unwrap_or(0)),
+            ecu_name,
             ecu_index,
             request_name,
             did,
@@ -1632,6 +1693,105 @@ mod tests {
         let imp = report.imported.as_ref().unwrap();
         assert!(imp.error.is_some());
         assert!(imp.readings.is_empty());
+    }
+
+    #[test]
+    fn health_obdb_reads_mode21_leaf_soh() {
+        let brand = by_id("renault").unwrap();
+        // Mode-$21 command on the pack ECU id: simulator answers 21 61
+        // with its synthetic battery-health record (7995 -> 79.95 %).
+        let file = crate::obdb::ObdbFile::parse(
+            r#"{"commands":[{"hdr":"7E0","rax":"7E8","cmd":{"21":"61"},"signals":[{"id":"LEAF_HVBAT_SOH","name":"High voltage battery health","fmt":{"len":16,"div":100,"unit":"percent","max":100}}]}]}"#,
+        )
+        .unwrap();
+        let mut mock = MockTransport::new(brand);
+        let report = build_health_report_with_imported(
+            &mut mock,
+            brand,
+            SafetyMode::Simulation,
+            Some(ImportedSource::Obdb(&file)),
+        );
+        let imp = report.imported.as_ref().expect("imported section");
+        assert_eq!(imp.ecu_index, 0);
+        assert_eq!(imp.did, None);
+        assert!(imp.request_name.contains("21 61"), "{}", imp.request_name);
+        assert!(imp.error.is_none(), "imported error: {:?}", imp.error);
+        assert_eq!(imp.readings.len(), 1);
+        assert_eq!(imp.readings[0].name, "High voltage battery health");
+        assert_eq!(imp.readings[0].text, "79.95 percent");
+        assert_eq!(imp.readings[0].raw_value, 7995);
+        let text = report.to_json_string();
+        assert!(text.contains("\"text\":\"79.95 percent\""), "{text}");
+        assert!(text.contains("\"unconfirmed\":true"), "{text}");
+    }
+
+    #[test]
+    fn health_obdb_non_pack_hdr_uses_command_hdr() {
+        // Leaf SOH lives on 0x79B, which is not a pack ECU id: the
+        // imported reader falls back to the command's own hdr.
+        let brand = by_id("renault").unwrap();
+        let file = crate::obdb::ObdbFile::parse(
+            r#"{"commands":[{"hdr":"79B","rax":"7BB","cmd":{"21":"61"},"signals":[{"id":"LEAF_HVBAT_SOH","name":"High voltage battery health","fmt":{"bix":16,"len":16,"max":100,"div":100,"unit":"percent"}}]}]}"#,
+        )
+        .unwrap();
+        struct Scripted {
+            frames: Vec<crate::transport::Frame>,
+            queue: std::collections::VecDeque<crate::transport::Frame>,
+        }
+        impl Transport for Scripted {
+            fn send(
+                &mut self,
+                frame: &crate::transport::Frame,
+            ) -> std::result::Result<(), Error> {
+                self.frames.push(frame.clone());
+                let sf = frame.data.first().is_some_and(|b| b >> 4 == 0);
+                if sf {
+                    let len = (frame.data[0] & 0x0F) as usize;
+                    let payload = &frame.data[1..1 + len.min(frame.data.len() - 1)];
+                    if payload == [0x21, 0x61] {
+                        // Leaf test-case payload start: 61 61 1A 5E 1F 3B
+                        // (SOH at data offset 2 -> 0x1F3B / 100 = 79.95 %).
+                        self.queue.push_back(crate::transport::Frame::for_id(
+                            0x7BB,
+                            vec![0x06, 0x61, 0x61, 0x1A, 0x5E, 0x1F, 0x3B],
+                        ));
+                    }
+                }
+                Ok(())
+            }
+            fn recv(
+                &mut self,
+            ) -> std::result::Result<Option<crate::transport::Frame>, Error> {
+                match self.queue.pop_front() {
+                    Some(f) => Ok(Some(f)),
+                    None => Err(Error::Timeout),
+                }
+            }
+        }
+        let mut scripted = Scripted {
+            frames: Vec::new(),
+            queue: Default::default(),
+        };
+        let report = build_health_report_with_imported(
+            &mut scripted,
+            brand,
+            SafetyMode::Simulation,
+            Some(ImportedSource::Obdb(&file)),
+        );
+        let imp = report.imported.as_ref().expect("imported section");
+        assert_eq!(imp.ecu_name, "OBDb 0x79B");
+        assert!(imp.error.is_none(), "imported error: {:?}", imp.error);
+        assert_eq!(imp.readings.len(), 1);
+        assert_eq!(imp.readings[0].text, "79.95 percent");
+        // The 0x21 61 request really went to the command's hdr 0x79B.
+        assert!(
+            scripted
+                .frames
+                .iter()
+                .any(|f| f.id == 0x79B && f.data == vec![0x02, 0x21, 0x61]),
+            "request to 0x79B not observed: {:?}",
+            scripted.frames
+        );
     }
 
     #[test]

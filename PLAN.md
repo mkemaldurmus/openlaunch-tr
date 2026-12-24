@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 174 core + 17 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 176 core + 17 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 
@@ -64,7 +64,7 @@ milestone and keep the numbers honest.
 | `functions.rs` | 21 built-in guided service functions (oil reset, DPF regen, EPB, battery registration, …) |
 | `signals.rs` | 12-DID live signal catalog + `BitSignalDef` bit-aligned decoding; batch readers |
 | `vin.rs` | ISO 3779 VIN decode, 40+ WMI table (incl. `NM0` Ford Otosan, `SB1` Toyota Sakarya), model-year, `identify_vehicle` |
-| `health.rs` | Full health report (`build_health_report_full`), HTML render, dual-bus MS-CAN sweep, imported-source sections (ddt4all / OBDb / ODX), OBDex enrichment |
+| `health.rs` | Full health report (`build_health_report_full`), HTML render, dual-bus MS-CAN sweep, imported-source sections (ddt4all / OBDb any-mode incl. 0x21 with own-`hdr` fallback / ODX), OBDex enrichment |
 | `macro_runner.rs` | JSON TX/RX macros: `expect*` checks, `delay_ms`, `allow_failure`, `save` + `${name[index]}` / `${name[start..end]}` substitution, safety-gated per step |
 | `json.rs`, `xml.rs` | std-only JSON and XML parsers (+ JSON stringifier) |
 | `elm327.rs` | ELM327/STN ASCII transport over TCP and serial (AT/ST commands, `STP53`/`STP33` bus switch, CAN FD aware framing on the wire) |
@@ -152,6 +152,11 @@ milestone and keep the numbers honest.
       (first Mode 07 poll = baseline, later polls report newly appeared
       codes) wired to `obd-live`/`obd-log` via `--watch-pending`
       (`pending:{codes,new}` per sample, `new_pending` summary).
+- [x] Health imported OBDb covers non-$22 commands: `read_imported_obdb_live`
+      prefers Mode-$22 for a matching pack ECU, otherwise reads any service
+      mode through `obdb::read_live_command`, and falls back to the file's
+      first live command with its own `hdr` (Leaf SOH 0x79B → verified with
+      a scripted transport; sim fixture 0x21 61 7E0 → `79.95 percent`).
 - [x] Unconfirmed/provenance marks (Caruspex pattern): `provenance.rs`
       (`simulator`/`vehicle`/`imported`), health JSON
       `provenance`+`unconfirmed` fields, HTML "Unconfirmed" banner in sim
@@ -257,7 +262,7 @@ v04.04 headers, filter format cross-checked against MIT-licensed
 | Actuator tests (bi-directional) | ✅ have | 10 actuators via `0x2F` |
 | ECU coding / write DID | ✅ sim | real mode read-only by design |
 | Imported brand data (ddt4all / OBDb / ODX) | ✅ have | ddt4all huge local DB, OBDb EV profile, ODX (LINEAR/TEXTTABLE, dir/.pdx) |
-| EV battery health (SOH) | 🟡 partial | Leaf profile imported + `battery_signals`; Mode `0x21` SOH live-readable via `live-obdb` (sim answers synthetic 79.95 %). Other EVs not imported (Nexon unlicensed, CanZE stale/unclear) |
+| EV battery health (SOH) | 🟡 partial | Leaf profile imported + `battery_signals`; Mode `0x21` SOH live-readable via `live-obdb` and health imported section (incl. own-`hdr` 0x79B fallback; sim answers synthetic 79.95 %). Other EVs not imported (Nexon unlicensed, CanZE stale/unclear) |
 | J2534 Pass-Thru | 🟡 code-complete, **unproven** | never run against a real DLL/vehicle; classic 04.04 only (no v05 pointer-buffer ABI) |
 | ELM/STN real adapter | 🟡 code-complete, **unproven** | serial + TCP; KWP/ISO9141 paths fake-ELM tested only |
 | DoIP | ✅ have | plain TCP ISO 13400; TLS + UDS `0x29` consciously out of std-only scope |
@@ -285,11 +290,6 @@ v04.04 headers, filter format cross-checked against MIT-licensed
 3. **KWP1281 (legacy VAG)** (medium-large)
    - Blueprint Step 7 (KKL 409.1 cable). Needs research/verification before
      coding; mark clearly as unverified protocol implementation until tested.
-4. **Health imported OBDb for non-$22 commands** (small)
-   - `health --ecu-file` still picks the first Mode-$22 command only; thread
-     `read_live_command` through `read_imported_obdb_live` so profiles whose
-     matching command is `0x21` (Leaf SOH on 0x79B) show up in the imported
-     health section too.
 
 ### P1 — hardware validation (blocked until adapter/DLL/vehicle exists)
 - Run `--elm /dev/ttyUSB0@115200` against a real vLinker FS/OBDLink adapter;
@@ -342,9 +342,9 @@ next backlog item.
 
 OBDb Mode `0x21` live support, the 4-step battery/alternator test, the
 Caruspex patterns (unconfirmed marks, pending-DTC monitor), the web live
-chart, the second TR DTC batch (257 codes) and ODX-D depth (TEXTTABLE +
-`.pdx` dir/archive) are done. Next: **health imported OBDb for non-$22**
-(P0 #4, small), then **KWP1281** (P0 #3), **ODX variant inheritance /
-truncation** (P0 #2) and further **TR batches** (P0 #1), each with TDD red →
-green, simulator/fixture smoke, README + CI updates, commit+push, and
-both-OS CI verification. Everything P1 waits on physical hardware.
+chart, the second TR DTC batch (257 codes), ODX-D depth (TEXTTABLE + `.pdx`
+dir/archive) and the health imported OBDb any-mode support are done. Next:
+**KWP1281** (P0 #3), then **ODX variant inheritance / truncation** (P0 #2)
+and further **TR batches** (P0 #1), each with TDD red → green,
+simulator/fixture smoke, README + CI updates, commit+push, and both-OS CI
+verification. Everything P1 waits on physical hardware.
