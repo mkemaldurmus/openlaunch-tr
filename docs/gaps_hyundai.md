@@ -670,3 +670,15 @@ cargo test --workspace --offline --locked
   - `oem-hyundai data/hyundai` -> `models_total=37` (22 Tier A + 15 Tier B; Hyundai 16, Kia 13, Genesis 8); `sources`: 15 DBC -> 856 mesaj / 6.427 sinyal, 15 Caruspex, 72 OBDb repo -> 5.392 komut / 33.420 sinyal, 6 DTC JSON, 307 diğer (415 dosya / 10,37 MiB).
   - `oem-hyundai data/hyundai dtc P0301 data/automotive9` -> `count=0` (Automotive-9'da Hyundai/Kia/Genesis sözlüğü yok; `brand_manufacturers` eşlemesi eklendiğinde otomatik çalışır).
 - Toplam ana dal testleri: **306 core + 36 CLI** yeşil.
+
+
+---
+
+## 7. Son Deep-Search Bulguları ve Kalıcı Kaynaklar (2026-12-24)
+
+- **Lokal (0 MB indirme, bağlanacak — `WP7`):**
+  - `data/hyundai/dtc/` (10 dosya / 101 KB — `kierandrewett/{hyundai,kia}.json`, `libre-{hyundai,kia}.json`, `battery-emulator-kia-egmp.json`) ortak DTC okuyucuya bağlanacak (Automotive-9'da 0 olan Hyundai/Kia DTC kapsamını açar).
+  - `data/hyundai/pids/` (83 dosya / 313 KB — IONIQ 5, Kia EV, Elantra CN7, `esco-ev-obd`) Torque CSV/JSON okuyucusuna bağlanacak.
+- **Doğrulanmış yeni GitHub kaynakları (`WP8`):**
+  - `https://github.com/JejuSoul/OBD-PIDs-for-HKMC-EVs` (7.79 MB): **60 `.csv`** Torque PID dosyası (Hyundai Kona EV, Ioniq Electric, Kia Niro EV, Soul EV — BMS hücre/SOH, HVAC, OBC, TPMS).
+- **Kesin sınır (`BLOCKED-HARDWARE`):** Hyundai/Kia GDS/KDS kapalı servis rutinleri (ABS hava alma, direksiyon açısı, DPF) fiziksel araçta Y-splitter ile yakalanacaktır.

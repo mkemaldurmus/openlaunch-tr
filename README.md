@@ -166,7 +166,7 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
 ### 3.4 DTC dictionaries (fault-code knowledge)
 
 - **OBDex**: 9.533 generic DTC entries (titles, causes, symptoms) available locally.
-- **Built-in TR table**: **1.369 codes** translated into Turkish (14 batches; WP0 done + P06C8–P06FF glow-plug/oil-pressure/reductant batch).
+- **Built-in TR table**: **3.349 codes** translated into Turkish (15 batches; P06C8–P06FF + 1,980-code B/C/P0/P08/P09 batch from OBDex EN+DE).
 - **Automotive-9**: **31.272 raw entries → 31.268 normalized unique codes** across 10 manufacturers (AlfaRomeo, BMW, Chrysler, Fiat, Ford, GM, Honda, Mitsubishi, Nissan, Volkswagen), loaded locally from `data/automotive9/`; `automotive9.rs`, CLI `automotive9` and resolver fallback (`--auto9`, `dtc_source:"auto9:<Manufacturer>"`) are **done (WP1/WP2)**.
 
 ---

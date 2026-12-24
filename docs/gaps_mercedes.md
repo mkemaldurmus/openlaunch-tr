@@ -587,3 +587,16 @@ PLAN §10.3 sırasına göre sıradaki marka **#9 BMW / MINI / Rolls-Royce**:
   - Bağlı 5 model simülatörde doğrulandı: A-Class W176 (16 dosya), C-Class W205 (4 dosya; `oem-mercedes data/ddt4all W205` -> live `0x2C20`, routine `0x0000`), Citan/Citan II VS10+VS11 (548 dosya), Smart 453 EDISON (28 dosya), X60B/Andrew (141 dosya); ddt4all dosyası olmayan 7 Tier A model (B-Class, E-Class, CLA, GLA, GLB, GLC, Vito/Sprinter) gap olarak raporlanıyor (`BLOCKED-USER-SEARCH`).
   - `oem-mercedes data/ddt4all dtc P0301 data/automotive9` -> `count=0` (Automotive-9'da Mercedes/Smart/Maybach sözlüğü yok; `mercedes_dtc_lookup` eşleme eklenince otomatik çalışır).
 - Toplam ana dal testleri: **319 core + 38 CLI** yeşil.
+
+
+---
+
+## 7. Son Deep-Search Bulguları ve Kalıcı Kaynaklar (2026-12-24)
+
+- **Lokal (0 MB indirme, bağlanacak — `WP7`):** `data/mercedes/dtc/` (6 dosya / 60 KB), `mblink/`, `openstar/`, `sprinter/`, `w246/` ortak parser'a bağlanacak.
+- **Doğrulanmış yeni GitHub kaynakları (`WP8`):**
+  - `https://github.com/rnd-ash/OpenVehicleDiag` (2.73 MB, GPL-3.0): Rust `CBFParser` + J2534/SocketCAN referansı.
+  - `https://github.com/rnd-ash/mercedes-hacking-docs` (12.30 MB): Mercedes-Benz veri yolu ve diyagnostik protokol dokümantasyonu.
+  - `https://github.com/rnd-ash/ecu_diagnostics` (0.73 MB, GPL-3.0): Rust UDS/KWP kütüphane referansı.
+- **Kalıcı referans siteleri (`WP9`):** `https://mbworld.org` (Vediamo / DTS Monaco / CBF teknik notları).
+- **Kesin sınır (`BLOCKED-HARDWARE`):** Xentry `.cbf`/`.smr-d` kapalı OEM veritabanı kopyalanmaz; eksik W177/W206/W212/W213/Vito/Sprinter canlı rutinleri fiziksel araçta Y-splitter ile yakalanacaktır.

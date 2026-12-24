@@ -607,3 +607,13 @@ Toplam 40 repo / 158 dosya / 2.706.711 B; `default.json` 40 dosya /
   - `oem-honda data/honda` -> `models_total=26` (12 Tier A + 14 Tier B; honda 20 [8 A + 12 B], acura 6 [4 A + 2 B]); `sources`: 32 DBC -> 119 mesaj / 684 sinyal, 8 Caruspex, 40 OBDb repo -> 2.679 komut / 5.822 sinyal, 4 DTC JSON, 133 diğer (217 dosya / 3,16 MiB).
   - `oem-honda data/honda dtc P1253 data/automotive9` -> `count=1`, `manufacturer=Honda`, `description="VTEC System Circuit Fault"` (Automotive-9 `Honda` 365 normalize kod; P0300 -> "Random Misfire").
 - Toplam ana dal testleri: **329 core + 40 CLI** yeşil.
+
+
+---
+
+## 7. Son Deep-Search Bulguları ve Kalıcı Kaynaklar (2026-12-24)
+
+- **Lokal (0 MB indirme, bağlanacak — `WP7`):** `data/honda/dtc/` (14 dosya / 105 KB) ve `data/honda/pids/` (4 dosya / 30 KB) ortak parser'a bağlanacak.
+- **Doğrulanmış yeni GitHub kaynakları (`WP8`):**
+  - `https://github.com/huhwhatbruh/HondaDiagnosticSuite` (20.09 MB, GPL-3.0): Rust tabanlı açık kaynak Honda diyagnostik aracı (GD101 J2534 referansı).
+- **Kesin sınır (`BLOCKED-HARDWARE`):** Honda HDS kapalı servis/kalibrasyon rutinleri fiziksel araçta Y-splitter ile yakalanacaktır.

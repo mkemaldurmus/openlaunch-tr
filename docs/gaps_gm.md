@@ -718,3 +718,14 @@ kaynak adayları opendbc (`hyundai`), Caruspex, GDS/KDS arşivleri, OBDex/TR.
   - `oem-gm data/gm` -> `models_total=30` (11 Tier A + 19 Tier B; Opel/Vauxhall/Chevrolet/Cadillac/GMC/Buick); `sources`: 12 DBC → 855 mesaj / 6.894 sinyal, 8 Caruspex, 65 OBDb repo → 11.209 komut / 12.919 sinyal, 6 DTC JSON, 198 diğer (289 dosya / 6,09 MiB).
   - `oem-gm data/gm dtc P1172 data/automotive9` -> `GM: Fuel Transfer Pump Flow Insufficient`.
 - Toplam ana dal testleri: **301 core + 35 CLI** yeşil.
+
+
+---
+
+## 7. Son Deep-Search Bulguları ve Kalıcı Kaynaklar (2026-12-24)
+
+- **Lokal (0 MB indirme, bağlanacak — `WP7`):** `data/gm/dtc/` (9 dosya / 489 KB — `parhipov/gm.json` + `gm_hand.json`, `kierandrewett/{chevrolet,opel,saturn}.json`, `bolt_ampera_dtc.json` ~6.488 ham kayıt) ve `data/gm/obd2core/` (5 dosya) ortak parser'a bağlanacak.
+- **Doğrulanmış yeni GitHub kaynakları (`WP8`):**
+  - `https://github.com/entroview-team/gocan` (2.80 MB, MIT): GMLAN (`$10`/`$28`/rutin) ve J2534 referansı.
+  - `https://github.com/plagu-fin/stellantis-config-messer` (0.55 MB, GPL-3.0): PSA sonrası Opel (Corsa F, Mokka, Astra L) zone/telecoding tanımları.
+- **Kesin sınır (`BLOCKED-HARDWARE`):** Eski GM/Opel GMLAN DID/SPS ve Op-Com kapalı rutinleri fiziksel araçta Y-splitter ile yakalanacaktır.

@@ -644,3 +644,16 @@ Rolls-Royce	e687eac3e2d83e9c842009f7b82129cc9a689f8b	20117	ok
   - `oem-bmw data/bmw` -> `models_total=28` (15 Tier A + 13 Tier B; bmw 19 [13 A + 6 B], mini 5 [2 A + 3 B], rolls-royce 4 [0 A + 4 B]); `sources`: 1 DBC -> 326 mesaj / 165 sinyal, 8 Caruspex, 58 OBDb repo -> 18.144 komut / 24.626 sinyal, 8 DTC JSON, 199 diğer (274 dosya / 10,89 MiB).
   - `oem-bmw data/bmw dtc P0301 data/automotive9` -> `count=1`, `manufacturer=BMW`, `description="Cylinder 1 Misfire Detected"` (Automotive-9 `BMW` 4.781 kod; `bmw_dtc_lookup` P0171/P0420 için de BMW açıklaması döner, P99999 -> 0).
 - Toplam ana dal testleri: **324 core + 39 CLI** yeşil.
+
+
+---
+
+## 7. Son Deep-Search Bulguları ve Kalıcı Kaynaklar (2026-12-24)
+
+- **Lokal (0 MB indirme, bağlanacak — `WP7`):** `data/bmw/dtc/` (17 dosya / 280 KB) ve `data/bmw/pids/` + `refs/` ortak parser'a bağlanacak.
+- **Doğrulanmış yeni GitHub kaynakları (`WP8`, hepsi ≤300 MB):**
+  - `https://github.com/radelbro/BimmerJson` (0.02 MB): Çözümlenmiş `.prg`/`.b1v` JSON örnekleri (`me9_4n_output_full.json`, `mev9n46_output_full.json` — ham hex istekler + `FACT_A`/`FACT_B`).
+  - `https://github.com/Expos-AI/Klemme15` (156.44 MB, GPL-3.0): E46/E90/E60/E70/X1/Z4 açık kaynak diyagnostik/kodlama/arıza JSON'ları (`sparse-checkout` ile seçmeli çekilebilir).
+  - `https://github.com/emdzej/ediabasx` (26.68 MB): TypeScript/C BEST/BEST2 `.prg`/`.grp` ayrıştırıcı ve ENET DoIP referansı.
+- **Kalıcı referans siteleri (`WP9`):** `https://www.bimmerfest.com`, `https://www.e90post.com`.
+- **Kesin sınır (`BLOCKED-HARDWARE`):** BMW ISTA/INPA tam `.prg` SGBD arşivi açık kaynakta yoktur; fiziksel araçta ENET/K+DCAN Y-splitter ile yakalanacaktır.

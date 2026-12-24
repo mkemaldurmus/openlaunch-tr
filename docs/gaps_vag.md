@@ -446,3 +446,17 @@ Dokunulan dosyalar:
 - `lbl.rs::LblFile::parse`: sayısal blok/alan önekli ama bozuk/eksik satırlar (`116,,Control Status`, `24,Vacant`, `81,4`, `110.2.coolant temp`, `15,0 Alarm source`, `A017,7`, `081,0*End…`, `104,Start Adaptation Value`, `126,2---`, `45,Undocumented`, `255\t= GPS-antenna not connected`, `211.4,,Act. boost?`, `4,` vb.) artık dosyayı reddetmek yerine atlanır; geçerli bloklar/redirect'ler korunur. Geçerli içerik olmadan yalnızca bozuk satır içeren dosya hâlâ `Err`, bozuk `REDIRECT` satırı hâlâ `Err` (mevcut testler korunur).
 - Yeni testler: `lbl::tolerates_malformed_block_lines_in_real_world_files` (24 dosyadaki temsili bozuk satırlar + iki geçerli blok), tek-boş dosya ve bozuk REDIRECT retleri. `cargo test oem_vag` → 5 passed; `lbl::` → 6 passed.
 - Gerçek smoke (`oem-vag data/vag`): **521 `.lbl` → 521 parse, 7.990 blok** (önce 497/7.070; +24 dosya, +920 blok); VAGDroid 517 dosya (7.826 blok), `jazdw/vag-blocks` 1 dosya (85 blok), `gnits` 3 dosya (79 blok).
+
+
+---
+
+## 7. Son Deep-Search Bulguları ve Kalıcı Kaynaklar (2026-12-24)
+
+- **Lokal (0 MB indirme, bağlanacak):** `data/vag/dtc/` (4 dosya / 193 KB — `kierandrewett` + `libre` VW DTC JSON'ları ortak lokal DTC okuyucuya bağlanacak).
+- **Doğrulanmış yeni GitHub kaynakları (`WP8`, ≤300 MB):**
+  - `https://github.com/bri3d/VW_Flash` (2.99 MB): `data/box_codes.csv` (42 KB, Simos10/12/18 parça kodu eşleme), `data/dtcs.csv` (60 KB, VAG kod + sembol), `logs/csv/parameters_22.csv`, `extractodx.py`.
+  - `https://github.com/bri3d/mcd-diag-rs` (0.72 MB, BSD-3-Clause): `crates/mcd-flash/tests/fixtures/{legacy,modern}.odx` ve Rust MCD/ODX referansı.
+  - `https://github.com/NinjaStyle82/dtcsweep` (0.18 MB, MIT): MQB-Evo Mk8.5 11-bit/29-bit UDS tarama referansı.
+  - `https://github.com/kartoffelpflanze/ODIS-project-explorer` (0.88 MB): ODIS MCD runtime veri çıkarma referansı.
+- **Kalıcı referans siteleri (`WP9`, ileride yeni modeller için):** `https://wiki.ross-tech.com` (arıza kodları, kodlama, adaptasyon), `https://forums.ross-tech.com` (Controller Channel Maps `amap.csv`/`bmap.csv`), `https://obdeleven.com` (ODX sürüm bilgileri).
+- **Kesin sınır (`BLOCKED-HARDWARE`):** 2015–2026 fabrika ODX/PDX arşivleri, şifreli `.clb` dosyaları ve 2020+ MQB-Evo/MEB SFD kilitli yazma rutinleri açık kaynakta ücretsiz yayınlanmamaktadır; internet araması kapatılmıştır, gerçek araçta `vLinker FS` / `CANable` Y-splitter ile yakalanacaktır.

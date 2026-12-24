@@ -641,3 +641,14 @@ Toyota-iQ	a7ef5b2b60a1e5f104e4c58181c238906b7aca35	381	EMPTY
   - `oem-toyota data/toyota` -> `models_total=28` (14 Tier A + 14 Tier B; Toyota 16, Lexus 9, Daihatsu 3); `sources`: 13 DBC -> 368 mesaj / 2.447 sinyal, 10 Caruspex, 92 OBDb repo -> 17.289 komut / 43.356 sinyal, 5 DTC JSON, 334 diğer (454 dosya / 13,95 MiB).
   - `oem-toyota data/toyota dtc P0301 data/automotive9` -> `count=0` (Automotive-9'da Toyota/Lexus/Daihatsu sözlüğü yok; `brand_manufacturers` eşlemesi eklenince otomatik).
 - Toplam ana dal testleri: **311 core + 37 CLI** yeşil.
+
+
+---
+
+## 7. Son Deep-Search Bulguları ve Kalıcı Kaynaklar (2026-12-24)
+
+- **Lokal (0 MB indirme, bağlanacak — `WP7`):**
+  - `data/toyota/dtc/` (16 dosya / 157 KB — `kierandrewett_{toyota,lexus}.json`, `parhipov_toyota.json`, `libre_toyota.json`, `opendiag_toyota.json`) ortak DTC okuyucuya bağlanacak (Automotive-9'da 0 olan Toyota/Lexus DTC kapsamını açar).
+  - `data/toyota/pids/` (20 dosya / 524 KB — `nhw11.csv`, `nhw20-metric.csv`, `toyota-telemetry-xa50/signals.csv`, `obd2-logger/*.json`) `pid-csv` / `equation.rs` üzerinden bağlanacak.
+- **Kalıcı referans siteleri (`WP9`):** `https://priuschat.com` & Hybrid Assistant (Toyota/Lexus Mode `0x21`/`0x22` hibrit batarya PID'leri). *(Not: `gon7187/techstream` 19.18 MB incelendi — Toyota araç PID/DID verisi değil Techstream DLL analiz çıktısı olduğu için elendi.)*
+- **Kesin sınır (`BLOCKED-HARDWARE`):** Techstream `.ddb`/CUW kapalı ECU rutinleri ve aktif testler fiziksel araçta Y-splitter ile yakalanacaktır.

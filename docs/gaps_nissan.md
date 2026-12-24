@@ -660,3 +660,14 @@ PLAN §10.3 sırasına göre sıradaki marka **#11 Honda / Acura**:
   - `sources`: 4 DBC -> 45 mesaj / 210 sinyal, 5 Caruspex, 45 OBDb repo -> 4.896 komut / 7.571 sinyal, 7 DTC JSON, 139 diğer (200 dosya / 3,22 MiB).
   - `oem-nissan data/ddt4all dtc B1200 data/automotive9` -> `count=1`, `manufacturer=Nissan`, `description="Climate Control Pushbutton Circuit Failure"` (Automotive-9 Nissan 3.409 kod).
 - Toplam ana dal testleri: **342 core + 42 CLI** yeşil.
+
+
+---
+
+## 7. Son Deep-Search Bulguları ve Kalıcı Kaynaklar (2026-12-24)
+
+- **Lokal (0 MB indirme, bağlanacak — `WP7`):** `data/nissan/dtc/` (11 dosya / 232 KB) ve `data/nissan/community/` (4 dosya / 70 KB) ortak parser'a bağlanacak.
+- **Doğrulanmış yeni GitHub kaynakları (`WP8`):**
+  - `https://github.com/fenugrec/nisprog` (0.33 MB, GPL-3.0): Nissan ECU haberleşme ve okuma referansı.
+- **Kalıcı referans siteleri (`WP9`):** `https://www.romraider.com` (eski Nissan/Subaru XML logger tanımları).
+- **Kesin sınır (`BLOCKED-HARDWARE`):** Nissan Consult-III+ kapalı aktif testler/kalibrasyonlar fiziksel araçta Y-splitter ile yakalanacaktır.

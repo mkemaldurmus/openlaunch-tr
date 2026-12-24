@@ -788,3 +788,17 @@ oluşturulmadı (paralel `wt-ford` çalışmasına bırakıldı).
   - `oem-stellantis data/stellantis` → `sources`: 9 DBC/273 mesaj/1.200 sinyal, 12 Caruspex, 111 OBDb repo/16.774 komut/28.581 sinyal, 37 DTC JSON, **54 psa_ecu_files → 53 parsed**, **81 keys**, **1.073 zones**, **3.687 fields**, 332 other (555 dosya).
   - `oem-stellantis data/stellantis psa-ecu` → `count=53`, `keys=81`, `zones=1073`, `fields=3687`, `protocols=[kwp_hab 9, kwp_is 1, uds 43]`; ilk kayıt `psa-ecu/pypsadiag/json/AAS/AAS_UDS_G5.json` (`AAS UDS G5`, uds, tx `75D`, rx `65D`, keys `D1F5`,`B6F0`, zones 1, fields 8).
 - Sınır: bu bir metadata parser'ıdır; zone→DID/telecoding/rutin dönüşümü, CAN çerçevesi üretimi veya guided simülasyon entegrasyonu yapılmaz (`BLOCKED-USER-SEARCH`/iç şema işi olarak açık).
+
+
+---
+
+## 7. Son Deep-Search Bulguları ve Kalıcı Kaynaklar (2026-12-24)
+
+- **Lokal (0 MB indirme, bağlanacak — `WP7`):**
+  - `data/stellantis/dtc/` (38 dosya / 952 KB, PyPSADiag 29 ECU = 10.052 kod + `kierandrewett` 8 marka) ortak DTC okuyucuya bağlanacak.
+  - `data/stellantis/psa-ecu/pypsadiag/` (53 ECU JSON / 1.073 zone + `keys`), `data/stellantis/fca-ecu/pacifica-obd/pacifica.json` (48 modül, 35 DID grubu, 4.000 DTC), `data/stellantis/ev-ecu/esco-ev-obd/stellantis-ecmp.json` (11 e-CMP ECU) ve `data/stellantis/caruspex/pids/` (`alfa-giulia-stelvio-*`, `fiat-e-doblo.csv`, `ram-promaster-2022.csv`, `stellantis-ecmp.csv`) parser/simülatöre bağlanacak.
+- **Doğrulanmış yeni GitHub kaynakları (`WP8`):**
+  - `https://github.com/plagu-fin/stellantis-config-messer` (0.55 MB, GPL-3.0): `zones.json` (960 KB), `bsi-mapped-params.json` (188 KB), `bsi-open-zones.json` (22 KB), `dtc.json` (236 KB).
+  - `https://github.com/ludwig-v/arduino-psa-diag` (0.77 MB, GPL-3.0): 382 `.md` dosyası (`actuators/*.md`, `dtc/*.md`) — UDS `22`/`2E`/`31`/`2F` komutları.
+- **Kalıcı referans siteleri (`WP9`):** `https://www.multiecuscan.net/SupportedVehiclesList.aspx` (Fiat/Alfa/Jeep destek matrisi), `https://www.alfaobd.com`, `https://www.mittns.de` (PSA telecoding/zone rehberleri), `https://fcaproxitool.com` (FCA PROXI alignment).
+- **Kesin sınır (`BLOCKED-HARDWARE`):** Fiat Egea/Tipo/Doblo/Fiorino PROXI Alignment, DPF/enjektör rutinleri ve 2018+ FCA SGW kapalı akışları açık kaynakta yoktur; gerçek araçta `MultiECUScan`/`AlfaOBD` + OBD Y-splitter (veya SGW bypass) ile yakalanacaktır.

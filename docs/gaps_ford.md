@@ -590,3 +590,16 @@ Dokunulan dosyalar:
   - `oem-ford data/ford` -> 22 model (12 Tier A + 10 Tier B; Ford 13, Mazda 9); sources: 11 DBC → 993 mesaj / 7.954 sinyal, 9 Caruspex, 22 OBDb repo → 5.016 komut / 5.477 sinyal, 7 DTC JSON, 75 diğer (124 dosya / 4,03 MiB).
   - `oem-ford data/ford dtc P0301 data/automotive9` -> `Ford: Cylinder #1 Misfire Detected` (Mazda sözlüğü yok; Automotive-9'a Mazda eklenince otomatik).
 - Toplam ana dal testleri (Stellantis entegrasyonu öncesi): **291 core + 33 CLI** yeşil.
+
+
+---
+
+## 7. Son Deep-Search Bulguları ve Kalıcı Kaynaklar (2026-12-24)
+
+- **Lokal (0 MB indirme, bağlanacak — `WP7`):** `data/ford/dtc/` (11 dosya / 262 KB) ve `data/ford/obd2core/` (4 dosya) ortak parser'a bağlanacak.
+- **Doğrulanmış yeni GitHub kaynakları (`WP8`):**
+  - `https://github.com/consp/apim-asbuilt-decode` (0.50 MB, GPL-3.0): Ford SYNC3 APIM As-Built (`.ab`/`.abt`) çözücü.
+  - `https://github.com/TheTom/elm327_obd_for_mac` (0.15 MB, Apache-2.0): Ford Mode `0x22` PID & modül tarama referansı.
+  - `https://github.com/LibreTuner/LibreTuner` (4.70 MB, GPL-3.0): Mazda platform tanımları.
+- **Kalıcı referans siteleri (`WP9`):** `https://cyanlabs.net/asbuilt-db/` (`sync-3/`, `sync-4/` AsBuilt veritabanları; BCM `726-`, IPC `720-`, APIM `7D0-`), `https://forscan.org` (Motorcraft AsBuilt `.ab` & modül prosedürleri).
+- **Kesin sınır (`BLOCKED-HARDWARE`):** FORScan kapalı servis rutinleri (enjektör kodlama, DPF rejenerasyonu, modül kalibrasyonu) araçta `vLinker FS` + seri port tap (`IO Ninja` / `interceptty`) ile yakalanacaktır.
