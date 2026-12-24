@@ -460,3 +460,11 @@ Bu raporda #15a dosyalarına/verilerine dokunulmadı.
   installed`), bu yüzden `cargo fmt --check` çalıştırılamadı; dosya Toyota/Honda
   modülleriyle aynı stilde elle biçimlendirildi. Testler dışında hiçbir
   paylaşılan dosya değiştirilmedi; `data/rising/` gitignored'dur.
+
+## Ana ajan entegrasyonu (2026-12-24, main)
+
+- Worktree branch `feat/rising` -> `main` merge (`lib.rs` çakışması `oem_mitsubishi` + `oem_nissan` + `oem_lada` + `oem_global` + `oem_rising` birlikte çözüldü); ana ajan CLI/MCP entegrasyonu: `oem-rising <dir> [dtc <code> [auto9_dir]]` (`main.rs`), MCP whitelist'e `oem-rising` eklendi; CI fixture smoke satırları (`.github/workflows/ci.yml`).
+- Ana dal gerçek smoke:
+  - `oem-rising data/rising` -> `models_total=46` (26 Tier A + 20 Tier B; byd 8 [5 A + 3 B], mg 7 [4 A + 3 B], chery 8 [4 A + 4 B], geely 7 [4 A + 3 B], gwm 7 [4 A + 3 B], hongqi 5 [3 A + 2 B], rivian 4 [2 A + 2 B]); `sources`: 7 DBC -> 163 mesaj / 1.064 sinyal, 18 Caruspex, 34 OBDb repo -> 1.674 komut / 2.596 sinyal, 2 DTC JSON, 137 diğer (198 dosya / 2,77 MiB).
+  - `oem-rising data/rising dtc P0301 data/automotive9` -> `count=0` (Automotive-9'da bu 7 marka için sözlük yok; `rising_dtc_lookup` eşleme eklenince otomatik).
+- Toplam ana dal testleri: **360 core + 45 CLI** yeşil.

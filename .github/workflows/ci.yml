@@ -238,6 +238,10 @@ jobs:
           ./target/release/openlaunch-cli oem-global /tmp/global-fixture | grep -q '"models_total":49'
           ./target/release/openlaunch-cli oem-global /tmp/global-fixture | grep -q '"dbc_messages":1,"dbc_signals":1'
           ./target/release/openlaunch-cli oem-global /tmp/global-fixture dtc P0301 /tmp/global-auto9 | grep -q '"count":0'
+          mkdir -p /tmp/rising-fixture/caruspex /tmp/rising-fixture/dtc /tmp/rising-fixture/obdb/BYD-Atto-3 /tmp/rising-auto9 && printf '%s\n' 'BO_ 256 ECU: 8 ECU' ' SG_ Rpm : 0|16@1+ (0.25,0) [0|16383.75] "rpm" ECU' > /tmp/rising-fixture/sample.dbc && printf '%s\n' '# header' > /tmp/rising-fixture/caruspex/byd.csv && printf '%s\n' '{}' > /tmp/rising-fixture/dtc/byd.json && printf '%s\n' '{"commands":[{"hdr":"7E0","cmd":{"22":"2001"},"signals":[{"id":"RPM","name":"Engine speed","fmt":{"len":16,"div":4,"unit":"rpm"}}]}]}' > /tmp/rising-fixture/obdb/BYD-Atto-3/default.json && printf '%s\n' '{"P0301":"GM misfire"}' > /tmp/rising-auto9/GM.json
+          ./target/release/openlaunch-cli oem-rising /tmp/rising-fixture | grep -q '"models_total":46'
+          ./target/release/openlaunch-cli oem-rising /tmp/rising-fixture | grep -q '"dbc_messages":1,"dbc_signals":1'
+          ./target/release/openlaunch-cli oem-rising /tmp/rising-fixture dtc P0301 /tmp/rising-auto9 | grep -q '"count":0'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":1,"dtc_source":"brand:renault"'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":2,"dtc_source":"family:dacia"'
           ./target/release/openlaunch-cli dtc-info renault 0 | grep -q '"dtc_tier":3,"dtc_source":"builtin"'
