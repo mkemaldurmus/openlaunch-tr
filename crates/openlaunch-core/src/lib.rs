@@ -69,6 +69,7 @@ pub mod sim;
 pub mod socketcan;
 pub mod transport;
 pub mod uds;
+pub mod unified_db;
 pub mod vin;
 pub mod wican_profiles;
 pub mod xml;
