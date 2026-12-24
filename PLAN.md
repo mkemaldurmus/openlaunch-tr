@@ -1754,4 +1754,15 @@ WP9 (`f8a6ceb`, `clippy -D warnings` temiz) sonrasında tamamlanan 9 dilli Fiat 
   - `wp10-manuals-kb` → `crates/openlaunch-core/src/manuals_kb.rs`
   - `wp10-mqb-kw1281` → `crates/openlaunch-core/src/mqb_kw1281_extra.rs`
   - `wp10-unified-sqlite` → `tools/build_unified_sqlite.py` + `tools/test_unified_sqlite.py`
+- **WP10 Ara Durum Notu (`59f84f7`):** 4 Rust şeridi (`fiat_tr_extra.rs`, `seedkey_db.rs`, `manuals_kb.rs`, `mqb_kw1281_extra.rs`) ve CLI alt komutları `main`'e merge edildi; 5. şeritte (`../wt-wp10-unified-sqlite`) `tools/build_unified_sqlite.py` (157 KB) yazılıp `data/openlaunch_unified.sqlite` (**146 MB**: `86.989` DTC, `64.948` DID/PID, `10.109` çeviri, `4.014` rutin, `3.729` ECU, `3.627` PROXI/coding, `2.828` seed-key ref, `913` WMI, `597` kaynak, `127` kılavuz, `82` CAN mesajı + FTS5) üretildi, `test_unified_sqlite.py` + `main`'e merge adımı WP11 Adım 0'a bağlandı.
 - **Kapalı kalan sınır:** Fiat tam 0..235 PROXI tabloları (`Egea 356` / `Doblo 263` / `Fiorino 225` / `Linea 323`), `MJD6F3`/`MJD8F`/`MJD9DF` `0x31` zorla DPF rejenerasyonu ve `IMA` enjektör kodlama rutinleri, Magneti Marelli `0x27` seed-key, Chery/TOGG ve SGW/SFD kilitli 2018+/2020+ yazma komutları açık internette yoktur; yalnız fiziksel araç + Y-splitter/`CANable` dinlemesiyle doğrulanabilir.
+
+### 12.7 WP11 — Kapsamlı Araç-Öncesi Test Ortamı, 3 Gerçek Bug & Kalıcı Kurallar (`AGENTS.md`)
+
+İlk araç bağlantısında risk almamak ve aynı eksikleri tekrar tekrar araştırmamak için tüm protokol/OS katmanları tek turda taranıp kalıcı dosyalara kaydedildi:
+
+- [`AGENTS.md`](AGENTS.md): Gelecek tüm oturumlar için **Hard Rule** seti (tek seferde eksiksiz tarama, `vehicle_verified: false` dürüstlüğü, Linux+Windows CI eşliği, `std-only` core, mobil veri `push` yok).
+- [`docs/PRE_VEHICLE_TESTBED_PLAN.md`](docs/PRE_VEHICLE_TESTBED_PLAN.md):
+  - **Öncelik 0 — İlk bağımsız çapraz testte yakalanan 3 gerçek ISO uyumluluk hatası:** `obd.rs:1028-1039` (Mode `0x03`/`0x07`/`0x0A` CAN sayı byte'ı eksik → 0 DTC'li gerçek arabada çökme), `doip.rs:171-201` & `406-410` (`RoutingActivationResponse` ISO 13400-2 9/13 byte yerine 7 byte + `activation_type=0x01`), `doip.rs:388-392` (TCP connect üzerinde unsolicited `MSG_VEHICLE_ANNOUNCEMENT`).
+  - **Lokal indirilen test pipeline:** `data/test_tools/` (`484 MB`, **30/30 açık kaynak repo** + Python 3.14.7 `.venv`) + ticari/freemium envanteri (`TSMaster`, `PCAN-Virtual`, `ZCANPRO`, `Vector CANoe` Demo, `ECUmulator Studio` €499, kapalı sınırlar).
+  - **Çift kontrol sonrası tüm test vektörleri ve güvenlik kapıları:** Zephyr'in 18 ISO 15765-2 `ZTEST` vakası, `UnlockECUTests` (`IC204` 16 + `HyundaiSIMK` 6), `vag-sa2`, `vag-kw1281test` (12 C# dosyası), `can-replay`/`enet-replay`/`tcp_replay`, `udslib`, `SafetyMode::RealReadOnly` bypass denetimi, **4 şartlı "İlk Gerçek Araca Bağlanmaya Hazırız" kontrol kapısı**, Linux+Windows CI eşliği ve hazır **WP11 `/goal` prompt'u** (`wp11-proto-fixes`, `wp11-fault-sim`, `wp11-vectors`, `wp11-cross-pipeline`).
