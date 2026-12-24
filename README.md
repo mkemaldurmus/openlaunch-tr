@@ -72,6 +72,11 @@ export PATH="$HOME/.cargo/bin:$PATH"
 ./target/release/openlaunch-cli bmw-extra data bimmercode 102613                           # BimmerCode + MS4x + Mercedes W203/W204
 ./target/release/openlaunch-cli renault-wp9 data/renault spring                            # Spring/K9K/R5 PIDs + DF/P-code map
 ./target/release/openlaunch-cli community-sheets data gmlan CHIME                          # GMLAN/Ford/Nissan + PID sheets
+./target/release/openlaunch-cli fiat-tr data/stellantis/fiat_tr summary                     # WP10 Fiat TR UDS/PROXI/Ducato/Marelli
+./target/release/openlaunch-cli seedkey-db data/staged/seedkey_and_routines summary         # UnlockECU/PSA/Beemuu (vehicle_verified:false)
+./target/release/openlaunch-cli manuals-kb data/staged/manuals_pipeline summary             # EDC16/PQ25/diag reports/SSP
+./target/release/openlaunch-cli mqb-extra data/staged/seedkey_and_routines summary          # MDF_VW + J533 DTC + KW1281 refs
+python3 tools/build_unified_sqlite.py && python3 tools/test_unified_sqlite.py               # WP10 unified SQLite/FTS5 (146 MB, 177,963 rows)
 ./target/release/openlaunch-cli web 127.0.0.1:8080   # open http://127.0.0.1:8080/
 ```
 
@@ -214,10 +219,13 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
                  1,996 PID rows, 23 MS4x messages, 645 W203 CSV rows, 1,005 W204 frames), Renault/Dacia (Spring 18 ECUs/984 DTC,
                  K9K 885 rows, R5 25 ECUs/2,761 PIDs, DF/P 61), community sheets (GMLAN 31 tabs/1,403 rows, Fiesta 40,879 frames,
                  Nissan 11 tabs/1,591 rows); CLI subcommands + low-priority dtc_resolver fallbacks
+✅ WP10 data      Fiat TR (177 UDS PIDs/51 DPF/16 PROXI bytes/Ducato 111 CAN rows/Marelli 541), UnlockECU 3,039 ECUs/PSA 139 keys/
+                 Beemuu 235 signals+213 DTCs, manuals (110 EDC16 DTC/39 PQ25/49 reports/56 codes/61 SSP), MQB MDF 528 defs/773 J533
+                 DTC/121 kw1281test files; Python stdlib unified SQLite+FTS5 (177,963 rows, all vehicle_verified=0, 277 checks)
 ✅ Analysis      JSON + printable HTML health report · live-data JSONL logs · Pearson correlation across logs
 ✅ Security      16 seed-key algorithms (UnlockECU ports, PSA, VW/Audi SA2 bytecode VM) · read-only gate
 ✅ Interfaces    CLI · REPL · Web GUI with live chart · read-only MCP endpoint (POST /mcp) · launcher script
-✅ Quality       TDD, 451 core + 56 CLI tests at last green commit, Linux + Windows CI, offline tests/build
+✅ Quality       TDD, 492 core + 57 CLI tests at last green commit, Linux + Windows CI, offline tests/build
 ```
 
 **Not done yet (honest list):**
