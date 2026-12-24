@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 171 core + 16 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 174 core + 17 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 
@@ -78,7 +78,7 @@ milestone and keep the numbers honest.
 | `ddt4all_ecu.rs` | ddt4all XML/JSON ECU importer, `ImportedTransport` simulator, `EcuIndex` auto-ident (5,674 files in ~39 s), guided `run_service_request` |
 | `obdb.rs` | OBDb signalset importer (Mode $22 + any-mode `request_payload`/`read_live_command`, bit signals, `battery_signals`, `live_command_matching`) |
 | `obdex.rs` | OBDex enriched YAML importer + lookup (9,533 entries) |
-| `odx.rs` | ODX-D importer skeleton: base-variant, DATA-OBJECT-PROP (LINEAR compu, units), requests/responses/services, payload builder, `run_service` guided execution, routine extraction |
+| `odx.rs` | ODX-D importer: base-variant, DATA-OBJECT-PROP (LINEAR + TEXTTABLE compu, units), requests/responses/services, payload builder, `decode_service_response` (TEXTTABLE labels), `run_service` guided execution, routine extraction, `parse_dir` (unpacked `.pdx`) + `parse_pdx` (system `unzip`) |
 
 ### CLI surface (see `USAGE` in `crates/openlaunch-cli/src/main.rs`)
 
@@ -186,6 +186,14 @@ milestone and keep the numbers honest.
       synthetic record); Mode `0x21` added to the real-mode read allowlist.
 - [x] OBDex YAML importer (9,533 codes) + DTC enrichment + health/HTML guide
       lines.
+- [x] ODX-D depth: TEXTTABLE compu-methods (raw ranges → labels, applied as
+      `text` in `run-odx`/`live-odx` via `decode_service_response`, verified
+      on the `park/reverse/drive` fixture and the simulator 0x2002 raw 129 →
+      `operating`); `.pdx` reading: `parse_dir` merges split `*.odx-d` files
+      with cross-file references (verified on a two-file fixture and the real
+      `somersault` sample dir: 14 objects / 9 services) and `parse_pdx`
+      extracts `*.odx-d` entries from an archive via system `unzip` (std-only,
+      python-built zip fixture test skips when tools are absent).
 - [x] ODX-D importer skeleton (grounded in `mercedes-benz/odxtools` somersault
       fixture): parse, `service_signals`, `build_request_payload`,
       `run_service` (guided session/security, response decode),
@@ -248,7 +256,7 @@ v04.04 headers, filter format cross-checked against MIT-licensed
 | Special/guided functions | 🟡 partial | 21 builtin + imported ddt4all/ODX routines + guided 4-step battery/alternator test; no verified OEM-brand routines beyond pack |
 | Actuator tests (bi-directional) | ✅ have | 10 actuators via `0x2F` |
 | ECU coding / write DID | ✅ sim | real mode read-only by design |
-| Imported brand data (ddt4all / OBDb / ODX) | ✅ have | ddt4all huge local DB, OBDb EV profile, ODX skeleton |
+| Imported brand data (ddt4all / OBDb / ODX) | ✅ have | ddt4all huge local DB, OBDb EV profile, ODX (LINEAR/TEXTTABLE, dir/.pdx) |
 | EV battery health (SOH) | 🟡 partial | Leaf profile imported + `battery_signals`; Mode `0x21` SOH live-readable via `live-obdb` (sim answers synthetic 79.95 %). Other EVs not imported (Nexon unlicensed, CanZE stale/unclear) |
 | J2534 Pass-Thru | 🟡 code-complete, **unproven** | never run against a real DLL/vehicle; classic 04.04 only (no v05 pointer-buffer ABI) |
 | ELM/STN real adapter | 🟡 code-complete, **unproven** | serial + TCP; KWP/ISO9141 paths fake-ELM tested only |
@@ -269,10 +277,11 @@ v04.04 headers, filter format cross-checked against MIT-licensed
      set-equality + sorted tests. Next batches: P01xx/P02xx/P03xx injector &
      ignition, P2xxx powertrain, B/C/U body/chassis/network codes. Optional
      `tr` field in OBDex importer when local YAML has one.
-2. **ODX-D depth** (medium)
-   - TEXTTABLE compu-methods, response parameter truncation rules,
-     variant inheritance, reading an unpacked `.pdx` directory (and optionally
-     invoking system `unzip` for `.pdx` — no Rust crate).
+2. **ODX-D depth — remaining** (medium)
+   - Variant inheritance (ECU variants inheriting base-variant data),
+     response parameter truncation rules, DTC-DOP descriptions.
+     (done: TEXTTABLE compu-methods; `parse_dir` for unpacked `.pdx`;
+     `parse_pdx` via system `unzip`; `decode_service_response`)
 3. **KWP1281 (legacy VAG)** (medium-large)
    - Blueprint Step 7 (KKL 409.1 cable). Needs research/verification before
      coding; mark clearly as unverified protocol implementation until tested.
@@ -332,9 +341,10 @@ next backlog item.
 ## 8. Immediate next move
 
 OBDb Mode `0x21` live support, the 4-step battery/alternator test, the
-Caruspex patterns (unconfirmed marks, pending-DTC monitor) and the web live
-chart are done. Next: **OBDex Turkish expansion** (P0 #1), then **ODX-D
-depth** (P0 #2), **KWP1281** (P0 #3) and **health imported OBDb for
-non-$22** (P0 #4), each with TDD red → green, simulator/fixture smoke,
-README + CI updates, commit+push, and both-OS CI verification. Everything P1
-waits on physical hardware.
+Caruspex patterns (unconfirmed marks, pending-DTC monitor), the web live
+chart, the second TR DTC batch (257 codes) and ODX-D depth (TEXTTABLE +
+`.pdx` dir/archive) are done. Next: **health imported OBDb for non-$22**
+(P0 #4, small), then **KWP1281** (P0 #3), **ODX variant inheritance /
+truncation** (P0 #2) and further **TR batches** (P0 #1), each with TDD red →
+green, simulator/fixture smoke, README + CI updates, commit+push, and
+both-OS CI verification. Everything P1 waits on physical hardware.

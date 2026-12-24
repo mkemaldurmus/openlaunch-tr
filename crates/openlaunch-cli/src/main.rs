@@ -436,6 +436,22 @@ fn load_imported(input: &str) -> Result<LoadedImported> {
     }
 }
 
+/// Load an ODX database from a `.odx-d`/XML file, an unpacked `.pdx`
+/// directory, or a `.pdx` archive (via the system `unzip` tool).
+fn load_odx_path(path: &str) -> Result<openlaunch_core::odx::OdxDatabase> {
+    let meta =
+        std::fs::metadata(path).map_err(|e| Error::Io(format!("stat {path}: {e}")))?;
+    if meta.is_dir() {
+        openlaunch_core::odx::OdxDatabase::parse_dir(path)
+    } else if path.to_ascii_lowercase().ends_with(".pdx") {
+        openlaunch_core::odx::OdxDatabase::parse_pdx(path)
+    } else {
+        let input =
+            std::fs::read_to_string(path).map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+        openlaunch_core::odx::OdxDatabase::parse(&input)
+    }
+}
+
 /// Load an imported ddt4all ECU database (JSON or XML, auto-detected).
 fn load_ecu_db(input: &str) -> Result<openlaunch_core::ddt4all_ecu::EcuDatabase> {
     if input.trim_start().starts_with('{') {
@@ -3414,9 +3430,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             let path = args
                 .get(1)
                 .ok_or_else(|| Error::Protocol(format!("missing ODX file path\n{USAGE}")))?;
-            let input = std::fs::read_to_string(path)
-                .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
-            let db = openlaunch_core::odx::OdxDatabase::parse(&input)?;
+            let db = load_odx_path(path)?;
             let brand = brand(args.get(2))?;
             let ecu_idx_raw = args
                 .get(3)
@@ -3494,9 +3508,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             let path = args
                 .get(1)
                 .ok_or_else(|| Error::Protocol(format!("missing ODX file path\n{USAGE}")))?;
-            let input = std::fs::read_to_string(path)
-                .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
-            let db = openlaunch_core::odx::OdxDatabase::parse(&input)?;
+            let db = load_odx_path(path)?;
             let services: Vec<String> = db
                 .services
                 .iter()
@@ -3539,9 +3551,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             let path = args
                 .get(1)
                 .ok_or_else(|| Error::Protocol(format!("missing ODX file path\n{USAGE}")))?;
-            let input = std::fs::read_to_string(path)
-                .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
-            let db = openlaunch_core::odx::OdxDatabase::parse(&input)?;
+            let db = load_odx_path(path)?;
             let brand = brand(args.get(2))?;
             let ecu_idx_raw = args
                 .get(3)
@@ -3597,9 +3607,20 @@ fn run(parsed: &Parsed) -> Result<String> {
                 ),
             };
             let (defs, bit_defs) = db.service_signals(service);
+            let request = db.request_by_id(&service.request_ref).ok_or_else(|| {
+                Error::Protocol(format!(
+                    "service '{}' references unknown request '{}'",
+                    service.short_name, service.request_ref
+                ))
+            })?;
+            let payload = db.build_request_payload(request);
+            if payload.is_empty() {
+                return Err(Error::Protocol(format!(
+                    "request '{}' has no parameters",
+                    request.short_name
+                )));
+            }
             let samples = parse_samples(samples_raw)?;
-            let def_refs: Vec<&SignalDef> = defs.iter().collect();
-            let bit_refs: Vec<&BitSignalDef> = bit_defs.iter().collect();
             let mut transport = open_transport(parsed, brand)?;
             let mut client = make_client(&mut transport, parsed);
             let mut rows: Vec<String> = Vec::new();
@@ -3620,32 +3641,23 @@ fn run(parsed: &Parsed) -> Result<String> {
             };
             for i in 0..samples {
                 sample_delay(parsed, i)?;
-                let mut items: Vec<String> = Vec::new();
-                if !def_refs.is_empty() {
-                    // SignalDef.did comes from the linked request; all
-                    // defs of one service share it.
-                    let readings = signals::read_live_signals(
-                        &mut client,
-                        ecu.request_id,
-                        &def_refs,
-                    )?;
-                    items.extend(
-                        readings
-                            .iter()
-                            .map(|r| render_item(r.def.did as u32, r.def.name, r.value, r.def.unit, &r.text, r.raw_value)),
-                    );
-                }
-                if !bit_refs.is_empty() {
-                    if let Ok(bit_readings) = signals::read_live_bit_signals(
-                        &mut client,
-                        ecu.request_id,
-                        &bit_refs,
-                    ) {
-                        items.extend(bit_readings.iter().map(|r| {
-                            render_item(r.def.did as u32, r.def.name, r.value, r.def.unit, &r.text, r.raw_value)
-                        }));
-                    }
-                }
+                // Send the service's own request payload and decode the
+                // response (TEXTTABLE compu-methods included).
+                let (_, response) = client.request_with_id(ecu.request_id, &payload)?;
+                let readings = db.decode_service_response(service, &response);
+                let items: Vec<String> = readings
+                    .iter()
+                    .map(|r| {
+                        render_item(
+                            r.did as u32,
+                            &r.name,
+                            r.value.unwrap_or(f64::NAN),
+                            &r.unit,
+                            &r.text,
+                            r.raw_value,
+                        )
+                    })
+                    .collect();
                 rows.push(format!(
                     "{{\"t_ms\":{},\"readings\":[{}]}}",
                     now_ms(),
@@ -4680,6 +4692,71 @@ mod tests {
             assert!(out.contains("9.80"), "{out}");
             assert!(out.contains("\"voltage\":12.60"), "{out}");
         }
+    }
+
+    #[test]
+    fn odx_dir_and_texttable_service_work() {
+        let dir = std::env::temp_dir().join(format!("openlaunch-cli-odx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let part1 = r#"<ODX><DIAG-LAYER-CONTAINER><BASE-VARIANTS><BASE-VARIANT><SHORT-NAME>SPLIT_UI</SHORT-NAME>
+<DIAG-DATA-DICTIONARY><DATA-OBJECT-PROPS>
+<DATA-OBJECT-PROP ID="u.DOP.state"><SHORT-NAME>gear</SHORT-NAME>
+<COMPU-METHOD><CATEGORY>TEXTTABLE</CATEGORY><COMPU-INTERNAL-TO-PHYS><COMPU-SCALES>
+<COMPU-SCALE><LOWER-LIMIT>129</LOWER-LIMIT><UPPER-LIMIT>131</UPPER-LIMIT><COMPU-CONST><VT>operating</VT></COMPU-CONST></COMPU-SCALE>
+</COMPU-SCALES></COMPU-INTERNAL-TO-PHYS></COMPU-METHOD>
+<DIAG-CODED-TYPE BASE-DATA-TYPE="A_UINT32"><BIT-LENGTH>8</BIT-LENGTH></DIAG-CODED-TYPE>
+<PHYSICAL-TYPE BASE-DATA-TYPE="A_UINT32" /></DATA-OBJECT-PROP>
+</DATA-OBJECT-PROPS></DIAG-DATA-DICTIONARY>
+<REQUESTS><REQUEST ID="u.RQ.state"><SHORT-NAME>read_gear</SHORT-NAME><PARAMS>
+<PARAM xsi:type="CODED-CONST"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>34</CODED-VALUE></PARAM>
+<PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_hi</SHORT-NAME><BYTE-POSITION>1</BYTE-POSITION><CODED-VALUE>32</CODED-VALUE></PARAM>
+<PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_lo</SHORT-NAME><BYTE-POSITION>2</BYTE-POSITION><CODED-VALUE>2</CODED-VALUE></PARAM>
+</PARAMS></REQUEST></REQUESTS></BASE-VARIANT></BASE-VARIANTS></DIAG-LAYER-CONTAINER></ODX>"#;
+        let part2 = r#"<ODX><DIAG-LAYER-CONTAINER><BASE-VARIANTS><BASE-VARIANT><SHORT-NAME>SPLIT_UI</SHORT-NAME>
+<POS-RESPONSES><POS-RESPONSE ID="u.PR.state"><SHORT-NAME>read_gear</SHORT-NAME><PARAMS>
+<PARAM xsi:type="CODED-CONST"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>98</CODED-VALUE></PARAM>
+<PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_hi</SHORT-NAME><BYTE-POSITION>1</BYTE-POSITION><CODED-VALUE>32</CODED-VALUE></PARAM>
+<PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_lo</SHORT-NAME><BYTE-POSITION>2</BYTE-POSITION><CODED-VALUE>2</CODED-VALUE></PARAM>
+<PARAM xsi:type="VALUE"><SHORT-NAME>gear</SHORT-NAME><BYTE-POSITION>3</BYTE-POSITION><DOP-REF ID-REF="u.DOP.state"/></PARAM>
+</PARAMS></POS-RESPONSE></POS-RESPONSES>
+<DIAG-SERVICES><DIAG-SERVICE ID="u.service.state" SEMANTIC="READ"><SHORT-NAME>read_gear</SHORT-NAME><REQUEST-REF ID-REF="u.RQ.state"/><POS-RESPONSE-REFS><POS-RESPONSE-REF ID-REF="u.PR.state"/></POS-RESPONSE-REFS></DIAG-SERVICE></DIAG-SERVICES>
+</BASE-VARIANT></BASE-VARIANTS></DIAG-LAYER-CONTAINER></ODX>"#;
+        std::fs::write(dir.join("01_objects.odx-d"), part1).unwrap();
+        std::fs::write(dir.join("02_services.odx-d"), part2).unwrap();
+        let path = dir.to_string_lossy().to_string();
+
+        // `odx <dir>` summarizes the merged multi-file database.
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec!["odx".into(), path.clone()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"ecu_name\":\"SPLIT_UI\""), "{out}");
+        assert!(out.contains("\"data_objects\":1"), "{out}");
+        assert!(out.contains("read_gear"), "{out}");
+
+        // run-odx: sim 0x2002 at tick 3 -> 129 -> TEXTTABLE "operating".
+        parsed.args = vec![
+            "run-odx".into(),
+            path.clone(),
+            "renault".into(),
+            "0".into(),
+            "read_gear".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"text\":\"operating\""), "{out}");
+
+        // live-odx decodes the same TEXTTABLE label (tick 0 -> 129).
+        parsed.args = vec![
+            "live-odx".into(),
+            path.clone(),
+            "renault".into(),
+            "0".into(),
+            "read_gear".into(),
+            "1".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"text\":\"operating\""), "{out}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

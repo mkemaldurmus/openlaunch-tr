@@ -112,6 +112,10 @@ jobs:
           ./target/release/openlaunch-cli health renault --ecu-file /tmp/odx-fixture.odx-d | grep -q '"imported":{'
           ./target/release/openlaunch-cli live renault 0 --ecu-file /tmp/odx-fixture.odx-d | grep -q '780 rpm'
           ./target/release/openlaunch-cli service-catalog /tmp/odx-fixture.odx-d | grep -q '"source":"odx"'
+          mkdir -p /tmp/odx-dir && cp /tmp/odx-fixture.odx-d /tmp/odx-dir/a.odx-d
+          ./target/release/openlaunch-cli odx /tmp/odx-dir | grep -q 'EMS_TEST'
+          python3 -c "import zipfile; z=zipfile.ZipFile('/tmp/odx-fixture.pdx','w'); z.write('/tmp/odx-fixture.odx-d','f.odx-d'); z.close()"
+          ./target/release/openlaunch-cli odx /tmp/odx-fixture.pdx | grep -q 'EMS_TEST'
           ./target/release/openlaunch-cli seedkeys | grep -q '"id":"powertrain"'
           ./target/release/openlaunch-cli seedkey sim 12345678 | grep -q 'B7 6E F3 22'
           ./target/release/openlaunch-cli seedkey esp9212 BEEF | grep -q '34 4F'

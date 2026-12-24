@@ -722,22 +722,36 @@ With `--obdex`, health module DTCs also carry the enriched title and
 likely-cause labels in JSON (`obdex_title`/`obdex_causes`) and inline in
 the HTML report's Guide lines.
 
-### ODX-D importer (skeleton)
+### ODX-D importer
 
 `odx.rs` parses the ODX-D XML subset used by real diagnostic databases
 (grounded in the `somersault` PDX examples from
 [mercedes-benz/odxtools](https://github.com/mercedes-benz/odxtools),
 MIT): base-variant metadata, data-object properties (coded/physical
-types, LINEAR compu-methods, units), request/response parameters and
-diag services. Byte-aligned response parameters convert to `SignalDef`,
-sub-byte ones to `BitSignalDef`; RoutineControl-shaped services are
-extracted for the catalog. `odx <file>` summarizes a database and
-`live-odx` batch-reads one service's signals (heuristics for SID/DID/
-routine-id extraction from constant parameters are documented in the
-module; full ODX variant inheritance is future work).
+types, LINEAR and TEXTTABLE compu-methods, units), request/response
+parameters and diag services. Byte-aligned response parameters convert
+to `SignalDef`, sub-byte ones to `BitSignalDef`; RoutineControl-shaped
+services are extracted for the catalog. TEXTTABLE compu-methods map raw
+values/ranges to labels (`park`/`reverse`/`drive`, `true`/`false`, …);
+`decode_service_response` applies those labels as `text` (empty unit)
+for both `run-odx` and `live-odx`, while LINEAR/IDENTICAL values keep
+numeric text + unit. `odx <file>` summarizes a database and `live-odx`
+reads one service's signals (heuristics for SID/DID/routine-id
+extraction from constant parameters are documented in the module; full
+ODX variant inheritance is future work).
+
+A `.pdx` archive is a ZIP of ODX XML files: `odx`/`live-odx`/`run-odx`
+accept a single `.odx-d`/XML file, an unpacked `.pdx` **directory**
+(`parse_dir` merges every `*.odx-d` file, cross-file references
+resolve — verified on the real `somersault` sample directory), or a
+`.pdx` archive (`parse_pdx` reads its `*.odx-d` entries through the
+system `unzip` tool — std-only, no zip crate; requires `unzip` on
+PATH).
 
 ```sh
 cargo run -p openlaunch-cli --bin openlaunch-cli -- odx path/to/database.odx-d
+cargo run -p openlaunch-cli --bin openlaunch-cli -- odx path/to/unpacked-pdx-dir
+cargo run -p openlaunch-cli --bin openlaunch-cli -- odx path/to/archive.pdx
 cargo run -p openlaunch-cli --bin openlaunch-cli -- live-odx path/to/database.odx-d renault 0
 # Execute a service end-to-end (guided session/security with the
 # --seedkey deriver, payload built from ODX parameters, response decoded):

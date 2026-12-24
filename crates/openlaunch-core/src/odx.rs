@@ -3,16 +3,21 @@
 //! Parses the XML subset used by real diagnostic databases (grounded in
 //! the `somersault` examples from mercedes-benz/odxtools, MIT): base
 //! variant metadata, data-object properties with coded/physical types
-//! and linear compu-methods, request/response parameters, and diag
-//! services linking them. Byte-aligned response parameters convert to
-//! [`SignalDef`], sub-byte parameters to [`BitSignalDef`]; RoutineControl
-//! requests are classified for the service catalog.
+//! and LINEAR / TEXTTABLE compu-methods, request/response parameters, and
+//! diag services linking them. Byte-aligned response parameters convert
+//! to [`SignalDef`], sub-byte parameters to [`BitSignalDef`];
+//! RoutineControl requests are classified for the service catalog.
+//!
+//! A `.pdx` archive is a ZIP of ODX XML files: [`OdxDatabase::parse_dir`]
+//! merges every `*.odx-d` file in an unpacked `.pdx` directory and
+//! [`OdxDatabase::parse_pdx`] reads the `*.odx-d` entries of a `.pdx`
+//! archive through the system `unzip` tool (no zip crate, std-only).
 //!
 //! Deliberately a skeleton: heuristics for SID/DID/routine-id extraction
 //! (constant parameter sequences) are documented at each helper and
-//! cover the common 0x22/0x31 shapes; full ODX semantics (variants,
-//! inheriting ECUs, TEXTTABLE/linear compu variants beyond FACTOR/
-//! OFFSET/DENOMINATOR) are future work.
+//! cover the common 0x22/0x31 shapes; full ODX semantics (variant
+//! inheritance, DTC-DOP, non-linear compu methods beyond LINEAR/TEXTTABLE)
+//! are future work.
 
 use crate::ddt4all_ecu::ServiceAction;
 use crate::signals::{BitSignalDef, Endian, SignalDef};
@@ -34,8 +39,22 @@ pub struct OdxDataObject {
     /// Folded linear scale (`FACTOR/DENOMINATOR`; 1.0 for IDENTICAL).
     pub scale: f64,
     pub offset: f64,
+    /// `COMPU-METHOD/CATEGORY` ("IDENTICAL", "LINEAR", "TEXTTABLE", ...).
+    pub compu_category: String,
+    /// TEXTTABLE entries: `(lower, upper, label)` raw ranges → text.
+    pub text_table: Vec<(i64, i64, String)>,
     /// Resolved unit short name, if the DOP references a unit.
     pub unit: Option<String>,
+}
+
+impl OdxDataObject {
+    /// Label for a raw value when a TEXTTABLE compu-method covers it.
+    pub fn text_for(&self, raw: i64) -> Option<&str> {
+        self.text_table
+            .iter()
+            .find(|(lo, hi, _)| raw >= *lo && raw <= *hi)
+            .map(|(_, _, text)| text.as_str())
+    }
 }
 
 /// One `<PARAM>` inside a request or response.
@@ -103,6 +122,11 @@ fn parse_i64(raw: &str) -> Option<i64> {
     }
 }
 
+/// ODX limits may be written as integers or floats ("0.0"); accept both.
+fn parse_limit_i64(raw: &str) -> Option<i64> {
+    parse_i64(raw).or_else(|| parse_f64(raw).map(|v| v as i64))
+}
+
 fn base_type_bits(base: &str) -> usize {
     match base {
         "A_UINT8" | "A_INT8" => 8,
@@ -126,9 +150,12 @@ fn parse_data_object(el: &Element, units: &BTreeMap<String, String>) -> OdxDataO
         .filter(|n| *n > 0)
         .unwrap_or_else(|| base_type_bits(&base_data_type));
     let signed = base_data_type.starts_with("A_INT");
+    let mut compu_category = String::new();
+    let mut text_table: Vec<(i64, i64, String)> = Vec::new();
     let (scale, offset) = match el.child("COMPU-METHOD") {
         Some(method) => {
             let category = child_text(method, "CATEGORY");
+            compu_category = category.clone();
             if category == "LINEAR" {
                 let scale_el = method.find_descendant("COMPU-SCALE");
                 let factor = scale_el
@@ -149,6 +176,31 @@ fn parse_data_object(el: &Element, units: &BTreeMap<String, String>) -> OdxDataO
                     factor
                 };
                 (scale, offset)
+            } else if category == "TEXTTABLE" {
+                // Each COMPU-SCALE maps a raw range to a text label
+                // (COMPU-CONST/VT, or V in older exports).
+                for scale_el in method.find_all("COMPU-SCALE") {
+                    let lower = scale_el
+                        .child("LOWER-LIMIT")
+                        .and_then(|v| parse_limit_i64(v.text_trimmed()))
+                        .or_else(|| {
+                            scale_el
+                                .child("CODED-VALUE")
+                                .and_then(|v| parse_limit_i64(v.text_trimmed()))
+                        });
+                    let upper = scale_el
+                        .child("UPPER-LIMIT")
+                        .and_then(|v| parse_limit_i64(v.text_trimmed()))
+                        .or(lower);
+                    let label = scale_el
+                        .find_descendant("COMPU-CONST")
+                        .and_then(|c| c.child("VT").or_else(|| c.child("V")))
+                        .map(|t| t.text_trimmed().to_string());
+                    if let (Some(lo), Some(hi), Some(text)) = (lower, upper, label) {
+                        text_table.push((lo, hi, text));
+                    }
+                }
+                (1.0, 0.0)
             } else {
                 (1.0, 0.0)
             }
@@ -168,6 +220,8 @@ fn parse_data_object(el: &Element, units: &BTreeMap<String, String>) -> OdxDataO
         signed,
         scale,
         offset,
+        compu_category,
+        text_table,
         unit,
     }
 }
@@ -216,38 +270,45 @@ fn parse_message(el: &Element) -> OdxMessage {
 impl OdxDatabase {
     /// Parse one ODX XML document (`.odx-d` content, not a `.pdx` zip).
     pub fn parse(input: &str) -> Result<Self> {
+        let mut db = OdxDatabase::default();
+        db.parse_into(input)?;
+        Ok(db)
+    }
+
+    /// Parse one ODX XML document and merge its definitions into this
+    /// database (units, data objects, requests, responses, services;
+    /// `ecu_name` keeps the first non-empty base-variant name).
+    pub fn parse_into(&mut self, input: &str) -> Result<()> {
         let root = xml::parse(input)?;
-        let mut units: BTreeMap<String, String> = BTreeMap::new();
         for unit in root.find_all("UNIT") {
             if let Some(id) = unit.attr("ID") {
-                units.insert(
-                    id.to_string(),
-                    child_text(unit, "SHORT-NAME"),
-                );
+                self.units
+                    .entry(id.to_string())
+                    .or_insert_with(|| child_text(unit, "SHORT-NAME"));
             }
         }
         let ecu_name = root
             .find_descendant("BASE-VARIANT")
             .map(|b| child_text(b, "SHORT-NAME"))
             .unwrap_or_default();
-        let data_objects = root
+        if self.ecu_name.is_empty() && !ecu_name.is_empty() {
+            self.ecu_name = ecu_name;
+        }
+        let units = self.units.clone();
+        let data_objects: Vec<OdxDataObject> = root
             .find_all("DATA-OBJECT-PROP")
             .iter()
             .map(|el| parse_data_object(el, &units))
             .collect();
-        let requests = root
-            .find_all("REQUEST")
-            .iter()
-            .map(|el| parse_message(el))
-            .collect();
-        let responses = root
-            .find_all("POS-RESPONSE")
-            .iter()
-            .map(|el| parse_message(el))
-            .collect();
-        let mut services = Vec::new();
+        self.data_objects.extend(data_objects);
+        for el in root.find_all("REQUEST") {
+            self.requests.push(parse_message(el));
+        }
+        for el in root.find_all("POS-RESPONSE") {
+            self.responses.push(parse_message(el));
+        }
         for el in root.find_all("DIAG-SERVICE") {
-            services.push(OdxService {
+            self.services.push(OdxService {
                 id: el.attr("ID").unwrap_or("").to_string(),
                 short_name: child_text(el, "SHORT-NAME"),
                 semantic: el.attr("SEMANTIC").unwrap_or("").to_string(),
@@ -263,14 +324,89 @@ impl OdxDatabase {
                     .collect(),
             });
         }
-        Ok(OdxDatabase {
-            ecu_name,
-            data_objects,
-            requests,
-            responses,
-            services,
-            units,
-        })
+        Ok(())
+    }
+
+    /// Parse every `*.odx-d` file in an unpacked `.pdx` directory and
+    /// merge them into one database (cross-file references resolve).
+    pub fn parse_dir(dir: &str) -> Result<Self> {
+        let entries =
+            std::fs::read_dir(dir).map_err(|e| Error::Io(format!("read_dir {dir}: {e}")))?;
+        let mut files: Vec<std::path::PathBuf> = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|e| Error::Io(format!("read_dir {dir}: {e}")))?;
+            let path = entry.path();
+            let is_odx_d = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.to_ascii_lowercase().ends_with(".odx-d"))
+                .unwrap_or(false);
+            if is_odx_d && path.is_file() {
+                files.push(path);
+            }
+        }
+        files.sort();
+        if files.is_empty() {
+            return Err(Error::Protocol(format!(
+                "no .odx-d files in directory {dir}"
+            )));
+        }
+        let mut db = OdxDatabase::default();
+        for path in files {
+            let input = std::fs::read_to_string(&path)
+                .map_err(|e| Error::Io(format!("read {}: {e}", path.display())))?;
+            db.parse_into(&input)
+                .map_err(|e| Error::Protocol(format!("{}: {e}", path.display())))?;
+        }
+        Ok(db)
+    }
+
+    /// Parse the `*.odx-d` entries of a `.pdx` archive through the system
+    /// `unzip` tool (no zip crate; std-only). Requires `unzip` on PATH.
+    pub fn parse_pdx(path: &str) -> Result<Self> {
+        use std::process::Command;
+        let list = Command::new("unzip")
+            .args(["-Z1", path])
+            .output()
+            .map_err(|e| {
+                Error::Io(format!(
+                    "unzip -Z1 {path}: {e} (system unzip is required for .pdx archives)"
+                ))
+            })?;
+        if !list.status.success() {
+            return Err(Error::Protocol(format!(
+                ".pdx listing failed for {path}: {}",
+                String::from_utf8_lossy(&list.stderr).trim()
+            )));
+        }
+        let mut entries: Vec<String> = String::from_utf8_lossy(&list.stdout)
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| l.to_ascii_lowercase().ends_with(".odx-d"))
+            .collect();
+        entries.sort();
+        if entries.is_empty() {
+            return Err(Error::Protocol(format!(
+                "no .odx-d entries in .pdx archive {path}"
+            )));
+        }
+        let mut db = OdxDatabase::default();
+        for entry in entries {
+            let out = Command::new("unzip")
+                .args(["-p", path, &entry])
+                .output()
+                .map_err(|e| Error::Io(format!("unzip -p {path} {entry}: {e}")))?;
+            if !out.status.success() {
+                return Err(Error::Protocol(format!(
+                    "unzip -p {path} {entry} failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )));
+            }
+            let text = String::from_utf8_lossy(&out.stdout);
+            db.parse_into(&text)
+                .map_err(|e| Error::Protocol(format!("{entry}: {e}")))?;
+        }
+        Ok(db)
     }
 
     pub fn data_object(&self, id: &str) -> Option<&OdxDataObject> {
@@ -453,6 +589,110 @@ impl OdxDatabase {
             .unwrap_or(0)
     }
 
+    /// Decode a service's positive response payload (full bytes including
+    /// the echoed header) into readings. Parameters whose DOP has a
+    /// TEXTTABLE compu-method get the mapped label as `text` and an empty
+    /// unit; LINEAR/IDENTICAL parameters keep numeric text + unit.
+    pub fn decode_service_response(
+        &self,
+        service: &OdxService,
+        response: &[u8],
+    ) -> Vec<OdxReading> {
+        let Some(request) = self.request_by_id(&service.request_ref) else {
+            return Vec::new();
+        };
+        let did = self.did_of(request).unwrap_or(0);
+        let header_len = self.response_header_len(service);
+        if response.len() <= header_len {
+            return Vec::new();
+        }
+        let Some(resp_id) = service.response_refs.first() else {
+            return Vec::new();
+        };
+        let Some(resp) = self.response_by_id(resp_id) else {
+            return Vec::new();
+        };
+        let data = &response[header_len..];
+        let mut readings = Vec::new();
+        for param in &resp.params {
+            let Some(dop_id) = &param.dop_ref else {
+                continue;
+            };
+            let Some(dop) = self.data_object(dop_id) else {
+                continue;
+            };
+            if dop.base_data_type.contains("FLOAT")
+                || dop.base_data_type.contains("ASCII")
+                || dop.bit_length == 0
+            {
+                continue;
+            }
+            let total_bits = param.bit_length.unwrap_or(dop.bit_length);
+            if total_bits == 0 || total_bits > 64 {
+                continue;
+            }
+            let abs_bit = param.byte_position * 8 + param.bit_position;
+            if abs_bit < header_len * 8 {
+                continue;
+            }
+            let data_bit = abs_bit - header_len * 8;
+            let name = if param.short_name.is_empty() {
+                dop.short_name.clone()
+            } else {
+                param.short_name.clone()
+            };
+            let unit = dop.unit.clone().unwrap_or_default();
+            let decoded: Option<(i64, f64, String)> =
+                if data_bit % 8 == 0 && total_bits % 8 == 0 {
+                    let def = SignalDef {
+                        did,
+                        name: &name,
+                        unit: &unit,
+                        byte_offset: data_bit / 8,
+                        byte_length: total_bits / 8,
+                        signed: dop.signed,
+                        endian: Endian::Big,
+                        scale: dop.scale,
+                        offset: dop.offset,
+                    };
+                    crate::signals::decode_signal(&def, data)
+                        .ok()
+                        .map(|r| (r.raw_value, r.value, r.text))
+                } else {
+                    let def = BitSignalDef {
+                        did,
+                        name: &name,
+                        unit: &unit,
+                        bit_offset: data_bit,
+                        bit_length: total_bits,
+                        signed: dop.signed,
+                        endian: Endian::Big,
+                        scale: dop.scale,
+                        offset: dop.offset,
+                    };
+                    crate::signals::decode_bit_signal(&def, data)
+                        .ok()
+                        .map(|r| (r.raw_value, r.value, r.text))
+                };
+            let Some((raw_value, value, text)) = decoded else {
+                continue;
+            };
+            let (text, unit) = match dop.text_for(raw_value) {
+                Some(label) => (label.to_string(), String::new()),
+                None => (text, unit),
+            };
+            readings.push(OdxReading {
+                did,
+                name,
+                value: if value.is_finite() { Some(value) } else { None },
+                unit,
+                text,
+                raw_value,
+            });
+        }
+        readings
+    }
+
     /// Execute a service end-to-end through the guided flow: in
     /// simulation mode the extended session + SecurityAccess (client
     /// deriver, see `UdsClient::security_access_auto`) run first, then
@@ -505,44 +745,7 @@ impl OdxDatabase {
             .iter()
             .find(|(s, _)| s.id == service.id)
             .and_then(|(_, rid)| *rid);
-        let mut readings = Vec::new();
-        let header_len = self.response_header_len(service);
-        if response.len() > header_len {
-            let data = &response[header_len..];
-            let (byte_defs, bit_defs) = self.service_signals(service);
-            for def in &byte_defs {
-                if let Ok(r) = crate::signals::decode_signal(def, data) {
-                    readings.push(OdxReading {
-                        did: r.def.did,
-                        name: r.def.name.to_string(),
-                        value: if r.value.is_finite() {
-                            Some(r.value)
-                        } else {
-                            None
-                        },
-                        unit: r.def.unit.to_string(),
-                        text: r.text.clone(),
-                        raw_value: r.raw_value,
-                    });
-                }
-            }
-            for def in &bit_defs {
-                if let Ok(r) = crate::signals::decode_bit_signal(def, data) {
-                    readings.push(OdxReading {
-                        did: r.def.did,
-                        name: r.def.name.to_string(),
-                        value: if r.value.is_finite() {
-                            Some(r.value)
-                        } else {
-                            None
-                        },
-                        unit: r.def.unit.to_string(),
-                        text: r.text.clone(),
-                        raw_value: r.raw_value,
-                    });
-                }
-            }
-        }
+        let readings = self.decode_service_response(service, &response);
         Ok(OdxRun {
             service_name: service.short_name.clone(),
             routine_id,
@@ -829,6 +1032,205 @@ mod tests {
             db.run_service(&mut client, oil_svc, req_id, ServiceAction::Template),
             Err(crate::transport::Error::Blocked(_))
         ));
+    }
+
+    /// Small ODX-D with a TEXTTABLE compu-method (park/reverse/drive).
+    const TEXTTABLE_FIXTURE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ODX MODEL-VERSION="2.2.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+ <DIAG-LAYER-CONTAINER ID="DLC.gear">
+  <BASE-VARIANTS>
+   <BASE-VARIANT ID="gear.variant">
+    <SHORT-NAME>GEARBOX</SHORT-NAME>
+    <DIAG-DATA-DICTIONARY>
+     <DATA-OBJECT-PROPS>
+      <DATA-OBJECT-PROP ID="gear.DOP.state">
+       <SHORT-NAME>selector</SHORT-NAME>
+       <COMPU-METHOD>
+        <CATEGORY>TEXTTABLE</CATEGORY>
+        <COMPU-INTERNAL-TO-PHYS>
+         <COMPU-SCALES>
+          <COMPU-SCALE><LOWER-LIMIT>0</LOWER-LIMIT><UPPER-LIMIT>0</UPPER-LIMIT><COMPU-CONST><VT>park</VT></COMPU-CONST></COMPU-SCALE>
+          <COMPU-SCALE><LOWER-LIMIT>1</LOWER-LIMIT><UPPER-LIMIT>1</UPPER-LIMIT><COMPU-CONST><VT>reverse</VT></COMPU-CONST></COMPU-SCALE>
+          <COMPU-SCALE><LOWER-LIMIT>2</LOWER-LIMIT><UPPER-LIMIT>5</UPPER-LIMIT><COMPU-CONST><VT>drive</VT></COMPU-CONST></COMPU-SCALE>
+         </COMPU-SCALES>
+        </COMPU-INTERNAL-TO-PHYS>
+       </COMPU-METHOD>
+       <DIAG-CODED-TYPE BASE-DATA-TYPE="A_UINT32" xsi:type="STANDARD-LENGTH-TYPE"><BIT-LENGTH>8</BIT-LENGTH></DIAG-CODED-TYPE>
+       <PHYSICAL-TYPE BASE-DATA-TYPE="A_UINT32" />
+      </DATA-OBJECT-PROP>
+     </DATA-OBJECT-PROPS>
+    </DIAG-DATA-DICTIONARY>
+    <REQUESTS>
+     <REQUEST ID="gear.RQ.state">
+      <SHORT-NAME>read_selector</SHORT-NAME>
+      <PARAMS>
+       <PARAM xsi:type="CODED-CONST"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>34</CODED-VALUE></PARAM>
+       <PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_hi</SHORT-NAME><BYTE-POSITION>1</BYTE-POSITION><CODED-VALUE>32</CODED-VALUE></PARAM>
+       <PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_lo</SHORT-NAME><BYTE-POSITION>2</BYTE-POSITION><CODED-VALUE>2</CODED-VALUE></PARAM>
+      </PARAMS>
+     </REQUEST>
+    </REQUESTS>
+    <POS-RESPONSES>
+     <POS-RESPONSE ID="gear.PR.state">
+      <SHORT-NAME>read_selector</SHORT-NAME>
+      <PARAMS>
+       <PARAM xsi:type="CODED-CONST"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>98</CODED-VALUE></PARAM>
+       <PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_hi</SHORT-NAME><BYTE-POSITION>1</BYTE-POSITION><CODED-VALUE>32</CODED-VALUE></PARAM>
+       <PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_lo</SHORT-NAME><BYTE-POSITION>2</BYTE-POSITION><CODED-VALUE>2</CODED-VALUE></PARAM>
+       <PARAM xsi:type="VALUE"><SHORT-NAME>selector</SHORT-NAME><BYTE-POSITION>3</BYTE-POSITION><DOP-REF ID-REF="gear.DOP.state"/></PARAM>
+      </PARAMS>
+     </POS-RESPONSE>
+    </POS-RESPONSES>
+    <DIAG-SERVICES>
+     <DIAG-SERVICE ID="gear.service.state" SEMANTIC="READ">
+      <SHORT-NAME>read_selector</SHORT-NAME>
+      <REQUEST-REF ID-REF="gear.RQ.state"/>
+      <POS-RESPONSE-REFS><POS-RESPONSE-REF ID-REF="gear.PR.state"/></POS-RESPONSE-REFS>
+     </DIAG-SERVICE>
+    </DIAG-SERVICES>
+   </BASE-VARIANT>
+  </BASE-VARIANTS>
+ </DIAG-LAYER-CONTAINER>
+</ODX>"#;
+
+    #[test]
+    fn texttable_compu_method_maps_raw_values() {
+        let db = OdxDatabase::parse(TEXTTABLE_FIXTURE).unwrap();
+        let dop = db.data_object("gear.DOP.state").unwrap();
+        assert_eq!(dop.compu_category, "TEXTTABLE");
+        assert_eq!(dop.text_table.len(), 3);
+        assert_eq!(dop.text_for(0), Some("park"));
+        assert_eq!(dop.text_for(1), Some("reverse"));
+        assert_eq!(dop.text_for(4), Some("drive"));
+        assert_eq!(dop.text_for(9), None);
+
+        let svc = &db.services[0];
+        let readings = db.decode_service_response(svc, &[0x62, 0x20, 0x02, 0x04]);
+        assert_eq!(readings.len(), 1);
+        assert_eq!(readings[0].name, "selector");
+        assert_eq!(readings[0].raw_value, 4);
+        assert_eq!(readings[0].text, "drive");
+        assert_eq!(readings[0].unit, "");
+
+        // LINEAR/IDENTICAL responses keep numeric text + unit.
+        let db2 = OdxDatabase::parse(FIXTURE).unwrap();
+        let rpm_svc = db2
+            .services
+            .iter()
+            .find(|s| s.short_name == "read_rpm")
+            .unwrap();
+        let readings = db2.decode_service_response(rpm_svc, &[0x62, 0x20, 0x01, 0x0C, 0xE4]);
+        assert_eq!(readings.len(), 1);
+        assert_eq!(readings[0].text, "825 rpm");
+        assert_eq!(readings[0].unit, "rpm");
+    }
+
+    #[test]
+    fn parse_dir_merges_split_odx_d_files() {
+        let base = std::env::temp_dir().join(format!("openlaunch-odx-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        // File 1: data objects + requests + units.
+        let part1 = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ODX MODEL-VERSION="2.2.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><DIAG-LAYER-CONTAINER ID="dlc"><BASE-VARIANTS><BASE-VARIANT ID="v"><SHORT-NAME>SPLIT_ECU</SHORT-NAME>
+<DIAG-DATA-DICTIONARY><DATA-OBJECT-PROPS>
+<DATA-OBJECT-PROP ID="s.DOP.rpm"><SHORT-NAME>rpm</SHORT-NAME><COMPU-METHOD><CATEGORY>LINEAR</CATEGORY><COMPU-INTERNAL-TO-PHYS><COMPU-SCALES><COMPU-SCALE><LOWER-LIMIT>0</LOWER-LIMIT><UPPER-LIMIT>65535</UPPER-LIMIT><FACTOR>1</FACTOR><DENOMINATOR>4</DENOMINATOR></COMPU-SCALE></COMPU-SCALES></COMPU-INTERNAL-TO-PHYS></COMPU-METHOD><DIAG-CODED-TYPE BASE-DATA-TYPE="A_UINT32" xsi:type="STANDARD-LENGTH-TYPE"><BIT-LENGTH>16</BIT-LENGTH></DIAG-CODED-TYPE><PHYSICAL-TYPE BASE-DATA-TYPE="A_UINT32" /><UNIT-REF ID-REF="s.unit.rpm" /></DATA-OBJECT-PROP>
+<DATA-OBJECT-PROP ID="s.DOP.state"><SHORT-NAME>selector</SHORT-NAME><COMPU-METHOD><CATEGORY>TEXTTABLE</CATEGORY><COMPU-INTERNAL-TO-PHYS><COMPU-SCALES><COMPU-SCALE><LOWER-LIMIT>0</LOWER-LIMIT><UPPER-LIMIT>0</UPPER-LIMIT><COMPU-CONST><VT>park</VT></COMPU-CONST></COMPU-SCALE><COMPU-SCALE><LOWER-LIMIT>2</LOWER-LIMIT><UPPER-LIMIT>5</UPPER-LIMIT><COMPU-CONST><VT>drive</VT></COMPU-CONST></COMPU-SCALE></COMPU-SCALES></COMPU-INTERNAL-TO-PHYS></COMPU-METHOD><DIAG-CODED-TYPE BASE-DATA-TYPE="A_UINT32" xsi:type="STANDARD-LENGTH-TYPE"><BIT-LENGTH>8</BIT-LENGTH></DIAG-CODED-TYPE><PHYSICAL-TYPE BASE-DATA-TYPE="A_UINT32" /></DATA-OBJECT-PROP>
+</DATA-OBJECT-PROPS></DIAG-DATA-DICTIONARY>
+<REQUESTS>
+<REQUEST ID="s.RQ.rpm"><SHORT-NAME>read_rpm</SHORT-NAME><PARAMS><PARAM xsi:type="CODED-CONST"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>34</CODED-VALUE></PARAM><PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_hi</SHORT-NAME><BYTE-POSITION>1</BYTE-POSITION><CODED-VALUE>32</CODED-VALUE></PARAM><PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_lo</SHORT-NAME><BYTE-POSITION>2</BYTE-POSITION><CODED-VALUE>1</CODED-VALUE></PARAM></PARAMS></REQUEST>
+<REQUEST ID="s.RQ.state"><SHORT-NAME>read_selector</SHORT-NAME><PARAMS><PARAM xsi:type="CODED-CONST"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>34</CODED-VALUE></PARAM><PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_hi</SHORT-NAME><BYTE-POSITION>1</BYTE-POSITION><CODED-VALUE>32</CODED-VALUE></PARAM><PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_lo</SHORT-NAME><BYTE-POSITION>2</BYTE-POSITION><CODED-VALUE>2</CODED-VALUE></PARAM></PARAMS></REQUEST>
+</REQUESTS></BASE-VARIANT></BASE-VARIANTS><UNITS><UNIT ID="s.unit.rpm"><SHORT-NAME>rpm</SHORT-NAME></UNIT></UNITS></DIAG-LAYER-CONTAINER></ODX>"#;
+        // File 2: responses + services referencing file-1 IDs.
+        let part2 = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ODX MODEL-VERSION="2.2.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><DIAG-LAYER-CONTAINER ID="dlc2"><BASE-VARIANTS><BASE-VARIANT ID="v2"><SHORT-NAME>SPLIT_ECU</SHORT-NAME>
+<POS-RESPONSES>
+<POS-RESPONSE ID="s.PR.rpm"><SHORT-NAME>read_rpm</SHORT-NAME><PARAMS><PARAM xsi:type="CODED-CONST"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>98</CODED-VALUE></PARAM><PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_hi</SHORT-NAME><BYTE-POSITION>1</BYTE-POSITION><CODED-VALUE>32</CODED-VALUE></PARAM><PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_lo</SHORT-NAME><BYTE-POSITION>2</BYTE-POSITION><CODED-VALUE>1</CODED-VALUE></PARAM><PARAM xsi:type="VALUE"><SHORT-NAME>rpm</SHORT-NAME><BYTE-POSITION>3</BYTE-POSITION><DOP-REF ID-REF="s.DOP.rpm"/></PARAM></PARAMS></POS-RESPONSE>
+<POS-RESPONSE ID="s.PR.state"><SHORT-NAME>read_selector</SHORT-NAME><PARAMS><PARAM xsi:type="CODED-CONST"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>98</CODED-VALUE></PARAM><PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_hi</SHORT-NAME><BYTE-POSITION>1</BYTE-POSITION><CODED-VALUE>32</CODED-VALUE></PARAM><PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_lo</SHORT-NAME><BYTE-POSITION>2</BYTE-POSITION><CODED-VALUE>2</CODED-VALUE></PARAM><PARAM xsi:type="VALUE"><SHORT-NAME>selector</SHORT-NAME><BYTE-POSITION>3</BYTE-POSITION><DOP-REF ID-REF="s.DOP.state"/></PARAM></PARAMS></POS-RESPONSE>
+</POS-RESPONSES>
+<DIAG-SERVICES>
+<DIAG-SERVICE ID="s.service.rpm" SEMANTIC="READ"><SHORT-NAME>read_rpm</SHORT-NAME><REQUEST-REF ID-REF="s.RQ.rpm"/><POS-RESPONSE-REFS><POS-RESPONSE-REF ID-REF="s.PR.rpm"/></POS-RESPONSE-REFS></DIAG-SERVICE>
+<DIAG-SERVICE ID="s.service.state" SEMANTIC="READ"><SHORT-NAME>read_selector</SHORT-NAME><REQUEST-REF ID-REF="s.RQ.state"/><POS-RESPONSE-REFS><POS-RESPONSE-REF ID-REF="s.PR.state"/></POS-RESPONSE-REFS></DIAG-SERVICE>
+</DIAG-SERVICES></BASE-VARIANT></BASE-VARIANTS></DIAG-LAYER-CONTAINER></ODX>"#;
+        std::fs::write(base.join("01_objects.odx-d"), part1).unwrap();
+        std::fs::write(base.join("02_services.odx-d"), part2).unwrap();
+        std::fs::write(base.join("readme.txt"), "junk").unwrap();
+        let dir = base.to_string_lossy().to_string();
+        let db = OdxDatabase::parse_dir(&dir).unwrap();
+        assert_eq!(db.data_objects.len(), 2);
+        assert_eq!(db.requests.len(), 2);
+        assert_eq!(db.responses.len(), 2);
+        assert_eq!(db.services.len(), 2);
+        // Cross-file references resolve: request in file 1, DOP in file 1,
+        // response + service in file 2.
+        let svc = db
+            .services
+            .iter()
+            .find(|s| s.short_name == "read_rpm")
+            .unwrap();
+        assert_eq!(
+            db.did_of(db.request_by_id(&svc.request_ref).unwrap()),
+            Some(0x2001)
+        );
+        let readings = db.decode_service_response(svc, &[0x62, 0x20, 0x01, 0x0C, 0xE4]);
+        assert_eq!(readings[0].text, "825 rpm");
+        assert_eq!(readings[0].unit, "rpm");
+        let gear = db
+            .services
+            .iter()
+            .find(|s| s.short_name == "read_selector")
+            .unwrap();
+        let readings = db.decode_service_response(gear, &[0x62, 0x20, 0x02, 0x03]);
+        assert_eq!(readings[0].text, "drive");
+
+        // Empty and nonexistent directories error clearly.
+        let empty = base.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(OdxDatabase::parse_dir(&empty.to_string_lossy()).is_err());
+        assert!(OdxDatabase::parse_dir("/nonexistent/openlaunch-odx-dir").is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn pdx_archive_reads_odx_d_entries_via_system_unzip() {
+        // Requires system unzip + a zip writer (python zipfile); skip
+        // silently where the tools are unavailable (e.g. minimal Windows).
+        if std::process::Command::new("unzip").arg("-v").output().is_err() {
+            return;
+        }
+        let python = ["python3", "python"].iter().find(|p| {
+            std::process::Command::new(p)
+                .args(["-c", "import zipfile"])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        });
+        let Some(python) = python else { return };
+        let dir = std::env::temp_dir().join(format!("openlaunch-odx-pdx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let odx = dir.join("gear.odx-d");
+        let index = dir.join("index.xml");
+        std::fs::write(&odx, TEXTTABLE_FIXTURE).unwrap();
+        std::fs::write(&index, "<index/>").unwrap();
+        let pdx = dir.join("gear.pdx");
+        let script = "import sys, zipfile\nz = zipfile.ZipFile(sys.argv[1], 'w')\nz.write(sys.argv[2], 'gear.odx-d')\nz.write(sys.argv[3], 'index.xml')\nz.close()\n";
+        let out = std::process::Command::new(python)
+            .args(["-c", script])
+            .arg(&pdx)
+            .arg(&odx)
+            .arg(&index)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "zip writer failed: {out:?}");
+        let db = OdxDatabase::parse_pdx(&pdx.to_string_lossy()).unwrap();
+        assert_eq!(db.ecu_name, "GEARBOX");
+        assert_eq!(db.services.len(), 1);
+        let readings = db.decode_service_response(&db.services[0], &[0x62, 0x20, 0x02, 0x01]);
+        assert_eq!(readings[0].text, "reverse");
+        // Nonexistent archive errors.
+        assert!(OdxDatabase::parse_pdx("/nonexistent/openlaunch.pdx").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
