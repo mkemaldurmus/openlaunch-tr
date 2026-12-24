@@ -599,3 +599,11 @@ Toplam 40 repo / 158 dosya / 2.706.711 B; `default.json` 40 dosya /
 | `Honda-Shuttle` | `7aa62b30a2cf55e6cecff73216a990dbe4a9a974` | 9794 | 18 / 42 | ok | var |
 | `Honda-WRV` | `ca1b485635600b269dd459d4fd1e2e5d54edec9a` | 381 | 0 / 0 | EMPTY | var |
 | `Honda-ZR-V` | `bfb4faa7eb60958b5edc7abf603d74d8f2ce6f7f` | 35292 | 61 / 140 | ok | var |
+
+## Ana ajan entegrasyonu (2026-12-24, main)
+
+- Worktree branch `feat/honda` -> `main` merge (`lib.rs` çakışması `oem_bmw` + `oem_honda` birlikte çözüldü); ana ajan CLI/MCP entegrasyonu: `oem-honda <dir> [dtc <code> [auto9_dir]]` (`main.rs`), MCP whitelist'e `oem-honda` eklendi; CI fixture smoke satırları (`.github/workflows/ci.yml`).
+- Ana dal gerçek smoke:
+  - `oem-honda data/honda` -> `models_total=26` (12 Tier A + 14 Tier B; honda 20 [8 A + 12 B], acura 6 [4 A + 2 B]); `sources`: 32 DBC -> 119 mesaj / 684 sinyal, 8 Caruspex, 40 OBDb repo -> 2.679 komut / 5.822 sinyal, 4 DTC JSON, 133 diğer (217 dosya / 3,16 MiB).
+  - `oem-honda data/honda dtc P1253 data/automotive9` -> `count=1`, `manufacturer=Honda`, `description="VTEC System Circuit Fault"` (Automotive-9 `Honda` 365 normalize kod; P0300 -> "Random Misfire").
+- Toplam ana dal testleri: **329 core + 40 CLI** yeşil.
