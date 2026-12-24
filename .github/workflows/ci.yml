@@ -87,6 +87,8 @@ jobs:
           ./target/release/openlaunch-cli obd-dtc renault all
           ./target/release/openlaunch-cli obd-mode06 renault | grep -q '"count":6'
           ./target/release/openlaunch-cli obd-mode06 renault --mode real | grep -q '"pass":true'
+          ./target/release/openlaunch-cli battery-test renault --interval-ms 0 | grep -q '"overall":"pass"'
+          ./target/release/openlaunch-cli battery-test renault --interval-ms 0 --mode real | grep -q '"overall":"pass"'
           ./target/release/openlaunch-cli read-dtc renault 0 | grep -q description_tr
           printf '%s' '{"commands":[{"hdr":"7E0","rax":"7E8","cmd":{"22":"2001"},"signals":[{"id":"RPM","name":"Engine speed","fmt":{"len":16,"div":4,"unit":"rpm"}}]}]}' > /tmp/obdb-fixture.json
           ./target/release/openlaunch-cli obdb /tmp/obdb-fixture.json | grep -q '"did":"0x2001"'

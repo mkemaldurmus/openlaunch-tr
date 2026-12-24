@@ -252,6 +252,26 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-clear-dtc renault  # sim
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-clear-dtc renault --mode real # blocked
 ```
 
+### Guided battery/alternator test (4 steps)
+
+`battery-test <brand> [samples_per_stage]` runs a Caruspex-style 4-step
+battery check over OBD-II PID `0x42` (control module voltage): **rest**
+(engine off, ignition on), **crank** (lowest voltage during cranking),
+**idle-charge** (engine idling, loads off) and **loaded-charge** (idling
+with headlights, A/C and rear defogger). Each stage samples the PID
+(default 3 samples; `--interval-ms` is the pause between stages for the
+operator to perform the prompted action) and gets a `good` / `attention`
+/ `fail` verdict with a note; `overall` is `pass` only when every stage is
+good. Generic 12 V lead-acid thresholds (`battery.rs`); read-only, so it
+also works in `--mode real`. The simulator's PID `0x42` follows a
+deterministic 12-sample profile (12.6 V / 9.8 V / 14.2 V / 13.6 V) so a
+default run reports `pass` end to end.
+
+```sh
+cargo run -p openlaunch-cli --bin openlaunch-cli -- battery-test renault
+cargo run -p openlaunch-cli --bin openlaunch-cli -- battery-test renault --interval-ms 0
+```
+
 ### Guided service functions ("special functions")
 
 `functions <brand>` lists the Launch-style special functions offered for a

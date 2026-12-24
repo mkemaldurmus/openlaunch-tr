@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 163 core + 13 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 166 core + 14 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 
@@ -59,6 +59,7 @@ milestone and keep the numbers honest.
 | `obd.rs` | SAE J1979 client: Modes 01/02/03/04/07/09/0A, PID table/decoders, supported-PID bitmap walk, readiness, freeze frame, VIN/CalID/CVN; Mode $06 fixed-point codec |
 | `dtc.rs` | SAE J2012 + UDS 3-byte DTC codecs; EN table (151 codes) + TR table (151 codes, set-equality tested); `describe_tr_enriched` (builtin TR → OBDex EN title → generic TR); FTB names EN/TR |
 | `actuation.rs` | 10 actuators via UDS `0x2F` IO control |
+| `battery.rs` | Guided 4-step battery/alternator test over OBD PID `0x42` (rest / crank min / idle charge / loaded charge; generic 12 V thresholds; verdict + notes) |
 | `functions.rs` | 21 built-in guided service functions (oil reset, DPF regen, EPB, battery registration, …) |
 | `signals.rs` | 12-DID live signal catalog + `BitSignalDef` bit-aligned decoding; batch readers |
 | `vin.rs` | ISO 3779 VIN decode, 40+ WMI table (incl. `NM0` Ford Otosan, `SB1` Toyota Sakarya), model-year, `identify_vehicle` |
@@ -86,7 +87,8 @@ milestone and keep the numbers honest.
   `ecu-reset`, `control-dtc`, `io-control`, `actuators`, `actuate`, `functions`,
   `function`, `signals`, `live`.
 - OBD-II: `obd-pids`, `obd-status`, `obd-read`, `obd-live`, `obd-log`,
-  `obd-dtc`, `obd-mode06`, `obd-clear-dtc`, `obd-freeze`, `obd-info`, `obd-raw`.
+  `obd-dtc`, `obd-mode06`, `obd-clear-dtc`, `obd-freeze`, `obd-info`, `obd-raw`,
+  `battery-test` (4-stage guided battery/alternator test).
 - KWP: `kwp-start`, `kwp-dtc`, `kwp-live`, `kwp-clear`.
 - Imported data: `service-catalog`, `run-file`, `function-file`, `live-file`,
   `obdb`, `live-obdb`, `obdex`, `ddt4all-list`, `ddt4all-ecus`, `ddt4all-ecu`,
@@ -136,6 +138,10 @@ milestone and keep the numbers honest.
 - [x] Health report JSON + printable HTML; DTC snapshot/extended; TR/EN DTC
       descriptions (151 builtin, OBDex fallback); OBD section with Mode $06.
 - [x] 21 guided service functions + 10 actuation tests.
+- [x] Guided 4-step battery/alternator test (`battery-test`, PID `0x42`);
+      simulator's PID `0x42` cycles a 12-sample profile (12.6 / 9.8 / 14.2
+      / 13.6 V) so the default 3-samples-per-stage run reports `pass`; works
+      in `--mode real` (read-only).
 - [x] Live signals catalog (12 DIDs), multi-DID batch reads, JSONL logging.
 - [x] Macro runner with variable substitution and per-step safety gate.
 - [x] REPL and web GUI covering the main flows.
@@ -216,7 +222,7 @@ v04.04 headers, filter format cross-checked against MIT-licensed
 | DTC read/clear, freeze frames, snapshots, Mode $06 | ✅ have | UDS/OBD/KWP; clear sim-only in real mode |
 | DTC descriptions EN + TR + guided causes | 🟡 partial | 151 builtin TR; OBDex fallback gives EN title; 9,533 OBDex codes not translated |
 | Live data: signals, OBD PIDs, imported signals, graphing | 🟡 partial | batch reads + JSONL logs; web live table only, no chart yet |
-| Special/guided functions | 🟡 partial | 21 builtin + imported ddt4all/ODX routines; no verified OEM-brand routines beyond pack |
+| Special/guided functions | 🟡 partial | 21 builtin + imported ddt4all/ODX routines + guided 4-step battery/alternator test; no verified OEM-brand routines beyond pack |
 | Actuator tests (bi-directional) | ✅ have | 10 actuators via `0x2F` |
 | ECU coding / write DID | ✅ sim | real mode read-only by design |
 | Imported brand data (ddt4all / OBDb / ODX) | ✅ have | ddt4all huge local DB, OBDb EV profile, ODX skeleton |
@@ -234,14 +240,13 @@ v04.04 headers, filter format cross-checked against MIT-licensed
 ## 6. Prioritized backlog (next steps)
 
 ### P0 — simulator-side, no hardware, no big downloads
-1. **Caruspex engineering patterns** (small, report priority #4)
+1. **Caruspex engineering patterns — remaining pieces** (small, report priority #4)
    - Unconfirmed/provenance marks for data not verified against a real car
      (JSON field + HTML badge + web display).
    - Optional pending-DTC monitor during `obd-live` (poll Mode 07 every N
      samples, configurable; report new pending codes).
-   - 4-step guided battery/alternator test (resting, cranking dip, idle
-     charging, loaded charging) using Mode 01 PID `0x42` control-module
-     voltage, simulator-backed with deterministic voltage steps.
+   - (done: 4-step guided battery/alternator test — `battery-test`,
+     PID `0x42`, simulator profile 12.6 / 9.8 / 14.2 / 13.6 V)
 2. **Web live chart** (small-medium)
    - Canvas sparkline for `live`/`obd-live` sample arrays in the embedded web
      UI (parity with PAD9 live-data graphs); pure JS, no deps.
@@ -311,8 +316,8 @@ next backlog item.
 
 ## 8. Immediate next move
 
-OBDb Mode `0x21` live support is done. Next: **Caruspex patterns** (P0 #1:
-unconfirmed marks, pending-DTC monitor, 4-step battery/alternator test), then
-**web live chart** (P0 #2), each with TDD red → green, simulator/fixture
-smoke, README + CI updates, commit+push, and both-OS CI verification.
-Everything P1 waits on physical hardware.
+OBDb Mode `0x21` live support and the 4-step battery/alternator test are
+done. Next: **remaining Caruspex patterns** (P0 #1: unconfirmed marks,
+pending-DTC monitor), then **web live chart** (P0 #2), each with TDD red →
+green, simulator/fixture smoke, README + CI updates, commit+push, and both-OS
+CI verification. Everything P1 waits on physical hardware.

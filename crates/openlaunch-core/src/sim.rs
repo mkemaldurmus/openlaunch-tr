@@ -795,7 +795,20 @@ fn sim_obd_pid(
             Some(vec![0x00, 0x07, c, d])
         }
         0x42 => {
-            let mv: u16 = if freeze { 13900 } else { 14100 - (t % 4) as u16 * 10 };
+            // 12-sample battery-test profile, 3 samples per stage:
+            // resting 12.6 V, cranking dip 9.8 V, idle charge 14.2 V,
+            // loaded charge 13.6 V. A 4-stage battery test with 3
+            // samples per stage reads one clean profile.
+            let mv: u16 = if freeze {
+                13900
+            } else {
+                match t % 12 {
+                    0..=2 => 12600,
+                    3..=5 => 9800,
+                    6..=8 => 14200,
+                    _ => 13600,
+                }
+            };
             Some(be16(mv).to_vec())
         }
         0x46 => {

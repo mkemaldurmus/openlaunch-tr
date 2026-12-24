@@ -68,6 +68,7 @@ commands:\n\
   obd-log <brand> <pid_hex,...> <samples> <out.jsonl> log live PID samples as JSON Lines\n\
   obd-dtc <brand> [stored|pending|permanent|all]     generic OBD-II DTCs + descriptions\n\
   obd-mode06 <brand>                                 Mode $06 monitor test results (all supported tests)\n\
+  battery-test <brand> [samples_per_stage]           4-step battery/alternator test via PID 0x42 (--interval-ms between stages)\n\
   obd-clear-dtc <brand>                              OBD Mode 04 (blocked in --mode real)\n\
   obd-freeze <brand>                                 Mode 02 freeze-frame DTC + PIDs\n\
   obd-info <brand>                                   Mode 09 VIN, calibration IDs, CVN, ECU name\n\
@@ -2526,6 +2527,66 @@ fn run(parsed: &Parsed) -> Result<String> {
                 json_rows.join(",")
             ))
         }
+        "battery-test" => {
+            let brand = brand(args.get(1))?;
+            let samples = match args.get(2) {
+                Some(raw) => {
+                    let n: usize = raw
+                        .parse()
+                        .map_err(|_| Error::Protocol(format!("bad sample count '{raw}'")))?;
+                    if n == 0 || n > 50 {
+                        return Err(Error::Protocol(
+                            "battery-test samples per stage must be 1..=50".into(),
+                        ));
+                    }
+                    n
+                }
+                None => openlaunch_core::battery::DEFAULT_SAMPLES_PER_STAGE,
+            };
+            let mut transport = open_transport(parsed, brand)?;
+            let mut obd = ObdClient::new(&mut transport, parsed.mode);
+            let mut stages = Vec::with_capacity(openlaunch_core::battery::STAGES.len());
+            for (i, stage) in openlaunch_core::battery::STAGES.iter().enumerate() {
+                // Operator pause between stages (perform the prompted action).
+                if i > 0 {
+                    sample_delay(parsed, i as u32)?;
+                }
+                stages.push(openlaunch_core::battery::read_battery_stage(
+                    &mut obd, *stage, samples,
+                )?);
+            }
+            let report = openlaunch_core::battery::build_report(stages);
+            let stage_json: Vec<String> = report
+                .stages
+                .iter()
+                .map(|s| {
+                    let volts: Vec<String> =
+                        s.voltages.iter().map(|v| format!("{v:.2}")).collect();
+                    format!(
+                        "{{\"stage\":\"{}\",\"name\":\"{}\",\"instruction\":\"{}\",\"voltage\":{:.2},\"min\":{:.2},\"max\":{:.2},\"avg\":{:.2},\"samples\":[{}],\"verdict\":\"{}\",\"note\":\"{}\"}}",
+                        s.stage.id(),
+                        esc(s.stage.name()),
+                        esc(s.stage.instruction()),
+                        s.voltage,
+                        s.min,
+                        s.max,
+                        s.avg,
+                        volts.join(","),
+                        s.verdict,
+                        esc(&s.note)
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"battery-test\",\"brand\":\"{}\",\"mode\":\"{}\",\"pid\":\"0x{:02X}\",\"samples_per_stage\":{},\"overall\":\"{}\",\"stages\":[{}]}}",
+                esc(brand.id),
+                parsed.mode.as_str(),
+                openlaunch_core::battery::BATTERY_PID,
+                samples,
+                report.overall,
+                stage_json.join(",")
+            ))
+        }
         "obd-dtc" => {
             let brand = brand(args.get(1))?;
             let kind = args.get(2).map(|s| s.as_str()).unwrap_or("stored");
@@ -3951,6 +4012,7 @@ async function init(){
   mk('Read DTC',()=>['read-dtc',sel(),'0']);
   mk('OBD status',()=>['obd-status',sel()]);
   mk('OBD live',()=>['obd-live',sel(),'0C,05,42','3']);
+  mk('Battery test',()=>['battery-test',sel()]);
   mk('Live signals',()=>['live',sel(),'0','2001,2002,2008','2']);
   mk('Functions',()=>['functions',sel()]);
   mk('Guided: oil reset',()=>['function',sel(),'oil-reset']);
@@ -4429,6 +4491,21 @@ mod tests {
         let out = run(&parsed).unwrap();
         assert!(out.contains("rpm"), "live odx missing rpm: {out}");
         let _ = std::fs::remove_file(&odx_path);
+    }
+
+    #[test]
+    fn battery_test_command_reports_pass_in_sim_and_real() {
+        for mode in [SafetyMode::Simulation, SafetyMode::RealReadOnly] {
+            let mut parsed = test_parsed(mode);
+            parsed.interval_ms = 0;
+            parsed.args = vec!["battery-test".to_string(), "renault".to_string()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"command\":\"battery-test\""), "{out}");
+            assert!(out.contains("\"overall\":\"pass\""), "{out}");
+            assert!(out.contains("\"stage\":\"crank\""), "{out}");
+            assert!(out.contains("9.80"), "{out}");
+            assert!(out.contains("\"voltage\":12.60"), "{out}");
+        }
     }
 
     #[test]
