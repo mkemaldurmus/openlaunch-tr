@@ -26,6 +26,7 @@
 //! and nesting deeper than 32 levels.
 
 use crate::transport::{Error, Result};
+use std::path::{Path, PathBuf};
 
 /// Maximum accepted source length, in characters.
 const MAX_INPUT_LEN: usize = 500;
@@ -81,6 +82,261 @@ impl Equation {
 /// Convenience: parse and evaluate an equation in one call.
 pub fn evaluate(expr: &str, bytes: &[u8]) -> Result<f64> {
     Equation::parse(expr)?.eval(bytes)
+}
+
+/// One Torque / Caruspex PID CSV row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TorquePid {
+    pub name: String,
+    pub short_name: String,
+    pub mode_and_pid: String,
+    pub equation: String,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub units: String,
+    pub header: String,
+}
+
+impl TorquePid {
+    /// Whether the equation is an expression accepted by [`Equation::parse`]
+    /// (simple `A/B/C/D` formulas; vendor helpers such as `INT16(A:B)` are
+    /// preserved verbatim in `equation` and report `false` here).
+    pub fn eval_ok(&self) -> bool {
+        Equation::parse(&self.equation).is_ok()
+    }
+
+    /// Evaluate this row's equation with up to four response bytes.
+    pub fn eval_bytes(&self, bytes: &[u8]) -> Result<f64> {
+        Equation::parse(&self.equation)?.eval(bytes)
+    }
+
+    pub fn to_json(&self) -> crate::json::Json {
+        use crate::json::Json;
+        Json::Object(vec![
+            ("name".to_string(), Json::String(self.name.clone())),
+            (
+                "short_name".to_string(),
+                Json::String(self.short_name.clone()),
+            ),
+            (
+                "mode_and_pid".to_string(),
+                Json::String(self.mode_and_pid.clone()),
+            ),
+            ("equation".to_string(), Json::String(self.equation.clone())),
+            (
+                "min".to_string(),
+                self.min.map(Json::Number).unwrap_or(Json::Null),
+            ),
+            (
+                "max".to_string(),
+                self.max.map(Json::Number).unwrap_or(Json::Null),
+            ),
+            ("units".to_string(), Json::String(self.units.clone())),
+            ("header".to_string(), Json::String(self.header.clone())),
+            ("eval_ok".to_string(), Json::Bool(self.eval_ok())),
+        ])
+    }
+}
+
+/// Split one CSV line with quote handling (`"a,b"`, `""` escapes).
+fn split_csv_line(line: &str) -> Result<Vec<String>> {
+    let mut fields: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    cur.push('"');
+                    chars.next();
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                cur.push(ch);
+            }
+        } else if ch == '"' {
+            in_quotes = true;
+        } else if ch == ',' {
+            fields.push(cur.trim().to_string());
+            cur.clear();
+        } else {
+            cur.push(ch);
+        }
+    }
+    if in_quotes {
+        return Err(Error::Protocol("csv: unterminated quoted field".into()));
+    }
+    fields.push(cur.trim().to_string());
+    Ok(fields)
+}
+
+fn csv_header_key(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Parse a Torque-style (or Caruspex-commented) PID CSV.
+///
+/// Supports the standard `Name,ShortName,ModeAndPID,Equation,Min Value,Max
+/// Value,Units,Header` header (extra columns such as `Response`, `Name DE`
+/// ignored; `Min Value`/`Max Value` parsed as optional floats), quoted header
+/// names and fields, `#`/`~` comment lines, blank lines and CRLF/LF. Rows
+/// missing a name, ModeAndPID or Equation are skipped. A header-less file is
+/// tolerated using the standard 8-column order. An unterminated quoted field
+/// returns `Error::Protocol`.
+pub fn parse_torque_pid_csv(input: &str) -> Result<Vec<TorquePid>> {
+    let mut rows: Vec<TorquePid> = Vec::new();
+    let mut header: Option<Vec<String>> = None;
+    for raw in input.lines() {
+        let line = raw.trim_start_matches('\u{feff}').trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with('~') {
+            continue;
+        }
+        let fields = split_csv_line(line)?;
+        if header.is_none() {
+            let keys: Vec<String> = fields.iter().map(|f| csv_header_key(f)).collect();
+            if keys.iter().any(|k| k == "name")
+                && keys.iter().any(|k| k == "modeandpid")
+                && keys.iter().any(|k| k == "equation")
+            {
+                header = Some(keys);
+                continue;
+            }
+        }
+        let (idx_name, idx_short, idx_pid, idx_eq, idx_min, idx_max, idx_units, idx_header) =
+            if let Some(keys) = &header {
+                let find = |needle: &str| keys.iter().position(|k| k == needle);
+                (
+                    find("name"),
+                    find("shortname"),
+                    find("modeandpid"),
+                    find("equation"),
+                    find("minvalue"),
+                    find("maxvalue"),
+                    find("units"),
+                    find("header"),
+                )
+            } else {
+                (
+                    Some(0),
+                    Some(1),
+                    Some(2),
+                    Some(3),
+                    Some(4),
+                    Some(5),
+                    Some(6),
+                    Some(7),
+                )
+            };
+        let get = |idx: Option<usize>| -> &str {
+            idx.and_then(|i| fields.get(i))
+                .map(String::as_str)
+                .unwrap_or("")
+        };
+        let name = get(idx_name).to_string();
+        let mode_and_pid = get(idx_pid).to_string();
+        let equation = get(idx_eq).to_string();
+        if name.is_empty() || mode_and_pid.is_empty() || equation.is_empty() {
+            continue;
+        }
+        let parse_opt = |idx: Option<usize>| -> Option<f64> {
+            let text = get(idx);
+            if text.is_empty() {
+                None
+            } else {
+                text.parse::<f64>().ok()
+            }
+        };
+        rows.push(TorquePid {
+            name,
+            short_name: get(idx_short).to_string(),
+            mode_and_pid,
+            equation,
+            min: parse_opt(idx_min),
+            max: parse_opt(idx_max),
+            units: get(idx_units).to_string(),
+            header: get(idx_header).to_string(),
+        });
+    }
+    Ok(rows)
+}
+
+/// Result of scanning a directory tree of PID CSV files.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TorquePidDirScan {
+    pub root: String,
+    pub files: usize,
+    pub parsed_files: usize,
+    pub skipped_files: usize,
+    pub total_rows: usize,
+    /// `(relative_path, rows)` sorted by relative path.
+    pub entries: Vec<(String, Vec<TorquePid>)>,
+}
+
+fn collect_pid_csv_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| Error::Io(format!("read_dir {}: {e}", dir.display())))?;
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| Error::Io(format!("read_dir {}: {e}", dir.display())))?;
+        paths.push(entry.path());
+    }
+    paths.sort();
+    for path in paths {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            collect_pid_csv_files(&path, out)?;
+        } else if meta.is_file()
+            && path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+        {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Recursively parse every `*.csv` file under `dir` (sorted). Malformed
+/// files are counted in `skipped_files` and skipped; a missing/non-directory
+/// path returns `Error::Io`.
+pub fn scan_torque_pid_dir(dir: &str) -> Result<TorquePidDirScan> {
+    let root = Path::new(dir);
+    let mut files = Vec::new();
+    collect_pid_csv_files(root, &mut files)?;
+    files.sort();
+    let mut scan = TorquePidDirScan {
+        root: dir.to_string(),
+        files: files.len(),
+        ..TorquePidDirScan::default()
+    };
+    for path in files {
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            scan.skipped_files += 1;
+            continue;
+        };
+        match parse_torque_pid_csv(&text) {
+            Ok(rows) => {
+                scan.parsed_files += 1;
+                scan.total_rows += rows.len();
+                scan.entries.push((rel, rows));
+            }
+            Err(_) => scan.skipped_files += 1,
+        }
+    }
+    Ok(scan)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -696,6 +952,117 @@ mod tests {
 
         let huge = "A".repeat(2000);
         assert_protocol_err(evaluate(&huge, &[]));
+    }
+
+    #[test]
+    fn torque_pid_csv_parser_handles_standard_and_caruspex_formats() {
+        let standard = "\
+Name,ShortName,ModeAndPID,Equation,Min Value,Max Value,Units,Header
+Bat Voltage,vlt,01B7,(A)*(20)/(255),0,20,V,84D5F1
+Battery Block 1,R01,01CA,(A),0,255,mOhm,84D5F1
+Missing Eq,ME,01CB,,0,1,V,84D5F1
+,MN,01CC,(A),0,1,V,84D5F1
+";
+        let rows = parse_torque_pid_csv(standard).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "Bat Voltage");
+        assert_eq!(rows[0].short_name, "vlt");
+        assert_eq!(rows[0].mode_and_pid, "01B7");
+        assert_eq!(rows[0].equation, "(A)*(20)/(255)");
+        assert_eq!(rows[0].min, Some(0.0));
+        assert_eq!(rows[0].max, Some(20.0));
+        assert_eq!(rows[0].units, "V");
+        assert_eq!(rows[0].header, "84D5F1");
+        assert!(rows[0].eval_ok());
+        assert_eq!(rows[0].eval_bytes(&[255]).unwrap(), 20.0);
+        assert_eq!(rows[1].min, Some(0.0));
+
+        // Quoted header + extra columns + comments + Caruspex response column.
+        let caruspex = "\
+# Caruspex comment
+~ torch comment
+\"Name\", \"ShortName\", \"ModeAndPID\", \"Equation\", \"Min Value\", \"Max Value\", \"Units\", \"Header\", \"Response\", \"Name DE\"
+\"Particulate filter, soot load\",\"DPF soot\",\"2218E4\",\"INT16(A:B)*1000/65535\",0,1000,%,18DA10F1,18DAF110,\"Rußbeladung\"
+\"State of charge\",SOC,2101,((AD<16)+(AE<8)+AF)/10000,0,100,%,79B,7BB,Ladestand
+\"Simple PID\",SIMPLE,0x220104,INT16(AG:AH)/86.7,0,100,%,7D1,\"\",\"\"
+\"Quoted, comma\",QC,22F190,A/2,0,10,km,7E4,,Quoted
+";
+        let rows = parse_torque_pid_csv(caruspex).unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].name, "Particulate filter, soot load");
+        assert_eq!(rows[0].short_name, "DPF soot");
+        assert_eq!(rows[0].header, "18DA10F1");
+        assert!(!rows[0].eval_ok());
+        assert!(rows[0].eval_bytes(&[1, 0]).is_err());
+        assert_eq!(rows[1].name, "State of charge");
+        assert!(!rows[1].eval_ok());
+        assert_eq!(rows[2].equation, "INT16(AG:AH)/86.7");
+        assert!(!rows[2].eval_ok());
+        assert_eq!(rows[3].short_name, "QC");
+        assert!(rows[3].eval_ok());
+        assert_eq!(rows[3].eval_bytes(&[8]).unwrap(), 4.0);
+
+        // Header-less file tolerated in standard order.
+        let headerless = "Plain PID,P,2101,(A),0,255,raw,7E0\n";
+        let rows = parse_torque_pid_csv(headerless).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "Plain PID");
+        assert_eq!(rows[0].mode_and_pid, "2101");
+
+        // Header-only file yields no rows; unterminated quote errors.
+        assert!(parse_torque_pid_csv("Name,ShortName,ModeAndPID,Equation\n").unwrap().is_empty());
+        assert!(parse_torque_pid_csv("Name,ShortName,ModeAndPID,Equation\n\"bad,x,2101,(A)\n").is_err());
+
+        // Directory scan + real-data smoke (early-returns when data absent).
+        for base in ["data", "../../data"] {
+            let toyota = Path::new(base).join("toyota").join("pids");
+            if toyota.is_dir() {
+                let scan = scan_torque_pid_dir(&toyota.to_string_lossy()).unwrap();
+                assert!(scan.files >= 5, "{scan:?}");
+                assert!(scan.parsed_files >= 5, "{scan:?}");
+                assert!(scan.total_rows > 100, "{scan:?}");
+                eprintln!("pid csv smoke: toyota {scan:#?}");
+                let mut all_rows = scan.total_rows;
+                for rel in [
+                    "hyundai/pids",
+                    "stellantis/caruspex/pids",
+                    "ev/pids",
+                    "rising/pids",
+                    "hyundai/jejusoul-hkmc-evs",
+                ] {
+                    let p = Path::new(base).join(rel);
+                    if p.is_dir() {
+                        let s = scan_torque_pid_dir(&p.to_string_lossy()).unwrap();
+                        assert!(s.total_rows > 0, "{rel}: {s:?}");
+                        all_rows += s.total_rows;
+                    }
+                }
+                assert!(all_rows > 1000, "expected >1000 PID rows, got {all_rows}");
+                eprintln!("pid csv smoke: total_rows={all_rows}");
+                break;
+            }
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "openlaunch-pid-csv-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("nested")).unwrap();
+        std::fs::write(
+            dir.join("nested").join("a.csv"),
+            "Name,ShortName,ModeAndPID,Equation,Min Value,Max Value,Units,Header\nPID A,A,2101,(A),0,255,raw,7E0\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("broken.csv"), "Name,ShortName,ModeAndPID,Equation\n\"bad\n").unwrap();
+        std::fs::write(dir.join("notes.txt"), "ignored").unwrap();
+        let scan = scan_torque_pid_dir(&dir.to_string_lossy()).unwrap();
+        assert_eq!(scan.files, 2);
+        assert_eq!(scan.parsed_files, 1);
+        assert_eq!(scan.skipped_files, 1);
+        assert_eq!(scan.total_rows, 1);
+        assert_eq!(scan.entries[0].0, "nested/a.csv");
+        assert!(scan_torque_pid_dir("/no-such-pid-dir").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

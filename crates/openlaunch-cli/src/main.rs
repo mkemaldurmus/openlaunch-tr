@@ -43,6 +43,7 @@ commands:\n\
   kwp1281-clear <brand>                              KWP1281 delete fault codes (0x05, blocked in --mode real)\n\
   correlate <ref_log> <candidate_log> [min_abs_r]    Pearson-correlate readings series across two live logs (default 0.8)\n\
   obd-eval <expr> [bytes_hex]                        evaluate a Torque-style OBD equation (A B C D from up to 4 bytes)\n\
+  pid-csv <file|dir> [filter]                        parse Torque/Caruspex PID CSV files (filter substring; eval: pid-csv <file> eval <short_name|name> <bytes_hex>)\n\
   dbc <file.dbc> [message] [payload_hex]             summarize a DBC file or decode one CAN payload read-only\n\
   seedkeys                                           list SecurityAccess seed-key algorithms (UnlockECU ports)\n\
   seedkey <algo> <seed_hex> [param_hex]              derive a SecurityAccess key from a seed\n\
@@ -4614,6 +4615,119 @@ fn run(parsed: &Parsed) -> Result<String> {
                 list.join(",")
             ))
         }
+        "pid-csv" => {
+            let path = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing CSV file/dir\n{USAGE}")))?;
+            let meta = std::fs::metadata(path)
+                .map_err(|e| Error::Io(format!("stat {path}: {e}")))?;
+            if args
+                .get(2)
+                .map(String::as_str)
+                .is_some_and(|a| a.eq_ignore_ascii_case("eval"))
+            {
+                let selector = args
+                    .get(3)
+                    .map(String::as_str)
+                    .ok_or_else(|| Error::Protocol(format!("missing PID name/short name\n{USAGE}")))?;
+                let bytes = parse_hex_bytes(args, 4, "bytes")?;
+                if bytes.len() > 4 {
+                    return Err(Error::Protocol(
+                        "pid-csv eval takes at most 4 bytes (A B C D)".into(),
+                    ));
+                }
+                let input = std::fs::read_to_string(path)
+                    .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+                let rows = openlaunch_core::equation::parse_torque_pid_csv(&input)?;
+                let pid = rows
+                    .iter()
+                    .find(|row| {
+                        row.short_name.eq_ignore_ascii_case(selector)
+                            || row.name.eq_ignore_ascii_case(selector)
+                    })
+                    .ok_or_else(|| {
+                        Error::Protocol(format!("PID '{selector}' not found in {path}"))
+                    })?;
+                let value = pid.eval_bytes(&bytes)?;
+                if !value.is_finite() {
+                    return Err(Error::Protocol(format!(
+                        "equation '{}' produced non-finite value {value}",
+                        pid.equation
+                    )));
+                }
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("pid-csv".into())),
+                    ("mode".into(), Json::String("eval".into())),
+                    ("file".into(), Json::String(path.to_string())),
+                    ("pid".into(), pid.to_json()),
+                    ("bytes".into(), Json::String(hex_spaced(&bytes))),
+                    ("value".into(), Json::Number(value)),
+                ])));
+            }
+            let filter = args.get(2).map(String::as_str).unwrap_or("");
+            let filter_lower = filter.trim().to_ascii_lowercase();
+            let matches_filter = |pid: &openlaunch_core::equation::TorquePid| {
+                filter_lower.is_empty()
+                    || [
+                        &pid.name,
+                        &pid.short_name,
+                        &pid.mode_and_pid,
+                        &pid.equation,
+                        &pid.units,
+                        &pid.header,
+                    ]
+                    .iter()
+                    .any(|text| text.to_ascii_lowercase().contains(&filter_lower))
+            };
+            let mut pids: Vec<Json> = Vec::new();
+            let mut files = 0usize;
+            let mut skipped_files = 0usize;
+            let mut total_pids = 0usize;
+            let push_pid = |pids: &mut Vec<Json>, file: &str, pid: &openlaunch_core::equation::TorquePid| {
+                if let Json::Object(mut fields) = pid.to_json() {
+                    fields.insert(0, ("file".into(), Json::String(file.to_string())));
+                    pids.push(Json::Object(fields));
+                }
+            };
+            if meta.is_dir() {
+                let scan = openlaunch_core::equation::scan_torque_pid_dir(path)?;
+                files = scan.parsed_files;
+                skipped_files = scan.skipped_files;
+                total_pids = scan.total_rows;
+                for (rel, rows) in &scan.entries {
+                    for pid in rows {
+                        if matches_filter(pid) {
+                            push_pid(&mut pids, rel, pid);
+                        }
+                    }
+                }
+            } else {
+                let input = std::fs::read_to_string(path)
+                    .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+                let rows = openlaunch_core::equation::parse_torque_pid_csv(&input)?;
+                files = 1;
+                total_pids = rows.len();
+                for pid in &rows {
+                    if matches_filter(pid) {
+                        push_pid(&mut pids, path, pid);
+                    }
+                }
+            }
+            Ok(json::stringify(&Json::Object(vec![
+                ("command".into(), Json::String("pid-csv".into())),
+                ("root".into(), Json::String(path.to_string())),
+                ("files".into(), Json::Number(files as f64)),
+                (
+                    "skipped_files".into(),
+                    Json::Number(skipped_files as f64),
+                ),
+                ("total_pids".into(), Json::Number(total_pids as f64)),
+                ("matched".into(), Json::Number(pids.len() as f64)),
+                ("filter".into(), Json::String(filter.to_string())),
+                ("pids".into(), Json::Array(pids)),
+            ])))
+        }
         "obd-eval" => {
             let expr = args
                 .get(1)
@@ -6551,6 +6665,7 @@ const MCP_READ_ONLY_COMMANDS: &[&str] = &[
     "obd-info",
     "battery-test",
     "obd-eval",
+    "pid-csv",
     "correlate",
     "dbc",
     "live",
@@ -9700,6 +9815,101 @@ mod tests {
         assert!(out.contains("\"count\":1"), "{out}");
         assert!(out.contains("\"manufacturer\":\"Fiat\""), "{out}");
         assert!(out.contains("Local PSA parking ECU"), "{out}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn pid_csv_cli_scan_filter_and_eval() {
+        let tmp = std::env::temp_dir().join(format!(
+            "openlaunch-pid-csv-cli-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("tree")).unwrap();
+        let file = tmp.join("pids.csv");
+        std::fs::write(
+            &file,
+            "Name,ShortName,ModeAndPID,Equation,Min Value,Max Value,Units,Header\n\
+Bat Voltage,vlt,01B7,(A)*(20)/(255),0,20,V,84D5F1\n\
+Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.join("tree").join("a.csv"),
+            "Name,ShortName,ModeAndPID,Equation,Min Value,Max Value,Units,Header\nPID A,A,2101,(A),0,255,raw,7E0\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.join("tree").join("bad.csv"),
+            "Name,ShortName,ModeAndPID,Equation\n\"bad\n",
+        )
+        .unwrap();
+        let f = file.to_string_lossy().to_string();
+        let d = tmp.join("tree").to_string_lossy().to_string();
+
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec!["pid-csv".into(), f.clone()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"command\":\"pid-csv\""), "{out}");
+        assert!(out.contains("\"files\":1"), "{out}");
+        assert!(out.contains("\"total_pids\":2"), "{out}");
+        assert!(out.contains("\"matched\":2"), "{out}");
+        assert!(out.contains("\"name\":\"Bat Voltage\""), "{out}");
+        assert!(out.contains("\"eval_ok\":true"), "{out}");
+        assert!(out.contains("\"eval_ok\":false"), "{out}");
+
+        parsed.args = vec!["pid-csv".into(), f.clone(), "vlt".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"matched\":1"), "{out}");
+        assert!(out.contains("\"short_name\":\"vlt\""), "{out}");
+
+        parsed.args = vec![
+            "pid-csv".into(),
+            f.clone(),
+            "eval".into(),
+            "vlt".into(),
+            "FF".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"eval\""), "{out}");
+        assert!(out.contains("\"value\":20"), "{out}");
+        parsed.args = vec![
+            "pid-csv".into(),
+            f.clone(),
+            "eval".into(),
+            "R01".into(),
+            "01".into(),
+        ];
+        assert!(run(&parsed).is_err());
+        parsed.args = vec![
+            "pid-csv".into(),
+            f.clone(),
+            "eval".into(),
+            "nope".into(),
+            "01".into(),
+        ];
+        assert!(run(&parsed).is_err());
+        parsed.args = vec![
+            "pid-csv".into(),
+            f.clone(),
+            "eval".into(),
+            "vlt".into(),
+            "0102030405".into(),
+        ];
+        assert!(run(&parsed).is_err());
+
+        parsed.args = vec!["pid-csv".into(), d.clone()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"files\":1"), "{out}");
+        assert!(out.contains("\"skipped_files\":1"), "{out}");
+        assert!(out.contains("\"total_pids\":1"), "{out}");
+        assert!(out.contains("\"file\":\"a.csv\""), "{out}");
+
+        parsed.args = vec!["pid-csv".into()];
+        assert!(run(&parsed).is_err());
+        parsed.args = vec!["pid-csv".into(), "/no-such-pid-csv-path".into()];
+        assert!(run(&parsed).is_err());
+        assert!(MCP_READ_ONLY_COMMANDS.contains(&"pid-csv"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

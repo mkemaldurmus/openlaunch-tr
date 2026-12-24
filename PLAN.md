@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 370 core + 47 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 371 core + 48 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 **Active OEM content depth goal (2026-12-24):** brand-by-brand model/ECU/DTC/function depth with a brand gate + parallel research/subagents — see §10–§11 and `VEHICLE_COVERAGE.md`.
@@ -1168,7 +1168,7 @@ yüzdeler:** `VEHICLE_COVERAGE.md`.
 
 | Metrik | Değer |
 | :--- | :--- |
-| Son test | **370 core + 47 CLI** yeşil; WP4 15/15 grup: #1 Renault/Dacia (Tier A 23/23 sim) + #2 VW (36 model) + #3 Stellantis (50 model) + #5 GM/Opel (30 model) + #6 Hyundai/Kia (37 model) + #7 Toyota/Lexus (28 model) + #8 Mercedes/Smart (22 model, 5/5 bağlı model sim) + #9 BMW/MINI (28 model) + #10 Nissan/Infiniti (47 model, 18/20 bağlı model sim) + #11 Honda/Acura (26 model) + #12 Mitsubishi (18 model) + #13 Lada/VAZ (19 model, 4/5 bağlı model sim) + #15a Global (49 model) + #15b Rising (46 model) + #14 EV (11 model, 428 batarya sinyali) + #4 Ford/Mazda (22 model) |
+| Son test | **371 core + 48 CLI** yeşil; WP4 15/15 grup: #1 Renault/Dacia (Tier A 23/23 sim) + #2 VW (36 model) + #3 Stellantis (50 model) + #5 GM/Opel (30 model) + #6 Hyundai/Kia (37 model) + #7 Toyota/Lexus (28 model) + #8 Mercedes/Smart (22 model, 5/5 bağlı model sim) + #9 BMW/MINI (28 model) + #10 Nissan/Infiniti (47 model, 18/20 bağlı model sim) + #11 Honda/Acura (26 model) + #12 Mitsubishi (18 model) + #13 Lada/VAZ (19 model, 4/5 bağlı model sim) + #15a Global (49 model) + #15b Rising (46 model) + #14 EV (11 model, 428 batarya sinyali) + #4 Ford/Mazda (22 model) |
 | WP0 öncesi temel | `d4c9b06`, 260 core + 28 CLI, 1217 TR kod; Linux+Windows CI `51566839703` ✅ |
 | ddt4all `projects.json` | 185 anahtar = `All` + **184 proje** = **179 gerçek araç + 5 eğitim/test** |
 | ddt4all `ecu-json` | **5.673 ECU JSON (3,69 GB)** + **`db.json` manifesti (5.673 kayıt, 10,15 MB)**, 5.666 dosyada istek, 0 atlandı, **4.137.982 request**, **9.953.323 data**, **93.892 rutin**, **2.752.793 DID okuma**, **58.733 autoidents** |
@@ -1538,7 +1538,7 @@ indirme):
      MCU, OBC, PEPS, VECU — Mode `0x22` DID + `ParameterName` + `ValueParameters`).
    - `data/renault/canze/` (`ZOE`, `ZOE_Ph2`, `Twingo_3_Ph2`, `Twizy` — 82 ECU /
      1.065 alan / 3.456 DTC) → `oem_ev.rs` / `oem_renault.rs` simülatör/CLI erişimi.
-4. **Torque / Caruspex PID CSV ve JSON'ları (`equation.rs` + yeni `pid-csv` CLI):**
+4. **Torque / Caruspex PID CSV ve JSON'ları (`equation.rs` + yeni `pid-csv` CLI) — ✅ tamamlandı:**
    - `data/toyota/pids/` (20 dosya, 524 KB — `nhw11.csv`, `nhw20-metric.csv`,
      `toyota-telemetry-xa50/signals.csv`, `obd2-logger/*.json`), `data/hyundai/pids/`
      (83 dosya, 313 KB — IONIQ 5, Kia EV, Elantra CN7, `esco-ev-obd`),
@@ -1548,6 +1548,17 @@ indirme):
    - **Uygulama:** `equation.rs` içine standart Torque CSV (`Name,ShortName,ModeAndPID,Equation,Min,Max,Units,Header`)
      + Caruspex yorumlu CSV okuyucusu (`parse_torque_pid_csv`) ve CLI `pid-csv <dosya|dizin> [filtre]`
      + `obd-eval` köprüsü eklenir.
+   - **✅ Uygulandı (2026-12-24):** `TorquePid` (`eval_ok`, `eval_bytes`, `to_json`),
+     `parse_torque_pid_csv` (quote/escape, `#`/`~` yorum, CRLF, ek sütunlar, başlıksız
+     dosya toleransı, eksik alanlı satır atlama, kapanmamış tırnak hatası),
+     `scan_torque_pid_dir` (`TorquePidDirScan`: files/parsed/skipped/total_rows/entries).
+     CLI `pid-csv <file|dir> [filter]` + `pid-csv <file> eval <short_name|name> <bytes_hex>`
+     (`Equation` değerlendirmesi; `obd-eval` ile aynı sonuç) + read-only MCP whitelist.
+     Testler: `torque_pid_csv_parser_handles_standard_and_caruspex_formats`,
+     `pid_csv_cli_scan_filter_and_eval`. Gerçek smoke: toyota 5 dosya/1.299 PID,
+     hyundai 68/3.021, stellantis/caruspex 5/75, ev 2/29, rising 4/201,
+     jejusoul 60/1.947 (toplam 6.572); `pid-csv data/toyota/pids/prius-gen1-torque/nhw11.csv eval vlt FF`
+     → `value:20` (obd-eval aynı), `pid-csv data/ev/pids soc` → 3 eşleşme.
 
 ### 12.2 WP8 — İndirilen Yeni Dış Kaynaklar (2026-12-24, Hepsi Lokal `data/` Altında Hazır)
 
