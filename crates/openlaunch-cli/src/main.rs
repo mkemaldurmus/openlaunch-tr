@@ -1774,6 +1774,105 @@ fn run(parsed: &Parsed) -> Result<String> {
             if args
                 .get(2)
                 .map(String::as_str)
+                .is_some_and(|a| a.eq_ignore_ascii_case("pacifica"))
+            {
+                let filter = args.get(3).map(String::as_str).unwrap_or("");
+                let dataset =
+                    openlaunch_core::oem_stellantis::load_pacifica_dataset(dir)?;
+                let modules: Vec<Json> = dataset
+                    .modules
+                    .iter()
+                    .map(|m| {
+                        Json::Object(vec![
+                            ("name".into(), Json::String(m.name.clone())),
+                            ("ecu".into(), Json::String(m.ecu.clone())),
+                            ("years".into(), Json::String(m.years.clone())),
+                            ("request".into(), Json::String(m.request.clone())),
+                            ("response".into(), Json::String(m.response.clone())),
+                        ])
+                    })
+                    .collect();
+                let entries: Vec<Json> = dataset
+                    .search_entries(filter)
+                    .iter()
+                    .map(|e| {
+                        Json::Object(vec![
+                            ("module".into(), Json::String(e.module.clone())),
+                            ("kind".into(), Json::String(e.kind.clone())),
+                            ("name".into(), Json::String(e.name.clone())),
+                            ("unit".into(), Json::String(e.unit.clone())),
+                        ])
+                    })
+                    .collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-stellantis".into())),
+                    ("mode".into(), Json::String("pacifica".into())),
+                    ("root".into(), Json::String(dir.to_string())),
+                    ("summary".into(), dataset.summary_json()),
+                    ("modules".into(), Json::Array(modules)),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("count".into(), Json::Number(entries.len() as f64)),
+                    ("entries".into(), Json::Array(entries)),
+                ])));
+            }
+            if args
+                .get(2)
+                .map(String::as_str)
+                .is_some_and(|a| a.eq_ignore_ascii_case("ecmp"))
+            {
+                let filter = args.get(3).map(String::as_str).unwrap_or("");
+                let dataset = openlaunch_core::oem_stellantis::load_ecmp_dataset(dir)?;
+                let ecus: Vec<Json> = dataset
+                    .ecus
+                    .iter()
+                    .map(|e| {
+                        Json::Object(vec![
+                            ("id".into(), Json::String(e.id.clone())),
+                            ("name".into(), Json::String(e.name.clone())),
+                            ("request".into(), Json::String(e.request.clone())),
+                            ("response".into(), Json::String(e.response.clone())),
+                            ("dids".into(), Json::Number(e.did_count as f64)),
+                        ])
+                    })
+                    .collect();
+                let live: Vec<Json> = dataset
+                    .live
+                    .iter()
+                    .map(|l| {
+                        Json::Object(vec![
+                            ("key".into(), Json::String(l.key.clone())),
+                            ("ecu".into(), Json::String(l.ecu.clone())),
+                            ("did".into(), Json::String(l.did.clone())),
+                        ])
+                    })
+                    .collect();
+                let dids: Vec<Json> = dataset
+                    .search_dids(filter)
+                    .iter()
+                    .map(|d| {
+                        Json::Object(vec![
+                            ("ecu".into(), Json::String(d.ecu.clone())),
+                            ("did".into(), Json::String(d.did.clone())),
+                            ("name".into(), Json::String(d.name.clone())),
+                            ("unit".into(), Json::String(d.unit.clone())),
+                            ("expression".into(), Json::String(d.expression.clone())),
+                        ])
+                    })
+                    .collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-stellantis".into())),
+                    ("mode".into(), Json::String("ecmp".into())),
+                    ("root".into(), Json::String(dir.to_string())),
+                    ("summary".into(), dataset.summary_json()),
+                    ("ecus".into(), Json::Array(ecus)),
+                    ("live".into(), Json::Array(live)),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("dids".into(), Json::Array(dids)),
+                ])));
+            }
+            if args
+                .get(2)
+                .map(String::as_str)
                 .is_some_and(|a| a.eq_ignore_ascii_case("psa-ecu"))
             {
                 let summaries = openlaunch_core::oem_stellantis::psa_ecu_summaries(dir)?;
@@ -2488,6 +2587,102 @@ fn run(parsed: &Parsed) -> Result<String> {
                     ("auto9_dir".into(), Json::String(auto9_dir.to_string())),
                     ("count".into(), Json::Number(list.len() as f64)),
                     ("matches".into(), Json::Array(list)),
+                ])));
+            }
+            if args
+                .get(2)
+                .map(String::as_str)
+                .is_some_and(|a| a.eq_ignore_ascii_case("nexon"))
+            {
+                let filter = args.get(3).map(String::as_str).unwrap_or("");
+                let filter_lower = filter.trim().to_ascii_lowercase();
+                let summaries = openlaunch_core::oem_ev::load_nexon_summaries(dir)?;
+                let total_ecus = summaries.len();
+                let mut matched_ecus = 0usize;
+                let mut matched_dids = 0usize;
+                let mut list: Vec<Json> = Vec::new();
+                for summary in &summaries {
+                    let ecu_match = filter_lower.is_empty()
+                        || summary.ecu.to_ascii_lowercase().contains(&filter_lower)
+                        || summary.file.to_ascii_lowercase().contains(&filter_lower);
+                    let dids: Vec<Json> = summary
+                        .dids
+                        .iter()
+                        .filter(|did| {
+                            ecu_match || did.to_ascii_lowercase().contains(&filter_lower)
+                        })
+                        .map(|did| Json::String(did.clone()))
+                        .collect();
+                    if !ecu_match && dids.is_empty() {
+                        continue;
+                    }
+                    matched_ecus += 1;
+                    matched_dids += dids.len();
+                    list.push(Json::Object(vec![
+                        ("file".into(), Json::String(summary.file.clone())),
+                        ("ecu".into(), Json::String(summary.ecu.clone())),
+                        ("items".into(), Json::Number(summary.items as f64)),
+                        (
+                            "read_22_items".into(),
+                            Json::Number(summary.read_22_items as f64),
+                        ),
+                        (
+                            "other_service_items".into(),
+                            Json::Number(summary.other_service_items as f64),
+                        ),
+                        (
+                            "value_params".into(),
+                            Json::Number(summary.value_params as f64),
+                        ),
+                        (
+                            "byte_params".into(),
+                            Json::Number(summary.byte_params as f64),
+                        ),
+                        ("unique_dids".into(), Json::Number(dids.len() as f64)),
+                        ("dids".into(), Json::Array(dids)),
+                    ]));
+                }
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-ev".into())),
+                    ("mode".into(), Json::String("nexon".into())),
+                    ("root".into(), Json::String(dir.to_string())),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("total_ecus".into(), Json::Number(total_ecus as f64)),
+                    ("ecus".into(), Json::Number(matched_ecus as f64)),
+                    ("matched_dids".into(), Json::Number(matched_dids as f64)),
+                    ("summaries".into(), Json::Array(list)),
+                ])));
+            }
+            if args
+                .get(2)
+                .map(String::as_str)
+                .is_some_and(|a| a.eq_ignore_ascii_case("zoeweb"))
+            {
+                let summary = openlaunch_core::oem_ev::load_zoeweb_summary(dir)?;
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-ev".into())),
+                    ("mode".into(), Json::String("zoeweb".into())),
+                    ("root".into(), Json::String(dir.to_string())),
+                    ("summary".into(), summary.to_json()),
+                ])));
+            }
+            if args
+                .get(2)
+                .map(String::as_str)
+                .is_some_and(|a| a.eq_ignore_ascii_case("canze"))
+            {
+                let canze_dir = args
+                    .get(3)
+                    .map(String::as_str)
+                    .unwrap_or("data/renault/canze");
+                let summary =
+                    openlaunch_core::oem_ev::canze_local_summary(canze_dir)?;
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-ev".into())),
+                    ("mode".into(), Json::String("canze".into())),
+                    ("root".into(), Json::String(dir.to_string())),
+                    ("canze_dir".into(), Json::String(canze_dir.to_string())),
+                    ("summary".into(), summary.to_json()),
                 ])));
             }
             let sources = openlaunch_core::oem_ev::scan_ev_dir(dir)?;
@@ -9910,6 +10105,162 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
         parsed.args = vec!["pid-csv".into(), "/no-such-pid-csv-path".into()];
         assert!(run(&parsed).is_err());
         assert!(MCP_READ_ONLY_COMMANDS.contains(&"pid-csv"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn oem_stellantis_pacifica_ecmp_cli() {
+        let tmp = std::env::temp_dir().join(format!(
+            "openlaunch-stellantis-local-cli-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let pdir = tmp.join("stellantis").join("fca-ecu").join("pacifica-obd");
+        let edir = tmp.join("stellantis").join("ev-ecu").join("esco-ev-obd");
+        std::fs::create_dir_all(&pdir).unwrap();
+        std::fs::create_dir_all(&edir).unwrap();
+        std::fs::write(
+            pdir.join("pacifica.json"),
+            r#"{"schema":"pacifica-obd.dataset/1","platform":"RU",
+              "modules":[{"name":"SGW","ecu":"SGW_PN","years":"2018-2027","request":"0x47E","response":"0x47F"}],
+              "dids":{"SGW_PN":[{"kind":"pid","name":"Vehicle Speed","unit":"km/h"},{"kind":"routine","name":"Pump","unit":null}]},
+              "adaptations":{"BODY":[{"name":"Model Year"}]},
+              "dtc_text":{"0001":"Fuel Quantity Control Circuit/Open"},
+              "seed_key":{"note":"PowerNet"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            edir.join("stellantis-ecmp.json"),
+            r#"{"schema":2,"live":{"soc":{"ecu":"bms","did":"0xD410"}},
+              "ecus":[{"id":"bms","name":{"en":"Battery management"},"request":"0x6B4","response":"0x694",
+                       "dids":[{"did":"0xD410","name":{"en":"State of charge"},"unit":"%","expression":"x"}]}],
+              "blocks":[{"id":"known"}]}"#,
+        )
+        .unwrap();
+        let root = tmp.join("stellantis").to_string_lossy().to_string();
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec!["oem-stellantis".into(), root.clone(), "pacifica".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"pacifica\""), "{out}");
+        assert!(out.contains("\"modules\":1"), "{out}");
+        assert!(out.contains("\"did_groups\":1"), "{out}");
+        assert!(out.contains("\"dtc_text\":1"), "{out}");
+        assert!(out.contains("\"name\":\"SGW\""), "{out}");
+        assert!(out.contains("\"name\":\"Vehicle Speed\""), "{out}");
+
+        parsed.args = vec![
+            "oem-stellantis".into(),
+            root.clone(),
+            "pacifica".into(),
+            "speed".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"count\":1"), "{out}");
+        assert!(out.contains("Vehicle Speed"), "{out}");
+        assert!(!out.contains("Recirculation"), "{out}");
+
+        parsed.args = vec!["oem-stellantis".into(), root.clone(), "ecmp".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"ecmp\""), "{out}");
+        assert!(out.contains("\"ecus\":1"), "{out}");
+        assert!(out.contains("\"dids\":1"), "{out}");
+        assert!(out.contains("\"live\":1"), "{out}");
+        assert!(out.contains("\"did\":\"0xD410\""), "{out}");
+        assert!(out.contains("\"name\":\"Battery management\""), "{out}");
+
+        parsed.args = vec!["oem-stellantis".into(), root.clone(), "ecmp".into(), "d410".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"expression\":\"x\""), "{out}");
+
+        let empty = tmp.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        parsed.args = vec![
+            "oem-stellantis".into(),
+            empty.to_string_lossy().to_string(),
+            "pacifica".into(),
+        ];
+        assert!(run(&parsed).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn oem_ev_local_modes_cli() {
+        let tmp = std::env::temp_dir().join(format!(
+            "openlaunch-ev-local-cli-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let ev = tmp.join("ev");
+        std::fs::create_dir_all(ev.join("nexon").join("data")).unwrap();
+        std::fs::create_dir_all(ev.join("zoeweb").join("assets").join("ZOE")).unwrap();
+        let canze = tmp.join("canze");
+        std::fs::create_dir_all(canze.join("ZOE")).unwrap();
+        std::fs::write(
+            ev.join("nexon").join("data").join("TDS20_BMS_Unified_PIDs.json"),
+            r#"[{"ParameterID":1,"ServiceId":"0x22","DidHex":"0x3402","ParameterName":"SOC","ValueParameters":[{"ParameterName":"SOC"}],"ByteParameters":[]}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ev.join("zoeweb").join("assets").join("ZOE").join("EVC_Dtcs.csv"),
+            "# comment\n0022,Mastervac\n0023,Pump\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ev.join("zoeweb").join("assets").join("ZOE").join("EVC_Fields.csv"),
+            ",7EC,0,0,1,0,0,,1081,5081,ff,A\n,7EC,0,0,1,0,0,,1085,5085,ff,B\n",
+        )
+        .unwrap();
+        std::fs::write(canze.join("ZOE").join("_Ecus.csv"), "EVC,946\n").unwrap();
+        std::fs::write(
+            canze.join("ZOE").join("_Fields.csv"),
+            ",130,44,55,-3,4094,0,Nm,,,ff,FieldA\n,186,16,27,0.5,800,1,Nm,,,ff,FieldB\n",
+        )
+        .unwrap();
+        std::fs::write(
+            canze.join("ZOE").join("_Dtcs.csv"),
+            "0022,Mastervac\n0023,Pump\n",
+        )
+        .unwrap();
+        std::fs::write(canze.join("ZOE").join("_Frames.csv"), "7e4,1000\n").unwrap();
+        let ev_s = ev.to_string_lossy().to_string();
+        let cz_s = canze.to_string_lossy().to_string();
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+
+        parsed.args = vec!["oem-ev".into(), ev_s.clone(), "nexon".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"nexon\""), "{out}");
+        assert!(out.contains("\"total_ecus\":1"), "{out}");
+        assert!(out.contains("\"ecu\":\"BMS\""), "{out}");
+        assert!(out.contains("\"dids\":[\"0x3402\"]"), "{out}");
+        parsed.args = vec!["oem-ev".into(), ev_s.clone(), "nexon".into(), "3402".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"ecus\":1"), "{out}");
+        assert!(out.contains("\"matched_dids\":1"), "{out}");
+        parsed.args = vec!["oem-ev".into(), ev_s.clone(), "nexon".into(), "9999".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"ecus\":0"), "{out}");
+
+        parsed.args = vec!["oem-ev".into(), ev_s.clone(), "zoeweb".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"zoeweb\""), "{out}");
+        assert!(out.contains("\"total_dtcs\":2"), "{out}");
+        assert!(out.contains("\"vehicle\":\"ZOE\""), "{out}");
+
+        parsed.args = vec!["oem-ev".into(), ev_s.clone(), "canze".into(), cz_s.clone()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"canze\""), "{out}");
+        assert!(out.contains("\"total_ecus\":1"), "{out}");
+        assert!(out.contains("\"total_fields\":2"), "{out}");
+        assert!(out.contains("\"total_dtcs\":2"), "{out}");
+
+        let empty = tmp.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        parsed.args = vec![
+            "oem-ev".into(),
+            empty.to_string_lossy().to_string(),
+            "nexon".into(),
+        ];
+        assert!(run(&parsed).is_err());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

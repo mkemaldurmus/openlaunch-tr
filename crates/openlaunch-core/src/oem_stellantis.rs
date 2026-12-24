@@ -813,6 +813,371 @@ fn collect_psa_ecu_json(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+fn json_localized_text(value: Option<&Json>) -> String {
+    match value {
+        Some(Json::String(text)) => text.clone(),
+        Some(Json::Object(_)) => value
+            .and_then(|v| v.get("en"))
+            .and_then(Json::as_str)
+            .unwrap_or("")
+            .to_string(),
+        _ => String::new(),
+    }
+}
+
+/// One Chrysler Pacifica (RU, 2021) module entry from `pacifica.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PacificaModule {
+    pub name: String,
+    pub ecu: String,
+    pub years: String,
+    pub request: String,
+    pub response: String,
+}
+
+/// One DID-group entry (PID or routine name) from `pacifica.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PacificaEntry {
+    pub module: String,
+    pub kind: String,
+    pub name: String,
+    pub unit: String,
+}
+
+/// Parsed `data/stellantis/fca-ecu/pacifica-obd/pacifica.json` dataset.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PacificaDataset {
+    pub platform: String,
+    pub modules: Vec<PacificaModule>,
+    pub did_groups: Vec<(String, usize)>,
+    pub entries: Vec<PacificaEntry>,
+    pub pids: usize,
+    pub routines: usize,
+    pub adaptation_entries: usize,
+    pub dtc_text: std::collections::BTreeMap<String, String>,
+    pub seed_key_note: Option<String>,
+}
+
+impl PacificaDataset {
+    /// Case-insensitive lookup in the 4-hex `dtc_text` map.
+    pub fn dtc_lookup(&self, code: &str) -> Option<&str> {
+        let key = code.trim().trim_matches('"').to_ascii_uppercase();
+        self.dtc_text.get(&key).map(String::as_str)
+    }
+
+    /// Case-insensitive substring filter over module/kind/name/unit.
+    pub fn search_entries(&self, filter: &str) -> Vec<&PacificaEntry> {
+        let needle = filter.trim().to_ascii_lowercase();
+        self.entries
+            .iter()
+            .filter(|entry| {
+                needle.is_empty()
+                    || entry.module.to_ascii_lowercase().contains(&needle)
+                    || entry.kind.to_ascii_lowercase().contains(&needle)
+                    || entry.name.to_ascii_lowercase().contains(&needle)
+                    || entry.unit.to_ascii_lowercase().contains(&needle)
+            })
+            .collect()
+    }
+
+    pub fn summary_json(&self) -> Json {
+        Json::Object(vec![
+            ("platform".into(), Json::String(self.platform.clone())),
+            ("modules".into(), Json::Number(self.modules.len() as f64)),
+            ("did_groups".into(), Json::Number(self.did_groups.len() as f64)),
+            ("did_entries".into(), Json::Number(self.entries.len() as f64)),
+            ("pids".into(), Json::Number(self.pids as f64)),
+            ("routines".into(), Json::Number(self.routines as f64)),
+            (
+                "adaptation_entries".into(),
+                Json::Number(self.adaptation_entries as f64),
+            ),
+            (
+                "dtc_text".into(),
+                Json::Number(self.dtc_text.len() as f64),
+            ),
+            (
+                "has_seed_key_note".into(),
+                Json::Bool(self.seed_key_note.is_some()),
+            ),
+        ])
+    }
+}
+
+/// Parse one Pacifica OBD dataset JSON (`schema`, `platform`, `modules`,
+/// `dids`, `adaptations`, `dtc_text`, `seed_key`). Requires an object root
+/// with `modules` array and `dids` object; other sections are tolerant.
+pub fn parse_pacifica_json(text: &str) -> Result<PacificaDataset> {
+    let root = crate::json::parse(text)?;
+    let modules_value = root
+        .get("modules")
+        .and_then(Json::as_array)
+        .ok_or_else(|| Error::Protocol("pacifica json: missing modules array".into()))?;
+    let mut modules = Vec::new();
+    for item in modules_value {
+        if item.as_object().is_none() {
+            continue;
+        }
+        modules.push(PacificaModule {
+            name: item.get("name").and_then(Json::as_str).unwrap_or("").to_string(),
+            ecu: item.get("ecu").and_then(Json::as_str).unwrap_or("").to_string(),
+            years: item.get("years").and_then(Json::as_str).unwrap_or("").to_string(),
+            request: item.get("request").and_then(Json::as_str).unwrap_or("").to_string(),
+            response: item.get("response").and_then(Json::as_str).unwrap_or("").to_string(),
+        });
+    }
+    let dids_value = root
+        .get("dids")
+        .and_then(Json::as_object)
+        .ok_or_else(|| Error::Protocol("pacifica json: missing dids object".into()))?;
+    let mut did_groups = Vec::new();
+    let mut entries = Vec::new();
+    let mut pids = 0usize;
+    let mut routines = 0usize;
+    for (module, list) in dids_value {
+        let items = list.as_array().unwrap_or(&[]);
+        did_groups.push((module.clone(), items.len()));
+        for item in items {
+            if item.as_object().is_none() {
+                continue;
+            }
+            let kind = item.get("kind").and_then(Json::as_str).unwrap_or("").to_string();
+            if kind == "pid" {
+                pids += 1;
+            } else if kind == "routine" {
+                routines += 1;
+            }
+            entries.push(PacificaEntry {
+                module: module.clone(),
+                kind,
+                name: item.get("name").and_then(Json::as_str).unwrap_or("").to_string(),
+                unit: item.get("unit").and_then(Json::as_str).unwrap_or("").to_string(),
+            });
+        }
+    }
+    let adaptation_entries = root
+        .get("adaptations")
+        .and_then(Json::as_object)
+        .map(|map| {
+            map.iter()
+                .map(|(_, list)| list.as_array().map(|a| a.len()).unwrap_or(0))
+                .sum::<usize>()
+        })
+        .unwrap_or(0);
+    let mut dtc_text = std::collections::BTreeMap::new();
+    if let Some(map) = root.get("dtc_text").and_then(Json::as_object) {
+        for (code, description) in map {
+            if let Some(text) = description.as_str() {
+                dtc_text.insert(code.trim().to_ascii_uppercase(), text.to_string());
+            }
+        }
+    }
+    let seed_key_note = root
+        .get("seed_key")
+        .and_then(|value| value.get("note"))
+        .and_then(Json::as_str)
+        .map(str::to_string);
+    Ok(PacificaDataset {
+        platform: root.get("platform").and_then(Json::as_str).unwrap_or("").to_string(),
+        modules,
+        did_groups,
+        entries,
+        pids,
+        routines,
+        adaptation_entries,
+        dtc_text,
+        seed_key_note,
+    })
+}
+
+/// One ECU entry from `stellantis-ecmp.json` (e-CMP EV platform).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EcmpEcu {
+    pub id: String,
+    pub name: String,
+    pub request: String,
+    pub response: String,
+    pub did_count: usize,
+}
+
+/// One DID definition from an e-CMP ECU.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EcmpDid {
+    pub ecu: String,
+    pub did: String,
+    pub name: String,
+    pub unit: String,
+    pub expression: String,
+}
+
+/// One live polling definition (`live` map) from `stellantis-ecmp.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EcmpLive {
+    pub key: String,
+    pub ecu: String,
+    pub did: String,
+}
+
+/// Parsed `data/stellantis/ev-ecu/esco-ev-obd/stellantis-ecmp.json`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EcmpDataset {
+    pub ecus: Vec<EcmpEcu>,
+    pub dids: Vec<EcmpDid>,
+    pub live: Vec<EcmpLive>,
+    pub blocks: usize,
+}
+
+impl EcmpDataset {
+    pub fn live_did(&self, key: &str) -> Option<&EcmpLive> {
+        self.live.iter().find(|entry| entry.key.eq_ignore_ascii_case(key))
+    }
+
+    /// Find a DID definition by `0xD410` / `D410` style string.
+    pub fn find_did(&self, did: &str) -> Option<&EcmpDid> {
+        let needle = did.trim().to_ascii_uppercase();
+        self.dids.iter().find(|entry| entry.did.to_ascii_uppercase() == needle)
+    }
+
+    pub fn search_dids(&self, filter: &str) -> Vec<&EcmpDid> {
+        let needle = filter.trim().to_ascii_lowercase();
+        self.dids
+            .iter()
+            .filter(|entry| {
+                needle.is_empty()
+                    || entry.ecu.to_ascii_lowercase().contains(&needle)
+                    || entry.did.to_ascii_lowercase().contains(&needle)
+                    || entry.name.to_ascii_lowercase().contains(&needle)
+            })
+            .collect()
+    }
+
+    pub fn summary_json(&self) -> Json {
+        Json::Object(vec![
+            ("ecus".into(), Json::Number(self.ecus.len() as f64)),
+            ("dids".into(), Json::Number(self.dids.len() as f64)),
+            ("live".into(), Json::Number(self.live.len() as f64)),
+            ("blocks".into(), Json::Number(self.blocks as f64)),
+        ])
+    }
+}
+
+/// Parse `stellantis-ecmp.json` (schema 2, e-CMP EV platform). Requires an
+/// object root with an `ecus` array; `live`/`blocks` are tolerant.
+pub fn parse_ecmp_json(text: &str) -> Result<EcmpDataset> {
+    let root = crate::json::parse(text)?;
+    let ecus_value = root
+        .get("ecus")
+        .and_then(Json::as_array)
+        .ok_or_else(|| Error::Protocol("ecmp json: missing ecus array".into()))?;
+    let mut ecus = Vec::new();
+    let mut dids = Vec::new();
+    for ecu in ecus_value {
+        if ecu.as_object().is_none() {
+            continue;
+        }
+        let id = ecu.get("id").and_then(Json::as_str).unwrap_or("").to_string();
+        let ecu_dids: Vec<Json> = ecu
+            .get("dids")
+            .and_then(Json::as_array)
+            .map(|a| a.to_vec())
+            .unwrap_or_default();
+        ecus.push(EcmpEcu {
+            id: id.clone(),
+            name: json_localized_text(ecu.get("name")),
+            request: ecu.get("request").and_then(Json::as_str).unwrap_or("").to_string(),
+            response: ecu.get("response").and_then(Json::as_str).unwrap_or("").to_string(),
+            did_count: ecu_dids.len(),
+        });
+        for did in &ecu_dids {
+            if did.as_object().is_none() {
+                continue;
+            }
+            dids.push(EcmpDid {
+                ecu: id.clone(),
+                did: did.get("did").and_then(Json::as_str).unwrap_or("").to_string(),
+                name: json_localized_text(did.get("name")),
+                unit: did.get("unit").and_then(Json::as_str).unwrap_or("").to_string(),
+                expression: did.get("expression").and_then(Json::as_str).unwrap_or("").to_string(),
+            });
+        }
+    }
+    let mut live = Vec::new();
+    if let Some(map) = root.get("live").and_then(Json::as_object) {
+        for (key, value) in map {
+            live.push(EcmpLive {
+                key: key.clone(),
+                ecu: value.get("ecu").and_then(Json::as_str).unwrap_or("").to_string(),
+                did: value.get("did").and_then(Json::as_str).unwrap_or("").to_string(),
+            });
+        }
+    }
+    let blocks = root.get("blocks").and_then(Json::as_array).map(|a| a.len()).unwrap_or(0);
+    Ok(EcmpDataset {
+        ecus,
+        dids,
+        live,
+        blocks,
+    })
+}
+
+fn find_named_json_file(root: &Path, filename: &str) -> Result<PathBuf> {
+    if root.is_file() {
+        return Ok(root.to_path_buf());
+    }
+    let entries = std::fs::read_dir(root)
+        .map_err(|e| Error::Io(format!("read_dir {}: {e}", root.display())))?;
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| Error::Io(format!("read_dir {}: {e}", root.display())))?;
+        paths.push(entry.path());
+    }
+    paths.sort();
+    for path in &paths {
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            if let Ok(found) = find_named_json_file(path, filename) {
+                return Ok(found);
+            }
+        } else if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case(filename))
+        {
+            return Ok(path.clone());
+        }
+    }
+    Err(Error::Protocol(format!(
+        "file '{filename}' not found under {}",
+        root.display()
+    )))
+}
+
+/// Locate and parse `pacifica.json` under `dir` (or use `dir` as the file).
+pub fn load_pacifica_dataset(dir: &str) -> Result<PacificaDataset> {
+    let root = Path::new(dir);
+    if !root.exists() {
+        return Err(Error::Io(format!("stat {dir}: no such path")));
+    }
+    let path = find_named_json_file(root, "pacifica.json")?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| Error::Io(format!("read {}: {e}", path.display())))?;
+    parse_pacifica_json(&text)
+}
+
+/// Locate and parse `stellantis-ecmp.json` under `dir` (or use `dir` as the file).
+pub fn load_ecmp_dataset(dir: &str) -> Result<EcmpDataset> {
+    let root = Path::new(dir);
+    if !root.exists() {
+        return Err(Error::Io(format!("stat {dir}: no such path")));
+    }
+    let path = find_named_json_file(root, "stellantis-ecmp.json")?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| Error::Io(format!("read {}: {e}", path.display())))?;
+    parse_ecmp_json(&text)
+}
+
 /// Aggregated counts for a local Stellantis source directory tree.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StellantisSources {
@@ -1872,5 +2237,140 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
         assert_eq!(p1000.len(), 1);
         assert_eq!(p1000[0].0, "Chrysler");
         assert!(stellantis_dtc_lookup(&auto9, "P99999").is_empty());
+    }
+
+    #[test]
+    fn pacifica_and_ecmp_parsers_and_simulator_smoke() {
+        let pacifica_fixture = r#"{
+          "schema":"pacifica-obd.dataset/1","platform":"RU",
+          "modules":[
+            {"name":"Security Gateway","ecu":"SGW_PN","years":"2018-2027","request":"0x47E","response":"0x47F"},
+            {"name":"Body Controller","ecu":"BCM","years":"2021-2025","request":"0x7A0","response":"0x7A8"}
+          ],
+          "dids":{
+            "SGW_PN":[
+              {"kind":"pid","name":"Vehicle Speed","unit":"km/h"},
+              {"kind":"routine","name":"Recirculation Pump","unit":null}
+            ],
+            "BCM":[{"kind":"pid","name":"Battery Voltage","unit":"V"}]
+          },
+          "adaptations":{"BODY":[{"request":"0x122","bit":26,"size":6,"name":"Model Year"},{"request":"0x122","bit":32,"size":8,"name":"Vehicle Line"}]},
+          "dtc_text":{"0001":"Fuel Quantity Control Circuit/Open","B1000":"ECU fault"},
+          "seed_key":{"per_ecu_identifiers":true,"algorithm_included":true,"note":"PowerNet algorithms"}
+        }"#;
+        let p = parse_pacifica_json(pacifica_fixture).unwrap();
+        assert_eq!(p.platform, "RU");
+        assert_eq!(p.modules.len(), 2);
+        assert_eq!(p.modules[0].request, "0x47E");
+        assert_eq!(p.did_groups.len(), 2);
+        assert_eq!(p.entries.len(), 3);
+        assert_eq!(p.pids, 2);
+        assert_eq!(p.routines, 1);
+        assert_eq!(p.adaptation_entries, 2);
+        assert_eq!(p.dtc_text.len(), 2);
+        assert_eq!(p.dtc_lookup("0001"), Some("Fuel Quantity Control Circuit/Open"));
+        assert_eq!(p.dtc_lookup("b1000"), Some("ECU fault"));
+        assert!(p.dtc_lookup("P9999").is_none());
+        assert_eq!(p.search_entries("recirculation").len(), 1);
+        assert_eq!(p.search_entries("").len(), 3);
+        assert!(p.seed_key_note.as_deref().unwrap().contains("PowerNet"));
+        assert!(parse_pacifica_json("[]").is_err());
+        assert!(parse_pacifica_json("{}").is_err());
+        assert!(parse_pacifica_json(r#"{"modules":[]}"#).is_err());
+
+        let ecmp_fixture = r#"{
+          "schema":2,"version":4,"license":"CC-BY-4.0","platform":"e-CMP",
+          "live":{"soc":{"ecu":"bms","did":"0xD410","poll":"fast"}},
+          "transport":{"protocol":"ISO 15765-4"},
+          "ecus":[
+            {"id":"bms","name":{"fi":"Akunhallinta","en":"Battery management (BMS)"},
+             "request":"0x6B4","response":"0x694","dids":[
+               {"did":"0xD410","name":{"en":"State of charge, calibrated"},"unit":"%","expression":"[B4:B5]/512"},
+               {"did":"0xD815","name":{"en":"Battery voltage"},"unit":"V","expression":"[B3:B4]/64"}
+             ],"scanned":[],"blocks":[]},
+            {"id":"vcu","name":"Vehicle control unit","request":"0x6A2","response":"0x682","dids":[],"scanned":[]}
+          ],
+          "blocks":[{"id":"known","order":0,"runtime":"seconds"}]
+        }"#;
+        let e = parse_ecmp_json(ecmp_fixture).unwrap();
+        assert_eq!(e.ecus.len(), 2);
+        assert_eq!(e.ecus[0].id, "bms");
+        assert_eq!(e.ecus[0].name, "Battery management (BMS)");
+        assert_eq!(e.ecus[0].request, "0x6B4");
+        assert_eq!(e.ecus[0].did_count, 2);
+        assert_eq!(e.ecus[1].name, "Vehicle control unit");
+        assert_eq!(e.dids.len(), 2);
+        assert_eq!(e.dids[0].did, "0xD410");
+        assert_eq!(e.dids[0].name, "State of charge, calibrated");
+        assert_eq!(e.find_did("0xd410").unwrap().unit, "%");
+        assert!(e.find_did("0xFFFF").is_none());
+        assert_eq!(e.search_dids("voltage").len(), 1);
+        assert_eq!(e.live.len(), 1);
+        assert_eq!(e.live_did("soc").unwrap().did, "0xD410");
+        assert_eq!(e.blocks, 1);
+        assert_eq!(e.summary_json().get("dids").and_then(Json::as_u32), Some(2));
+        assert!(parse_ecmp_json("[]").is_err());
+        assert!(parse_ecmp_json("{}").is_err());
+
+        // Real data smoke + ImportedTransport simulation (optional; early
+        // return when local data is absent).
+        for base in ["data", "../../data"] {
+            let dir = Path::new(base).join("stellantis");
+            if !dir.is_dir() {
+                continue;
+            }
+            let d = dir.to_string_lossy().to_string();
+            let pacifica = load_pacifica_dataset(&d).unwrap();
+            assert_eq!(pacifica.modules.len(), 48);
+            assert_eq!(pacifica.did_groups.len(), 35);
+            assert_eq!(pacifica.entries.len(), 960);
+            assert_eq!(pacifica.pids, 347);
+            assert_eq!(pacifica.routines, 613);
+            assert_eq!(pacifica.adaptation_entries, 901);
+            assert_eq!(pacifica.dtc_text.len(), 4000);
+            assert_eq!(
+                pacifica.dtc_lookup("0001"),
+                Some("Fuel Quantity Control Circuit/Open")
+            );
+            assert!(pacifica.seed_key_note.is_some());
+            let parse_addr = |s: &str| u32::from_str_radix(s.trim_start_matches("0x"), 16).unwrap();
+            let m0 = &pacifica.modules[0];
+            let sim = crate::ddt4all_ecu::simulate_read_did(
+                parse_addr(&m0.request),
+                parse_addr(&m0.response),
+                0xF190,
+            )
+            .unwrap();
+            assert!(!sim.is_empty());
+            let ecmp = load_ecmp_dataset(&d).unwrap();
+            assert_eq!(ecmp.ecus.len(), 11);
+            assert_eq!(ecmp.dids.len(), 176);
+            assert_eq!(ecmp.live.len(), 41);
+            assert_eq!(ecmp.blocks, 6);
+            let soc = ecmp.find_did("0xD410").unwrap();
+            assert_eq!(soc.name, "State of charge, calibrated");
+            assert_eq!(ecmp.live_did("soc").unwrap().did, "0xD410");
+            let bms = ecmp.ecus.iter().find(|ecu| ecu.id == "bms").unwrap();
+            let sim2 = crate::ddt4all_ecu::simulate_read_did(
+                parse_addr(&bms.request),
+                parse_addr(&bms.response),
+                0xD410,
+            )
+            .unwrap();
+            assert!(!sim2.is_empty());
+            eprintln!(
+                "stellantis local smoke: pacifica modules={} did_groups={} entries={} dtc={} sim={}B; ecmp ecus={} dids={} live={} sim={}B",
+                pacifica.modules.len(),
+                pacifica.did_groups.len(),
+                pacifica.entries.len(),
+                pacifica.dtc_text.len(),
+                sim.len(),
+                ecmp.ecus.len(),
+                ecmp.dids.len(),
+                ecmp.live.len(),
+                sim2.len()
+            );
+            break;
+        }
     }
 }

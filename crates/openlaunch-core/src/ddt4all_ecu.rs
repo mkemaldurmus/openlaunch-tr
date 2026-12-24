@@ -782,6 +782,27 @@ impl From<crate::functions::FunctionAction> for ServiceAction {
     }
 }
 
+/// Simulate one read-only `0x22` DID request against a synthetic one-request
+/// imported ECU database for `send_id`/`recv_id` using [`ImportedTransport`]
+/// and [`UdsClient`] in `SafetyMode::Simulation`.
+///
+/// Returns the raw DID record bytes (non-empty on success; an unknown DID
+/// yields simulator NRC 0x31). Useful for smoke-testing parsed DID catalogs
+/// (Nexon TDS20, PSA e-CMP live DIDs, Pacifica) without hardware.
+pub fn simulate_read_did(send_id: u32, recv_id: u32, did: u16) -> Result<Vec<u8>> {
+    let json_text = format!(
+        r#"{{"endian":"Big","ecuname":"SIM_DID","obd":{{"protocol":"CAN","send_id":"{:X}","recv_id":"{:X}"}},"devices":[],"requests":[{{"name":"ReadDid","sentbytes":"22 {:02X} {:02X}","receivebyte_dataitems":{{"Value":{{"firstbyte":3}}}}}}],"data":{{"Value":{{"bitscount":8,"bytescount":1}}}}}}"#,
+        send_id,
+        recv_id,
+        (did >> 8) & 0xFF,
+        did & 0xFF
+    );
+    let db = EcuDatabase::parse_json(&json_text)?;
+    let mut transport = ImportedTransport::new(db);
+    let mut client = UdsClient::new(&mut transport, SafetyMode::Simulation);
+    client.read_did(send_id, did)
+}
+
 /// Result of executing one imported request through the guided flow.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImportedRun {

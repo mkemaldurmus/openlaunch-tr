@@ -234,6 +234,408 @@ fn obdb_battery_count(file: &ObdbFile) -> usize {
         .count()
 }
 
+fn json_text_or(value: Option<&Json>, fallback: &str) -> String {
+    value.and_then(Json::as_str).unwrap_or(fallback).to_string()
+}
+
+/// Summary of one Tata Nexon EV TDS20 PID JSON export (`TDS20_<ECU>_Unified_PIDs.json`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NexonEcuSummary {
+    pub file: String,
+    pub ecu: String,
+    pub items: usize,
+    pub read_22_items: usize,
+    pub other_service_items: usize,
+    pub value_params: usize,
+    pub byte_params: usize,
+    /// Sorted unique canonical `0xXXXX` DID strings seen in the file.
+    pub dids: Vec<String>,
+}
+
+impl NexonEcuSummary {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("file".into(), Json::String(self.file.clone())),
+            ("ecu".into(), Json::String(self.ecu.clone())),
+            ("items".into(), Json::Number(self.items as f64)),
+            (
+                "read_22_items".into(),
+                Json::Number(self.read_22_items as f64),
+            ),
+            (
+                "other_service_items".into(),
+                Json::Number(self.other_service_items as f64),
+            ),
+            (
+                "value_params".into(),
+                Json::Number(self.value_params as f64),
+            ),
+            (
+                "byte_params".into(),
+                Json::Number(self.byte_params as f64),
+            ),
+            (
+                "unique_dids".into(),
+                Json::Number(self.dids.len() as f64),
+            ),
+            (
+                "dids".into(),
+                Json::Array(self.dids.iter().map(|d| Json::String(d.clone())).collect()),
+            ),
+        ])
+    }
+}
+
+fn normalize_did_hex(raw: &str) -> Option<String> {
+    let text = raw.trim();
+    let hex = text
+        .strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))
+        .unwrap_or(text);
+    if hex.is_empty() || hex.len() > 4 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u16::from_str_radix(hex, 16)
+        .ok()
+        .map(|value| format!("0x{value:04X}"))
+}
+
+/// Parse one Nexon EV `TDS20_*_Unified_PIDs.json` array (`ServiceId`,
+/// `DidHex`, `ParameterName`, `ValueParameters`, `ByteParameters`).
+pub fn parse_nexon_tds20_json(ecu: &str, text: &str) -> Result<NexonEcuSummary> {
+    let root = crate::json::parse(text)?;
+    let items = root
+        .as_array()
+        .ok_or_else(|| Error::Protocol("nexon tds20 json: root must be an array".into()))?;
+    let mut read_22_items = 0usize;
+    let mut other_service_items = 0usize;
+    let mut value_params = 0usize;
+    let mut byte_params = 0usize;
+    let mut dids = std::collections::BTreeSet::new();
+    for item in items {
+        if item.as_object().is_none() {
+            continue;
+        }
+        let service = toast_service(item.get("ServiceId"));
+        let did = item.get("DidHex").and_then(Json::as_str).and_then(normalize_did_hex);
+        if let Some(did) = did {
+            dids.insert(did);
+        }
+        if service.eq_ignore_ascii_case("0x22") {
+            read_22_items += 1;
+        } else {
+            other_service_items += 1;
+        }
+        value_params += item
+            .get("ValueParameters")
+            .and_then(Json::as_array)
+            .map(|a| a.len())
+            .unwrap_or(0);
+        byte_params += item
+            .get("ByteParameters")
+            .and_then(Json::as_array)
+            .map(|a| a.len())
+            .unwrap_or(0);
+    }
+    Ok(NexonEcuSummary {
+        file: String::new(),
+        ecu: ecu.to_string(),
+        items: items.len(),
+        read_22_items,
+        other_service_items,
+        value_params,
+        byte_params,
+        dids: dids.into_iter().collect(),
+    })
+}
+
+fn toast_service(value: Option<&Json>) -> String {
+    match value {
+        Some(Json::String(s)) => s.clone(),
+        Some(Json::Number(n)) => format!("0x{:X}", *n as u32),
+        _ => String::new(),
+    }
+}
+
+fn nexon_ecu_name(path: &Path) -> String {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let base = name
+        .strip_prefix("TDS20_")
+        .or_else(|| name.strip_prefix("tds20_"))
+        .unwrap_or(name);
+    base.strip_suffix("_Unified_PIDs.json")
+        .or_else(|| base.strip_suffix("_unified_pids.json"))
+        .unwrap_or(base)
+        .to_string()
+}
+
+fn collect_nexon_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| Error::Io(format!("read_dir {}: {e}", dir.display())))?;
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| Error::Io(format!("read_dir {}: {e}", dir.display())))?;
+        paths.push(entry.path());
+    }
+    paths.sort();
+    for path in paths {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            collect_nexon_files(&path, out)?;
+        } else if meta.is_file() {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let lower = name.to_ascii_lowercase();
+            if lower.starts_with("tds20_") && lower.ends_with("_unified_pids.json") {
+                out.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Recursively find and parse all `TDS20_*_Unified_PIDs.json` files under
+/// `root` (sorted by relative path). Missing/non-directory root is
+/// `Error::Io`; finding no files or a malformed file is `Error::Protocol`.
+pub fn load_nexon_summaries(root: &str) -> Result<Vec<NexonEcuSummary>> {
+    let base = Path::new(root);
+    if !base.is_dir() {
+        return Err(Error::Io(format!("nexon dir not found: {root}")));
+    }
+    let mut files = Vec::new();
+    collect_nexon_files(base, &mut files)?;
+    files.sort();
+    if files.is_empty() {
+        return Err(Error::Protocol(format!(
+            "no TDS20_*_Unified_PIDs.json files under {root}"
+        )));
+    }
+    let mut out = Vec::new();
+    for path in files {
+        let rel = path
+            .strip_prefix(base)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| Error::Io(format!("read {}: {e}", path.display())))?;
+        let ecu = nexon_ecu_name(&path);
+        let mut summary = parse_nexon_tds20_json(&ecu, &text)
+            .map_err(|e| Error::Protocol(format!("{}: {e}", path.display())))?;
+        summary.file = rel;
+        out.push(summary);
+    }
+    Ok(out)
+}
+
+/// Summary of one ZoeWeb vehicle asset folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZoewebVehicle {
+    pub vehicle: String,
+    pub dtc_files: usize,
+    pub dtcs: usize,
+    pub field_files: usize,
+    pub field_rows: usize,
+    pub test_files: usize,
+    pub test_rows: usize,
+}
+
+impl ZoewebVehicle {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("vehicle".into(), Json::String(self.vehicle.clone())),
+            ("dtc_files".into(), Json::Number(self.dtc_files as f64)),
+            ("dtcs".into(), Json::Number(self.dtcs as f64)),
+            ("field_files".into(), Json::Number(self.field_files as f64)),
+            ("field_rows".into(), Json::Number(self.field_rows as f64)),
+            ("test_files".into(), Json::Number(self.test_files as f64)),
+            ("test_rows".into(), Json::Number(self.test_rows as f64)),
+        ])
+    }
+}
+
+/// Summary over a ZoeWeb `assets/` directory (one subdirectory per vehicle).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZoewebSummary {
+    pub root: String,
+    pub vehicles: Vec<ZoewebVehicle>,
+    pub total_dtcs: usize,
+    pub total_field_rows: usize,
+    pub total_test_rows: usize,
+}
+
+impl ZoewebSummary {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("root".into(), Json::String(self.root.clone())),
+            (
+                "vehicles".into(),
+                Json::Array(self.vehicles.iter().map(ZoewebVehicle::to_json).collect()),
+            ),
+            ("total_dtcs".into(), Json::Number(self.total_dtcs as f64)),
+            (
+                "total_field_rows".into(),
+                Json::Number(self.total_field_rows as f64),
+            ),
+            (
+                "total_test_rows".into(),
+                Json::Number(self.total_test_rows as f64),
+            ),
+        ])
+    }
+}
+
+fn count_csv_data_rows(text: &str) -> usize {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#') && line.contains(','))
+        .count()
+}
+
+/// Scan a ZoeWeb `assets/` directory: immediate vehicle subdirectories sorted
+/// by name, counting `*_Dtcs.csv` (`code,description`), `*_Fields.csv` and
+/// `*_Tests.csv` rows (comments/blank lines excluded). Missing root is
+/// `Error::Io`.
+pub fn scan_zoeweb_assets(assets_dir: &str) -> Result<ZoewebSummary> {
+    let root = Path::new(assets_dir);
+    let entries = std::fs::read_dir(root)
+        .map_err(|e| Error::Io(format!("read_dir {assets_dir}: {e}")))?;
+    let mut dirs: Vec<(String, PathBuf)> = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| Error::Io(format!("read_dir {assets_dir}: {e}")))?;
+        let path = entry.path();
+        if path.is_dir() {
+            dirs.push((entry.file_name().to_string_lossy().into_owned(), path));
+        }
+    }
+    dirs.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut vehicles = Vec::new();
+    let mut total_dtcs = 0usize;
+    let mut total_field_rows = 0usize;
+    let mut total_test_rows = 0usize;
+    for (vehicle, vdir) in dirs {
+        let mut summary = ZoewebVehicle {
+            vehicle,
+            dtc_files: 0,
+            dtcs: 0,
+            field_files: 0,
+            field_rows: 0,
+            test_files: 0,
+            test_rows: 0,
+        };
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&vdir)
+            .map_err(|e| Error::Io(format!("read_dir {}: {e}", vdir.display())))?
+            .filter_map(|entry| entry.ok().map(|e| e.path()))
+            .filter(|path| path.is_file())
+            .collect();
+        files.sort();
+        for file in files {
+            let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let lower = name.to_ascii_lowercase();
+            let kind = if lower.ends_with("_dtcs.csv") {
+                Some(0u8)
+            } else if lower.ends_with("_fields.csv") {
+                Some(1u8)
+            } else if lower.ends_with("_tests.csv") {
+                Some(2u8)
+            } else {
+                None
+            };
+            let Some(kind) = kind else {
+                continue;
+            };
+            let rows = std::fs::read_to_string(&file)
+                .map(|text| count_csv_data_rows(&text))
+                .unwrap_or(0);
+            match kind {
+                0 => {
+                    summary.dtc_files += 1;
+                    summary.dtcs += rows;
+                }
+                1 => {
+                    summary.field_files += 1;
+                    summary.field_rows += rows;
+                }
+                _ => {
+                    summary.test_files += 1;
+                    summary.test_rows += rows;
+                }
+            }
+        }
+        total_dtcs += summary.dtcs;
+        total_field_rows += summary.field_rows;
+        total_test_rows += summary.test_rows;
+        vehicles.push(summary);
+    }
+    Ok(ZoewebSummary {
+        root: assets_dir.to_string(),
+        vehicles,
+        total_dtcs,
+        total_field_rows,
+        total_test_rows,
+    })
+}
+
+/// Locate the ZoeWeb `assets/` directory under `root` and scan it.
+pub fn load_zoeweb_summary(root: &str) -> Result<ZoewebSummary> {
+    let base = Path::new(root);
+    if !base.exists() {
+        return Err(Error::Io(format!("stat {root}: no such path")));
+    }
+    for candidate in [
+        base.join("zoeweb").join("assets"),
+        base.join("assets"),
+        base.to_path_buf(),
+    ] {
+        if candidate.is_dir() {
+            if let Ok(summary) = scan_zoeweb_assets(&candidate.to_string_lossy()) {
+                if !summary.vehicles.is_empty() {
+                    return Ok(summary);
+                }
+            }
+        }
+    }
+    if base.is_dir() {
+        let mut found: Vec<PathBuf> = Vec::new();
+        collect_dirs_named_assets(base, &mut found)?;
+        if let Some(dir) = found.into_iter().next() {
+            return scan_zoeweb_assets(&dir.to_string_lossy());
+        }
+    }
+    Err(Error::Protocol(format!(
+        "no ZoeWeb assets directory found under {root}"
+    )))
+}
+
+fn collect_dirs_named_assets(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| Error::Io(format!("read_dir {}: {e}", dir.display())))?;
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir())
+        .collect();
+    paths.sort();
+    for path in paths {
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("assets"))
+        {
+            out.push(path);
+        } else {
+            collect_dirs_named_assets(&path, out)?;
+        }
+    }
+    Ok(())
+}
+
+/// CanZE local summary (thin wrapper over
+/// [`crate::oem_renault::parse_canze_dir`] for EV workflows).
+pub fn canze_local_summary(dir: &str) -> Result<crate::oem_renault::CanzeSummary> {
+    crate::oem_renault::parse_canze_dir(dir)
+}
+
 /// Aggregated counts for a local EV source directory tree.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EvSources {
@@ -1414,5 +1816,117 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
         );
         assert!(p0a0d.is_empty(), "Leaf-specific DTC not in Automotive-9");
         assert!(ev_dtc_lookup(&auto9, "P99999").is_empty());
+    }
+
+    #[test]
+    fn nexon_zoeweb_canze_parsers_and_simulator_smoke() {
+        let nexon_fixture = r#"[
+          {"ParameterID":1,"ServiceId":"0x22","DidHex":"0x3402","ParameterName":"State of Charge",
+           "ValueParameters":[{"ParameterName":"SOC"},{"ParameterName":"SOH"}],
+           "ByteParameters":[{"ParameterName":"B1"}]},
+          {"ParameterID":2,"ServiceId":"0x19","DidHex":"0x3402","ParameterName":"ReadDTCInformation",
+           "ValueParameters":[],"ByteParameters":[]}
+        ]"#;
+        let n = parse_nexon_tds20_json("BMS", nexon_fixture).unwrap();
+        assert_eq!(n.ecu, "BMS");
+        assert_eq!(n.items, 2);
+        assert_eq!(n.read_22_items, 1);
+        assert_eq!(n.other_service_items, 1);
+        assert_eq!(n.value_params, 2);
+        assert_eq!(n.byte_params, 1);
+        assert_eq!(n.dids, vec!["0x3402".to_string()]);
+        assert_eq!(n.to_json().get("unique_dids").and_then(Json::as_u32), Some(1));
+        assert!(parse_nexon_tds20_json("BMS", "{}").is_err());
+        assert!(parse_nexon_tds20_json("BMS", "not json").is_err());
+
+        let tmp = std::env::temp_dir().join(format!(
+            "openlaunch-ev-local-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let assets = tmp.join("zoeweb").join("assets");
+        std::fs::create_dir_all(assets.join("ZOE")).unwrap();
+        std::fs::create_dir_all(assets.join("Twizy")).unwrap();
+        std::fs::write(
+            assets.join("ZOE").join("EVC_Dtcs.csv"),
+            "# comment\n0022,Mastervac\n0023,Pump\n",
+        )
+        .unwrap();
+        std::fs::write(
+            assets.join("ZOE").join("EVC_Fields.csv"),
+            "# header\n,7EC,0,0,1,0,0,,1081,5081,ff,A\n,7EC,0,0,1,0,0,,1085,5085,ff,B\n",
+        )
+        .unwrap();
+        std::fs::write(
+            assets.join("ZOE").join("EVC_Tests.csv"),
+            "00,Device failure\n",
+        )
+        .unwrap();
+        std::fs::write(
+            assets.join("Twizy").join("_Fields.csv"),
+            "# header\n7ec.623203.24,763,24,24,1,0,0,,999999,999999,ff,dummy\n",
+        )
+        .unwrap();
+        let summary = load_zoeweb_summary(&tmp.to_string_lossy()).unwrap();
+        assert_eq!(summary.vehicles.len(), 2);
+        assert_eq!(summary.vehicles[0].vehicle, "Twizy");
+        assert_eq!(summary.vehicles[0].field_rows, 1);
+        assert_eq!(summary.vehicles[1].vehicle, "ZOE");
+        assert_eq!(summary.vehicles[1].dtcs, 2);
+        assert_eq!(summary.vehicles[1].field_rows, 2);
+        assert_eq!(summary.vehicles[1].test_rows, 1);
+        assert_eq!(summary.total_dtcs, 2);
+        assert_eq!(summary.total_field_rows, 3);
+        assert_eq!(summary.total_test_rows, 1);
+        assert!(scan_zoeweb_assets("/no-such-zoeweb-dir").is_err());
+        assert!(load_zoeweb_summary("/no-such-zoeweb-root").is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // Real-data smoke + ImportedTransport simulation (optional).
+        for base in ["data", "../../data"] {
+            let ev_dir = Path::new(base).join("ev");
+            let canze_dir = Path::new(base).join("renault").join("canze");
+            if !ev_dir.is_dir() {
+                continue;
+            }
+            let ev = ev_dir.to_string_lossy().to_string();
+            let nexon = load_nexon_summaries(&ev).unwrap();
+            assert_eq!(nexon.len(), 8);
+            assert_eq!(nexon.iter().map(|n| n.items).sum::<usize>(), 1181);
+            assert_eq!(nexon.iter().map(|n| n.read_22_items).sum::<usize>(), 1167);
+            assert_eq!(nexon.iter().map(|n| n.other_service_items).sum::<usize>(), 14);
+            assert_eq!(nexon.iter().map(|n| n.value_params).sum::<usize>(), 980);
+            assert_eq!(nexon.iter().map(|n| n.byte_params).sum::<usize>(), 2756);
+            let bms = nexon.iter().find(|n| n.ecu == "BMS").unwrap();
+            assert!(bms.dids.contains(&"0x3402".to_string()));
+            assert!(bms.dids.contains(&"0x3403".to_string()));
+            let sim = crate::ddt4all_ecu::simulate_read_did(0x7E0, 0x7E8, 0x3402).unwrap();
+            assert!(!sim.is_empty());
+            let zoeweb = load_zoeweb_summary(&ev).unwrap();
+            assert_eq!(zoeweb.vehicles.len(), 4);
+            assert_eq!(zoeweb.total_dtcs, 3889);
+            assert_eq!(zoeweb.total_field_rows, 58249);
+            assert_eq!(zoeweb.total_test_rows, 4860);
+            let canze = canze_local_summary(&canze_dir.to_string_lossy()).unwrap();
+            assert_eq!(canze.vehicles.len(), 4);
+            assert_eq!(canze.total_ecus, 82);
+            assert_eq!(canze.total_fields, 1065);
+            assert_eq!(canze.total_dtcs, 3456);
+            eprintln!(
+                "ev local smoke: nexon ecus={} items={} dids={} sim={}B; zoeweb vehicles={} dtcs={} fields={} tests={}; canze ecus={} fields={} dtcs={}",
+                nexon.len(),
+                nexon.iter().map(|n| n.items).sum::<usize>(),
+                nexon.iter().map(|n| n.dids.len()).sum::<usize>(),
+                sim.len(),
+                zoeweb.vehicles.len(),
+                zoeweb.total_dtcs,
+                zoeweb.total_field_rows,
+                zoeweb.total_test_rows,
+                canze.total_ecus,
+                canze.total_fields,
+                canze.total_dtcs
+            );
+            break;
+        }
     }
 }

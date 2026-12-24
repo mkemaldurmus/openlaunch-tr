@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 371 core + 48 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 373 core + 50 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 **Active OEM content depth goal (2026-12-24):** brand-by-brand model/ECU/DTC/function depth with a brand gate + parallel research/subagents — see §10–§11 and `VEHICLE_COVERAGE.md`.
@@ -1168,7 +1168,7 @@ yüzdeler:** `VEHICLE_COVERAGE.md`.
 
 | Metrik | Değer |
 | :--- | :--- |
-| Son test | **371 core + 48 CLI** yeşil; WP4 15/15 grup: #1 Renault/Dacia (Tier A 23/23 sim) + #2 VW (36 model) + #3 Stellantis (50 model) + #5 GM/Opel (30 model) + #6 Hyundai/Kia (37 model) + #7 Toyota/Lexus (28 model) + #8 Mercedes/Smart (22 model, 5/5 bağlı model sim) + #9 BMW/MINI (28 model) + #10 Nissan/Infiniti (47 model, 18/20 bağlı model sim) + #11 Honda/Acura (26 model) + #12 Mitsubishi (18 model) + #13 Lada/VAZ (19 model, 4/5 bağlı model sim) + #15a Global (49 model) + #15b Rising (46 model) + #14 EV (11 model, 428 batarya sinyali) + #4 Ford/Mazda (22 model) |
+| Son test | **373 core + 50 CLI** yeşil; WP4 15/15 grup: #1 Renault/Dacia (Tier A 23/23 sim) + #2 VW (36 model) + #3 Stellantis (50 model) + #5 GM/Opel (30 model) + #6 Hyundai/Kia (37 model) + #7 Toyota/Lexus (28 model) + #8 Mercedes/Smart (22 model, 5/5 bağlı model sim) + #9 BMW/MINI (28 model) + #10 Nissan/Infiniti (47 model, 18/20 bağlı model sim) + #11 Honda/Acura (26 model) + #12 Mitsubishi (18 model) + #13 Lada/VAZ (19 model, 4/5 bağlı model sim) + #15a Global (49 model) + #15b Rising (46 model) + #14 EV (11 model, 428 batarya sinyali) + #4 Ford/Mazda (22 model) |
 | WP0 öncesi temel | `d4c9b06`, 260 core + 28 CLI, 1217 TR kod; Linux+Windows CI `51566839703` ✅ |
 | ddt4all `projects.json` | 185 anahtar = `All` + **184 proje** = **179 gerçek araç + 5 eğitim/test** |
 | ddt4all `ecu-json` | **5.673 ECU JSON (3,69 GB)** + **`db.json` manifesti (5.673 kayıt, 10,15 MB)**, 5.666 dosyada istek, 0 atlandı, **4.137.982 request**, **9.953.323 data**, **93.892 rutin**, **2.752.793 DID okuma**, **58.733 autoidents** |
@@ -1524,7 +1524,7 @@ indirme):
      EV `P0A0D` → Nissan "Interlock circuit not seated", Rising `B110811` → BYD
      "PM2.5 Quick Tester Short-circuited", Lada `P0301` → lokal Rusça açıklama,
      Mercedes `B1000` → "HRA Headlamp range adjustment…".
-2. **Stellantis hazır ECU / EV tanımları (`data/stellantis/`):**
+2. **Stellantis hazır ECU / EV tanımları (`data/stellantis/`) — ✅ tamamlandı:**
    - `data/stellantis/psa-ecu/pypsadiag/` (53 ECU JSON = **1.073 zone**, `tx/rx` ID,
      `keys` alanı — `seedkey.rs`/`psa_keys.inc` ile çaprazlanabilir).
    - `data/stellantis/fca-ecu/pacifica-obd/pacifica.json` (**48 modül**, **35 DID
@@ -1533,11 +1533,31 @@ indirme):
      Opel Corsa-e/Mokka-e, Peugeot e-208/e-2008, Citroën ë-C4, DS 3 E-Tense).
    - **Uygulama:** `oem_stellantis.rs` + simülatör/CLI `oem-stellantis` altına
      zone/DID listeleme, lookup ve `ImportedTransport` simülasyon testi eklenir.
-3. **EV & CanZE tanımları (`data/ev/` ve `data/renault/canze/`):**
+   - **✅ Uygulandı (2026-12-24):** `parse_pacifica_json`/`load_pacifica_dataset`
+     (48 modül, 35 DID grubu/960 giriş [347 PID + 613 rutin], 901 adaptasyon,
+     4.000 `dtc_text`, `dtc_lookup`, `search_entries`), `parse_ecmp_json`/
+     `load_ecmp_dataset` (11 ECU, 176 DID, 41 live, 6 blok; `find_did`,
+     `live_did`, `search_dids`); CLI `oem-stellantis <dir> pacifica [filter]`
+     ve `ecmp [filter]`; paylaşılan `ddt4all_ecu::simulate_read_did` +
+     `ImportedTransport` simülasyonu (Pacifica SGW `0x47E/0x47F` → 1B yanıt;
+     e-CMP BMS `0x6B4/0x694` DID `0xD410` → 1B yanıt). Test:
+     `pacifica_and_ecmp_parsers_and_simulator_smoke` + CLI
+     `oem_stellantis_pacifica_ecmp_cli`.
+3. **EV & CanZE tanımları (`data/ev/` ve `data/renault/canze/`) — ✅ tamamlandı:**
    - `data/ev/nexon/data/TDS20_*.json` (8 Tata Nexon EV ECU: BCM, BMS, DCDC, IMMO,
      MCU, OBC, PEPS, VECU — Mode `0x22` DID + `ParameterName` + `ValueParameters`).
    - `data/renault/canze/` (`ZOE`, `ZOE_Ph2`, `Twingo_3_Ph2`, `Twizy` — 82 ECU /
      1.065 alan / 3.456 DTC) → `oem_ev.rs` / `oem_renault.rs` simülatör/CLI erişimi.
+   - **✅ Uygulandı (2026-12-24):** `parse_nexon_tds20_json` + `load_nexon_summaries`
+     (8 ECU dosyası → 1.181 PID, 1.167 `0x22`, 14 diğer servis, 980 ValueParameters,
+     2.756 ByteParameters, 1.106 dosya-bazlı tekil DID; BMS `0x3402` SOC/`0x3403` SOH),
+     `scan_zoeweb_assets` + `load_zoeweb_summary` (4 araç: 3.889 DTC, 58.249 alan
+     satırı, 4.860 test satırı), `canze_local_summary` (CanZE 4 araç/82 ECU/1.065
+     alan/3.456 DTC; `oem_renault::parse_canze_dir` yeniden kullanılır). CLI
+     `oem-ev <dir> nexon [filter] | zoeweb | canze [canze_dir]`; `ImportedTransport`
+     smoke: Nexon BMS `0x3402` DID okuması (`simulate_read_did` → 1B yanıt).
+     Test: `nexon_zoeweb_canze_parsers_and_simulator_smoke` + CLI
+     `oem_ev_local_modes_cli`.
 4. **Torque / Caruspex PID CSV ve JSON'ları (`equation.rs` + yeni `pid-csv` CLI) — ✅ tamamlandı:**
    - `data/toyota/pids/` (20 dosya, 524 KB — `nhw11.csv`, `nhw20-metric.csv`,
      `toyota-telemetry-xa50/signals.csv`, `obd2-logger/*.json`), `data/hyundai/pids/`
