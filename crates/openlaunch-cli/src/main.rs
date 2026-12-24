@@ -9,7 +9,7 @@ use openlaunch_core::dtc::{
 use openlaunch_core::elm327::{CanBus, Elm327Stream, Elm327Transport};
 use openlaunch_core::functions::{self as functions, FunctionAction};
 use openlaunch_core::health::{build_health_report_full, render_html_report};
-use openlaunch_core::json::Json;
+use openlaunch_core::json::{self, Json};
 use openlaunch_core::macro_runner::{run_macro, Macro, MacroRun};
 use openlaunch_core::obd::{
     decode_pid, pid_meta, snapshot_entries, ObdClient, PidReading,
@@ -28,7 +28,7 @@ const USAGE: &str = "usage: openlaunch-cli <command> [args] [--mode sim|real] [-
 commands:\n\
   brands\n\
   repl                                               interactive terminal (stdin lines as commands; exit/quit to leave)\n\
-  web [host:port]                                    HTTP GUI server (default 127.0.0.1:8080)\n\
+  web [host:port]                                    HTTP GUI server + read-only MCP at POST /mcp (default 127.0.0.1:8080)\n\
   decode-vin <vin>                                   decode a VIN and match its brand pack (WMI)\n\
   identify <brand>                                   sweep ECUs, read VIN, auto-match brand profile (+ ecu file with --ecu-dir)\n\
   ecu-index <dir> [out.json]                         scan a ddt4all data dir into a part-number index\n\
@@ -4687,9 +4687,250 @@ fn content_length(head: &str) -> usize {
     0
 }
 
+/// Read-only commands exposed through the MCP endpoint. Write/control
+/// commands, raw service sends, file-writing flags and server management
+/// are excluded; every tool call is also forced into
+/// `SafetyMode::RealReadOnly` as a second gate.
+const MCP_READ_ONLY_COMMANDS: &[&str] = &[
+    "brands",
+    "scan",
+    "sweep",
+    "identify",
+    "decode-vin",
+    "health",
+    "read-vin",
+    "read-did",
+    "read-dtc",
+    "dtc-info",
+    "dtc-code",
+    "dtc-detail",
+    "did-scan",
+    "obd-pids",
+    "obd-status",
+    "obd-read",
+    "obd-live",
+    "obd-log",
+    "obd-dtc",
+    "obd-mode06",
+    "obd-freeze",
+    "obd-info",
+    "battery-test",
+    "obd-eval",
+    "correlate",
+    "dbc",
+    "live",
+    "live-file",
+    "live-odx",
+    "actuators",
+    "functions",
+    "signals",
+    "service-catalog",
+    "ddt4all-list",
+    "ddt4all-ecus",
+    "ddt4all-ecu",
+    "ecu-index",
+    "odx",
+    "obdex",
+    "obdb",
+    "lbl",
+    "kwp1281-ident",
+    "kwp1281-dtc",
+    "kwp1281-live",
+    "kwp-dtc",
+    "kwp-live",
+    "seedkeys",
+    "seedkey",
+];
+
+/// Flags that could escape read-only mode or write files; rejected in
+/// MCP tool arguments (`--mode sim`, `--html path`, `--unsafe-write`).
+const MCP_BLOCKED_FLAGS: &[&str] = &["--mode", "--html", "--unsafe-write"];
+
+const MCP_TOOLS_JSON: &str = r#"{"tools":[{"name":"openlaunch","description":"Run a read-only openlaunch-cli diagnostic command. Writes, control actions, raw frames, --mode and --html file output are blocked.","inputSchema":{"type":"object","properties":{"args":{"type":"array","items":{"type":"string"},"description":"Command and arguments, e.g. [\"brands\"] or [\"health\",\"renault\"]"}},"required":["args"]}},{"name":"dtc_lookup","description":"Look up a DTC code in the built-in EN/TR description table (read-only).","inputSchema":{"type":"object","properties":{"code":{"type":"string","description":"DTC code such as P0301 or P033F"}},"required":["code"]}}]}"#;
+
+fn mcp_result_response(id: &str, result: &str) -> String {
+    format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{result}}}")
+}
+
+fn mcp_error_response(id: &str, code: i32, message: &str) -> String {
+    format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{{\"code\":{code},\"message\":{}}}}}",
+        json::quote(message)
+    )
+}
+
+fn mcp_tool_result(id: &str, text: &str, is_error: bool) -> String {
+    format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":{}}}],\"isError\":{is_error}}}}}",
+        json::quote(text)
+    )
+}
+
+/// Append one JSONL line per MCP `tools/call` when `OPENLAUNCH_MCP_LOG`
+/// points at a file (best-effort; logging failures never fail a call).
+fn mcp_activity_log(tool: &str, args: &[String], ok: bool) {
+    let Some(path) = std::env::var_os("OPENLAUNCH_MCP_LOG") else {
+        return;
+    };
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let args_json: Vec<String> = args.iter().map(|a| json::quote(a)).collect();
+    let line = format!(
+        "{{\"ts\":{ts},\"tool\":{},\"args\":[{}],\"ok\":{ok}}}\n",
+        json::quote(tool),
+        args_json.join(",")
+    );
+    use std::io::Write as _;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+fn mcp_blocked_flag(args: &[String]) -> Option<&'static str> {
+    for arg in args {
+        for flag in MCP_BLOCKED_FLAGS {
+            if arg == flag
+                || arg
+                    .strip_prefix(flag)
+                    .is_some_and(|rest| rest.starts_with('='))
+            {
+                return Some(flag);
+            }
+        }
+    }
+    None
+}
+
+fn mcp_tools_call(id: &str, request: &Json, base: &Parsed) -> String {
+    let params = request.get("params");
+    let Some(name) = params.and_then(|p| p.get("name")).and_then(Json::as_str) else {
+        return mcp_error_response(id, -32602, "missing tool name");
+    };
+    let arguments = params.and_then(|p| p.get("arguments"));
+    let args: Vec<String> = match name {
+        "openlaunch" => {
+            let Some(items) = arguments
+                .and_then(|a| a.get("args"))
+                .and_then(Json::as_array)
+            else {
+                return mcp_error_response(id, -32602, "arguments.args must be a string array");
+            };
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(s) = item.as_str() else {
+                    return mcp_error_response(id, -32602, "arguments.args items must be strings");
+                };
+                out.push(s.to_string());
+            }
+            out
+        }
+        "dtc_lookup" => {
+            let Some(code) = arguments
+                .and_then(|a| a.get("code"))
+                .and_then(Json::as_str)
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+            else {
+                return mcp_error_response(id, -32602, "arguments.code is required");
+            };
+            vec!["dtc-code".to_string(), code.to_string()]
+        }
+        other => {
+            return mcp_error_response(id, -32602, &format!("unknown tool '{other}'"));
+        }
+    };
+    if args.is_empty() {
+        mcp_activity_log(name, &args, false);
+        return mcp_tool_result(id, "read-only MCP: empty command", true);
+    }
+    let command = args[0].as_str();
+    if !MCP_READ_ONLY_COMMANDS.contains(&command) {
+        mcp_activity_log(name, &args, false);
+        return mcp_tool_result(
+            id,
+            &format!("command '{command}' is not allowed in read-only MCP mode"),
+            true,
+        );
+    }
+    if let Some(flag) = mcp_blocked_flag(&args) {
+        mcp_activity_log(name, &args, false);
+        return mcp_tool_result(
+            id,
+            &format!("flag '{flag}' is not allowed in read-only MCP mode"),
+            true,
+        );
+    }
+    let mut line_parsed = base.clone();
+    line_parsed.args = args.clone();
+    line_parsed.mode = SafetyMode::RealReadOnly;
+    line_parsed.html = None;
+    let (text, is_error) = match run(&line_parsed) {
+        Ok(output) => (output, false),
+        Err(Error::Raw(text)) => (text, true),
+        Err(e) => (format!("error: {e}"), true),
+    };
+    mcp_activity_log(name, &args, !is_error);
+    mcp_tool_result(id, &text, is_error)
+}
+
+/// Minimal read-only MCP (Model Context Protocol) JSON-RPC 2.0 endpoint
+/// over HTTP POST `/mcp`: `initialize`, `ping`, `tools/list` and
+/// `tools/call` (`openlaunch` with `args`, `dtc_lookup` with `code`).
+/// Notifications return HTTP 202 with an empty body.
+fn mcp_handle(body: &str, base: &Parsed) -> (u16, String) {
+    let value = match json::parse(body) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                400,
+                mcp_error_response("null", -32700, &format!("parse error: {e}")),
+            )
+        }
+    };
+    let (id, is_notification) = match value.get("id") {
+        Some(id) => (json::stringify(id), false),
+        None => ("null".to_string(), true),
+    };
+    let Some(method) = value.get("method").and_then(Json::as_str) else {
+        return (200, mcp_error_response(&id, -32600, "missing method"));
+    };
+    if is_notification {
+        // notifications/initialized, notifications/cancelled, ...
+        return (202, String::new());
+    }
+    match method {
+        "initialize" => {
+            let version = value
+                .get("params")
+                .and_then(|p| p.get("protocolVersion"))
+                .and_then(Json::as_str)
+                .unwrap_or("2024-11-05");
+            let result = format!(
+                "{{\"protocolVersion\":{},\"capabilities\":{{\"tools\":{{\"listChanged\":false}}}},\"serverInfo\":{{\"name\":\"openlaunch-tr\",\"version\":\"0.1.0\"}}}}",
+                json::quote(version)
+            );
+            (200, mcp_result_response(&id, &result))
+        }
+        "ping" => (200, mcp_result_response(&id, "{}")),
+        "tools/list" => (200, mcp_result_response(&id, MCP_TOOLS_JSON)),
+        "tools/call" => (200, mcp_tools_call(&id, &value, base)),
+        other => (
+            200,
+            mcp_error_response(&id, -32601, &format!("method not found: {other}")),
+        ),
+    }
+}
+
 /// Pure HTTP request handling: returns `(status, body)`. `GET /` serves
 /// the embedded UI; `POST /api/run` dispatches `{args, mode?}` through
-/// the normal command runner on top of the launch-time base flags.
+/// the normal command runner on top of the launch-time base flags;
+/// `POST /mcp` serves the read-only MCP JSON-RPC endpoint.
 fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
     let text = String::from_utf8_lossy(request);
     let mut split = text.splitn(2, "\r\n\r\n");
@@ -4767,6 +5008,11 @@ fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
                 ),
             }
         }
+        ("POST", "/mcp") => mcp_handle(body, base),
+        ("GET", "/mcp") => (
+            405,
+            mcp_error_response("null", -32600, "MCP endpoint requires POST"),
+        ),
         _ => (404, "{\"ok\":false,\"error\":\"not found\"}".to_string()),
     }
 }
@@ -4808,8 +5054,10 @@ fn serve_listener(listener: std::net::TcpListener, base: &Parsed) -> ! {
                 let (status, body) = handle_http_request(&request, &base);
                 let reason = match status {
                     200 => "OK",
+                    202 => "Accepted",
                     400 => "Bad Request",
                     404 => "Not Found",
+                    405 => "Method Not Allowed",
                     _ => "Error",
                 };
                 let ctype = if is_index {
@@ -5636,6 +5884,130 @@ mod tests {
             assert!(resp.contains(needle), "web {args_json} missing {needle}: {resp}");
         }
         let _ = std::fs::remove_file(&odx_path);
+    }
+
+    #[test]
+    fn mcp_initialize_list_and_errors() {
+        let base = test_parsed(SafetyMode::Simulation);
+        let post = |body: &str| {
+            let req = format!(
+                "POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            handle_http_request(req.as_bytes(), &base)
+        };
+
+        // initialize echoes the client's protocol version.
+        let (status, out) = post(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#,
+        );
+        assert_eq!(status, 200);
+        assert!(out.contains("\"jsonrpc\":\"2.0\""), "{out}");
+        assert!(out.contains("\"id\":1"), "{out}");
+        assert!(out.contains("\"protocolVersion\":\"2024-11-05\""), "{out}");
+        assert!(
+            out.contains("\"serverInfo\":{\"name\":\"openlaunch-tr\""),
+            "{out}"
+        );
+        assert!(out.contains("\"capabilities\":{\"tools\""), "{out}");
+
+        // Notifications get 202 with an empty body.
+        let (status, out) = post(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+        assert_eq!(status, 202);
+        assert!(out.is_empty(), "{out}");
+
+        let (status, out) = post(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+        assert_eq!(status, 200);
+        assert!(out.contains("\"name\":\"openlaunch\""), "{out}");
+        assert!(out.contains("\"name\":\"dtc_lookup\""), "{out}");
+        assert!(out.contains("\"inputSchema\""), "{out}");
+        assert!(out.contains("read-only"), "{out}");
+
+        let (status, out) = post(r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#);
+        assert_eq!(status, 200);
+        assert!(out.contains("\"result\":{}"), "{out}");
+
+        let (status, out) = post(r#"{"jsonrpc":"2.0","id":4,"method":"bogus"}"#);
+        assert_eq!(status, 200);
+        assert!(out.contains("\"error\":{\"code\":-32601"), "{out}");
+
+        let (status, out) = post("not json");
+        assert_eq!(status, 400);
+        assert!(out.contains("\"code\":-32700"), "{out}");
+    }
+
+    #[test]
+    fn mcp_tools_call_is_read_only_and_logs_activity() {
+        let base = test_parsed(SafetyMode::Simulation);
+        let log_path = std::env::temp_dir().join(format!(
+            "openlaunch-mcp-log-{}.jsonl",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&log_path);
+        std::env::set_var("OPENLAUNCH_MCP_LOG", &log_path);
+        let post = |body: &str| {
+            let req = format!(
+                "POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            handle_http_request(req.as_bytes(), &base)
+        };
+        let call = |name: &str, args_json: &str| {
+            post(&format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{{\"name\":\"{name}\",\"arguments\":{args_json}}}}}"
+            ))
+        };
+
+        let (status, out) = call("dtc_lookup", r#"{"code":"p033f"}"#);
+        assert_eq!(status, 200);
+        assert!(out.contains("\"isError\":false"), "{out}");
+        assert!(
+            out.contains("Krank Mili/Eksantrik Mili Senkronizasyon Kaybı"),
+            "{out}"
+        );
+
+        let (status, out) = call("openlaunch", r#"{"args":["brands"]}"#);
+        assert_eq!(status, 200);
+        assert!(out.contains("renault"), "{out}");
+        assert!(out.contains("\"isError\":false"), "{out}");
+
+        // Write commands and mode / file-writing overrides are rejected.
+        let (_, out) = call(
+            "openlaunch",
+            r#"{"args":["write-did","renault","0","F190","00"]}"#,
+        );
+        assert!(out.contains("\"isError\":true"), "{out}");
+        assert!(out.contains("read-only"), "{out}");
+        let (_, out) = call("openlaunch", r#"{"args":["clear-dtc","renault","0"]}"#);
+        assert!(out.contains("\"isError\":true"), "{out}");
+        let (_, out) = call(
+            "openlaunch",
+            r#"{"args":["dtc-code","P0301","--mode","sim"]}"#,
+        );
+        assert!(out.contains("\"isError\":true"), "{out}");
+        assert!(out.contains("--mode"), "{out}");
+        let (_, out) = call(
+            "openlaunch",
+            r#"{"args":["health","renault","--html","/tmp/openlaunch-mcp-should-not-exist.html"]}"#,
+        );
+        assert!(out.contains("\"isError\":true"), "{out}");
+        assert!(!std::path::Path::new("/tmp/openlaunch-mcp-should-not-exist.html").exists());
+
+        // Unknown tools are JSON-RPC errors.
+        let (_, out) = call("bogus", "{}");
+        assert!(out.contains("\"code\":-32602"), "{out}");
+
+        // Activity log records calls as JSONL.
+        let log = std::fs::read_to_string(&log_path).expect("mcp activity log");
+        assert!(log.contains("\"tool\":\"dtc_lookup\""), "{log}");
+        assert!(log.contains("\"ok\":true"), "{log}");
+        assert!(log.contains("\"tool\":\"openlaunch\""), "{log}");
+        assert!(log.contains("\"ok\":false"), "{log}");
+        std::env::remove_var("OPENLAUNCH_MCP_LOG");
+        let _ = std::fs::remove_file(&log_path);
+        let _ = std::fs::remove_file("/tmp/openlaunch-mcp-should-not-exist.html");
     }
 
     #[test]

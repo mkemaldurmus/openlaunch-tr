@@ -218,6 +218,41 @@ curl -s -X POST -H 'Content-Type: application/json' \
   -d '{"args":["health","renault"],"mode":"real"}' http://127.0.0.1:8080/api/run
 ```
 
+**Read-only MCP endpoint (`POST /mcp`)**: the same web server exposes a
+minimal std-only Model Context Protocol JSON-RPC 2.0 endpoint
+(`initialize` → protocol version echo + `serverInfo`, `ping`,
+notifications → HTTP 202 empty body, `tools/list`, `tools/call`;
+unknown methods return JSON-RPC `-32601`, malformed JSON HTTP 400
+`-32700`). Two tools are advertised: `openlaunch` with
+`{"args":["brands"]}` (or `["health","renault"]`, `["dtc-code","P033F"]`,
+`["obd-live","renault","0C,42","2"]`, …) and `dtc_lookup` with
+`{"code":"P0301"}`. Tool calls are **read-only by construction**: only
+whitelisted read commands run (`brands`, `scan`, `sweep`, `identify`,
+`health`, `read-*`, `dtc-info`/`dtc-code`/`dtc-detail`, `obd-pids`/
+`obd-read`/`obd-live`/`obd-dtc`/`obd-mode06`/`obd-info`, `battery-test`,
+`live`/`live-file`/`live-odx`, `actuators`/`functions`/`signals`,
+`odx`/`obdex`/`obdb`/`lbl`/`dbc`, KWP/`kwp1281-*` reads, `seedkey*`,
+`correlate`, `obd-eval`, …), while write/control/raw commands
+(`write-did`, `clear-dtc`, `obd-clear-dtc`, `kwp*-clear`, `raw`,
+`routine`, `run-file`, `run-odx`, `function`, `actuate`, `macro`,
+`io-control`, `ecu-reset`, `control-dtc`, …) are rejected with an
+`isError` tool result. Every call is additionally forced into
+`SafetyMode::RealReadOnly` (UDS `0x19/0x21/0x22/0x3E`, OBD modes
+`01/02/03/06/07/09/0A` only), and the flags `--mode`, `--html`,
+`--unsafe-write` are refused so the mode cannot be widened and no file
+output can be triggered. Set `OPENLAUNCH_MCP_LOG=/path/activity.jsonl` to
+append one `{ts,tool,args,ok}` line per `tools/call` (blocked and failed
+calls included, `ok:false`; best-effort, logging errors never fail the
+call).
+
+```sh
+curl -s -X POST -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"dtc_lookup","arguments":{"code":"P033F"}}}' \
+  http://127.0.0.1:8080/mcp
+curl -s -X POST -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' http://127.0.0.1:8080/mcp
+```
+
 **Launcher (window stays open):** `./openlaunch.sh` runs the web GUI, or
 pass any CLI command (`./openlaunch.sh brands`, `./openlaunch.sh repl`,
 `./openlaunch.sh kwp1281-dtc vag`). When run from a terminal (or a

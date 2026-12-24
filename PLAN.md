@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 249 core + 25 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 249 core + 27 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 
@@ -42,7 +42,7 @@ milestone and keep the numbers honest.
 | Crate / bin | Contents |
 | :--- | :--- |
 | `crates/openlaunch-core` | All protocol, importer and diagnostic logic (std only) |
-| `crates/openlaunch-cli` → `openlaunch-cli` | One-shot CLI, REPL, web GUI server |
+| `crates/openlaunch-cli` → `openlaunch-cli` | One-shot CLI, REPL, web GUI server + read-only MCP endpoint (`POST /mcp`) |
 | `openlaunch-sim` | ELM327/STN ASCII emulator over TCP |
 | `openlaunch-can-sim` | Raw SocketCAN (ISO-TP) ECU simulator for `vcan0` |
 | `openlaunch-doip-sim` | DoIP (ISO 13400) TCP ECU simulator |
@@ -110,7 +110,11 @@ milestone and keep the numbers honest.
 - Security: `seedkeys`, `seedkey`.
 - Front-ends: `repl`, `web [host:port]` (POST `/api/run` with `args`, `mode?`,
   `ecu_file?`, `html_file?`, `obdex_file?`; ODX/OBDb/ddt4all buttons, macro
-  selector, actuate, HTML report).
+  selector, actuate, HTML report; read-only MCP JSON-RPC 2.0 at `POST /mcp`
+  with `initialize`/`ping`/`tools/list`/`tools/call` for the `openlaunch`
+  and `dtc_lookup` tools, command whitelist + forced `RealReadOnly` +
+  blocked `--mode`/`--html`/`--unsafe-write` flags + `OPENLAUNCH_MCP_LOG`
+  JSONL activity log).
 - Transports: `--elm host:port|/dev/ttyUSB0[@baud]`, `--baud`, `--bus hs|ms|auto`,
   `--can iface`, `--doip host:port`, `--j2534 dll` (Windows only), `--fd`.
 - Other flags: `--mode sim|real`, `--seedkey algo[:hex]`, `--html path`,
@@ -250,6 +254,18 @@ milestone and keep the numbers honest.
       per-series scale, colored lines/points, latest-value legend, sample
       axis; placeholder hint when fewer than two samples. Verified by node
       smoke against real `obd-live`/`live` JSON and web server curl smoke.
+- [x] Read-only MCP HTTP/JSON-RPC endpoint (`POST /mcp` on the web server,
+      std-only, TDD): JSON-RPC 2.0 `initialize` (protocol echo +
+      `serverInfo`), `ping`, notifications → HTTP 202 empty body,
+      `tools/list` (`openlaunch` with `args`, `dtc_lookup` with `code`),
+      `tools/call` results with `content`/`isError`; unknown methods
+      `-32601`, malformed JSON HTTP 400 `-32700`, non-POST 405. Read-only
+      by construction: whitelist of read-only commands (writes/control/raw/
+      macro/run-* rejected), every call forced into
+      `SafetyMode::RealReadOnly`, `--mode`/`--html`/`--unsafe-write` flags
+      rejected; optional `OPENLAUNCH_MCP_LOG` appends `{ts,tool,args,ok}`
+      JSONL per call (blocked/failed included). Verified by CLI tests and
+      web-server curl smoke (`dtc_lookup` P033F, blocked `clear-dtc`).
 
 ### Importers / data
 - [x] ddt4all `projects.json` importer.
@@ -462,12 +478,13 @@ evaluator, the read-only DBC decoder, the UDS robustness work (NRC 0x78
 pending, session/SecurityAccess restore after reset), the 3-tier DTC
 resolver, the hidden-signal correlation tool, ODX variant inheritance /
 truncation, the five TR DTC batches (545 builtin codes), the VCDS
-`.lbl` parser with `REDIRECT` chains and ODX DTC-DOP descriptions are done.
-Next from §9/P0: **another TR DTC batch**, then remaining items (Automotive-9
-data after license check, `.x431` import after license check, optional MCP
-endpoint); each with TDD red → green, simulator/fixture smoke, README + CI
-updates, commit+push, and both-OS CI verification. Everything P1 waits on
-physical hardware.
+`.lbl` parser with `REDIRECT` chains, ODX DTC-DOP descriptions and the
+read-only MCP endpoint (`POST /mcp`, whitelist + activity log) are done.
+Next from §9/P0: **another TR DTC batch** (or the remaining optional
+items: Automotive-9 data / `.x431` import after license checks); each with
+TDD red → green, simulator/fixture smoke, README + CI updates,
+commit+push, and both-OS CI verification. Everything P1 waits on physical
+hardware.
 
 ---
 
@@ -505,5 +522,5 @@ was downloaded this session.
 | Faz 5: Torque equation evaluator | ✅ done | `equation.rs` + CLI `obd-eval` (A–D, hex, bitwise/shift, guards) |
 | Faz 5: Minimal DBC reader (read-only, no TX) | ✅ done | `dbc.rs` + CLI `dbc` summary/decode; no transport path |
 | Faz 5: `.x431`/`.dzx` log import | ❌ open | reference `ucukertz/x431-to-csv` unverified license |
-| Faz 5: MCP HTTP/JSON-RPC endpoint on the web server | ❌ open | optional, read-only + activity log planned |
+| Faz 5: MCP HTTP/JSON-RPC endpoint on the web server | ✅ done | `POST /mcp`: initialize/ping/tools/list/tools/call (`openlaunch` args whitelist, `dtc_lookup`); forced RealReadOnly, blocked `--mode`/`--html`/`--unsafe-write`, optional `OPENLAUNCH_MCP_LOG` activity JSONL; CLI tests + curl smoke |
 | Faz 5: copyright hygiene (no closed OEM containers e.g. SMR) | ✅ policy | do not parse OEM containers; nothing embedded |

@@ -221,6 +221,10 @@ jobs:
           curl -fsS -X POST -H 'Content-Type: application/json' -d '{"args":["brands"]}' http://127.0.0.1:18080/api/run | grep -q renault
           curl -fsS -X POST -H 'Content-Type: application/json' -d '{"args":["obd-live","renault","0C,42","2"]}' http://127.0.0.1:18080/api/run | grep -q '"samples":\['
           curl -fsS -X POST -H 'Content-Type: application/json' -d '{"args":["health","renault"],"mode":"real"}' http://127.0.0.1:18080/api/run | grep -q '"overall"'
+          curl -fsS -X POST -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' http://127.0.0.1:18080/mcp | grep -q '"serverInfo":{"name":"openlaunch-tr"'
+          curl -fsS -X POST -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' http://127.0.0.1:18080/mcp | grep -q '"name":"dtc_lookup"'
+          curl -fsS -X POST -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"dtc_lookup","arguments":{"code":"P033F"}}}' http://127.0.0.1:18080/mcp | grep -q 'Krank Mili/Eksantrik Mili Senkronizasyon'
+          curl -fsS -X POST -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"openlaunch","arguments":{"args":["clear-dtc","renault","0"]}}}' http://127.0.0.1:18080/mcp | grep -q '"isError":true'
 
       - name: Smoke test DoIP TCP loopback
         run: |
