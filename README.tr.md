@@ -219,8 +219,12 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
 ✅ WP13 hazır     kademeli gerçek modlar (RealReadOnly 0x10 01/03 + RealClearDtc ön-silme JSON yedeği + RealWrite voltaj>=11.8V/RPM=0 KOEO ön kontrolü),
                  otomatik oturum kara kutusu sessions/<tarih>_<vin>.jsonl + .candump (VIN sniff/yeniden adlandırma, replay_ecu.py uyumlu),
                  markasız `auto` Auto-VIN (11-bit/29-bit 500k -> 250k/K-Line + 913 WMI / 398.670 VDS kuralı -> marka/model/ECU listesi),
-                 Web Auto butonu + MCP auto; 800 geçen test
-✅ Kalite        TDD, son yeşil commit'te 707 core + 31 proptest_fuzz + 62 CLI testi (+1 ignored), Linux + Windows CI, çevrimdışı test/build
+                 Web Auto butonu + MCP auto
+✅ WP14 hazır     gerçek-bus ISO-TP tester Flow Control + yanıt-ID filtreleme/reassembly + stale-frame drain; fail-closed RealWrite
+                 (yalnız yedekli 0x2E + açık 0x27; canlı-VIN yedek/rollback VIN kontrolü; sim-key fallback yok); Web /api/run token+
+                 Origin/Content-Type/loopback + istemci mod yükseltmesi yok + reports/ html sınırı; ELM ATSP3/4/5/6/7/8/9 K-Line düzeltmesi;
+                 831 geçen test
+✅ Kalite        TDD, son yeşil commit'te 732 core + 31 proptest_fuzz + 68 CLI testi (+1 ignored), Linux + Windows CI, çevrimdışı test/build
 ```
 
 **Henüz bitmeyenler (dürüst liste):**
@@ -298,7 +302,7 @@ CLI / Web / MCP
 | :--- | :--- |
 | **Kontrollü Rust bağımlılıkları** | 177.963 satırlık birleşik SQLite indeksi için `rusqlite` (`bundled`, FTS5), timeout/DTR/RTS/break/10400 baud/K-Line için `serialport` (`default-features = false`, libudev yok), NIST/RFC vektörlü `0x27` yardımcıları için `aes`/`cmac`/`sha2`, yalnız dev `proptest`. `Cargo.lock` commit'li; `--offline --locked` Linux/Windows derleme/testleri tekrarlanabilir; kalan tüm mantık std-only. |
 | **Simülatör-öncelikli** | Araç veya adaptör olmadan tüm teşhis akışlarını geliştirip test etmeyi sağlar: deterministik ECU yanıtları, oturum/güvenlik kapıları, canlı sinyaller, rutinler, OBD PID'leri. Tüm taşımalar aynı `Transport` trait'ini uygular; gerçek donanım aynı kodun altına takılır. |
-| **Güvenlik kapısı çekirdekte** | Kademeli gerçek modlar çerçeve gönderilmeden uygulanır: varsayılan `RealReadOnly` okuma sınıfı UDS (`0x10 01/03`, `0x19/0x21/0x22/0x3E`) ve OBD `01/02/03/06/07/09/0A` servislerine izin verir; `0x10 02` programlama oturumu her gerçek kademede bloklu. `RealClearDtc` (`--allow-clear-dtc`) yalnız DTC silmeye izin verir ve SHA-256 ön-silme JSON yedeği yazar; `RealWrite` (`--allow-write`) açık yazmaları read-before-write yedek kalkanı ve PID `0x42` >= 11,8 V / PID `0x0C` == 0 RPM KOEO ön kontrolüyle sınırlar. Raw/makro silme-yazma bypass'ları blokludur. MCP ayrıca whitelist-only ve zorunlu `RealReadOnly`'dir. |
+| **Güvenlik kapısı çekirdekte** | Kademeli gerçek modlar çerçeve gönderilmeden uygulanır: varsayılan `RealReadOnly` okuma sınıfı UDS (`0x10 01/03`, `0x19/0x21/0x22/0x3E`) ve OBD `01/02/03/06/07/09/0A` servislerine izin verir; `0x10 02` programlama oturumu her gerçek kademede bloklu. `RealClearDtc` (`--allow-clear-dtc`) yalnız DTC silmeye izin verir ve SHA-256 ön-silme JSON yedeği yazar; `RealWrite` (`--allow-write`) yalnız yedek-korumalı `0x2E` (+ açık `0x27`) izin verir; canlı-VIN yedek/rollback VIN kontrolü ve PID `0x42` >= 11,8 V / PID `0x0C` == 0 RPM KOEO ön kontrolü zorunludur; yedeksiz `0x11/0x28/0x2F/0x31/0x85` ve raw/makro bypass'ları blokludur. Web `/api/run` açılış token'ı + JSON/Origin/loopback kontrolü ister ve launch modunu yükseltemez; MCP whitelist-only ve zorunlu `RealReadOnly`'dir. |
 | **Veri odaklı importer'lar, sabit OEM verisi değil** | OEM kapsamı devasa ve farklı formatlarda gelir (ddt4all JSON/XML, OBDb JSON, OBDex YAML, ODX XML, VCDS `.lbl`, `.x431` binary, DBC). Parser'lar Rust'ta; veri `data/` altında; kapsam kod yazmadan veri ekleyerek büyür. |
 | **JSON-öncelikli CLI + ortak `run()`** | Her komut JSON üretir; terminal, web GUI, makrolar ve MCP aynı komut çalıştırıcıyı ve güvenlik kurallarını paylaşır. |
 | **Marka paketleri + simülatör iskele olarak** | Gerçek araç doğrulamasından önce tam ve test edilebilir bir ürün yüzeyi verir (10 marka, 8–9 ECU, DTC, canlı veri, rutinler); gerçek araç derinliği lokal OEM importlarıyla eklenir. |

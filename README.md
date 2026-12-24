@@ -236,7 +236,7 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
 ✅ Analysis      JSON + printable HTML health report · live-data JSONL logs · Pearson correlation across logs
 ✅ Security      18 seed-key algorithms (UnlockECU ports incl. IC204, vag-kw1281test EDC15 Lvl41, PSA, VW/Audi SA2 bytecode VM) · tiered real modes:
                  RealReadOnly (0x10 01/03 reading sessions, 0x10 02 blocked) · RealClearDtc (DTC clear + SHA-256 pre-clear JSON backup) ·
-                 RealWrite (backup guard + PID 0x42 >=11.8 V + PID 0x0C 0 RPM KOEO preflight); automatic sessions/<date>_<vin>.jsonl/.candump black box
+                 RealWrite (backup guard + PID 0x42 >=11.8 V + PID 0x0C 0 RPM KOEO preflight; unbacked 0x11/0x28/0x2F/0x31/0x85 blocked); automatic sessions/<date>_<vin>.jsonl/.candump black box
 ✅ Interfaces    CLI · REPL · Web GUI with live chart · read-only MCP endpoint (POST /mcp) · launcher script
 ✅ WP11 testbed   3 ISO bugs fixed (DTC count byte, DoIP Table 24, no TCP announcement), fault_sim 45 tests, Zephyr 18/18, IC204 16/16,
                  HyundaiSIMK 6/6, SA2 4/4, EDC15 Lvl41 40/40, EDC15 checksum 12/12, KWP2000 addressing/stale + SensorValue + VDO/Marelli SKC/keyfinder/dump/part-number vectors,
@@ -247,8 +247,12 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
 ✅ WP13 ready      tiered real modes (RealReadOnly 0x10 01/03 + RealClearDtc pre-clear JSON backup + RealWrite voltage>=11.8V/RPM=0 KOEO preflight),
                  automatic session black box sessions/<date>_<vin>.jsonl + .candump (VIN sniff/rename, replay_ecu.py compatible),
                  brand-less `auto` Auto-VIN (11-bit/29-bit 500k -> 250k/K-Line + 913 WMI / 398,670 VDS rules -> brand/model/ECUs),
-                 Web Auto button + MCP auto; 800 passed tests
-✅ Quality       TDD, 707 core + 31 proptest_fuzz + 62 CLI tests passed (+1 ignored) at last green commit, Linux + Windows CI, offline tests/build
+                 Web Auto button + MCP auto
+✅ WP14 ready      real-bus ISO-TP tester Flow Control + response-ID filtering/reassembly + stale-frame drain; fail-closed RealWrite
+                 (only backed-up 0x2E + explicit 0x27; live-VIN backup/rollback VIN check; no sim-key fallback); Web /api/run token+
+                 Origin/Content-Type/loopback + no client mode escalation + reports/ html limit; ELM ATSP3/4/5/6/7/8/9 K-Line fix;
+                 831 passed tests
+✅ Quality       TDD, 732 core + 31 proptest_fuzz + 68 CLI tests passed (+1 ignored) at last green commit, Linux + Windows CI, offline tests/build
 ```
 
 **Not done yet (honest list):**
@@ -326,7 +330,7 @@ CLI / Web / MCP
 | :--- | :--- |
 | **Controlled Rust dependencies** | `rusqlite` (`bundled`, FTS5) for the 177,963-row unified SQLite index, `serialport` (`default-features = false`, no libudev) for timeouts/DTR/RTS/break/10400-baud/K-Line, `aes`/`cmac`/`sha2` for NIST/RFC-vector-tested `0x27` helpers, dev-only `proptest`. `Cargo.lock` committed; offline `--locked` builds/tests remain reproducible on Linux/Windows; all other logic is std-only. |
 | **Simulator-first** | Lets us build and test every diagnostic flow before owning a car or adapter: deterministic ECU responses, session/security gating, live signals, routines, OBD PIDs. Every transport implements the same `Transport` trait, so real hardware plugs in beneath the same code. |
-| **Safety gate in the core** | Tiered real modes are enforced before any frame is sent: default `RealReadOnly` allows read-class UDS (`0x10 01/03`, `0x19/0x21/0x22/0x3E`) and OBD `01/02/03/06/07/09/0A`; `0x10 02` programming is blocked in every real tier. `RealClearDtc` (`--allow-clear-dtc`) adds DTC clear only with a SHA-256 pre-clear JSON backup; `RealWrite` (`--allow-write`) adds explicit writes with the read-before-write backup guard and PID `0x42` >= 11.8 V / PID `0x0C` == 0 RPM KOEO preflight. Raw/macro clear/write bypasses are blocked. MCP is additionally whitelist-only and forced into `RealReadOnly`. |
+| **Safety gate in the core** | Tiered real modes are enforced before any frame is sent: default `RealReadOnly` allows read-class UDS (`0x10 01/03`, `0x19/0x21/0x22/0x3E`) and OBD `01/02/03/06/07/09/0A`; `0x10 02` programming is blocked in every real tier. `RealClearDtc` (`--allow-clear-dtc`) adds DTC clear only with a SHA-256 pre-clear JSON backup; `RealWrite` (`--allow-write`) allows only backup-guarded `0x2E` (+ explicit `0x27`) with live-VIN backup/rollback check and PID `0x42` >= 11.8 V / PID `0x0C` == 0 RPM KOEO preflight; unbacked `0x11/0x28/0x2F/0x31/0x85` and raw/macro bypasses are blocked. Web `/api/run` requires a per-launch token + JSON/Origin/loopback checks and cannot escalate the launch mode; MCP is whitelist-only and forced into `RealReadOnly`. |
 | **Data-driven importers instead of hardcoded OEM data** | OEM coverage is huge and comes from different formats (ddt4all JSON/XML, OBDb JSON, OBDex YAML, ODX XML, VCDS `.lbl`, `.x431` binary, DBC). Parsers live in Rust; data stays in `data/`, so coverage can grow by adding datasets, not rewriting code. |
 | **JSON-first CLI + shared `run()`** | Every command outputs JSON; the terminal, web GUI, macros and MCP reuse the exact same command runner and safety rules. |
 | **Brand packs + simulator as scaffolding** | Gives a complete testable product surface (10 brands, 8–9 ECUs, DTCs, live data, routines) before hardware validation; real vehicle depth is added through local OEM imports. |

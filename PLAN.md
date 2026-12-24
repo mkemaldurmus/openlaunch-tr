@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 707 core + 31 proptest_fuzz + 62 CLI passed (+1 ignored: CI vcan smoke; Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 732 core + 31 proptest_fuzz + 68 CLI passed (+1 ignored: CI vcan smoke; Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 **Active OEM content depth goal (2026-12-24):** brand-by-brand model/ECU/DTC/function depth with a brand gate + parallel research/subagents — see §10–§11 and `VEHICLE_COVERAGE.md`.
@@ -44,7 +44,7 @@ milestone and keep the numbers honest.
   subfunctions are blocked in every real tier. `--allow-clear-dtc`
   (`RealClearDtc`) adds only DTC clears (UDS/KWP `0x14`, OBD `04`, KWP1281
   `05`) with a mandatory SHA-256 JSON pre-clear backup. `--allow-write`
-  (`RealWrite`) adds explicit write/control services with the read-before-write
+  (`RealWrite`) adds only backup-guarded `0x2E` + explicit `0x27` (other mutating/control services blocked) with the read-before-write
   backup guard plus OBD PID `0x42` >= 11.8 V and PID `0x0C` == 0 RPM (KOEO)
   preflight. Raw/obd-raw/macro `0x2E`/`0x14`/`04` bypasses are blocked; every
   real-mode connection writes the automatic `sessions/<date>_<vin>.jsonl` +
@@ -74,10 +74,10 @@ milestone and keep the numbers honest.
 | Module | Role |
 | :--- | :--- |
 | `brands.rs` | 10 brand packs, 8–9 ECUs each (Renault/Dacia, Fiat/Stellantis, Ford, VAG, Hyundai, Kia, Toyota, Opel, BMW, Mercedes); indices 0–2 stable |
-| `transport.rs` | `Transport` trait, `Frame`, `SafetyMode` tier gate (`Simulation` / `RealReadOnly` `0x10 01/03` + `0x19/0x21/0x22/0x3E` / `RealClearDtc` + DTC clear / `RealWrite` + explicit writes), `Error` |
-| `write_preflight.rs` | RealWrite battery/KOEO preflight: OBD Mode 01 PID `0x42` >= 11.8 V and PID `0x0C` == 0 RPM, enforced once per UDS client before write/control services; failure blocks before any write frame or backup file |
+| `transport.rs` | `Transport` trait (+`drain_rx`), `Frame`, `SafetyMode` tier gate (`Simulation` / `RealReadOnly` `0x10 01/03` + `0x19/0x21/0x22/0x3E` / `RealClearDtc` + DTC clear / `RealWrite` + backed-up `0x2E` and explicit `0x27`; unbacked `0x11/0x28/0x2F/0x31/0x85` blocked), `Error` |
+| `write_preflight.rs` | RealWrite battery/KOEO preflight: OBD Mode 01 PID `0x42` >= 11.8 V and PID `0x0C` == 0 RPM, enforced once per UDS client before `0x27`/`0x2E`; failure blocks before any write frame or backup file |
 | `clear_backup.rs` | Mandatory pre-clear SHA-256 JSON DTC backup for `RealClearDtc`/`RealWrite` clear commands (`source:"read-before-clear"`, `vehicle_verified:false`); no clear frame on read/write failure |
-| `backup_guard.rs` | Mandatory read-before-write `0x22` guard, atomic SHA-256 JSON backup, `0x2E` write, `0x22` readback verification, `rollback_from_file`; RealWrite also runs the voltage/KOEO preflight |
+| `backup_guard.rs` | Mandatory read-before-write `0x22` guard, atomic SHA-256 JSON backup, `0x2E` write, `0x22` readback verification, `rollback_from_file`, live-VIN rollback check (`verify_rollback_vin`); RealWrite also runs the voltage/KOEO preflight |
 | `adapter_doctor.rs` | Adapter class (`StnObdLink`/`VLinker`/`StandardElm`/`RestrictedClone`), STP53 MS-CAN/29-bit/multi-frame probes, SGW/SFD detection, Turkish physical cable guide; in `RealReadOnly` probes only `0x22` and `0x10 0x03` (never `0x2E`/`0x27`/`0x14`/`0x31`) |
 | `session_log.rs` | `LoggingTransport`: automatic real-mode black box to `sessions/<date>_<vin>.jsonl` + `.candump` (per-frame flush, VIN sniff/rename from F190/Mode 09, `replay_ecu.py`/can-utils compatible) |
 | `auto_detect.rs` | Brand-less Auto-VIN within 3 s: 11-bit 500k -> 29-bit 500k -> 11-bit 250k -> K-Line (ELM `ATSP6/7/8` + K-Line); enrich via unified WMI (913) + vPIC VDS rules (24,158 schemas / 398,670 patterns) |
@@ -1214,7 +1214,7 @@ yüzdeler:** `VEHICLE_COVERAGE.md`.
 
 | Metrik | Değer |
 | :--- | :--- |
-| Son test | **707 core + 31 proptest_fuzz + 62 CLI** yeşil (+1 ignored); WP4 15/15 grup: #1 Renault/Dacia (Tier A 23/23 sim) + #2 VW (36 model) + #3 Stellantis (50 model) + #5 GM/Opel (30 model) + #6 Hyundai/Kia (37 model) + #7 Toyota/Lexus (28 model) + #8 Mercedes/Smart (22 model, 5/5 bağlı model sim) + #9 BMW/MINI (28 model) + #10 Nissan/Infiniti (47 model, 18/20 bağlı model sim) + #11 Honda/Acura (26 model) + #12 Mitsubishi (18 model) + #13 Lada/VAZ (19 model, 4/5 bağlı model sim) + #15a Global (49 model) + #15b Rising (46 model) + #14 EV (11 model, 428 batarya sinyali) + #4 Ford/Mazda (22 model) |
+| Son test | **732 core + 31 proptest_fuzz + 68 CLI** yeşil (+1 ignored); WP4 15/15 grup: #1 Renault/Dacia (Tier A 23/23 sim) + #2 VW (36 model) + #3 Stellantis (50 model) + #5 GM/Opel (30 model) + #6 Hyundai/Kia (37 model) + #7 Toyota/Lexus (28 model) + #8 Mercedes/Smart (22 model, 5/5 bağlı model sim) + #9 BMW/MINI (28 model) + #10 Nissan/Infiniti (47 model, 18/20 bağlı model sim) + #11 Honda/Acura (26 model) + #12 Mitsubishi (18 model) + #13 Lada/VAZ (19 model, 4/5 bağlı model sim) + #15a Global (49 model) + #15b Rising (46 model) + #14 EV (11 model, 428 batarya sinyali) + #4 Ford/Mazda (22 model) |
 | WP0 öncesi temel | `d4c9b06`, 260 core + 28 CLI, 1217 TR kod; Linux+Windows CI `51566839703` ✅ |
 | ddt4all `projects.json` | 185 anahtar = `All` + **184 proje** = **179 gerçek araç + 5 eğitim/test** |
 | ddt4all `ecu-json` | **5.673 ECU JSON (3,69 GB)** + **`db.json` manifesti (5.673 kayıt, 10,15 MB)**, 5.666 dosyada istek, 0 atlandı, **4.137.982 request**, **9.953.323 data**, **93.892 rutin**, **2.752.793 DID okuma**, **58.733 autoidents** |
@@ -1862,6 +1862,8 @@ Gerçek araç güvenliği bir sonraki seviyeye taşındı; tüm katmanlar `--off
 
 ### 12.10 WP14+ — Analiz sentezi ve öncelikli yol haritası (öneri)
 
+**Durum (2026-12-24):** WP14 P0 maddeleri 1–4 tamamlandı ve test edildi (bkz. §12.11); WP15/WP16 açık.
+
 **Ana hedefe uzaklık (dürüst sentez):** Çevrimdışı/simülatör tezgahı, katalog/veri işleme ve güvenlik/provenance iskeleti güçlü (~%60–70); buna karşılık **gerçek araçta güvenilir teşhis olgunluğu ~%30**, **gerçek donanım doğrulaması %0**. PAD9 benzeri hedefe giden yol yeni marka/katalog eklemekten değil, önce gerçek veri yolu ve güvenlik boşluklarını kapatmaktan geçiyor. Aşırı mühendislikten kaçınan öncelik sırası:
 
 - **WP14 — P0: İlk gerçek araca bağlanmadan önce (küçük/orta işler):**
@@ -1878,3 +1880,27 @@ Gerçek araç güvenliği bir sonraki seviyeye taşındı; tüm katmanlar `--off
   9. **Donanım bench doğrulaması:** OBDLink EX/vLinker FS, CANable 2.0, 12V akım sınırlı güç + çıkma ECU; gerçek yakalama -> sanitize fixture; tüm iddialar `vehicle_verified:false` kalır.
 
 - **Şimdilik yapılmayacaklar:** ECU flash/0x10 0x02, SGW/SFD bypass veya yetkisiz unlock, immobilizer/airbag/mileage, yeni katalog/marka tarayıcı modülleri, native Tauri/Android UI, BLE, J2534 v05, tam ODX/DoIP TLS, bulut/telemetri.
+
+
+### 12.11 WP14 — P0 gerçek-bus, RealWrite fail-closed, Web sertleştirme ve ELM/K-Line düzeltmeleri (2026-12-24)
+
+Dört paralel worktree şeridi tamamlandı ve `main`'e merge edildi (`b6b0d9c` Web, `7c4917d` ELM/K-Line, `93f886d` güvenlik, `cb83307` ISO-TP/UDS); ardından entegrasyon düzeltmeleri yapıldı:
+
+- **ISO-TP/UDS gerçek bus (`uds.rs`, `isotp.rs`, `socketcan.rs`, `sim.rs`, `fault_sim.rs`):**
+  - Çok çerçeveli yanıt First Frame'inde tester FC CTS (`30 00 00`) gönderimi (tam bir kez; hata yayılır); ELM yanıtı CF'leri zaten tamponladıysa gereksiz FC komutu gönderilmez.
+  - Yanıt ID filtreleme: 11-bit fiziksel `+8`, `0x7DF -> 0x7E8..0x7EF`, 29-bit normal-fixed swap (`0x18DA10F1 -> 0x18DAF110`), `0x18DB33F1 -> 0x18DAF100..0x18DAF1FF`; bilinmeyen ID'lerde geriye uyumlu. Ayrıca `UdsClient::set_response_id` ile OEM özel çiftleri (Leaf `79B->7BB`, VW MEB extended ID) desteklenir.
+  - Yanıt ID başına reassembly (`BTreeMap<u32, Reassembler>`), gürültü çerçeveleri yok sayılır, istek öncesi stale-frame `drain_rx()` (SocketCAN non-blocking drain; `LoggingTransport` iletir).
+  - Fail-closed SecurityAccess: gerçek modda deriver yoksa `0x27` öncesi `Blocked`; boş anahtar türetimi key çerçevesi göndermeden bloklanır; simülatör fallback'i yalnız Simulation'da.
+- **RealWrite güvenlik ve backup VIN (`transport.rs`, `write_preflight.rs`, `backup_guard.rs`, `main.rs`):**
+  - `RealWrite` yalnız okuma/temizleme + backup-guard'lı `0x2E` + açık `0x27`; unbacked `0x11/0x28/0x2F/0x31/0x85` bloklu. Preflight yalnız `0x27|0x2E`'de tetiklenir.
+  - `verify_rollback_vin`: backup VIN'i canlı VIN ile karşılaştırır (boş/`unknown` hariç); `write-did` gerçek modda canlı VIN okur (ECU→engine fallback), `rollback` VIN doğrulamadan geçmezse bloklanır. `make_client` gerçek modda sessiz simülatör anahtarına düşmez.
+  - RealWrite'de imported `run-file`/`function-file`/`run-odx`/`live-odx`/`live-obdb`/`function --ecu-file` yolları `0x2E` için bloklanır; raw/macro bypass blokları korunur.
+- **Web/MCP yüzeyi (`main.rs`, `.gitignore` `/reports/`):**
+  - `web` her açılışta 64 hex token üretir, HTML'e enjekte eder; `/api/run` token (`X-OpenLaunch-Token`), `Content-Type: application/json`, loopback `Host` ve aynı-origin `Origin` kontrolleri ister; token'sız istek 401.
+  - İstemci istek gövdesinden mod yükseltmesi kaldırıldı; mod yalnız launch flag'leriyle (`web --mode real` / `--allow-clear-dtc` / `--allow-write`) belirlenir. Web UI modu salt görüntüler.
+  - `html_file` yalnız güvenli `.html` dosya adı kabul eder ve `reports/` dizinine yazar; path traversal reddedilir.
+- **ELM/K-Line (`kwp.rs`, `elm327.rs`, `auto_detect.rs`):**
+  - `ATSP` tablosu düzeltildi: ISO 9141=`3`, KWP 5-baud=`4`, KWP fast=`5`, CAN 11/29 500k=`6/7`, 11/29 250k=`8/9`. `auto` K-Line `ATSP4` seçer, prob `[3,4,5]` dener ve `ATH1`+`ATSP6` geri yükler. Fake-ELM testleri (K-Line ATSP4, NRC 0x78 ardından pozitif yanıt, multi-frame VIN) eklendi. KWP2000 `RealWrite` kapısı fail-closed (0x27/0x2E/0x31 bloklu).
+- **Entegrasyon düzeltmeleri (ana ajan):** MockTransport `0x7DF` OBD yanıtını standart `0x7E8` ile verir; DoIP/ImportedTransport tester FC'yi yok sayar; OBDb `rax`, ddt4all `send/recv` ve OEM probe'ları `set_response_id` kullanır; ScriptedObd test mock'u FC'yi yok sayar; CI Web smoke token akışına ve mod yükseltme reddine güncellendi.
+- **Doğrulama:** `cargo test --workspace --offline --locked` **732 core + 31 proptest_fuzz + 68 CLI passed, 0 failed** (+1 ignored `vcan_fiat29`) = **831 geçen test**; `cargo clippy --workspace --offline --locked --all-targets -- -D warnings` temiz; `cargo build --workspace --release --offline --locked` yeşil; `tools/run_cross_tests.py` **61 PASS / 0 FAIL / 0 SKIP** (ELM327-emulator çok çerçeveli testler dahil); yerel Web token/401 smoke doğrulandı.
+- **Dürüst sınır:** Gerçek araçta 29-bit/DoIP/K-Line/ELM FC zamanlaması ve gerçek donanım hâlâ doğrulanmadı (`vehicle_verified:false`); SocketCAN drain/filtre laboratuvar vcan + birim testleriyle sınırlı; Windows CI adımları bu Linux ortamında koşmadı.
