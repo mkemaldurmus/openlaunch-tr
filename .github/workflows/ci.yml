@@ -188,6 +188,8 @@ jobs:
           ./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF --can vcan0
           ./target/release/openlaunch-cli obd-status renault --can vcan0
           ./target/release/openlaunch-cli obd-info renault --can vcan0
+          ./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF --can vcan0 --fd
+          ./target/release/openlaunch-cli read-vin renault 0 --can vcan0 --fd
 
       - uses: actions/upload-artifact@v4
         with:
