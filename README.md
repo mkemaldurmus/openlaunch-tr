@@ -97,8 +97,9 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- health fiat /tmp/fiat-health
 cargo run -p openlaunch-cli --bin openlaunch-cli -- health renault --mode real  # read-only, allowed
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-log renault 0C,05,42 5 /tmp/live.jsonl --interval-ms 200
 # With --ecu-file, health adds an "imported" section (first live request
-# of the ddt4all file read against the send_id-matched ECU), and `live`
-# defaults to that request's signals instead of the built-in catalog:
+# of the ddt4all file — or first convertible OBDb Mode-$22 command for
+# the ECU's CAN id — read against the matched ECU), and `live` defaults
+# to that request's signals instead of the built-in catalog:
 cargo run -p openlaunch-cli --bin openlaunch-cli -- health renault --ecu-file data/ddt4all/ecu-json/EMS3125.json
 cargo run -p openlaunch-cli --bin openlaunch-cli -- live renault 0 --ecu-file data/ddt4all/ecu-json/EMS3125.json
 cargo run -p openlaunch-cli --bin openlaunch-cli -- raw renault 0 22F190       # raw UDS request via ISO-TP

@@ -82,6 +82,13 @@ pub struct ImportedHealth {
     pub error: Option<String>,
 }
 
+/// Which imported ECU file feeds the health report's imported section.
+#[derive(Clone, Copy)]
+pub enum ImportedSource<'a> {
+    Ddt4all(&'a EcuDatabase),
+    Obdb(&'a crate::obdb::ObdbFile),
+}
+
 /// Complete read-only vehicle health report.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HealthReport {
@@ -148,8 +155,14 @@ pub fn read_imported_live<T: Transport>(
     transport: &mut T,
     brand: &'static BrandProfile,
     mode: SafetyMode,
-    db: &EcuDatabase,
+    source: ImportedSource<'_>,
 ) -> ImportedHealth {
+    let db = match source {
+        ImportedSource::Obdb(file) => {
+            return read_imported_obdb_live(transport, brand, mode, file);
+        }
+        ImportedSource::Ddt4all(db) => db,
+    };
     let ecu_index = db
         .meta
         .send_id
@@ -211,13 +224,88 @@ pub fn read_imported_live<T: Transport>(
     }
 }
 
+/// Read an OBDb file's first convertible Mode-$22 command against the
+/// first pack ECU whose request id matches a command `hdr`.
+pub fn read_imported_obdb_live<T: Transport>(
+    transport: &mut T,
+    brand: &'static BrandProfile,
+    mode: SafetyMode,
+    file: &crate::obdb::ObdbFile,
+) -> ImportedHealth {
+    let chosen = brand.ecus.iter().enumerate().find_map(|(index, ecu)| {
+        file.first_live_command(Some(ecu.request_id))
+            .map(|command| (index, command))
+    });
+    let Some((ecu_index, command)) = chosen else {
+        return ImportedHealth {
+            ecu_name: "OBDb".to_string(),
+            ecu_index: 0,
+            request_name: String::new(),
+            did: None,
+            readings: Vec::new(),
+            error: Some("no convertible Mode-$22 command for any pack ECU".into()),
+        };
+    };
+    let ecu = &brand.ecus[ecu_index];
+    let did = command.did();
+    let defs = command.to_signal_defs();
+    let request_name = match did {
+        Some(d) => format!("OBDb DID 0x{d:04X}"),
+        None => "OBDb".to_string(),
+    };
+    if defs.is_empty() {
+        return ImportedHealth {
+            ecu_name: format!("OBDb 0x{:03X}", command.hdr.unwrap_or(0)),
+            ecu_index,
+            request_name,
+            did,
+            readings: Vec::new(),
+            error: Some("no convertible signals in matched command".into()),
+        };
+    }
+    let def_refs: Vec<&crate::signals::SignalDef> = defs.iter().collect();
+    let mut uds = UdsClient::new(transport, mode);
+    match crate::signals::read_live_signals(&mut uds, ecu.request_id, &def_refs) {
+        Ok(readings) => ImportedHealth {
+            ecu_name: format!("OBDb 0x{:03X}", command.hdr.unwrap_or(0)),
+            ecu_index,
+            request_name,
+            did,
+            readings: readings
+                .iter()
+                .map(|r| ImportedReading {
+                    did: r.def.did,
+                    name: r.def.name.to_string(),
+                    value: if r.value.is_finite() {
+                        Some(r.value)
+                    } else {
+                        None
+                    },
+                    unit: r.def.unit.to_string(),
+                    text: r.text.clone(),
+                    raw_value: r.raw_value,
+                })
+                .collect(),
+            error: None,
+        },
+        Err(e) => ImportedHealth {
+            ecu_name: format!("OBDb 0x{:03X}", command.hdr.unwrap_or(0)),
+            ecu_index,
+            request_name,
+            did,
+            readings: Vec::new(),
+            error: Some(e.to_string()),
+        },
+    }
+}
+
 /// Build a health report, optionally with an imported ddt4all
 /// live-data section from `imported_db`.
 pub fn build_health_report_with_imported<T: Transport>(
     transport: &mut T,
     brand: &'static BrandProfile,
     mode: SafetyMode,
-    imported_db: Option<&EcuDatabase>,
+    imported: Option<ImportedSource<'_>>,
 ) -> HealthReport {
     let mut modules = Vec::with_capacity(brand.ecus.len());
     {
@@ -317,7 +405,7 @@ pub fn build_health_report_with_imported<T: Transport>(
         offline_modules,
     );
 
-    let imported = imported_db.map(|db| read_imported_live(transport, brand, mode, db));
+    let imported = imported.map(|source| read_imported_live(transport, brand, mode, source));
 
     HealthReport {
         brand_id: brand.id,
@@ -762,7 +850,7 @@ mod tests {
         .unwrap();
         let mut mock = MockTransport::new(brand);
         let report =
-            build_health_report_with_imported(&mut mock, brand, SafetyMode::Simulation, Some(&db));
+            build_health_report_with_imported(&mut mock, brand, SafetyMode::Simulation, Some(ImportedSource::Ddt4all(&db)));
         let imp = report.imported.as_ref().expect("imported section");
         assert_eq!(imp.ecu_name, "EMS_TEST");
         assert_eq!(imp.ecu_index, 0); // send_id 0x7E0 matches Engine in the pack
@@ -790,7 +878,47 @@ mod tests {
             &mut MockTransport::new(brand),
             brand,
             SafetyMode::Simulation,
-            Some(&empty),
+            Some(ImportedSource::Ddt4all(&empty)),
+        );
+        let imp = report.imported.as_ref().unwrap();
+        assert!(imp.error.is_some());
+        assert!(imp.readings.is_empty());
+    }
+
+    #[test]
+    fn health_report_with_obdb_imported_signals() {
+        let brand = by_id("renault").unwrap();
+        let file = crate::obdb::ObdbFile::parse(
+            r#"{"commands":[{"hdr":"7E0","rax":"7E8","cmd":{"22":"2001"},"signals":[{"id":"RPM","name":"Engine speed","fmt":{"len":16,"div":4,"unit":"rpm"}}]}]}"#,
+        )
+        .unwrap();
+        let mut mock = MockTransport::new(brand);
+        let report = build_health_report_with_imported(
+            &mut mock,
+            brand,
+            SafetyMode::Simulation,
+            Some(ImportedSource::Obdb(&file)),
+        );
+        let imp = report.imported.as_ref().expect("imported section");
+        assert_eq!(imp.ecu_index, 0); // hdr 7E0 matches Engine
+        assert_eq!(imp.did, Some(0x2001));
+        assert!(imp.request_name.contains("2001"), "{}", imp.request_name);
+        assert!(imp.error.is_none(), "imported error: {:?}", imp.error);
+        assert_eq!(imp.readings.len(), 1);
+        assert_eq!(imp.readings[0].name, "Engine speed");
+        assert!(imp.readings[0].value.unwrap() > 0.0);
+        assert!(report.to_json_string().contains("\"imported\":{"));
+
+        // No command hdr matches any pack ECU -> captured error section.
+        let other = crate::obdb::ObdbFile::parse(
+            r#"{"commands":[{"hdr":"123","cmd":{"22":"2001"},"signals":[{"id":"X","fmt":{"len":16}}]}]}"#,
+        )
+        .unwrap();
+        let report = build_health_report_with_imported(
+            &mut MockTransport::new(brand),
+            brand,
+            SafetyMode::Simulation,
+            Some(ImportedSource::Obdb(&other)),
         );
         let imp = report.imported.as_ref().unwrap();
         assert!(imp.error.is_some());

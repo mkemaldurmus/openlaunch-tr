@@ -237,6 +237,35 @@ fn split_elm_addr(raw: &str, default_baud: u32) -> Result<(String, u32)> {
     Ok((raw.to_string(), default_baud))
 }
 
+/// An imported ECU file, either ddt4all (XML/JSON) or OBDb (JSON).
+enum LoadedImported {
+    Ddt4all(openlaunch_core::ddt4all_ecu::EcuDatabase),
+    Obdb(openlaunch_core::obdb::ObdbFile),
+}
+
+/// Load an imported ECU file, auto-detecting ddt4all vs OBDb JSON shape
+/// (OBDb files carry `commands` without `requests`/`data`).
+fn load_imported(input: &str) -> Result<LoadedImported> {
+    if input.trim_start().starts_with('{') {
+        if let Ok(value) = openlaunch_core::json::parse(input) {
+            let is_obdb = value.get("commands").is_some() && value.get("requests").is_none();
+            let is_ddt = value.get("requests").is_some() || value.get("data").is_some();
+            if is_obdb && !is_ddt {
+                return Ok(LoadedImported::Obdb(
+                    openlaunch_core::obdb::ObdbFile::parse(input)?,
+                ));
+            }
+        }
+        Ok(LoadedImported::Ddt4all(
+            openlaunch_core::ddt4all_ecu::EcuDatabase::parse_json(input)?,
+        ))
+    } else {
+        Ok(LoadedImported::Ddt4all(
+            openlaunch_core::ddt4all_ecu::EcuDatabase::parse(input)?,
+        ))
+    }
+}
+
 /// Load an imported ddt4all ECU database (JSON or XML, auto-detected).
 fn load_ecu_db(input: &str) -> Result<openlaunch_core::ddt4all_ecu::EcuDatabase> {
     if input.trim_start().starts_with('{') {
@@ -813,12 +842,20 @@ fn run(parsed: &Parsed) -> Result<String> {
                 Some(path) => {
                     let input = std::fs::read_to_string(path)
                         .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
-                    let db = load_ecu_db(&input)?;
+                    let loaded = load_imported(&input)?;
+                    let source = match &loaded {
+                        LoadedImported::Ddt4all(db) => {
+                            openlaunch_core::health::ImportedSource::Ddt4all(db)
+                        }
+                        LoadedImported::Obdb(file) => {
+                            openlaunch_core::health::ImportedSource::Obdb(file)
+                        }
+                    };
                     build_health_report_with_imported(
                         &mut transport,
                         brand,
                         parsed.mode,
-                        Some(&db),
+                        Some(source),
                     )
                 }
                 None => build_health_report(&mut transport, brand, parsed.mode),
@@ -1666,19 +1703,35 @@ fn run(parsed: &Parsed) -> Result<String> {
                 _ => false,
             };
             #[allow(unused_assignments)]
-            let mut imported_db: Option<openlaunch_core::ddt4all_ecu::EcuDatabase> = None;
+            let mut imported_storage: Option<LoadedImported> = None;
             #[allow(unused_assignments)]
             let mut imported_defs: Vec<SignalDef> = Vec::new();
             let (defs, samples_raw) = if parsed.ecu_file.is_some() && !explicit_signals {
                 let path = parsed.ecu_file.as_deref().unwrap();
                 let input = std::fs::read_to_string(path)
                     .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
-                imported_db = Some(load_ecu_db(&input)?);
-                let db = imported_db.as_ref().unwrap();
-                let req = db.first_live_request().ok_or_else(|| {
-                    Error::Protocol(format!("no live-read request in ECU file {path}"))
-                })?;
-                imported_defs = db.request_signals(req);
+                imported_storage = Some(load_imported(&input)?);
+                match imported_storage.as_ref().unwrap() {
+                    LoadedImported::Ddt4all(db) => {
+                        let req = db.first_live_request().ok_or_else(|| {
+                            Error::Protocol(format!(
+                                "no live-read request in ECU file {path}"
+                            ))
+                        })?;
+                        imported_defs = db.request_signals(req);
+                    }
+                    LoadedImported::Obdb(file) => {
+                        let command =
+                            file.first_live_command(Some(ecu.request_id))
+                                .ok_or_else(|| {
+                                    Error::Protocol(format!(
+                                        "no convertible OBDb command for ECU 0x{:03X} in {path}",
+                                        ecu.request_id
+                                    ))
+                                })?;
+                        imported_defs = command.to_signal_defs();
+                    }
+                }
                 if imported_defs.is_empty() {
                     return Err(Error::Protocol(format!(
                         "no convertible signals in first live request of {path}"
@@ -2793,8 +2846,11 @@ Request <input id="reqname" size="24" placeholder="request name (run-file/functi
 <script>
 const $=id=>document.getElementById(id);
 async function run(args){
+  const payload={args,mode:$('mode').value};
+  const ef=($('ecufile')&&$('ecufile').value.trim())||'';
+  if(ef) payload.ecu_file=ef;
   const r=await fetch('/api/run',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({args,mode:$('mode').value})});
+    body:JSON.stringify(payload)});
   const d=await r.json();
   $('out').textContent=JSON.stringify(d.output??d,null,2);
   return d;
@@ -2914,6 +2970,9 @@ fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
                         )
                     }
                 };
+            }
+            if let Some(p) = value.get("ecu_file").and_then(Json::as_str) {
+                line_parsed.ecu_file = Some(p.to_string());
             }
             match run(&line_parsed) {
                 Ok(output) => (200, format!("{{\"ok\":true,\"output\":{output}}}")),
@@ -3216,6 +3275,27 @@ mod tests {
         let (status, resp) = handle_http_request(req.as_bytes(), &base);
         assert_eq!(status, 200);
         assert!(resp.contains("780 rpm"), "{resp}");
+
+        // Per-request ecu_file: health picks up the imported section.
+        let obdb_path = dir.join("openlaunch-web-smoke-obdb.json");
+        std::fs::write(
+            &obdb_path,
+            r#"{"commands":[{"hdr":"7E0","rax":"7E8","cmd":{"22":"2001"},"signals":[{"id":"RPM","name":"Engine speed","fmt":{"len":16,"div":4,"unit":"rpm"}}]}]}"#,
+        )
+        .unwrap();
+        let body = format!(
+            "{{\"args\":[\"health\",\"renault\"],\"ecu_file\":\"{}\"}}",
+            obdb_path.display().to_string().replace('\\', "\\\\")
+        );
+        let req = format!(
+            "POST /api/run HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let (status, resp) = handle_http_request(req.as_bytes(), &base);
+        assert_eq!(status, 200);
+        assert!(resp.contains("\"imported\":{"), "{resp}");
+        assert!(resp.contains("rpm"), "{resp}");
     }
 
     #[test]
