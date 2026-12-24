@@ -82,7 +82,7 @@
 | Katman | WP11 Sonrası Gerçek Güven | Gerçek Araca Bağlanmadan Önce Şart |
 | :--- | :---: | :--- |
 | Kendi protokol & güvenlik kodumuz (`ELM327`, `ISO-TP`, 11/29-bit, `CAN-FD`, `UDS`, `DoIP`, `KWP`, `J2534`, `SafetyMode::RealReadOnly`) | **~%95–99** | 3 gerçek bug kapalı + tüm `run_cross_tests.py` (çift yönlü) yeşil + fault-injection/bypass testleri yeşil |
-| Test vektörü olan `0x27` Seed→Key (`IC204`, `HyundaiSIMK`, `VAG SA2`, `EDC15 Lvl41`) | **~%99–100** *(o SW sürümü için)* | Tüm vektör testleri bit-for-bit yeşil |
+| Test vektörü olan `0x27` Seed→Key (`IC204`, `HyundaiSIMK`, `VAG SA2`, `EDC15 Lvl41`) | **~%99–100** *(o SW sürümü için)* | Tüm vektör testleri bit-for-bit yeşil — **sağlandı:** IC204 16/16, HyundaiSIMK 6/6, SA2 4/4, EDC15 Lvl41 40/40 |
 | Salt-okunur DTC / DBC / resmi OEM kılavuz verileri | **~%80–95** *(araç riski: **%0**)* | `RealReadOnly` kapısı doğrulanmış |
 | Forum / topluluk kaynaklı **yazma/kodlama** byte'ları (`Fiat PROXI`, `PQ25`, `MJD`) | **~%40–70** | **Yazmadan önce** bench ECU veya gerçek araçta tam `read-before-write` yedek zorunlu (`vehicle_verified: false` kalır!) |
 | Kapalı / SGW / SFD / olmayan veriler (`Egea 356` tam 0..235 PROXI, `MJD` `0x31`, Chery/TOGG) | **%0** | Yalnız gerçek donanım / Y-splitter loglamasıyla eklenir |
@@ -155,12 +155,12 @@ Entegrasyon (seri, ana ajan):
 | :--- | :---: | :--- |
 | `wp11-proto-fixes` | `24b91b8` | 3 gerçek ISO hatası kapandı: `obd.rs` count-byte (0/1/N + multi-frame + legacy), `doip.rs` Table 24 9/13-byte + `activation_type=0x00` + TCP announcement kaldırıldı; 9 regresyon testi. |
 | `wp11-fault-sim` | `2c4cfdc` | `fault_sim.rs`: 45 offline test (malformed ISO-TP, kısa CF, FC hataları, NRC fırtınası, S3 timeout, yazma ortasında kopma, 29-bit Fiat, `0x7DF` çoklu-ECU, `RealReadOnly` bypass negatifleri). |
-| `wp11-vectors` | `7ffcfcd` | `conformance_vectors.rs`: Zephyr 16/18 geçti + 2 ignored (zamanlayıcı state-machine yok); HyundaiSIMK 6/6; SA2 4/4; KW1281 `Formula34` 1/1; parser 7/7. `IC204` 16 vektör atlandı (`seedkey.rs`'de sağlayıcı yok). |
+| `wp11-vectors` | `7ffcfcd` → `3a127e0` | Zephyr **18/18 aktif** (16 vektör + 2 timeout `TimedSender`/`TimedReassembler` enjekte ms saatiyle); HyundaiSIMK 6/6; SA2 4/4; **IC204 portu + 16/16 bit-for-bit**; EDC15 Lvl41 40/40; EDC15 checksum 12/12 (C166 decoder + shared-tail); KWP2000 addressing 4/4 + stale-byte 1/1 + `SensorValue` tüm satırlar; parser 7/7. |
 | `wp11-cross-pipeline` | `c7767b7` | `tools/run_cross_tests.py` + `tools/replay_ecu.py`: **55 PASS / 0 FAIL / 6 SKIP**; 10 marka, ELM327-emulator TCP+PTY (0-DTC + dolu DTC + multi-frame), çift yönlü DoIP, `.asc`/`.candump`/Fiat 29-bit replay. |
 | Seri entegrasyon | current `main` | `.github/workflows/ci.yml`: Linux 10 marka `vcan0` + CAN-FD + 29-bit Fiat `vcan_fiat29` testi + `socat` PTY; Windows ELM327/DoIP TCP loopback + `openlaunch-can-sim.exe` Linux-only doğrulaması. |
 
 **Kanıtlanan doğrulama:**
-- `cargo test --workspace --offline --locked` → **575 core + 57 CLI passed, 0 failed** (+2 core ignored timing vektörü, +1 CLI ignored CI `vcan0` testi).
+- `cargo test --workspace --offline --locked` → **592 core + 57 CLI passed, 0 failed** (+1 CLI ignored CI `vcan0` testi).
 - `cargo clippy --workspace --offline --locked --all-targets -- -D warnings` → temiz; `cargo build --workspace --release --offline --locked` → yeşil.
 - `data/test_tools/.venv/bin/python tools/run_cross_tests.py` → **55 PASS, 0 FAIL, 6 SKIP (61 checks)**.
 - `python3 tools/replay_ecu.py --selftest` ve deterministik replay çıktısı doğrulandı (`replay-deterministic` sha eşit).
@@ -168,6 +168,6 @@ Entegrasyon (seri, ana ajan):
 **Dürüst güven matrisi — WP11 sonrası durum:**
 - Protokol/ISO (3 bug + cross pipeline): **yüksek güven** — bağımsız `ELM327-emulator` TCP+PTY ve `doipclient 1.3.0` çift yönlü testler yeşil; gerçek araçta hâlâ `vehicle_verified: false`.
 - Güvenlik (`RealReadOnly`): **yüksek güven** — `fault_sim` 45 testiyle 256 SID + tüm yardımcı yollar hatta yazma çerçevesi çıkarmadı.
-- Seed-key: **kısmi** — HyundaiSIMK 6/6, SA2 4/4, KW1281 1/1; **IC204 16 vektörü açık** (port yok); Zephyr 2 zamanlayıcı vakası açık.
+- Seed-key: **IC204 16/16, HyundaiSIMK 6/6, SA2 4/4, EDC15 Lvl41 40/40** bit-for-bit yeşil; Zephyr 18/18 aktif (2 timeout enjekte saatle); KWP2000 addressing/stale + SensorValue tüm satırlar + EDC15 checksum 12/12. Açık: cluster/VDO/Marelli key-finder, DumpMixedContent/FindAndParsePartNumber, late-PD checksum sürücüsü.
 - OEM/forum verisi: `vehicle_verified: false` korunur; PROXI/Marelli/forum kaynaklı yazma byte'ları **~%40–70** güven, yedeksiz yazma yok.
-- Kalan açık sınır: 6 opsiyonel dış araç SKIP'i, Windows CI adımlarının gerçek CI koşusu, fiziksel araç/donanım doğrulaması.
+- Kalan açık sınır: cluster/VDO/Marelli key-finder, DumpMixedContent/FindAndParsePartNumber, late-PD checksum sürücüsü; 6 opsiyonel dış araç SKIP'i; Windows CI adımlarının gerçek CI koşusu; fiziksel araç/donanım doğrulaması yok (`vehicle_verified: false`).

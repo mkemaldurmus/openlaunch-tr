@@ -227,9 +227,10 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
 ✅ Analysis      JSON + printable HTML health report · live-data JSONL logs · Pearson correlation across logs
 ✅ Security      16 seed-key algorithms (UnlockECU ports, PSA, VW/Audi SA2 bytecode VM) · read-only gate
 ✅ Interfaces    CLI · REPL · Web GUI with live chart · read-only MCP endpoint (POST /mcp) · launcher script
-✅ WP11 testbed   3 ISO bugs fixed (DTC count byte, DoIP Table 24, no TCP announcement), fault_sim 45 tests, Zephyr/SIMK/SA2/KW1281 vectors,
+✅ WP11 testbed   3 ISO bugs fixed (DTC count byte, DoIP Table 24, no TCP announcement), fault_sim 45 tests, Zephyr 18/18, IC204 16/16,
+                 HyundaiSIMK 6/6, SA2 4/4, EDC15 Lvl41 40/40, EDC15 checksum 12/12, KWP2000 addressing/stale + SensorValue vectors,
                  cross pipeline 55 PASS/0 FAIL/6 SKIP (10 brands + ELM327 TCP/PTY 0+DTC + bidirectional DoIP + trace replay), CI Linux vcan/29-bit/CAN-FD/PTY + Windows TCP
-✅ Quality       TDD, 575 core + 57 CLI tests passed (+3 ignored) at last green commit, Linux + Windows CI, offline tests/build
+✅ Quality       TDD, 592 core + 57 CLI tests passed (+1 ignored) at last green commit, Linux + Windows CI, offline tests/build
 ```
 
 **Not done yet (honest list):**
