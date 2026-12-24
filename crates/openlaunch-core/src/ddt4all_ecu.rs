@@ -12,12 +12,14 @@
 //! Display conversion in ddt4all is `(raw * step + offset) / divideby`;
 //! this module folds it into `scale`/`offset` for [`SignalDef`].
 
+use crate::isotp::{decode_single_frame, encode_flow_control, encode_frames, Reassembler};
 use crate::json::{self, Json};
 use crate::signals::{Endian, SignalDef};
-use crate::sim::SESSION_EXTENDED;
-use crate::transport::{Error, Result, SafetyMode, Transport};
+use crate::sim::{sim_key_for_seed, SESSION_DEFAULT, SESSION_EXTENDED, SIM_SEED};
+use crate::transport::{Error, Frame, Result, SafetyMode, Transport};
 use crate::uds::UdsClient;
 use crate::xml::{self, Element};
+use std::collections::VecDeque;
 
 /// ECU identification entry (`<AutoIdent>`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1052,6 +1054,414 @@ impl EcuDatabase {
     }
 }
 
+/// Synthetic field bytes for one received data item: ASCII definitions
+/// spell a VIN-like string (or the item name), list definitions rotate
+/// through their labels by tick, everything else is a deterministic
+/// sign-magnitude-free raw pattern (`1 << (8*(n-1))`).
+fn synth_field(data: &EcuDataDef, tick: u32, endian: Endian) -> Vec<u8> {
+    let n = data.bytescount.max(1);
+    if data.bytes_ascii {
+        let text = if data.name.to_ascii_lowercase().contains("vin") {
+            "VF112345678901234".to_string()
+        } else {
+            data.name
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .take(n)
+                .collect::<String>()
+                .to_ascii_uppercase()
+        };
+        let mut out = text.into_bytes();
+        out.resize(n, b' ');
+        out.truncate(n);
+        return out;
+    }
+    let raw: u64 = if !data.lists.is_empty() {
+        data.lists[(tick as usize) % data.lists.len()].0 as u64
+    } else if n >= 8 {
+        1
+    } else {
+        1u64 << (8 * (n as u32 - 1))
+    };
+    let mut out = vec![0u8; n];
+    for (i, byte) in out.iter_mut().enumerate() {
+        let shift = match endian {
+            Endian::Big => 8 * (n - 1 - i),
+            Endian::Little => 8 * i,
+        };
+        *byte = ((raw >> shift) & 0xFF) as u8;
+    }
+    out
+}
+
+/// Simulator ECU generated from an imported ddt4all definition file:
+/// answers DID reads and RoutineControl from the file's own requests
+/// and data definitions (synthetic values, session/security gating like
+/// the built-in simulator). Used when `--ecu-file` is given without a
+/// real transport, so health/live/function flows execute the imported
+/// definitions end-to-end in sim mode.
+pub struct ImportedTransport {
+    db: EcuDatabase,
+    session: u8,
+    unlocked: bool,
+    seed_outstanding: bool,
+    dtcs_cleared: bool,
+    routines: Vec<(u16, u8)>,
+    tick: u32,
+    inbox: VecDeque<Frame>,
+    rx: Reassembler,
+    rx_active: bool,
+    rx_fd: bool,
+}
+
+impl ImportedTransport {
+    pub fn new(db: EcuDatabase) -> Self {
+        ImportedTransport {
+            db,
+            session: SESSION_DEFAULT,
+            unlocked: false,
+            seed_outstanding: false,
+            dtcs_cleared: false,
+            routines: Vec::new(),
+            tick: 0,
+            inbox: VecDeque::new(),
+            rx: Reassembler::new(),
+            rx_active: false,
+            rx_fd: false,
+        }
+    }
+
+    fn recv_id(&self) -> u32 {
+        self.db
+            .meta
+            .recv_id
+            .unwrap_or_else(|| self.db.meta.send_id.map(|id| id + 8).unwrap_or(0x7E8))
+    }
+
+    fn routine_status(&self, rid: u16) -> u8 {
+        self.routines
+            .iter()
+            .find(|(id, _)| *id == rid)
+            .map(|(_, s)| *s)
+            .unwrap_or(0)
+    }
+
+    fn set_routine(&mut self, rid: u16, status: u8) {
+        if let Some((_, s)) = self.routines.iter_mut().find(|(id, _)| *id == rid) {
+            *s = status;
+        } else {
+            self.routines.push((rid, status));
+        }
+    }
+
+    fn record_size(&self, request: &EcuRequestDef, header_len: usize) -> usize {
+        let mut size = 0usize;
+        for item in &request.received_items {
+            if let Some(data) = self.db.data_by_name(&item.name) {
+                let start = (item.first_byte.saturating_sub(1)).saturating_sub(header_len);
+                size = size.max(start + data.bytescount.max(1));
+            }
+        }
+        size
+    }
+
+    /// Overlay synthesized fields onto a data-area buffer (no header):
+    /// `header_len` is the response header size (3 for 0x22, 4 for 0x31),
+    /// item offsets are response-stream absolute (`firstbyte - 1`).
+    fn overlay_fields(&self, request: &EcuRequestDef, buf: &mut [u8], header_len: usize) {
+        for item in &request.received_items {
+            if item.first_byte == 0 {
+                continue;
+            }
+            let Some(data) = self.db.data_by_name(&item.name) else {
+                continue;
+            };
+            let start = (item.first_byte - 1).saturating_sub(header_len);
+            let field = synth_field(data, self.tick, item.endian.unwrap_or(self.db.endianness));
+            if start + field.len() <= buf.len() {
+                buf[start..start + field.len()].copy_from_slice(&field);
+            }
+        }
+    }
+
+    fn handle_payload(&mut self, payload: &[u8]) -> Result<Vec<u8>> {
+        let sid = payload[0];
+        let nrc = |code: u8| -> Vec<u8> { vec![0x7F, sid, code] };
+        Ok(match sid {
+            0x10 => {
+                if payload.len() < 2 {
+                    nrc(0x13)
+                } else {
+                    let sub = payload[1];
+                    if sub == SESSION_DEFAULT || sub == SESSION_EXTENDED {
+                        self.session = sub;
+                        self.unlocked = false;
+                        self.seed_outstanding = false;
+                        vec![0x50, sub]
+                    } else {
+                        nrc(0x12)
+                    }
+                }
+            }
+            0x27 => {
+                if self.session != SESSION_EXTENDED {
+                    nrc(0x7F)
+                } else {
+                    match payload.get(1).copied() {
+                        Some(0x01) => {
+                            self.seed_outstanding = true;
+                            self.unlocked = false;
+                            let mut r = vec![0x67, 0x01];
+                            r.extend_from_slice(&SIM_SEED);
+                            r
+                        }
+                        Some(0x02) => {
+                            if !self.seed_outstanding {
+                                nrc(0x24)
+                            } else if payload.get(2..) == Some(sim_key_for_seed(&SIM_SEED).as_slice()) {
+                                self.seed_outstanding = false;
+                                self.unlocked = true;
+                                vec![0x67, 0x02]
+                            } else {
+                                nrc(0x35)
+                            }
+                        }
+                        _ => nrc(0x12),
+                    }
+                }
+            }
+            0x3E => vec![0x7E, payload.get(1).copied().unwrap_or(0)],
+            0x22 => {
+                if payload.len() < 3 || (payload.len() - 1) % 2 != 0 {
+                    nrc(0x13)
+                } else {
+                    let mut resp = vec![0x62];
+                    let mut failed = false;
+                    for pair in payload[1..].chunks_exact(2) {
+                        let did = u16::from_be_bytes([pair[0], pair[1]]);
+                        let found = self
+                            .db
+                            .requests
+                            .iter()
+                            .find(|r| r.read_did() == Some(did))
+                            .cloned();
+                        match found {
+                            Some(req) => {
+                                resp.extend_from_slice(pair);
+                                let size = self.record_size(&req, 3);
+                                let mut rec = vec![0u8; size];
+                                self.overlay_fields(&req, &mut rec, 3);
+                                resp.extend_from_slice(&rec);
+                            }
+                            None => {
+                                failed = true;
+                                break;
+                            }
+                        }
+                    }
+                    if failed {
+                        nrc(0x31)
+                    } else {
+                        resp
+                    }
+                }
+            }
+            0x31 => {
+                if self.session != SESSION_EXTENDED {
+                    nrc(0x7F)
+                } else if !self.unlocked {
+                    nrc(0x33)
+                } else if payload.len() < 4 {
+                    nrc(0x13)
+                } else {
+                    let sub = payload[1];
+                    let rid = u16::from_be_bytes([payload[2], payload[3]]);
+                    let known = self
+                        .db
+                        .service_requests()
+                        .iter()
+                        .any(|s| s.routine_id == Some(rid));
+                    if !known {
+                        nrc(0x31)
+                    } else {
+                        let status = match sub {
+                            0x01 => {
+                                self.set_routine(rid, 1);
+                                1
+                            }
+                            0x02 => {
+                                self.set_routine(rid, 2);
+                                2
+                            }
+                            0x03 => self.routine_status(rid),
+                            _ => {
+                                return Ok(nrc(0x12));
+                            }
+                        };
+                        let req = self
+                            .db
+                            .requests
+                            .iter()
+                            .find(|r| routine_id_of(r) == Some(rid))
+                            .cloned();
+                        let mut resp = vec![0x71, sub, payload[2], payload[3], status];
+                        if let Some(req) = req {
+                            let size = self.record_size(&req, 4).max(1);
+                            let mut rec = vec![0u8; size];
+                            self.overlay_fields(&req, &mut rec, 4);
+                            // Status slot at resp[4] stays authoritative;
+                            // data area starts right after it.
+                            resp.extend_from_slice(&rec[1..]);
+                        }
+                        resp
+                    }
+                }
+            }
+            0x19 => {
+                let sub = payload.get(1).copied().unwrap_or(0);
+                let codes: [&str; 2] = ["P0301", "P0171"];
+                let dtc_index = |code: &str| codes.iter().position(|c| c.eq_ignore_ascii_case(code));
+                match sub {
+                    0x01 => {
+                        let count = if self.dtcs_cleared { 0 } else { codes.len() };
+                        let mut r = vec![0x59, 0x01, 0xFF, 0x01];
+                        r.extend_from_slice(&(count as u16).to_be_bytes());
+                        r
+                    }
+                    0x02 | 0x0A => {
+                        let mut r = vec![0x59, sub, 0xFF];
+                        if !self.dtcs_cleared || sub == 0x0A {
+                            for code in codes {
+                                if let Ok(enc) = crate::dtc::encode_uds(code, 0x2F) {
+                                    r.extend_from_slice(&enc);
+                                    r.push(if self.dtcs_cleared { 0x00 } else { 0x2F });
+                                }
+                            }
+                        }
+                        r
+                    }
+                    0x04 | 0x06 => {
+                        if payload.len() < 6 {
+                            nrc(0x13)
+                        } else {
+                            let code = crate::dtc::decode_uds(&payload[2..5])
+                                .unwrap_or_default();
+                            match dtc_index(&code) {
+                                Some(idx) if !self.dtcs_cleared => {
+                                    let record = payload[5];
+                                    let mut r =
+                                        vec![0x59, sub, payload[2], payload[3], payload[4], 0x2F, record];
+                                    if sub == 0x04 {
+                                        let load = 45u8 + (idx as u8) * 5;
+                                        let coolant = 72u8 + (idx as u8) * 3 + 40;
+                                        let rpm = ((1450u16 + (idx as u16) * 120) * 4).to_be_bytes();
+                                        let speed = 42u8 + (idx as u8) * 4;
+                                        r.push(4);
+                                        r.extend_from_slice(&[0x01, 0x04, load]);
+                                        r.extend_from_slice(&[0x01, 0x05, coolant]);
+                                        r.extend_from_slice(&[0x01, 0x0C]);
+                                        r.extend_from_slice(&rpm);
+                                        r.extend_from_slice(&[0x01, 0x0D, speed]);
+                                    } else {
+                                        r.push(3 + idx as u8);
+                                        r.push(15u8.saturating_sub(idx as u8));
+                                        r.extend_from_slice(
+                                            &(123456u32 + (idx as u32) * 1250).to_be_bytes(),
+                                        );
+                                        r.extend_from_slice(
+                                            &(14100u16 - (idx as u16) * 150).to_be_bytes(),
+                                        );
+                                    }
+                                    r
+                                }
+                                _ => nrc(0x31),
+                            }
+                        }
+                    }
+                    _ => nrc(0x12),
+                }
+            }
+            0x14 => {
+                self.dtcs_cleared = true;
+                vec![0x54]
+            }
+            _ => nrc(0x11),
+        })
+    }
+
+    fn respond(&mut self, payload: &[u8]) -> Result<()> {
+        let response = self.handle_payload(payload)?;
+        self.tick = self.tick.wrapping_add(1);
+        let encoded = if self.rx_fd {
+            crate::isotp::encode_frames_fd(&response)?
+        } else {
+            encode_frames(&response)?
+        };
+        self.rx_fd = false;
+        let recv_id = self.recv_id();
+        for data in encoded {
+            self.inbox.push_back(Frame::standard(recv_id, data));
+        }
+        Ok(())
+    }
+}
+
+impl Transport for ImportedTransport {
+    fn send(&mut self, frame: &Frame) -> Result<()> {
+        if let Some(send_id) = self.db.meta.send_id {
+            if frame.id != send_id && frame.id != 0x7DF {
+                return Ok(());
+            }
+        }
+        let Some(first) = frame.data.first().copied() else {
+            return Ok(());
+        };
+        if frame.data.len() > 8
+            || first == 0x00
+            || (first >> 4 == 1 && frame.data.get(1) == Some(&0))
+        {
+            self.rx_fd = true;
+        }
+        match first >> 4 {
+            0 => {
+                let payload = decode_single_frame(&frame.data)?;
+                if !payload.is_empty() {
+                    self.respond(&payload)?;
+                }
+            }
+            1 => match self.rx.push(&frame.data)? {
+                Some(payload) => {
+                    self.rx_active = false;
+                    self.respond(&payload)?;
+                }
+                None => {
+                    self.rx_active = true;
+                    self.inbox.push_back(Frame::standard(
+                        self.recv_id(),
+                        encode_flow_control(0, 0, 0),
+                    ));
+                }
+            },
+            2 => {
+                if let Some(payload) = self.rx.push(&frame.data)? {
+                    self.rx_active = false;
+                    self.respond(&payload)?;
+                }
+            }
+            other => {
+                return Err(Error::Protocol(format!(
+                    "unexpected ISO-TP PCI on request {other:#x}"
+                )))
+            }
+        }
+        Ok(())
+    }
+
+    fn recv(&mut self) -> Result<Option<Frame>> {
+        Ok(self.inbox.pop_front())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1575,6 +1985,73 @@ mod tests {
             ServiceAction::from(FunctionAction::Status),
             ServiceAction::Results
         );
+    }
+
+    const TRANSPORT_FIXTURE: &str = r#"{"endian":"Big","ecuname":"EMS_TEST","obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8"},"devices":[],
+    "requests":[
+      {"name":"ReadEngineSpeed","sentbytes":"22 20 01","receivebyte_dataitems":{"EngineSpeed":{"firstbyte":4},"CoolantTemp":{"firstbyte":6}}},
+      {"name":"OilReset","sentbytes":"31 01 FF 00","receivebyte_dataitems":{"Status":{"firstbyte":5}}},
+      {"name":"ReadVin","sentbytes":"22 F1 90","receivebyte_dataitems":{"Vin":{"firstbyte":4}}}
+    ],
+    "data":{
+      "EngineSpeed":{"bitscount":16,"bytescount":2,"scaled":true,"step":1,"offset":0,"divideby":4,"unit":"rpm"},
+      "CoolantTemp":{"bitscount":8,"bytescount":1,"scaled":true,"step":1,"offset":-40,"divideby":1,"unit":"°C"},
+      "Status":{"bitscount":8,"bytescount":1},
+      "Vin":{"bitscount":136,"bytescount":17,"bytesascii":true}
+    }}"#;
+
+    #[test]
+    fn imported_transport_answers_reads_and_routines() {
+        let db = EcuDatabase::parse_json(TRANSPORT_FIXTURE).unwrap();
+        let mut transport = ImportedTransport::new(db);
+        let mut client = UdsClient::new(&mut transport, crate::transport::SafetyMode::Simulation);
+        let req = 0x7E0;
+
+        // DID reads synthesized from definitions (tick 0 patterns).
+        let record = client.read_did(req, 0x2001).unwrap();
+        assert_eq!(record, vec![0x01, 0x00, 0x01]);
+        let vin = client.read_did(req, 0xF190).unwrap();
+        assert_eq!(vin, b"VF112345678901234".to_vec());
+
+        // Unknown DID -> NRC 0x31; wrong CAN id -> silence -> timeout.
+        assert_eq!(
+            client.read_did(req, 0x9999),
+            Err(crate::transport::Error::Nrc { service: 0x22, code: 0x31 })
+        );
+        assert_eq!(
+            client.read_did(0x7E1, 0x2001),
+            Err(crate::transport::Error::Timeout)
+        );
+
+        // Guided routine flow: session + security (simulator key), then
+        // start/results/stop status transitions from the state machine.
+        client
+            .diagnostic_session_control(req, crate::sim::SESSION_EXTENDED)
+            .unwrap();
+        client
+            .security_access(req, 0x01, crate::sim::sim_key_for_seed)
+            .unwrap();
+        assert_eq!(client.start_routine(req, 0xFF00).unwrap(), vec![0x01]);
+        assert_eq!(client.routine_results(req, 0xFF00).unwrap(), vec![0x01]);
+        assert_eq!(client.stop_routine(req, 0xFF00).unwrap(), vec![0x02]);
+    }
+
+    #[test]
+    fn imported_transport_resolves_live_signals_end_to_end() {
+        let db = EcuDatabase::parse_json(TRANSPORT_FIXTURE).unwrap();
+        let req_def = db.request_by_name("ReadEngineSpeed").unwrap().clone();
+        let defs = db.request_signals(&req_def);
+        assert_eq!(defs.len(), 2);
+        // Second parse backs the transport; defs borrow from the first.
+        let db2 = EcuDatabase::parse_json(TRANSPORT_FIXTURE).unwrap();
+        let mut transport = ImportedTransport::new(db2);
+        let mut client = UdsClient::new(&mut transport, crate::transport::SafetyMode::Simulation);
+        let refs: Vec<&crate::signals::SignalDef> = defs.iter().collect();
+        let readings =
+            crate::signals::read_live_signals(&mut client, 0x7E0, &refs).unwrap();
+        assert_eq!(readings[0].raw_value, 256);
+        assert_eq!(readings[0].value, 64.0);
+        assert_eq!(readings[1].value, -39.0);
     }
 
     #[test]

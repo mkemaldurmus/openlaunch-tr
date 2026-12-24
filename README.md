@@ -512,7 +512,11 @@ importer auto-detects JSON vs XML. Verified against a full `ecu.zip`
 extract (5,674 ECU JSON files, kept local-only under `data/`):
 **all 5,674 files parse**; e.g. the EMS312x file resolves 2,318 live
 signals across 797 read requests out of 3,086 data definitions and
-1,428 requests.
+1,428 requests. In sim mode with `--ecu-file` and no real transport,
+commands run against a simulator ECU generated from the imported file
+itself (DID reads and routines answered from its definitions, synthetic
+deterministic values), so health/live/function flows execute imported
+definitions end-to-end without hardware.
 
 ### SecurityAccess seed-key algorithms
 

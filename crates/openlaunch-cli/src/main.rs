@@ -240,6 +240,7 @@ enum CliTransport {
     Doip(DoipTransport),
     #[cfg(windows)]
     J2534(openlaunch_core::j2534::J2534Transport<openlaunch_core::j2534::WinJ2534>),
+    Imported(openlaunch_core::ddt4all_ecu::ImportedTransport),
 }
 
 impl Transport for CliTransport {
@@ -250,6 +251,7 @@ impl Transport for CliTransport {
             #[cfg(target_os = "linux")]
             CliTransport::Can(t) => t.send(frame),
             CliTransport::Doip(t) => t.send(frame),
+            CliTransport::Imported(t) => t.send(frame),
             #[cfg(windows)]
             CliTransport::J2534(t) => t.send(frame),
         }
@@ -262,6 +264,7 @@ impl Transport for CliTransport {
             #[cfg(target_os = "linux")]
             CliTransport::Can(t) => t.recv(),
             CliTransport::Doip(t) => t.recv(),
+            CliTransport::Imported(t) => t.recv(),
             #[cfg(windows)]
             CliTransport::J2534(t) => t.recv(),
         }
@@ -373,6 +376,21 @@ fn open_transport(parsed: &Parsed, brand: &'static BrandProfile) -> Result<CliTr
             return Err(Error::Protocol(
                 "--can (SocketCAN) is only supported on Linux; use --elm host:port elsewhere".into(),
             ));
+        }
+    }
+    // Imported-simulator: --ecu-file in sim mode without a real
+    // transport answers from the imported ddt4all definitions.
+    if parsed.mode == SafetyMode::Simulation {
+        if let Some(path) = &parsed.ecu_file {
+            let input = std::fs::read_to_string(path)
+                .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+            if let LoadedImported::Ddt4all(db) = load_imported(&input)? {
+                return Ok(CliTransport::Imported(
+                    openlaunch_core::ddt4all_ecu::ImportedTransport::new(db),
+                ));
+            }
+            // OBDb files keep the built-in simulator transport; their
+            // signals are read through it via live-obdb/health.
         }
     }
     match &parsed.elm {
