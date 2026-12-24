@@ -1737,3 +1737,21 @@ WP8 (`a1f8657`) sonrası yürütülen kapsamlı açık-web/repo araştırmasıyl
   - `wp9-bmw-mb` → `bmw_mb_extra.rs` (`gtsulaia-bimmercode` 9.876 BMW hex DTC + B48 PID + MS42/MS43 wiki + MB W203 7 sekme / W204 bus logları)
   - `wp9-renault-dacia` → `renault_wp9.rs` (`canze-plus/Spring/*.csv` Dacia Spring + `k9k-pids` + `renault-5-e-tech-obd` + `leverandco` 61 DF→DTC→P)
   - `wp9-sheets-community` → `community_sheets.rs` (`gm_gmlan_bible` 31 sekme + `ford_fiesta_mk7_can.csv` + `nissan_can` 11 sekme + `volvo_p3_pids` + Elantra CN7 + GR Yaris + VW MEB/Simos/e-Up)
+
+### 12.6 WP10 — Fiat TR, Seed-Key/Servis Rutinleri, Kılavuzlar ve Birleşik SQLite İndeksi (Paralel 5 Şerit)
+
+WP9 (`f8a6ceb`, `clippy -D warnings` temiz) sonrasında tamamlanan 9 dilli Fiat TR, seed-key/servis rutinleri ve PDF/teşhis kılavuzu araştırmalarının tüm raporları `main`'e taşındı ve sıfır-çakışmalı entegrasyon planı [`docs/WP10_PARALLEL_PLAN.md`](docs/WP10_PARALLEL_PLAN.md) dosyasına yazıldı:
+
+- **Kaynak raporlar:**
+  - [`docs/FIAT_TR_DEEP_RESEARCH.md`](docs/FIAT_TR_DEEP_RESEARCH.md) (`data/stellantis/fiat_tr/`, 77 MB — `fiat_fca_29bit_uds_pids.json` 177+51+55 kayıt, 16 kaynaklı PROXI byte, `fl_proxi_1.pdf`, `kalkofen_marelli.pdf`, `ducato-x250-tr`/`ducato-2023-tr`, `suzuki-passthru-pro` `D13A`/DPF)
+  - [`docs/SERVICE_ROUTINES_AND_SEEDKEY_RESEARCH.md`](docs/SERVICE_ROUTINES_AND_SEEDKEY_RESEARCH.md) (`data/staged/seedkey_and_routines/`, 82 MB — `UnlockECU` `db.json` 3.039 ECU + 43 C# algoritma, `psa-seedkey-algorithm`, `mqb_contitool` 49 MB, `beemuu` 24 MB, `vag-kw1281test`, `ford_seedkey_jjtech_gist.py`, `hmg-gkflasher`)
+  - [`docs/MANUALS_PIPELINE_REPORT.md`](docs/MANUALS_PIPELINE_REPORT.md) (`data/staged/manuals_pipeline/`, 92 MB — 84 PDF + `.txt`, Fiat `EDC16C39` 110 DTC + servis komut blokları, VAG `PQ25` 39 byte/bit VCDS kuralı, 49 gerçek teşhis raporu / 56 `DF`+`OBD` kodu, 25 VW SSP PDF / 61'lik katalog)
+- **Doğruluk / `Provenance` zorunluluğu:** Tüm yeni modüller ve birleşik SQLite indeksi `source`, `license`, `confidence` (`oem_manual` | `multi_source_confirmed` | `forum_reported` | `imported_unverified`) ve **`vehicle_verified: false`** alanlarını taşır; donanım doğrulaması olmadan hiçbir kayıt sahte biçimde `verified: true` işaretlenmez.
+- **Mimari kural:** `openlaunch-core` `std-only` kalır (`rusqlite` eklenmez). Birleşik SQLite indeksi (`data/openlaunch_unified.sqlite`, FTS5) Python 3 stdlib scripti (`tools/build_unified_sqlite.py`) ile üretilir ve `data/` gitignored kalır.
+- **Paralel şeritler (5 bağımsız worktree):**
+  - `wp10-fiat-tr` → `crates/openlaunch-core/src/fiat_tr_extra.rs`
+  - `wp10-seedkey-db` → `crates/openlaunch-core/src/seedkey_db.rs`
+  - `wp10-manuals-kb` → `crates/openlaunch-core/src/manuals_kb.rs`
+  - `wp10-mqb-kw1281` → `crates/openlaunch-core/src/mqb_kw1281_extra.rs`
+  - `wp10-unified-sqlite` → `tools/build_unified_sqlite.py` + `tools/test_unified_sqlite.py`
+- **Kapalı kalan sınır:** Fiat tam 0..235 PROXI tabloları (`Egea 356` / `Doblo 263` / `Fiorino 225` / `Linea 323`), `MJD6F3`/`MJD8F`/`MJD9DF` `0x31` zorla DPF rejenerasyonu ve `IMA` enjektör kodlama rutinleri, Magneti Marelli `0x27` seed-key, Chery/TOGG ve SGW/SFD kilitli 2018+/2020+ yazma komutları açık internette yoktur; yalnız fiziksel araç + Y-splitter/`CANable` dinlemesiyle doğrulanabilir.
