@@ -1044,6 +1044,16 @@ fn oem_catalog_json(cat: &OemCatalog) -> Json {
             Json::Number(cat.projects_total as f64),
         ),
         ("has_all_project".into(), Json::Bool(cat.has_all_project)),
+        (
+            "manifest".into(),
+            Json::Object(vec![
+                ("present".into(), Json::Bool(cat.manifest_present)),
+                (
+                    "entries".into(),
+                    Json::Number(cat.manifest_entries as f64),
+                ),
+            ]),
+        ),
         ("vehicles_total".into(), Json::Number(real.len() as f64)),
         ("training_total".into(), Json::Number(training as f64)),
         ("matched_vehicles".into(), Json::Number(matched as f64)),
@@ -1104,6 +1114,16 @@ fn oem_stats_json(cat: &OemCatalog, parsed: &Parsed) -> Json {
             Json::Number(cat.projects_total as f64),
         ),
         ("has_all_project".into(), Json::Bool(cat.has_all_project)),
+        (
+            "manifest".into(),
+            Json::Object(vec![
+                ("present".into(), Json::Bool(cat.manifest_present)),
+                (
+                    "entries".into(),
+                    Json::Number(cat.manifest_entries as f64),
+                ),
+            ]),
+        ),
         ("vehicles_total".into(), Json::Number(real.len() as f64)),
         ("training_total".into(), Json::Number(training as f64)),
         ("matched_vehicles".into(), Json::Number(matched as f64)),
@@ -6947,12 +6967,21 @@ mod tests {
             }"#,
         )
         .unwrap();
+        std::fs::write(
+            ecu_dir.join("db.json"),
+            r#"{"X52_EMS.json":{"projects":["x52"]},"X79_ABS.json":{"projects":["x79ph2"]}}"#,
+        )
+        .unwrap();
         let d = dir.to_string_lossy().to_string();
 
         let mut parsed = test_parsed(SafetyMode::Simulation);
         parsed.args = vec!["oem-stats".into(), d.clone()];
         let out = run(&parsed).unwrap();
         assert!(out.contains("\"command\":\"oem-stats\""), "{out}");
+        assert!(
+            out.contains("\"manifest\":{\"present\":true,\"entries\":2}"),
+            "{out}"
+        );
         assert!(out.contains("\"projects_total\":5"), "{out}");
         assert!(out.contains("\"vehicles_total\":3"), "{out}");
         assert!(out.contains("\"training_total\":1"), "{out}");
@@ -7034,6 +7063,10 @@ mod tests {
         let out = run(&parsed).unwrap();
         assert!(out.contains("\"brands\":["), "{out}");
         assert!(out.contains("\"oem\":{"), "{out}");
+        assert!(
+            out.contains("\"manifest\":{\"present\":true,\"entries\":2}"),
+            "{out}"
+        );
         assert!(out.contains("\"vehicles_total\":3"), "{out}");
         assert!(out.contains("\"training_total\":1"), "{out}");
         assert!(out.contains("\"matched_vehicles\":2"), "{out}");

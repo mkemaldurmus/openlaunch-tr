@@ -27,7 +27,7 @@ use std::time::UNIX_EPOCH;
 /// Default cache file written inside the ddt4all data root.
 pub const CACHE_FILE: &str = ".oem-index.cache.json";
 /// Cache format version; mismatches rebuild the cache.
-pub const CACHE_VERSION: u32 = 1;
+pub const CACHE_VERSION: u32 = 2;
 
 /// Vehicle group derived from the ddt4all project name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -461,14 +461,18 @@ struct Fingerprint {
     file_count: usize,
     total_bytes: u64,
     max_mtime_ms: u64,
+    manifest_bytes: u64,
+    manifest_mtime_ms: u64,
 }
 
 impl Fingerprint {
-    fn of(paths: &[PathBuf]) -> Self {
+    fn of(paths: &[PathBuf], manifest: Option<&Path>) -> Self {
         let mut fp = Fingerprint {
             file_count: paths.len(),
             total_bytes: 0,
             max_mtime_ms: 0,
+            manifest_bytes: 0,
+            manifest_mtime_ms: 0,
         };
         for path in paths {
             let Ok(meta) = std::fs::metadata(path) else {
@@ -484,6 +488,16 @@ impl Fingerprint {
                 }
             }
         }
+        if let Some(path) = manifest {
+            if let Ok(meta) = std::fs::metadata(path) {
+                fp.manifest_bytes = meta.len();
+                if let Ok(modified) = meta.modified() {
+                    if let Ok(dur) = modified.duration_since(UNIX_EPOCH) {
+                        fp.manifest_mtime_ms = dur.as_millis() as u64;
+                    }
+                }
+            }
+        }
         fp
     }
 
@@ -495,6 +509,14 @@ impl Fingerprint {
                 "max_mtime_ms".into(),
                 Json::Number(self.max_mtime_ms as f64),
             ),
+            (
+                "manifest_bytes".into(),
+                Json::Number(self.manifest_bytes as f64),
+            ),
+            (
+                "manifest_mtime_ms".into(),
+                Json::Number(self.manifest_mtime_ms as f64),
+            ),
         ])
     }
 
@@ -503,18 +525,59 @@ impl Fingerprint {
         let file_count = v.get("file_count").and_then(Json::as_f64)?;
         let total_bytes = v.get("total_bytes").and_then(Json::as_f64)?;
         let max_mtime_ms = v.get("max_mtime_ms").and_then(Json::as_f64)?;
-        if file_count < 0.0 || total_bytes < 0.0 || max_mtime_ms < 0.0 {
+        let manifest_bytes = v.get("manifest_bytes").and_then(Json::as_f64)?;
+        let manifest_mtime_ms = v.get("manifest_mtime_ms").and_then(Json::as_f64)?;
+        if file_count < 0.0
+            || total_bytes < 0.0
+            || max_mtime_ms < 0.0
+            || manifest_bytes < 0.0
+            || manifest_mtime_ms < 0.0
+        {
             return None;
         }
         Some(Fingerprint {
             file_count: file_count as usize,
             total_bytes: total_bytes as u64,
             max_mtime_ms: max_mtime_ms as u64,
+            manifest_bytes: manifest_bytes as u64,
+            manifest_mtime_ms: manifest_mtime_ms as u64,
         })
     }
 }
 
-fn parse_cache(text: &str, expected: &Fingerprint) -> Option<(Vec<OemEcuFile>, Vec<String>)> {
+/// Parse the ddt4all `ecu-json/db.json` project manifest: a map of ECU
+/// file name to metadata including `projects` (project codes the file
+/// belongs to, e.g. `["x52"]`).
+fn load_manifest(path: &Path) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return out;
+    };
+    let Ok(root) = json::parse(&text) else {
+        return out;
+    };
+    let Some(entries) = root.as_object() else {
+        return out;
+    };
+    for (file, entry) in entries {
+        let projects: Vec<String> = entry
+            .get("projects")
+            .and_then(Json::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|p| p.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.insert(file.clone(), projects);
+    }
+    out
+}
+
+type ParsedCache = (Vec<OemEcuFile>, Vec<String>, usize, bool);
+
+fn parse_cache(text: &str, expected: &Fingerprint) -> Option<ParsedCache> {
     let doc = json::parse(text).ok()?;
     let version = doc.get("version").and_then(Json::as_f64)?;
     if version != CACHE_VERSION as f64 {
@@ -539,7 +602,18 @@ fn parse_cache(text: &str, expected: &Fingerprint) -> Option<(Vec<OemEcuFile>, V
                 .collect()
         })
         .unwrap_or_default();
-    Some((ecus, skipped))
+    let manifest_entries = doc
+        .get("manifest_entries")
+        .and_then(Json::as_f64)
+        .filter(|n| *n >= 0.0)
+        .map(|n| n as usize)
+        .unwrap_or(0);
+    let manifest_present = matches!(doc.get("manifest_present"), Some(Json::Bool(true)));
+    Some((ecus, skipped, manifest_entries, manifest_present))
+}
+
+fn is_reserved_json(name: &str) -> bool {
+    name.eq_ignore_ascii_case("projects.json") || name.eq_ignore_ascii_case("db.json")
 }
 
 fn list_json_files(dir: &Path) -> Result<Vec<PathBuf>> {
@@ -868,6 +942,10 @@ pub struct OemCatalog {
     pub cache_path: Option<String>,
     pub cache_hit: bool,
     pub cache_written: bool,
+    /// True when `ecu-json/db.json` (ddt4all project manifest) was present.
+    pub manifest_present: bool,
+    /// Number of entries in the manifest (0 when absent/unparseable).
+    pub manifest_entries: usize,
     ecu_dir: PathBuf,
     db: Ddt4allDb,
 }
@@ -912,14 +990,20 @@ impl OemCatalog {
 
         let ecu_subdir = root_dir.join("ecu-json");
         let (ecu_dir, ecu_paths) = if ecu_subdir.is_dir() {
-            let paths = list_json_files(&ecu_subdir)?;
+            let mut paths = list_json_files(&ecu_subdir)?;
+            paths.retain(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| !is_reserved_json(n))
+                    .unwrap_or(true)
+            });
             (ecu_subdir, paths)
         } else {
             let mut paths = list_json_files(&root_dir)?;
             paths.retain(|p| {
                 p.file_name()
                     .and_then(|n| n.to_str())
-                    .map(|n| !n.eq_ignore_ascii_case("projects.json"))
+                    .map(|n| !is_reserved_json(n))
                     .unwrap_or(true)
             });
             (root_dir.clone(), paths)
@@ -930,22 +1014,41 @@ impl OemCatalog {
             _ => root_dir.join(CACHE_FILE),
         };
         let cache_path = Some(cache_path_buf.to_string_lossy().into_owned());
-        let fingerprint = Fingerprint::of(&ecu_paths);
+        let manifest_path = ecu_dir.join("db.json");
+        let manifest_present = manifest_path.is_file();
+        let fingerprint = Fingerprint::of(
+            &ecu_paths,
+            if manifest_present {
+                Some(&manifest_path)
+            } else {
+                None
+            },
+        );
 
         let mut cache_hit = false;
         let mut ecus: Vec<OemEcuFile> = Vec::new();
         let mut skipped_files: Vec<String> = Vec::new();
+        let mut manifest_entries = 0usize;
         if !ecu_paths.is_empty() {
             if let Ok(text) = std::fs::read_to_string(&cache_path_buf) {
-                if let Some((cached, skipped)) = parse_cache(&text, &fingerprint) {
+                if let Some((cached, skipped, entries, _present)) =
+                    parse_cache(&text, &fingerprint)
+                {
                     ecus = cached;
                     skipped_files = skipped;
+                    manifest_entries = entries;
                     cache_hit = true;
                 }
             }
         }
 
         if !cache_hit {
+            let manifest = if manifest_present {
+                load_manifest(&manifest_path)
+            } else {
+                BTreeMap::new()
+            };
+            manifest_entries = manifest.len();
             for path in &ecu_paths {
                 let file_name = path
                     .file_name()
@@ -957,7 +1060,21 @@ impl OemCatalog {
                 };
                 let byte_size = text.len() as u64;
                 match EcuDatabase::parse_json(&text) {
-                    Ok(parsed) => ecus.push(summarize_ecu(&file_name, &parsed, byte_size)),
+                    Ok(parsed) => {
+                        let mut summary = summarize_ecu(&file_name, &parsed, byte_size);
+                        if let Some(projects) = manifest.get(&file_name) {
+                            for project in projects {
+                                if !summary
+                                    .declared_projects
+                                    .iter()
+                                    .any(|d| d.eq_ignore_ascii_case(project))
+                                {
+                                    summary.declared_projects.push(project.clone());
+                                }
+                            }
+                        }
+                        ecus.push(summary);
+                    }
                     Err(_) => skipped_files.push(file_name),
                 }
             }
@@ -968,6 +1085,11 @@ impl OemCatalog {
             let doc = Json::Object(vec![
                 ("version".into(), Json::Number(CACHE_VERSION as f64)),
                 ("fingerprint".into(), fingerprint.to_json()),
+                ("manifest_present".into(), Json::Bool(manifest_present)),
+                (
+                    "manifest_entries".into(),
+                    Json::Number(manifest_entries as f64),
+                ),
                 (
                     "ecus".into(),
                     Json::Array(ecus.iter().map(|e| e.to_cache_json()).collect()),
@@ -1033,11 +1155,18 @@ impl OemCatalog {
                 }
             }
             if !code.is_empty() {
-                if let Some(list) = declared_map.get(&code.to_ascii_uppercase()) {
+                let code_up = code.to_ascii_uppercase();
+                if let Some(list) = declared_map.get(&code_up) {
                     indices.extend(list.iter().copied());
-                }
-                if let Some(list) = declared_map.get(&key.to_ascii_uppercase()) {
-                    indices.extend(list.iter().copied());
+                } else {
+                    // Phase codes missing from the manifest (e.g. X82PH3)
+                    // fall back to the base code's declared project files.
+                    let base = match_token(&code);
+                    if base != code_up {
+                        if let Some(list) = declared_map.get(&base) {
+                            indices.extend(list.iter().copied());
+                        }
+                    }
                 }
             }
             let ecu_files = indices
@@ -1066,6 +1195,8 @@ impl OemCatalog {
             cache_path,
             cache_hit,
             cache_written,
+            manifest_present,
+            manifest_entries,
             ecu_dir,
             db,
         })
@@ -1745,7 +1876,8 @@ mod tests {
         assert!(!first.cache_hit);
         assert!(first.cache_written);
         let cache_text = std::fs::read_to_string(&cache).unwrap();
-        assert!(cache_text.contains("\"version\":1"));
+        assert!(cache_text.contains("\"version\":2"));
+        assert!(cache_text.contains("\"manifest_present\":false"));
         assert!(cache_text.contains("X52_EMS.json"));
 
         let second = OemCatalog::load(&r, Some(&c)).unwrap();
@@ -1951,6 +2083,80 @@ mod tests {
         // Normalized auto-ident lookup (identify auto-match helper).
         let matched = cat.match_ecu_files(&["sw01".to_string(), "nope".to_string()]);
         assert_eq!(matched, vec!["X52_EMS.json"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn manifest_links_projects_by_declared_codes_and_skips_db_json() {
+        let root = std::env::temp_dir().join(format!(
+            "openlaunch-oem-{}-manifest",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let ecu_dir = root.join("ecu-json");
+        std::fs::create_dir_all(&ecu_dir).unwrap();
+        std::fs::write(
+            root.join("projects.json"),
+            r#"{
+              "projects": {
+                "All": {"code":"ALL","addressing":{},"snat":{},"dnat":{},"snat_ext":{},"dnat_ext":{},"DoIP":{}},
+                "[X52] - Dacia Logan": {"code":"X52","addressing":{"02":["Injection","Engine"]},"snat":{"02":"7E0"},"dnat":{"02":"7E8"},"snat_ext":{},"dnat_ext":{},"DoIP":{}},
+                "[X90] - Dacia Sandero": {"code":"X90","addressing":{"02":["Injection","Engine"]},"snat":{"02":"7E0"},"dnat":{"02":"7E8"},"snat_ext":{},"dnat_ext":{},"DoIP":{}},
+                "[X99PH3] - Renault Trafic Test Ph3": {"code":"X99PH3","addressing":{"02":["Injection","Engine"]},"snat":{"02":"7E0"},"dnat":{"02":"7E8"},"snat_ext":{},"dnat_ext":{},"DoIP":{}}
+              }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(ecu_dir.join("X52_EMS.json"), X52_EMS).unwrap();
+        std::fs::write(
+            ecu_dir.join("mystery_ecu.json"),
+            r#"{"endian":"Big","ecuname":"MECHATRONIC_X90","obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8"},"requests":[{"name":"ReadSootTest","sentbytes":"221234","receivebyte_dataitems":{}}],"data":{}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ecu_dir.join("base_x99.json"),
+            r#"{"endian":"Big","ecuname":"BASE_X99","obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8"},"requests":[],"data":{}}"#,
+        )
+        .unwrap();
+        let manifest = r#"{"X52_EMS.json":{"projects":["x52","x90"],"ecuname":"EMS_X52"},"mystery_ecu.json":{"projects":["x90"],"ecuname":"MECHATRONIC_X90"},"base_x99.json":{"projects":["x99"],"ecuname":"BASE_X99"}}"#;
+        std::fs::write(ecu_dir.join("db.json"), manifest).unwrap();
+
+        let r = root.to_string_lossy().to_string();
+        let cache = root.join("cache.json").to_string_lossy().to_string();
+        let cat = OemCatalog::load(&r, Some(&cache)).unwrap();
+        assert!(cat.manifest_present);
+        assert_eq!(cat.manifest_entries, 3);
+        assert_eq!(cat.ecus.len(), 3);
+        assert!(cat.ecu_file_by_name("db.json").is_none());
+        assert_eq!(cat.project_by_code("X52").unwrap().ecu_files, vec!["X52_EMS.json"]);
+        assert_eq!(
+            cat.project_by_code("X90").unwrap().ecu_files,
+            vec!["X52_EMS.json", "mystery_ecu.json"]
+        );
+        // PH3 code falls back to the base x99 manifest code.
+        assert_eq!(cat.project_by_code("X99PH3").unwrap().ecu_files, vec!["base_x99.json"]);
+        assert_eq!(
+            cat.ecu_file_by_name("X52_EMS.json").unwrap().declared_projects,
+            vec!["x52".to_string(), "x90".to_string()]
+        );
+        let res = cat.search("x90", OemSearchKind::Ecu, None, 20).unwrap();
+        assert_eq!(res.matches.len(), 2);
+
+        let second = OemCatalog::load(&r, Some(&cache)).unwrap();
+        assert!(second.cache_hit);
+        // Changing db.json changes the manifest fingerprint -> cache rebuilds.
+        std::fs::write(
+            ecu_dir.join("db.json"),
+            r#"{"X52_EMS.json":{"projects":["x52","x90","x99ph3"],"ecuname":"EMS_X52"},"mystery_ecu.json":{"projects":["x90"],"ecuname":"MECHATRONIC_X90"},"base_x99.json":{"projects":["x99"],"ecuname":"BASE_X99"}}"#,
+        )
+        .unwrap();
+        let third = OemCatalog::load(&r, Some(&cache)).unwrap();
+        assert!(!third.cache_hit);
+        assert!(third
+            .project_by_code("X99PH3")
+            .unwrap()
+            .ecu_files
+            .contains(&"X52_EMS.json".to_string()));
         let _ = std::fs::remove_dir_all(&root);
     }
 

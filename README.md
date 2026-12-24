@@ -94,16 +94,16 @@ The local `data/ddt4all/` database (5.674 ECU definition JSONs, ~4.14 million re
 
 | Group | Models | ECU file match* | Average completion** |
 | :--- | ---: | ---: | ---: |
-| **Renault Group** (Renault, Alpine, RSM, Mobilize) | 132 | 91/132 | 84.1% |
-| **Dacia** | 17 | 12/17 | 84.7% |
-| **Nissan** | 20 | 7/20 | 62.3% |
-| **Mercedes-Benz / Daimler / Smart** | 6 | 2/6 | 71.7% |
-| **Lada** | 4 | 0/4 | 50.0% |
-| **Total real vehicles** | **179** | **112/179 (62.6%)** | **80.6%** |
+| **Renault Group** (Renault, Alpine, RSM, Mobilize) | 132 | 121/132 | 92.1% |
+| **Dacia** | 17 | 14/17 | 88.8% |
+| **Nissan** | 20 | 20/20 | 85.0% |
+| **Mercedes-Benz / Daimler / Smart** | 6 | 6/6 | 95.0% |
+| **Lada** | 4 | 4/4 | 85.0% |
+| **Total real vehicles** | **179** | **165/179 (92.2%)** | **90.9%** |
 
-\* Filename-token ECU match (`X79PH2` → `X79`; deep content search will improve this). \** Completion rubric: inventory+topology 20 · ECU file 25 · brand pack 10 · OEM catalog/search 15 (WP3 done) · OEM DTC resolver 15 (WP2 done) · guided/sim test 10 (linked ECU files, WP3) · real-vehicle validation 5 (0% for every model → 95% ceiling without hardware).
+\* `db.json` project manifest (5,673 entries mapping ECU files → project codes) + filename token fallback (`X79PH2` → `X79`, PH fallback for `X82PH3`→`x82`). \** Completion rubric: inventory+topology 20 · ECU file 25 · brand pack 10 · OEM catalog/search 15 (WP3 done) · OEM DTC resolver 15 (WP2 done) · guided/sim test 10 (linked ECU files, WP3) · real-vehicle validation 5 (0% for every model → 95% ceiling without hardware).
 
-**WP3 OEM engine (done):** `oem-stats data/ddt4all` indexes 185 project keys (179 real vehicles + 5 training + `All`), 5,674 ECU files (3.70 GB, 0 skipped), 4,137,982 requests, 9,953,323 data definitions, 93,892 routines, 58,733 auto-idents; links 112/179 vehicles to ECU files (91 Renault Group, 12 Dacia, 7 Nissan, 2 Daimler) and extracts 438 guided OEM routines for X52 alone. Cache: 7.3 MB `.oem-index.cache.json` (first build ~37 s, cached commands ~1.0 s, `--no-oem-cache` / MCP never write). `brands --oem-dir`, `identify --oem-dir` (part-number/auto-ident matching), `health --oem-dir` (JSON + HTML OEM section) and `oem-search`/`oem-vehicle` are wired through the CLI, web API and read-only MCP.
+**WP3 OEM engine (done):** `oem-stats data/ddt4all` indexes 185 project keys (179 real vehicles + 5 training + `All`), **5,673 ECU files** (3.69 GB, 0 skipped) plus the `db.json` manifest (5,673 entries), 4,137,982 requests, 9,953,323 data definitions, 93,892 routines, 58,733 auto-idents; links **165/179 vehicles** to ECU files (Renault Group 121, Dacia 14, Nissan 20, Daimler 6, Lada 4; remaining 14 are new/EV projects) and extracts guided OEM routines for linked ECUs. Cache: 7.5 MB `.oem-index.cache.json` (first build ~33 s, cached commands ~1.1 s, `--no-oem-cache` / MCP never write). `brands --oem-dir`, `identify --oem-dir` (part-number/auto-ident matching), `health --oem-dir` (JSON + HTML OEM section) and `oem-search`/`oem-vehicle` are wired through the CLI, web API and read-only MCP.
 
 Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle list with project codes, CAN/DoIP ID counts, gaps and next actions: **[VEHICLE_COVERAGE.md](VEHICLE_COVERAGE.md)**.
 
@@ -154,7 +154,7 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
 ✅ Analysis      JSON + printable HTML health report · live-data JSONL logs · Pearson correlation across logs
 ✅ Security      16 seed-key algorithms (UnlockECU ports, PSA, VW/Audi SA2 bytecode VM) · read-only gate
 ✅ Interfaces    CLI · REPL · Web GUI with live chart · read-only MCP endpoint (POST /mcp) · launcher script
-✅ Quality       TDD, 272 core + 30 CLI tests at last green commit, Linux + Windows CI, offline tests/build
+✅ Quality       TDD, 273 core + 30 CLI tests at last green commit, Linux + Windows CI, offline tests/build
 ```
 
 **Not done yet (honest list):**
@@ -249,7 +249,7 @@ CLI / Web / MCP
 
 | ID | Main objective | What it means | Status |
 | :---: | :--- | :--- | :--- |
-| **H1** | **OEM content depth** | Expand brand → model → ECU → request → DTC/guided-function coverage group by group | 🟡 **active main goal** — 179 ddt4all vehicles indexed (80.6%); VW Group etc. roadmap |
+| **H1** | **OEM content depth** | Expand brand → model → ECU → request → DTC/guided-function coverage group by group | 🟡 **active main goal** — 179 ddt4all vehicles indexed (90.9%); VW Group etc. roadmap |
 | **H2** | **Feature breadth & workshop capability** | Protocols, diagnostics, 21 guided functions, 10 actuators, battery test, macros, simulation | ✅ broad on simulator; grows with OEM imports |
 | **H3** | **Hardware-validated reliability** | Real ELM/STN, J2534 DLL, KKL serial link, real vehicles | 🔴 blocked — hardware/vehicle required |
 | **H4** | **Usable interfaces & native UI** | CLI, REPL, Web GUI, MCP → native desktop/tablet/Android UI | 🟡 CLI/Web/MCP done; native UI deferred (download approval) |
@@ -286,7 +286,7 @@ Scoring rubric (per vehicle/brand): inventory+topology 20 · ECU definition 25 �
 | **WP0** | Finish 13th TR DTC batch — ✅ done | 1217 → **1313** codes; tests/CI green |
 | **WP1** | Collect local OEM data — ✅ Automotive-9 done | `data/automotive9/` (10 brands, 31.272 raw / 31.268 unique); VCDS labels/Nexon/opendbc next |
 | **WP2** | Automotive-9 importer — ✅ done | `automotive9.rs` + CLI `automotive9` + DTC resolver (`--auto9`, `dtc_source:"auto9:<Manufacturer>"`) |
-| **WP3** | ddt4all OEM engine — ✅ done | `oem-stats`/`oem-search`/`oem-vehicle`, cached index (7.3 MB), 179-vehicle catalog in `brands`/`identify`/`health`, guided OEM functions + sim test |
+| **WP3** | ddt4all OEM engine — ✅ done | `oem-stats`/`oem-search`/`oem-vehicle`, cached index (7.5 MB), 179-vehicle catalog in `brands`/`identify`/`health`, guided OEM functions + sim test, `db.json` manifest linking (165/179 vehicles) |
 | **WP4** | Brand-by-brand deep search & import | Renault/Dacia first, then VW Group, then Fiat/Stellantis, Ford, GM, … each with gap report |
 | **WP5** | Verification & docs | TDD, offline tests, release build, fixture CI smoke, README/PLAN/ledger updates, both-OS CI |
 | **WP6** | Hardware/UI decisions | Real adapter/vehicle/DLL/KKL, native UI approval, `--unsafe-write` policy |
@@ -297,7 +297,7 @@ Scoring rubric (per vehicle/brand): inventory+topology 20 · ECU definition 25 �
 | :--- | :--- |
 | **M0** | ✅ WP0 done: 13th DTC batch (1313 TR codes), tests + CI green |
 | **M1** | ✅ Automotive-9 importer + DTC resolver working on 31.268 unique codes (31.272 raw) |
-| **M2** | ✅ ddt4all OEM engine: 185 projects / 5,674 ECUs / 4.14M requests searchable; 179-model catalog; 112 vehicles linked; coverage 44.3% → 80.6% |
+| **M2** | ✅ ddt4all OEM engine: 185 projects / 5,673 ECUs + 5,673-entry `db.json` manifest / 4.14M requests searchable; 179-model catalog; 165/179 vehicles linked; coverage 44.3% → 90.9% |
 | **M3** | VW Group + VCDS `.lbl` corpus: ≥25 model families, catalog + tests |
 | **M4** | Other brand groups: Fiat/Stellantis, Ford, GM, Hyundai/Kia, Toyota, Mercedes, BMW, Nissan/Honda/Mitsubishi, EV |
 | **M5** | Hardware validation (when provided) + high OEM coverage across all major groups |

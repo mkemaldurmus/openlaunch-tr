@@ -94,16 +94,16 @@ Lokal `data/ddt4all/` veritabanı (5.674 ECU tanım JSON'u, ~4,14 milyon request
 
 | Grup | Model | ECU dosya eşleşmesi* | Ortalama tamamlanma** |
 | :--- | ---: | ---: | ---: |
-| **Renault Grubu** (Renault, Alpine, RSM, Mobilize) | 132 | 91/132 | 84.1% |
-| **Dacia** | 17 | 12/17 | 84.7% |
-| **Nissan** | 20 | 7/20 | 62.3% |
-| **Mercedes-Benz / Daimler / Smart** | 6 | 2/6 | 71.7% |
-| **Lada** | 4 | 0/4 | 50.0% |
-| **Toplam gerçek araç** | **179** | **112/179 (62.6%)** | **80.6%** |
+| **Renault Grubu** (Renault, Alpine, RSM, Mobilize) | 132 | 121/132 | 92.1% |
+| **Dacia** | 17 | 14/17 | 88.8% |
+| **Nissan** | 20 | 20/20 | 85.0% |
+| **Mercedes-Benz / Daimler / Smart** | 6 | 6/6 | 95.0% |
+| **Lada** | 4 | 4/4 | 85.0% |
+| **Toplam gerçek araç** | **179** | **165/179 (92.2%)** | **90.9%** |
 
-\* Dosya adı token eşleşmesi (`X79PH2` → `X79`; içerik deep search ile artacak). \** Rubrik: envanter+topoloji 20 · ECU dosyası 25 · marka paketi 10 · OEM katalog/arama 15 (WP3 bitti) · OEM DTC resolver 15 (WP2 bitti) · guided/sim testi 10 (bağlı ECU dosyaları, WP3) · gerçek araç doğrulaması 5 (tüm modellerde %0 → donanımsız üst sınır %95).
+\* `db.json` proje manifesti (5.673 ECU dosyası → proje kodları) + dosya adı token yedeği (`X79PH2` → `X79`; `X82PH3`→`x82` faz yedeği). \** Rubrik: envanter+topoloji 20 · ECU dosyası 25 · marka paketi 10 · OEM katalog/arama 15 (WP3 bitti) · OEM DTC resolver 15 (WP2 bitti) · guided/sim testi 10 (bağlı ECU dosyaları, WP3) · gerçek araç doğrulaması 5 (tüm modellerde %0 → donanımsız üst sınır %95).
 
-**WP3 OEM motoru (bitti):** `oem-stats data/ddt4all` 185 proje anahtarı (179 gerçek + 5 eğitim + `All`), 5.674 ECU dosyası (3,70 GB, 0 atlandı), 4.137.982 request, 9.953.323 data tanımı, 93.892 rutin, 58.733 autoidents dizinler; 112/179 aracı ECU dosyalarına bağlar (Renault Grubu 91, Dacia 12, Nissan 7, Daimler 2) ve tek başına X52 için 438 guided OEM rutini çıkarır. Cache: 7,3 MB `.oem-index.cache.json` (ilk kurulum ~37 s, cache'li komutlar ~1,0 s; `--no-oem-cache` / MCP asla yazmaz). `brands --oem-dir`, `identify --oem-dir` (parça numarası/auto-ident eşleşmesi), `health --oem-dir` (JSON + HTML OEM bölümü) ile `oem-search`/`oem-vehicle` CLI, web API ve salt-okunur MCP'ye bağlı.
+**WP3 OEM motoru (bitti):** `oem-stats data/ddt4all` 185 proje anahtarı (179 gerçek + 5 eğitim + `All`), **5.673 ECU dosyası** (3,69 GB, 0 atlandı) + **`db.json` manifesti (5.673 kayıt)**, 4.137.982 request, 9.953.323 data tanımı, 93.892 rutin, 58.733 autoidents dizinler; **165/179 aracı** ECU dosyalarına bağlar (Renault Grubu 121, Dacia 14, Nissan 20, Daimler 6, Lada 4; kalan 14 yeni/EV proje) ve bağlı ECU'ların guided OEM rutinlerini çıkarır. Cache: 7,5 MB `.oem-index.cache.json` (ilk kurulum ~33 s, cache'li komutlar ~1,1 s; `--no-oem-cache` / MCP asla yazmaz). `brands --oem-dir`, `identify --oem-dir` (parça numarası/auto-ident eşleşmesi), `health --oem-dir` (JSON + HTML OEM bölümü) ile `oem-search`/`oem-vehicle` CLI, web API ve salt-okunur MCP'ye bağlı.
 
 Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları, CAN/DoIP ID sayıları, eksikler ve sonraki adımlarla araç araç liste: **[VEHICLE_COVERAGE.md](VEHICLE_COVERAGE.md)**.
 
@@ -154,7 +154,7 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
 ✅ Analiz        JSON + yazdırılabilir HTML sağlık raporu · JSONL canlı loglar · Pearson korelasyon
 ✅ Güvenlik      16 seed-key algoritması (UnlockECU portları, PSA, VW/Audi SA2 VM) · salt-okunur kapı
 ✅ Arayüzler     CLI · REPL · canlı grafikli Web GUI · salt-okunur MCP endpoint (POST /mcp) · başlatıcı
-✅ Kalite        TDD, son yeşil commit'te 272 core + 30 CLI testi, Linux + Windows CI, çevrimdışı test/build
+✅ Kalite        TDD, son yeşil commit'te 273 core + 30 CLI testi, Linux + Windows CI, çevrimdışı test/build
 ```
 
 **Henüz bitmeyenler (dürüst liste):**
@@ -249,7 +249,7 @@ CLI / Web / MCP
 
 | ID | Ana hedef | Ne demek? | Durum |
 | :---: | :--- | :--- | :--- |
-| **H1** | **OEM içerik derinliği** | Marka → model → ECU → request → DTC/guided fonksiyon kapsamını grup grup genişletmek | 🟡 **aktif ana hedef** — 179 ddt4all aracı dizinlendi (%80,6); VW Grubu vb. yol haritasında |
+| **H1** | **OEM içerik derinliği** | Marka → model → ECU → request → DTC/guided fonksiyon kapsamını grup grup genişletmek | 🟡 **aktif ana hedef** — 179 ddt4all aracı dizinlendi (%90,9); VW Grubu vb. yol haritasında |
 | **H2** | **Özellik genişliği & atölye** | Protokoller, teşhis, 21 rehberli fonksiyon, 10 aktüatör, akü testi, makrolar, simülasyon | ✅ simülatörde geniş; OEM importlarıyla büyüyor |
 | **H3** | **Donanım-doğrulanmış güvenilirlik** | Gerçek ELM/STN, J2534 DLL, KKL seri link, gerçek araçlar | 🔴 bloke — araç/donanım gerekli |
 | **H4** | **Kullanılabilir arayüzler & native UI** | CLI, REPL, Web GUI, MCP → native masaüstü/tablet/Android | 🟡 CLI/Web/MCP hazır; native UI ertelendi (indirme onayı) |
@@ -286,7 +286,7 @@ Puanlama rubriği (araç/marka başına): envanter+topoloji 20 · ECU tanımı 2
 | **WP0** | 13. TR DTC partisini bitir — ✅ bitti | 1217 → **1313** kod; test/CI yeşil |
 | **WP1** | Lokal OEM veri toplama — ✅ Automotive-9 bitti | `data/automotive9/` (10 marka, 31.272 ham / 31.268 tekil); VCDS etiketleri/Nexon/opendbc sırada |
 | **WP2** | Automotive-9 importer — ✅ bitti | `automotive9.rs` + CLI `automotive9` + DTC resolver (`--auto9`, `dtc_source:"auto9:<Manufacturer>"`) |
-| **WP3** | ddt4all OEM motoru — ✅ bitti | `oem-stats`/`oem-search`/`oem-vehicle`, cache'li dizin (7,3 MB), `brands`/`identify`/`health` içinde 179 araç kataloğu, guided OEM fonksiyonlar + sim testi |
+| **WP3** | ddt4all OEM motoru — ✅ bitti | `oem-stats`/`oem-search`/`oem-vehicle`, cache'li dizin (7,5 MB), `brands`/`identify`/`health` içinde 179 araç kataloğu, guided OEM fonksiyonlar + sim testi, `db.json` manifest (165/179 araç) |
 | **WP4** | Marka sıralı deep search & import | Önce Renault/Dacia, sonra VW Grubu, Fiat/Stellantis, Ford, GM, … her biri gap raporuyla |
 | **WP5** | Doğrulama & dokümantasyon | TDD, çevrimdışı testler, release build, fixture CI smoke, README/PLAN/ledger, iki OS CI |
 | **WP6** | Donanım/UI kararları | Gerçek adaptör/araç/DLL/KKL, native UI onayı, `--unsafe-write` politikası |
@@ -297,7 +297,7 @@ Puanlama rubriği (araç/marka başına): envanter+topoloji 20 · ECU tanımı 2
 | :--- | :--- |
 | **M0** | ✅ WP0 bitti: 13. DTC partisi (1313 TR kod), testler + CI yeşil |
 | **M1** | ✅ Automotive-9 importer + DTC resolver 31.268 tekil kodla (31.272 ham) çalışıyor |
-| **M2** | ✅ ddt4all OEM motoru: 185 proje / 5.674 ECU / 4,14M istek aranabilir; 179 model kataloğu; 112 araç bağlı; kapsam %44,3 → %80,6 |
+| **M2** | ✅ ddt4all OEM motoru: 185 proje / 5.673 ECU + 5.673 kayıtlı `db.json` manifesti / 4,14M istek aranabilir; 179 model kataloğu; 165/179 araç bağlı; kapsam %44,3 → %90,9 |
 | **M3** | VW Grubu + VCDS `.lbl` külliyatı: ≥25 model ailesi, katalog + testler |
 | **M4** | Diğer marka grupları: Fiat/Stellantis, Ford, GM, Hyundai/Kia, Toyota, Mercedes, BMW, Nissan/Honda/Mitsubishi, EV |
 | **M5** | Donanım doğrulaması (sağlanınca) + tüm büyük gruplarda yüksek OEM kapsamı |
