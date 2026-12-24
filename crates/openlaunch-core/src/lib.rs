@@ -1,5 +1,6 @@
 pub mod actuation;
 pub mod automotive9;
+pub mod backup_guard;
 pub mod battery;
 pub mod bmw_mb_extra;
 pub mod brands;
