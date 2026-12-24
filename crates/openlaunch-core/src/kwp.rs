@@ -620,6 +620,7 @@ mod tests {
         spawn_fake_elm_captured(brand, no_data, false).0
     }
 
+    #[cfg(unix)]
     fn spawn_fake_elm_captured(
         brand: &'static BrandProfile,
         no_data: bool,
