@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 176 core + 17 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 183 core + 18 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 
@@ -73,6 +73,7 @@ milestone and keep the numbers honest.
 | `doip.rs` | ISO 13400 DoIP (routing activation, alive check, entity status, diagnostic ACK/NACK) over ISO-TP bridge |
 | `j2534.rs` | Classic J2534-1 v04.04: `PASSTHRU_MSG`, `RawJ2534` trait, `J2534Client`/`J2534Transport`; CAN baud validation; `install_flow_control_filter`; optional `PassThruStartMsgFilter`; cfg(windows) `WinJ2534` DLL loader |
 | `kwp.rs` | KWP2000 (ISO 14230) + ISO 9141-2 client, `KwpSimLink`, ELM K-line `ElmKwpLink` (ATSP6/5/3) |
+| `kwp1281.rs` | KWP1281 (legacy VAG KKL) subset: block codec `[len][counter][title][body][03]`, complement handshake, 5-baud init/keyword, `Kwp1281Client` (ident/faults/clear/group-read/end, safety-gated), `Kwp1281Sim`, VAG sensor-type 1..56 decode table (MIT kw1281test port); simulator-tested only |
 | `seedkey.rs` + `psa_keys.inc` | 15 seed-key algos (13 UnlockECU MIT ports, PSA transform GPL-3.0, internal `sim`); 139-entry PSA per-ECU app-key table |
 | `ddt4all.rs` | ddt4all `projects.json` importer |
 | `ddt4all_ecu.rs` | ddt4all XML/JSON ECU importer, `ImportedTransport` simulator, `EcuIndex` auto-ident (5,674 files in ~39 s), guided `run_service_request` |
@@ -152,6 +153,15 @@ milestone and keep the numbers honest.
       (first Mode 07 poll = baseline, later polls report newly appeared
       codes) wired to `obd-live`/`obd-log` via `--watch-pending`
       (`pending:{codes,new}` per sample, `new_pending` summary).
+- [x] KWP1281 (legacy VAG KKL) subset (`kwp1281.rs`, TDD): block codec
+      `[len][counter][title][body][0x03]`, per-byte complement handshake,
+      5-baud init/keyword (`01 8A` → 1281), shared counter; `Kwp1281Client`
+      connect/ident/faults (3-byte records, 5-digit VAG codes)/clear/group-read
+      (0xE7 triplets, VAG sensor types 1–56 decode ported from MIT
+      kw1281test)/end with `RealReadOnly` gate blocking clear (0x05);
+      `Kwp1281Sim` in-memory line (ident, faults 00515/00513, groups 1–2);
+      CLI `kwp1281-ident/dtc/live/clear` + web button. Simulator-tested only
+      (no real KKL serial link yet).
 - [x] Health imported OBDb covers non-$22 commands: `read_imported_obdb_live`
       prefers Mode-$22 for a matching pack ECU, otherwise reads any service
       mode through `obdb::read_live_command`, and falls back to the file's
@@ -266,7 +276,7 @@ v04.04 headers, filter format cross-checked against MIT-licensed
 | J2534 Pass-Thru | 🟡 code-complete, **unproven** | never run against a real DLL/vehicle; classic 04.04 only (no v05 pointer-buffer ABI) |
 | ELM/STN real adapter | 🟡 code-complete, **unproven** | serial + TCP; KWP/ISO9141 paths fake-ELM tested only |
 | DoIP | ✅ have | plain TCP ISO 13400; TLS + UDS `0x29` consciously out of std-only scope |
-| KWP1281 (legacy VAG KKL) | ❌ missing | blueprint lists it; not started |
+| KWP1281 (legacy VAG KKL) | 🟡 simulator-only | block-protocol client + `Kwp1281Sim` (ident/faults/clear/group-read, VAG sensor decode) tested; no real serial KKL bit-bang link yet |
 | Native desktop/Android app (Tauri) | ⏸ deferred by user | needs ~250–400 MB first-build download; web GUI is the current front-end |
 | Printed/exportable reports | ✅ have | HTML health report with print CSS |
 | Data provenance / unconfirmed marks | ✅ have | simulator/imported flagged in JSON + HTML + imported-data commands |
@@ -287,9 +297,9 @@ v04.04 headers, filter format cross-checked against MIT-licensed
      response parameter truncation rules, DTC-DOP descriptions.
      (done: TEXTTABLE compu-methods; `parse_dir` for unpacked `.pdx`;
      `parse_pdx` via system `unzip`; `decode_service_response`)
-3. **KWP1281 (legacy VAG)** (medium-large)
-   - Blueprint Step 7 (KKL 409.1 cable). Needs research/verification before
-     coding; mark clearly as unverified protocol implementation until tested.
+3. **KWP1281 real KKL serial link** (medium; hardware-dependent)
+   - A bit-bang 5-baud init + 10.4k serial KKL backend behind `Kwp1281Line`
+     (needs a real FTDI KKL 409.1 adapter to validate; simulator is done).
 
 ### P1 — hardware validation (blocked until adapter/DLL/vehicle exists)
 - Run `--elm /dev/ttyUSB0@115200` against a real vLinker FS/OBDLink adapter;
@@ -343,8 +353,9 @@ next backlog item.
 OBDb Mode `0x21` live support, the 4-step battery/alternator test, the
 Caruspex patterns (unconfirmed marks, pending-DTC monitor), the web live
 chart, the second TR DTC batch (257 codes), ODX-D depth (TEXTTABLE + `.pdx`
-dir/archive) and the health imported OBDb any-mode support are done. Next:
-**KWP1281** (P0 #3), then **ODX variant inheritance / truncation** (P0 #2)
-and further **TR batches** (P0 #1), each with TDD red → green,
+dir/archive), the health imported OBDb any-mode support and the KWP1281
+simulator subset are done. Next: **ODX variant inheritance / truncation**
+(P0 #2) and further **TR batches** (P0 #1), then a real KKL serial backend
+for KWP1281 when an adapter is available; each with TDD red → green,
 simulator/fixture smoke, README + CI updates, commit+push, and both-OS CI
 verification. Everything P1 waits on physical hardware.

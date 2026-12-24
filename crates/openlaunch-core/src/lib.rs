@@ -12,6 +12,7 @@ pub mod isotp;
 pub mod j2534;
 pub mod json;
 pub mod kwp;
+pub mod kwp1281;
 pub mod macro_runner;
 pub mod seedkey;
 pub mod obd;

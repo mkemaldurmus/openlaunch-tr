@@ -35,6 +35,10 @@ commands:\n\
   kwp-dtc <brand>                                    KWP2000 read DTCs (0x18) via kwp-sim\n\
   kwp-live <brand> <local_id_hex>                    KWP2000 live data (0x21) via kwp-sim\n\
   kwp-clear <brand>                                  KWP2000 clear DTCs (0x14, blocked in --mode real)\n\
+  kwp1281-ident <brand>                              KWP1281 identify (legacy VAG KKL, simulator link)\n\
+  kwp1281-dtc <brand>                                KWP1281 read fault codes (0x07)\n\
+  kwp1281-live <brand> <group>                       KWP1281 group read (0x29) with sensor decode\n\
+  kwp1281-clear <brand>                              KWP1281 delete fault codes (0x05, blocked in --mode real)\n\
   seedkeys                                           list SecurityAccess seed-key algorithms (UnlockECU ports)\n\
   seedkey <algo> <seed_hex> [param_hex]              derive a SecurityAccess key from a seed\n\
   health <brand> [out.json]                          read-only full vehicle health report\n\
@@ -932,6 +936,100 @@ fn run(parsed: &Parsed) -> Result<String> {
                 hex_spaced(&seed),
                 hex_spaced(&key)
             ))
+        }
+        "kwp1281-ident" | "kwp1281-dtc" | "kwp1281-live" | "kwp1281-clear" => {
+            let brand = brand(args.get(1))?;
+            let mut sim = openlaunch_core::kwp1281::Kwp1281Sim::new();
+            let mut client =
+                openlaunch_core::kwp1281::Kwp1281Client::new(&mut sim, parsed.mode);
+            let session = client.connect(openlaunch_core::kwp1281::ADDR_ENGINE)?;
+            let transport_label = "kwp1281-sim";
+            match cmd {
+                "kwp1281-ident" => Ok(format!(
+                    "{{\"command\":\"kwp1281-ident\",\"brand\":\"{}\",\"transport\":\"{}\",\"mode\":\"{}\",\"address\":\"0x{:02X}\",\"protocol_version\":{},\"unconfirmed\":true,\"ident\":\"{}\"}}",
+                    esc(brand.id),
+                    transport_label,
+                    parsed.mode.as_str(),
+                    session.address,
+                    session.protocol_version,
+                    esc(&session.ident_text())
+                )),
+                "kwp1281-dtc" => {
+                    let faults = client.read_fault_codes()?;
+                    let list: Vec<String> = faults
+                        .iter()
+                        .map(|f| {
+                            format!(
+                                "{{\"code\":\"{}\",\"number\":{},\"status\":\"0x{:02X}\",\"status_text\":\"{}\"}}",
+                                f.code(),
+                                f.number,
+                                f.status,
+                                f.status_text()
+                            )
+                        })
+                        .collect();
+                    Ok(format!(
+                        "{{\"command\":\"kwp1281-dtc\",\"brand\":\"{}\",\"transport\":\"{}\",\"mode\":\"{}\",\"count\":{},\"dtcs\":[{}]}}",
+                        esc(brand.id),
+                        transport_label,
+                        parsed.mode.as_str(),
+                        list.len(),
+                        list.join(",")
+                    ))
+                }
+                "kwp1281-live" => {
+                    let raw = args
+                        .get(2)
+                        .ok_or_else(|| Error::Protocol(format!("missing group\n{USAGE}")))?;
+                    let group = match raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X"))
+                    {
+                        Some(hex) => u8::from_str_radix(hex, 16),
+                        None => raw.parse::<u8>(),
+                    }
+                    .map_err(|_| Error::Protocol(format!("bad group '{raw}' (0..255)")))?;
+                    let values = client.group_read(group)?;
+                    let list: Vec<String> = values
+                        .iter()
+                        .map(|v| {
+                            let r = v.decode();
+                            format!(
+                                "{{\"type\":{},\"a\":{},\"b\":{},\"value\":{},\"unit\":\"{}\",\"text\":\"{}\"}}",
+                                v.sensor_type,
+                                v.a,
+                                v.b,
+                                match r.value {
+                                    Some(x) if x.is_finite() => {
+                                        let rounded = (x * 1000.0).round() / 1000.0;
+                                        format!("{rounded}")
+                                    }
+                                    _ => "null".to_string(),
+                                },
+                                esc(r.unit),
+                                esc(&r.text)
+                            )
+                        })
+                        .collect();
+                    Ok(format!(
+                        "{{\"command\":\"kwp1281-live\",\"brand\":\"{}\",\"transport\":\"{}\",\"mode\":\"{}\",\"group\":{},\"values\":[{}]}}",
+                        esc(brand.id),
+                        transport_label,
+                        parsed.mode.as_str(),
+                        group,
+                        list.join(",")
+                    ))
+                }
+                "kwp1281-clear" => {
+                    let remaining = client.clear_fault_codes()?;
+                    Ok(format!(
+                        "{{\"command\":\"kwp1281-clear\",\"brand\":\"{}\",\"transport\":\"{}\",\"mode\":\"{}\",\"cleared\":true,\"remaining\":{}}}",
+                        esc(brand.id),
+                        transport_label,
+                        parsed.mode.as_str(),
+                        remaining.len()
+                    ))
+                }
+                _ => unreachable!(),
+            }
         }
         "kwp-start" | "kwp-dtc" | "kwp-live" | "kwp-clear" => {
             let brand = brand(args.get(1))?;
@@ -4161,6 +4259,7 @@ async function init(){
   mk('Guided: oil reset',()=>['function',sel(),'oil-reset']);
   mk('Actuators',()=>['actuators',sel()]);
   mk('KWP DTC',()=>['kwp-dtc',sel()]);
+  mk('KWP1281 faults',()=>['kwp1281-dtc',sel()]);
   mk('Seedkeys',()=>['seedkeys']);
   $('run').onclick=()=>run($('cmd').value.trim().split(/\s+/).filter(Boolean));
   const file=()=>$('ecufile').value.trim();
@@ -4677,6 +4776,38 @@ mod tests {
         let out = run(&parsed).unwrap();
         assert!(!out.contains("\"pending\""), "{out}");
         assert!(!out.contains("new_pending"), "{out}");
+    }
+
+    #[test]
+    fn kwp1281_commands_smoke_in_sim_and_real() {
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec!["kwp1281-ident".into(), "vag".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"protocol_version\":1281"), "{out}");
+        assert!(out.contains("OPENLAUNCH KWP1281"), "{out}");
+
+        parsed.args = vec!["kwp1281-dtc".into(), "vag".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"code\":\"00515\""), "{out}");
+        assert!(out.contains("\"code\":\"00513\""), "{out}");
+
+        parsed.args = vec!["kwp1281-live".into(), "vag".into(), "1".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("780.0 rpm"), "{out}");
+        assert!(out.contains("14.2 V"), "{out}");
+
+        parsed.args = vec!["kwp1281-clear".into(), "vag".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"cleared\":true"), "{out}");
+
+        // Real mode: reads allowed, clear blocked by the core gate.
+        let mut real = test_parsed(SafetyMode::RealReadOnly);
+        real.args = vec!["kwp1281-dtc".into(), "vag".into()];
+        assert!(run(&real).unwrap().contains("\"code\":\"00515\""));
+        real.args = vec!["kwp1281-live".into(), "vag".into(), "1".into()];
+        assert!(run(&real).unwrap().contains("780.0 rpm"));
+        real.args = vec!["kwp1281-clear".into(), "vag".into()];
+        assert!(run(&real).is_err());
     }
 
     #[test]

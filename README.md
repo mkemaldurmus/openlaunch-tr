@@ -694,6 +694,36 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp-clear renault           
 cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp-clear renault --mode real # blocked
 ```
 
+### KWP1281 (legacy VAG KKL, simulator)
+
+`kwp1281.rs` adds the block-oriented KWP1281 protocol used by pre-2002
+VAG ECUs (Golf 4, Passat B5, Octavia, Audi A3/A4 era): 5-baud wake-up
+with the ECU address (engine `0x01`, gearbox `0x02`, ABS `0x03`,
+instruments `0x17`, …), `0x55` sync + keyword bytes (`0x01 0x8A` →
+protocol 1281), per-byte complement acknowledge, and blocks
+`[length][counter][title][body…][0x03]` with a shared block counter.
+The client covers ident (`0x00`), fault-code read (`0x07` → 3-byte
+records `[hi, lo, status]`, 5-digit VAG codes like `00515`), fault-code
+delete (`0x05`, blocked in `--mode real`), measurement group read
+(`0x29` → `0xE7` triplets `[type, A, B]` decoded with the VAG sensor-type
+formulas) and end communication (`0x06`). The in-memory `Kwp1281Sim`
+line speaks the full byte-level handshake (ident blocks with
+`"OPENLAUNCH KWP1281 SIM ECU"`, faults `00515`/`00513`, groups 1–2:
+780 rpm / 90 °C / 14.2 V / 2.5 % and 840 rpm / 108 °C / 14.0 V / 6.0);
+`kwp1281-*` commands use it (`transport:"kwp1281-sim"`). Block layout,
+counter rules and sensor formulas are grounded in the MIT-licensed
+`gmenounos/kw1281test` implementation (attribution in the module);
+**unverified on a real KKL adapter/vehicle** — a serial bit-bang KKL
+link is future work.
+
+```sh
+cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp1281-ident vag
+cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp1281-dtc vag
+cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp1281-live vag 1
+cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp1281-clear vag            # sim: works
+cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp1281-clear vag --mode real # blocked
+```
+
 ### OBDex enriched DTC database
 
 [OBDex](https://github.com/foerbsnavi/OBDex) (CC0-1.0 data) provides

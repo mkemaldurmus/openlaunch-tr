@@ -1,0 +1,1130 @@
+//! KWP1281 (legacy VAG KKL) — protocol subset, std-only.
+//!
+//! Protocol facts (block layout `[length][counter][title][body…][0x03]`,
+//! per-byte complement acknowledge, 5-baud wake-up with ECU address,
+//! `0x55` sync + keyword bytes → protocol version, shared block counter,
+//! fault-code records `[hi, lo, status]`, group-read triplets
+//! `[sensor_type, A, B]`) follow the public protocol documentation and
+//! the MIT-licensed `gmenounos/kw1281test` implementation; the sensor
+//! decode formulas are a port of its `SensorValue` table (MIT).
+//!
+//! **Unverified against a real KKL adapter/vehicle**: the dialog is
+//! exercised through the in-memory [`Kwp1281Sim`] line only.
+
+use crate::transport::{Error, Result, SafetyMode};
+use std::collections::VecDeque;
+
+pub const SYNC: u8 = 0x55;
+/// Keyword bytes of a KWP1281 ECU (`0x01 0x8A` → version 1281).
+pub const KEYWORD_LSB: u8 = 0x01;
+pub const KEYWORD_MSB: u8 = 0x8A;
+pub const KWP1281_VERSION: u16 = 1281;
+
+/// Common VAG K-Line ECU addresses for the 5-baud wake-up byte.
+pub const ADDR_ENGINE: u8 = 0x01;
+pub const ADDR_GEARBOX: u8 = 0x02;
+pub const ADDR_ABS: u8 = 0x03;
+pub const ADDR_CLIMATE: u8 = 0x08;
+pub const ADDR_AIRBAG: u8 = 0x15;
+pub const ADDR_INSTRUMENTS: u8 = 0x17;
+pub const ADDR_COMFORT: u8 = 0x46;
+
+/// KWP1281 block titles (subset used by this module).
+pub const TITLE_READ_IDENT: u8 = 0x00;
+pub const TITLE_FAULT_CODES_DELETE: u8 = 0x05;
+pub const TITLE_END: u8 = 0x06;
+pub const TITLE_FAULT_CODES_READ: u8 = 0x07;
+pub const TITLE_ACK: u8 = 0x09;
+pub const TITLE_NAK: u8 = 0x0A;
+pub const TITLE_RAW_DATA_READ: u8 = 0x12;
+pub const TITLE_GROUP_READ: u8 = 0x29;
+pub const TITLE_GROUP_READ_RESPONSE: u8 = 0xE7;
+pub const TITLE_ASCII_DATA: u8 = 0xF6;
+pub const TITLE_FAULT_CODES_RESPONSE: u8 = 0xFC;
+
+/// Read-only safety gate for KWP1281 block titles. `RealReadOnly`
+/// permits the read requests (ident, fault codes, raw data, group read)
+/// plus the protocol control blocks (ACK, end).
+pub fn kwp1281_allows(mode: SafetyMode, title: u8) -> bool {
+    match mode {
+        SafetyMode::Simulation => true,
+        SafetyMode::RealReadOnly => matches!(
+            title,
+            TITLE_READ_IDENT
+                | TITLE_END
+                | TITLE_FAULT_CODES_READ
+                | TITLE_ACK
+                | TITLE_RAW_DATA_READ
+                | TITLE_GROUP_READ
+        ),
+    }
+}
+
+/// Protocol version from the two keyword bytes: `((msb & 0x7F) << 7) +
+/// (lsb & 0x7F)` (0x01/0x8A → 1281).
+pub fn protocol_version(keyword_lsb: u8, keyword_msb: u8) -> u16 {
+    (((keyword_msb & 0x7F) as u16) << 7) + (keyword_lsb & 0x7F) as u16
+}
+
+/// Tester's reply to the keyword handshake: complement of the MSB.
+pub fn init_reply(keyword_msb: u8) -> u8 {
+    !keyword_msb
+}
+
+/// One decoded KWP1281 block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kwp1281Block {
+    pub counter: u8,
+    pub title: u8,
+    pub body: Vec<u8>,
+}
+
+impl Kwp1281Block {
+    pub fn is_ack(&self) -> bool {
+        self.title == TITLE_ACK
+    }
+
+    pub fn is_nak(&self) -> bool {
+        self.title == TITLE_NAK
+    }
+
+    /// ASCII payload of an AsciiData block (7-bit characters).
+    pub fn ascii_text(&self) -> String {
+        self.body.iter().map(|b| (b & 0x7F) as char).collect()
+    }
+}
+
+/// Encode a block: `[length][counter][title][body…][0x03]` where
+/// `length = body.len() + 3` (counter + title + body + end byte).
+pub fn encode_block(counter: u8, title: u8, body: &[u8]) -> Result<Vec<u8>> {
+    let length = body.len() + 3;
+    if length > 0xFF {
+        return Err(Error::Protocol(format!(
+            "KWP1281 block body too long ({} bytes)",
+            body.len()
+        )));
+    }
+    let mut bytes = Vec::with_capacity(body.len() + 4);
+    bytes.push(length as u8);
+    bytes.push(counter);
+    bytes.push(title);
+    bytes.extend_from_slice(body);
+    bytes.push(0x03);
+    Ok(bytes)
+}
+
+/// Parse a complete encoded block, validating length and end byte.
+pub fn parse_block(bytes: &[u8]) -> Result<Kwp1281Block> {
+    if bytes.len() < 4 {
+        return Err(Error::Protocol(format!(
+            "KWP1281 block too short ({} bytes)",
+            bytes.len()
+        )));
+    }
+    let length = bytes[0] as usize;
+    if bytes.len() != length + 1 {
+        return Err(Error::Protocol(format!(
+            "KWP1281 block length field {length} does not match {} bytes",
+            bytes.len()
+        )));
+    }
+    if bytes[bytes.len() - 1] != 0x03 {
+        return Err(Error::Protocol(format!(
+            "KWP1281 block end byte 0x{:02X} is not 0x03",
+            bytes[bytes.len() - 1]
+        )));
+    }
+    Ok(Kwp1281Block {
+        counter: bytes[1],
+        title: bytes[2],
+        body: bytes[3..bytes.len() - 1].to_vec(),
+    })
+}
+
+/// One VAG fault code record: 16-bit DTC number + status byte.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VwFaultCode {
+    pub number: u16,
+    pub status: u8,
+}
+
+impl VwFaultCode {
+    /// Five-digit VAG fault code string (e.g. `00515`).
+    pub fn code(&self) -> String {
+        format!("{:05}", self.number)
+    }
+
+    /// Status pair as in VAG tools: low 7 bits and bit-7 decade.
+    pub fn status_text(&self) -> String {
+        format!("{:02}-{:02}", self.status & 0x7F, (self.status >> 7) * 10)
+    }
+}
+
+/// Parse a FaultCodesResponse body: 3-byte records `[hi, lo, status]`;
+/// `0xFFFF` records (no fault sentinel `FF FF 88`) are skipped.
+pub fn parse_fault_codes(body: &[u8]) -> Result<Vec<VwFaultCode>> {
+    if body.len() % 3 != 0 {
+        return Err(Error::Protocol(format!(
+            "KWP1281 fault-code body length {} is not a multiple of 3",
+            body.len()
+        )));
+    }
+    let mut out = Vec::new();
+    for chunk in body.chunks_exact(3) {
+        let number = u16::from_be_bytes([chunk[0], chunk[1]]);
+        if number == 0xFFFF {
+            continue;
+        }
+        out.push(VwFaultCode {
+            number,
+            status: chunk[2],
+        });
+    }
+    Ok(out)
+}
+
+/// One measurement-group value: `[sensor_type, A, B]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SensorValue {
+    pub sensor_type: u8,
+    pub a: u8,
+    pub b: u8,
+}
+
+/// Decoded measurement value (port of kw1281test `SensorValue` formulas).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SensorReading {
+    pub value: Option<f64>,
+    pub unit: &'static str,
+    pub text: String,
+}
+
+fn num(v: f64, unit: &'static str) -> SensorReading {
+    let text = if unit.is_empty() {
+        format!("{v:.1}")
+    } else {
+        format!("{v:.1} {unit}")
+    };
+    SensorReading {
+        value: Some(v),
+        unit,
+        text,
+    }
+}
+
+fn label(text: String) -> SensorReading {
+    SensorReading {
+        value: None,
+        unit: "",
+        text,
+    }
+}
+
+impl SensorValue {
+    /// Decode the value by sensor type (types 1..=56 ported; anything
+    /// else is reported as `type N (A B)`).
+    pub fn decode(&self) -> SensorReading {
+        let a = self.a as f64;
+        let b = self.b as f64;
+        let ai = self.a as i32;
+        let bi = self.b as i32;
+        match self.sensor_type {
+            1 => num(0.2 * a * b, "rpm"),
+            2 => num(a * 0.002 * b, "%"),
+            3 => num(0.002 * a * b, "Deg"),
+            4 => {
+                let v = (b - 127.0).abs() * 0.01 * a;
+                SensorReading {
+                    value: Some(v),
+                    unit: "Deg",
+                    text: format!("{v:.1} °{}", if self.b > 127 { "ATDC" } else { "BTDC" }),
+                }
+            }
+            5 => num(a * (bi - 100) as f64 * 0.1, "°C"),
+            6 => num(0.001 * a * b, "V"),
+            7 => num(0.01 * a * b, "km/h"),
+            8 => num(0.1 * a * b, ""),
+            9 => num((bi - 127) as f64 * 0.02 * a, "Deg"),
+            10 => label(if self.b == 0 { "Cold" } else { "Warm" }.to_string()),
+            11 => num(0.0001 * a * (bi - 128) as f64 + 1.0, ""),
+            12 => num(0.001 * a * b, "Ohm"),
+            13 => num((bi - 127) as f64 * 0.001 * a, "mm"),
+            14 => num(0.005 * a * b, "bar"),
+            15 => num(0.01 * a * b, "ms"),
+            16 => label(format!("{:08b} {:08b}", self.a, self.b)),
+            17 => label(format!("\"{}{}\"", self.a as char, self.b as char)),
+            18 => num(0.04 * a * b, "mbar"),
+            19 => num(a * b * 0.01, "l"),
+            20 => num(a * (bi - 128) as f64 / 128.0, "%"),
+            21 => num(0.001 * a * b, "V"),
+            22 => num(0.001 * a * b, "ms"),
+            23 => num((b / 256.0) * a, "%"),
+            24 => num(0.001 * a * b, "A"),
+            25 => num(b * 1.421 + a / 182.0, "g/s"),
+            26 => num((bi - ai) as f64, "C"),
+            27 => {
+                let v = (b - 128.0).abs() * 0.01 * a;
+                SensorReading {
+                    value: Some(v),
+                    unit: "Deg",
+                    text: format!("{v:.1} °{}", if self.b < 128 { "ATDC" } else { "BTDC" }),
+                }
+            }
+            28 => num((bi - ai) as f64, ""),
+            29 => label(if self.b < self.a { "Map 1" } else { "Map 2" }.to_string()),
+            30 => num(b / 12.0 * a, "Deg k/w"),
+            31 => num(b / 2560.0 * a, ""),
+            32 => num(if bi > 128 { bi - 256 } else { bi } as f64, ""),
+            33 => num(
+                if self.a == 0 {
+                    100.0 * b
+                } else {
+                    100.0 * b / a
+                },
+                "%",
+            ),
+            34 => num((bi - 128) as f64 * 0.01 * a, "Deg k/w"),
+            35 => num(0.01 * a * b, "l/h"),
+            36 => num(a * 2560.0 + b * 10.0, "km"),
+            38 => num((bi - 128) as f64 * 0.001 * a, "Deg k/w"),
+            39 => num(b / 256.0 * a, "mg/h"),
+            40 => num(b * 0.1 + 25.5 * a - 400.0, "A"),
+            41 => num(b + a * 255.0, "Ah"),
+            42 => num(b * 0.1 + 25.5 * a - 400.0, "kW"),
+            43 => num(b * 0.1 + 25.5 * a, "V"),
+            44 => label(format!("{:02}:{:02}", self.a, self.b)),
+            45 => num(0.1 * a * b / 100.0, ""),
+            46 => num((a * 256.0 + b - 32768.0) * 0.00275, "Deg k/w"),
+            47 => num((bi - 128) as f64 * a, "ms"),
+            48 => num(b + a * 255.0, ""),
+            49 => num(b / 4.0 * a * 0.1, "mg/h"),
+            50 => num(
+                if self.a == 0 {
+                    (bi - 128) as f64 / 0.01
+                } else {
+                    (bi - 128) as f64 / (0.01 * a)
+                },
+                "mbar",
+            ),
+            51 => num(((b - 128.0) / 255.0) * a, "mg/h"),
+            52 => num(b * 0.02 * a - a, "Nm"),
+            53 => num((b - 128.0) * 1.4222 + 0.006 * a, "g/s"),
+            54 => num(a * 256.0 + b, ""),
+            55 => num(a * b / 200.0, "s"),
+            56 => num(a * 256.0 + b, "WSC"),
+            other => label(format!("type {other} ({} {})", self.a, self.b)),
+        }
+    }
+}
+
+/// Parse a GroupReadResponse body: 3 bytes per sensor value.
+pub fn parse_group_values(body: &[u8]) -> Result<Vec<SensorValue>> {
+    if body.len() % 3 != 0 {
+        return Err(Error::Protocol(format!(
+            "KWP1281 group body length {} is not a multiple of 3",
+            body.len()
+        )));
+    }
+    Ok(body
+        .chunks_exact(3)
+        .map(|c| SensorValue {
+            sensor_type: c[0],
+            a: c[1],
+            b: c[2],
+        })
+        .collect())
+}
+
+/// Byte-level K-line link used by the dialog (a KKL serial adapter in
+/// hardware, or the in-memory [`Kwp1281Sim`] in tests).
+pub trait Kwp1281Line {
+    /// Perform the 5-baud wake-up with the ECU address (slow init).
+    fn wake_up(&mut self, address: u8) -> Result<()>;
+    fn write_byte(&mut self, byte: u8) -> Result<()>;
+    fn read_byte(&mut self) -> Result<u8>;
+}
+
+/// Result of [`Kwp1281Client::connect`]: protocol version, address and
+/// the ECU's identification blocks sent after the keyword handshake.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kwp1281Session {
+    pub protocol_version: u16,
+    pub address: u8,
+    pub blocks: Vec<Kwp1281Block>,
+}
+
+impl Kwp1281Session {
+    /// Joined ASCII text of the AsciiData identification blocks.
+    pub fn ident_text(&self) -> String {
+        self.blocks
+            .iter()
+            .filter(|b| b.title == TITLE_ASCII_DATA)
+            .map(|b| b.ascii_text())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .trim()
+            .to_string()
+    }
+}
+
+/// KWP1281 dialog client (subset: ident, fault codes read/clear, group
+/// read, end). Every block title passes the [`SafetyMode`] gate.
+pub struct Kwp1281Client<'a, L: Kwp1281Line> {
+    line: &'a mut L,
+    mode: SafetyMode,
+    counter: Option<u8>,
+    protocol_version: u16,
+    address: u8,
+}
+
+impl<'a, L: Kwp1281Line> Kwp1281Client<'a, L> {
+    pub fn new(line: &'a mut L, mode: SafetyMode) -> Self {
+        Kwp1281Client {
+            line,
+            mode,
+            counter: None,
+            protocol_version: 0,
+            address: 0,
+        }
+    }
+
+    pub fn mode(&self) -> SafetyMode {
+        self.mode
+    }
+
+    pub fn protocol_version(&self) -> u16 {
+        self.protocol_version
+    }
+
+    pub fn address(&self) -> u8 {
+        self.address
+    }
+
+    fn read_ack_byte(&mut self) -> Result<u8> {
+        let b = self.line.read_byte()?;
+        self.line.write_byte(!b)?;
+        Ok(b)
+    }
+
+    fn write_ack_byte(&mut self, b: u8) -> Result<()> {
+        self.line.write_byte(b)?;
+        let c = self.line.read_byte()?;
+        if c != !b {
+            return Err(Error::Protocol(format!(
+                "KWP1281 complement mismatch: sent 0x{b:02X}, expected 0x{:02X}, got 0x{c:02X}",
+                !b
+            )));
+        }
+        Ok(())
+    }
+
+    /// Slow (5-baud) init with the ECU address, keyword handshake, and
+    /// reception of the ECU's spontaneous identification blocks.
+    pub fn connect(&mut self, address: u8) -> Result<Kwp1281Session> {
+        self.address = address;
+        self.counter = None;
+        self.line.wake_up(address)?;
+        let sync = self.line.read_byte()?;
+        if sync != SYNC {
+            return Err(Error::Protocol(format!(
+                "KWP1281: expected sync 0x55, got 0x{sync:02X}"
+            )));
+        }
+        let lsb = self.line.read_byte()?;
+        let msb = self.line.read_byte()?;
+        self.protocol_version = protocol_version(lsb, msb);
+        self.line.write_byte(init_reply(msb))?;
+        let blocks = self.receive_blocks()?;
+        Ok(Kwp1281Session {
+            protocol_version: self.protocol_version,
+            address,
+            blocks,
+        })
+    }
+
+    fn send_block(&mut self, title: u8, body: &[u8]) -> Result<()> {
+        if !kwp1281_allows(self.mode, title) {
+            return Err(Error::Blocked(format!(
+                "KWP1281 block 0x{title:02X} is blocked in {:?} mode (read-only: ident/fault-read/raw/group-read allowed)",
+                self.mode
+            )));
+        }
+        let counter = self.counter.unwrap_or(0);
+        let bytes = encode_block(counter, title, body)?;
+        self.counter = Some(counter.wrapping_add(1));
+        for (i, &b) in bytes.iter().enumerate() {
+            if i == bytes.len() - 1 {
+                // Block end 0x03 is not acknowledged.
+                self.line.write_byte(b)?;
+            } else {
+                self.write_ack_byte(b)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn read_block(&mut self) -> Result<Kwp1281Block> {
+        // First byte: tolerate a repeated 0x55 + keyword burst.
+        let mut length = self.read_ack_byte()?;
+        for _ in 0..3 {
+            if length != SYNC {
+                break;
+            }
+            let _lsb = self.line.read_byte()?;
+            let msb = self.line.read_byte()?;
+            self.line.write_byte(init_reply(msb))?;
+            length = self.read_ack_byte()?;
+        }
+        if length == SYNC {
+            return Err(Error::Protocol("KWP1281: repeated sync without block".into()));
+        }
+        let total = length as usize + 1;
+        if total < 4 {
+            return Err(Error::Protocol(format!(
+                "KWP1281: invalid block length {length}"
+            )));
+        }
+        let counter = self.read_ack_byte()?;
+        match self.counter {
+            None => self.counter = Some(counter.wrapping_add(1)),
+            Some(expected) => {
+                if counter != expected {
+                    return Err(Error::Protocol(format!(
+                        "KWP1281 block counter 0x{counter:02X}, expected 0x{expected:02X}"
+                    )));
+                }
+                self.counter = Some(expected.wrapping_add(1));
+            }
+        }
+        let title = self.read_ack_byte()?;
+        let body_len = total - 4;
+        let mut body = Vec::with_capacity(body_len);
+        for _ in 0..body_len {
+            body.push(self.read_ack_byte()?);
+        }
+        let end = self.line.read_byte()?;
+        if end != 0x03 {
+            return Err(Error::Protocol(format!(
+                "KWP1281: expected block end 0x03, got 0x{end:02X}"
+            )));
+        }
+        Ok(Kwp1281Block {
+            counter,
+            title,
+            body,
+        })
+    }
+
+    fn receive_blocks(&mut self) -> Result<Vec<Kwp1281Block>> {
+        let mut blocks = Vec::new();
+        for _ in 0..32 {
+            let block = self.read_block()?;
+            let stop = block.is_ack() || block.is_nak();
+            blocks.push(block);
+            if stop {
+                break;
+            }
+            self.send_block(TITLE_ACK, &[])?;
+        }
+        Ok(blocks)
+    }
+
+    /// Request identification blocks (title 0x00).
+    pub fn read_ident(&mut self) -> Result<Vec<Kwp1281Block>> {
+        self.send_block(TITLE_READ_IDENT, &[])?;
+        self.receive_blocks()
+    }
+
+    fn collect_faults(&self, blocks: &[Kwp1281Block]) -> Result<Vec<VwFaultCode>> {
+        let mut out = Vec::new();
+        for block in blocks {
+            if block.is_nak() {
+                return Err(Error::Protocol("KWP1281 request rejected (NAK)".into()));
+            }
+            if block.title == TITLE_FAULT_CODES_RESPONSE {
+                out.extend(parse_fault_codes(&block.body)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Read fault codes (title 0x07).
+    pub fn read_fault_codes(&mut self) -> Result<Vec<VwFaultCode>> {
+        self.send_block(TITLE_FAULT_CODES_READ, &[])?;
+        let blocks = self.receive_blocks()?;
+        self.collect_faults(&blocks)
+    }
+
+    /// Delete fault codes (title 0x05); returns the remaining list.
+    /// Blocked in real-vehicle read-only mode.
+    pub fn clear_fault_codes(&mut self) -> Result<Vec<VwFaultCode>> {
+        self.send_block(TITLE_FAULT_CODES_DELETE, &[])?;
+        let blocks = self.receive_blocks()?;
+        self.collect_faults(&blocks)
+    }
+
+    /// Read one measurement group (title 0x29, response 0xE7).
+    pub fn group_read(&mut self, group: u8) -> Result<Vec<SensorValue>> {
+        self.send_block(TITLE_GROUP_READ, &[group])?;
+        let blocks = self.receive_blocks()?;
+        for block in &blocks {
+            if block.is_nak() {
+                return Err(Error::Protocol(format!(
+                    "KWP1281 group {group} not available (NAK)"
+                )));
+            }
+        }
+        let Some(resp) = blocks
+            .iter()
+            .find(|b| b.title == TITLE_GROUP_READ_RESPONSE)
+        else {
+            return Err(Error::Protocol("KWP1281: no group-read response block".into()));
+        };
+        parse_group_values(&resp.body)
+    }
+
+    /// End communication block (title 0x06).
+    pub fn end_communication(&mut self) -> Result<()> {
+        self.send_block(TITLE_END, &[])
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SimState {
+    /// Not connected (reset after end-communication).
+    Idle,
+    /// Keyword reply expected from the tester (~keyword MSB); init bytes
+    /// (`0x55`, keyword LSB, keyword MSB) are queued for reading.
+    WaitKeywordReply,
+    /// Collecting a block written by the tester.
+    Receiving { buf: Vec<u8> },
+    /// Sending a response block; each non-final byte needs the tester's
+    /// complement before the next byte is released.
+    Sending {
+        bytes: Vec<u8>,
+        pos: usize,
+        ack_pending: bool,
+    },
+}
+
+/// In-memory KWP1281 ECU simulator (legacy VAG KKL lab, no hardware):
+/// answers the 5-baud init with `0x55 0x01 0x8A`, speaks the complement-
+/// acknowledged block protocol and serves ident, fault codes (default
+/// 00515 and 00513) and two measurement groups.
+pub struct Kwp1281Sim {
+    state: SimState,
+    out: VecDeque<u8>,
+    pending: VecDeque<(u8, Vec<u8>)>,
+    counter: Option<u8>,
+    faults: Vec<(u16, u8)>,
+    ident: String,
+    address: u8,
+}
+
+impl Default for Kwp1281Sim {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Kwp1281Sim {
+    pub fn new() -> Self {
+        Self::with_faults(vec![(0x0203, 0x05), (0x0201, 0x05)])
+    }
+
+    pub fn with_faults(faults: Vec<(u16, u8)>) -> Self {
+        Kwp1281Sim {
+            state: SimState::Idle,
+            out: VecDeque::new(),
+            pending: VecDeque::new(),
+            counter: None,
+            faults,
+            ident: "OPENLAUNCH KWP1281 SIM ECU".to_string(),
+            address: 0,
+        }
+    }
+
+    pub fn fault_count(&self) -> usize {
+        self.faults.len()
+    }
+
+    pub fn ident_text(&self) -> &str {
+        &self.ident
+    }
+
+    pub fn address(&self) -> u8 {
+        self.address
+    }
+
+    fn faults_body(&self) -> Vec<u8> {
+        let mut body = Vec::new();
+        for (number, status) in &self.faults {
+            body.push((number >> 8) as u8);
+            body.push((*number & 0xFF) as u8);
+            body.push(*status);
+        }
+        // No-more-faults sentinel record.
+        body.extend_from_slice(&[0xFF, 0xFF, 0x88]);
+        body
+    }
+
+    fn start_next_block(&mut self) {
+        let Some((title, body)) = self.pending.pop_front() else {
+            return;
+        };
+        let counter = self.counter.unwrap_or(0);
+        if let Ok(bytes) = encode_block(counter, title, &body) {
+            self.counter = Some(counter.wrapping_add(1));
+            self.state = SimState::Sending {
+                bytes,
+                pos: 0,
+                ack_pending: false,
+            };
+        }
+    }
+
+    fn handle_block(&mut self, raw: &[u8]) -> Result<()> {
+        let block = parse_block(raw)?;
+        match self.counter {
+            None => self.counter = Some(block.counter.wrapping_add(1)),
+            Some(expected) => {
+                if block.counter != expected {
+                    return Err(Error::Protocol(format!(
+                        "KWP1281 sim: block counter 0x{:02X}, expected 0x{:02X}",
+                        block.counter, expected
+                    )));
+                }
+                self.counter = Some(expected.wrapping_add(1));
+            }
+        }
+        match block.title {
+            TITLE_ACK => {
+                // Tester acknowledged a data block: send the next queued
+                // block (trailing ACK or continuation).
+                self.start_next_block();
+            }
+            TITLE_READ_IDENT => {
+                self.pending
+                    .push_back((TITLE_ASCII_DATA, self.ident.as_bytes().to_vec()));
+                self.pending.push_back((TITLE_ACK, Vec::new()));
+                self.start_next_block();
+            }
+            TITLE_FAULT_CODES_READ => {
+                let body = self.faults_body();
+                self.pending
+                    .push_back((TITLE_FAULT_CODES_RESPONSE, body));
+                self.pending.push_back((TITLE_ACK, Vec::new()));
+                self.start_next_block();
+            }
+            TITLE_FAULT_CODES_DELETE => {
+                self.faults.clear();
+                let body = self.faults_body();
+                self.pending
+                    .push_back((TITLE_FAULT_CODES_RESPONSE, body));
+                self.pending.push_back((TITLE_ACK, Vec::new()));
+                self.start_next_block();
+            }
+            TITLE_GROUP_READ => {
+                let group = block.body.first().copied().unwrap_or(0xFF);
+                match sim_group(group) {
+                    Some(body) => {
+                        self.pending
+                            .push_back((TITLE_GROUP_READ_RESPONSE, body));
+                        self.pending.push_back((TITLE_ACK, Vec::new()));
+                        self.start_next_block();
+                    }
+                    None => {
+                        self.pending.push_back((TITLE_NAK, Vec::new()));
+                        self.start_next_block();
+                    }
+                }
+            }
+            TITLE_END => {
+                self.pending.push_back((TITLE_ACK, Vec::new()));
+                self.start_next_block();
+            }
+            _ => {
+                self.pending.push_back((TITLE_NAK, Vec::new()));
+                self.start_next_block();
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Simulator measurement groups: group 1 → 780 rpm, 90 °C, 14.2 V, 2.5 %;
+/// group 2 → 840 rpm, 108 °C, 14.0 V, 6.0.
+fn sim_group(group: u8) -> Option<Vec<u8>> {
+    match group {
+        1 => Some(vec![
+            1, 39, 100, // 0.2 * 39 * 100 = 780 rpm
+            5, 10, 190, // 10 * (190 - 100) * 0.1 = 90.0 °C
+            6, 142, 100, // 0.001 * 142 * 100 = 14.2 V
+            2, 25, 50, // 0.002 * 25 * 50 = 2.5 %
+        ]),
+        2 => Some(vec![
+            1, 40, 105, // 840 rpm
+            5, 12, 190, // 108.0 °C
+            6, 140, 100, // 14.0 V
+            8, 2, 30, // 6.0
+        ]),
+        _ => None,
+    }
+}
+
+impl Kwp1281Line for Kwp1281Sim {
+    fn wake_up(&mut self, address: u8) -> Result<()> {
+        if address == 0 {
+            return Err(Error::Protocol("KWP1281: invalid ECU address 0x00".into()));
+        }
+        self.address = address;
+        self.out.clear();
+        self.pending.clear();
+        self.counter = None;
+        self.out.push_back(SYNC);
+        self.out.push_back(KEYWORD_LSB);
+        self.out.push_back(KEYWORD_MSB);
+        self.state = SimState::WaitKeywordReply;
+        Ok(())
+    }
+
+    fn write_byte(&mut self, b: u8) -> Result<()> {
+        let state = std::mem::replace(&mut self.state, SimState::Idle);
+        match state {
+            SimState::Idle => Err(Error::Protocol("KWP1281 sim: not connected".into())),
+            SimState::WaitKeywordReply => {
+                let expected = init_reply(KEYWORD_MSB);
+                if b != expected {
+                    self.state = SimState::WaitKeywordReply;
+                    return Err(Error::Protocol(format!(
+                        "KWP1281 sim: expected keyword complement 0x{expected:02X}, got 0x{b:02X}"
+                    )));
+                }
+                self.state = SimState::Receiving { buf: Vec::new() };
+                self.counter = Some(0);
+                self.pending
+                    .push_back((TITLE_ASCII_DATA, self.ident.as_bytes().to_vec()));
+                self.pending.push_back((TITLE_ACK, Vec::new()));
+                self.start_next_block();
+                Ok(())
+            }
+            SimState::Sending {
+                bytes,
+                pos,
+                ack_pending,
+            } => {
+                if !ack_pending || pos == 0 {
+                    self.state = SimState::Sending {
+                        bytes,
+                        pos,
+                        ack_pending,
+                    };
+                    return Err(Error::Protocol(
+                        "KWP1281 sim: unexpected write during send".into(),
+                    ));
+                }
+                let expected = !bytes[pos - 1];
+                if b != expected {
+                    self.state = SimState::Sending {
+                        bytes,
+                        pos,
+                        ack_pending,
+                    };
+                    return Err(Error::Protocol(format!(
+                        "KWP1281 sim: complement mismatch (expected 0x{expected:02X}, got 0x{b:02X})"
+                    )));
+                }
+                self.state = SimState::Sending {
+                    bytes,
+                    pos,
+                    ack_pending: false,
+                };
+                Ok(())
+            }
+            SimState::Receiving { mut buf } => {
+                buf.push(b);
+                let total = buf[0] as usize + 1;
+                if total < 4 {
+                    self.state = SimState::Receiving { buf };
+                    return Err(Error::Protocol("KWP1281 sim: block too short".into()));
+                }
+                if buf.len() < total {
+                    // Every non-final tester byte is answered with its
+                    // complement.
+                    self.out.push_back(!b);
+                    self.state = SimState::Receiving { buf };
+                    Ok(())
+                } else if b != 0x03 {
+                    self.state = SimState::Receiving { buf };
+                    Err(Error::Protocol(format!(
+                        "KWP1281 sim: bad block end 0x{b:02X}"
+                    )))
+                } else {
+                    self.state = SimState::Receiving { buf: Vec::new() };
+                    self.handle_block(&buf)
+                }
+            }
+        }
+    }
+
+    fn read_byte(&mut self) -> Result<u8> {
+        let state = std::mem::replace(&mut self.state, SimState::Idle);
+        match state {
+            SimState::WaitKeywordReply => {
+                self.state = SimState::WaitKeywordReply;
+                self.out.pop_front().ok_or(Error::Timeout)
+            }
+            SimState::Receiving { buf } => {
+                self.state = SimState::Receiving { buf };
+                self.out.pop_front().ok_or(Error::Timeout)
+            }
+            SimState::Sending {
+                bytes,
+                pos,
+                ack_pending,
+            } => {
+                if ack_pending {
+                    self.state = SimState::Sending {
+                        bytes,
+                        pos,
+                        ack_pending,
+                    };
+                    return Err(Error::Protocol(
+                        "KWP1281 sim: tester read before acknowledging byte".into(),
+                    ));
+                }
+                if pos >= bytes.len() {
+                    self.state = SimState::Receiving { buf: Vec::new() };
+                    return Err(Error::Timeout);
+                }
+                let b = bytes[pos];
+                let next = pos + 1;
+                if next >= bytes.len() {
+                    // The final 0x03 byte is not acknowledged.
+                    self.state = SimState::Receiving { buf: Vec::new() };
+                } else {
+                    self.state = SimState::Sending {
+                        bytes,
+                        pos: next,
+                        ack_pending: true,
+                    };
+                }
+                Ok(b)
+            }
+            SimState::Idle => Err(Error::Timeout),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::{Error, SafetyMode};
+
+    #[test]
+    fn block_encoding_and_parsing_roundtrip() {
+        assert_eq!(
+            encode_block(0, TITLE_ACK, &[]).unwrap(),
+            vec![0x03, 0x00, 0x09, 0x03]
+        );
+        let bytes = encode_block(5, TITLE_FAULT_CODES_READ, &[0x29, 0x01]).unwrap();
+        assert_eq!(bytes, vec![0x05, 0x05, 0x07, 0x29, 0x01, 0x03]);
+        let block = parse_block(&bytes).unwrap();
+        assert_eq!(block.counter, 5);
+        assert_eq!(block.title, TITLE_FAULT_CODES_READ);
+        assert_eq!(block.body, vec![0x29, 0x01]);
+        assert!(!block.is_ack() && !block.is_nak());
+
+        assert!(parse_block(&[0x05, 0x05, 0x07, 0x29, 0x01]).is_err()); // no end byte
+        assert!(parse_block(&[0x05, 0x05, 0x07, 0x29, 0x01, 0x04]).is_err()); // bad end
+        assert!(parse_block(&[0x09, 0x05, 0x07, 0x03]).is_err()); // short
+        assert!(parse_block(&[]).is_err());
+        assert!(encode_block(0, 0x07, &vec![0u8; 253]).is_err());
+    }
+
+    #[test]
+    fn init_keyword_and_protocol_version() {
+        assert_eq!(protocol_version(KEYWORD_LSB, KEYWORD_MSB), 1281);
+        assert_eq!(init_reply(KEYWORD_MSB), 0x75); // ~0x8A
+        assert_eq!(protocol_version(0x0A, 0x8F), 1930);
+    }
+
+    #[test]
+    fn fault_code_body_parsing() {
+        let body = [0x02, 0x03, 0x05, 0x02, 0x01, 0x25, 0xFF, 0xFF, 0x88];
+        let codes = parse_fault_codes(&body).unwrap();
+        assert_eq!(codes.len(), 2);
+        assert_eq!(codes[0].number, 515);
+        assert_eq!(codes[0].code(), "00515");
+        assert_eq!(codes[0].status, 0x05);
+        assert_eq!(codes[0].status_text(), "05-00");
+        assert_eq!(codes[1].number, 513);
+        assert_eq!(codes[1].code(), "00513");
+        assert_eq!(codes[1].status_text(), "37-00");
+        assert!(parse_fault_codes(&[0x02, 0x03]).is_err());
+        assert!(parse_fault_codes(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn sensor_value_decoding() {
+        let rpm = SensorValue {
+            sensor_type: 1,
+            a: 39,
+            b: 100,
+        }
+        .decode();
+        assert_eq!(rpm.unit, "rpm");
+        assert!((rpm.value.unwrap() - 780.0).abs() < 1e-9);
+        assert_eq!(rpm.text, "780.0 rpm");
+
+        let temp = SensorValue {
+            sensor_type: 5,
+            a: 10,
+            b: 190,
+        }
+        .decode();
+        assert_eq!(temp.unit, "°C");
+        assert!((temp.value.unwrap() - 90.0).abs() < 1e-9);
+
+        let volt = SensorValue {
+            sensor_type: 6,
+            a: 142,
+            b: 100,
+        }
+        .decode();
+        assert_eq!(volt.unit, "V");
+        assert!((volt.value.unwrap() - 14.2).abs() < 1e-9);
+        assert_eq!(volt.text, "14.2 V");
+
+        let pct = SensorValue {
+            sensor_type: 2,
+            a: 25,
+            b: 50,
+        }
+        .decode();
+        assert_eq!(pct.unit, "%");
+        assert!((pct.value.unwrap() - 2.5).abs() < 1e-9);
+
+        let cold = SensorValue {
+            sensor_type: 10,
+            a: 0,
+            b: 0,
+        }
+        .decode();
+        assert_eq!(cold.text, "Cold");
+        assert!(cold.value.is_none());
+
+        let bits = SensorValue {
+            sensor_type: 16,
+            a: 0b1010,
+            b: 0b00000001,
+        }
+        .decode();
+        assert_eq!(bits.text, "00001010 00000001");
+
+        let clock = SensorValue {
+            sensor_type: 44,
+            a: 3,
+            b: 15,
+        }
+        .decode();
+        assert_eq!(clock.text, "03:15");
+
+        let unknown = SensorValue {
+            sensor_type: 250,
+            a: 1,
+            b: 2,
+        }
+        .decode();
+        assert!(unknown.text.contains("250"));
+        assert!(unknown.value.is_none());
+    }
+
+    #[test]
+    fn sim_dialog_reads_ident_faults_and_groups() {
+        let mut sim = Kwp1281Sim::new();
+        let mut client = Kwp1281Client::new(&mut sim, SafetyMode::Simulation);
+        let session = client.connect(ADDR_ENGINE).unwrap();
+        assert_eq!(session.protocol_version, 1281);
+        assert_eq!(session.address, ADDR_ENGINE);
+        assert_eq!(client.protocol_version(), 1281);
+        assert!(session.ident_text().contains("OPENLAUNCH KWP1281"));
+
+        let faults = client.read_fault_codes().unwrap();
+        assert_eq!(faults.len(), 2);
+        assert_eq!(faults[0].code(), "00515");
+        assert_eq!(faults[1].code(), "00513");
+
+        let values = client.group_read(1).unwrap();
+        assert_eq!(values.len(), 4);
+        let texts: Vec<String> = values.iter().map(|v| v.decode().text).collect();
+        assert_eq!(texts[0], "780.0 rpm");
+        assert!(texts[1].contains("90.0 °C"), "{}", texts[1]);
+        assert_eq!(texts[2], "14.2 V");
+        assert!(texts[3].ends_with('%'), "{}", texts[3]);
+
+        assert!(client.group_read(99).is_err());
+
+        let remaining = client.clear_fault_codes().unwrap();
+        assert!(remaining.is_empty());
+        assert!(client.read_fault_codes().unwrap().is_empty());
+        client.end_communication().unwrap();
+    }
+
+    #[test]
+    fn real_mode_blocks_clear_but_allows_reads() {
+        let mut sim = Kwp1281Sim::new();
+        {
+            let mut client = Kwp1281Client::new(&mut sim, SafetyMode::RealReadOnly);
+            client.connect(ADDR_ENGINE).unwrap();
+            assert_eq!(client.read_fault_codes().unwrap().len(), 2);
+            assert_eq!(client.group_read(1).unwrap().len(), 4);
+            assert!(matches!(
+                client.clear_fault_codes(),
+                Err(Error::Blocked(_))
+            ));
+            client.end_communication().unwrap();
+        }
+        assert_eq!(sim.fault_count(), 2);
+        {
+            let mut client = Kwp1281Client::new(&mut sim, SafetyMode::Simulation);
+            client.connect(ADDR_ENGINE).unwrap();
+            assert!(client.clear_fault_codes().unwrap().is_empty());
+            client.end_communication().unwrap();
+        }
+        assert_eq!(sim.fault_count(), 0);
+    }
+
+    #[test]
+    fn complement_mismatch_is_reported() {
+        struct BadLine {
+            reads: usize,
+        }
+        impl Kwp1281Line for BadLine {
+            fn wake_up(&mut self, _address: u8) -> crate::transport::Result<()> {
+                self.reads = 0;
+                Ok(())
+            }
+            fn write_byte(&mut self, _byte: u8) -> crate::transport::Result<()> {
+                Ok(())
+            }
+            fn read_byte(&mut self) -> crate::transport::Result<u8> {
+                self.reads += 1;
+                Ok(match self.reads {
+                    1 => 0x55,
+                    2 => 0x01,
+                    3 => 0x8A,
+                    4 => 0x03, // block length: empty-body ident block
+                    5 => 0x00, // counter
+                    6 => 0x00, // title (ReadIdent)
+                    7 => 0x03, // block end
+                    _ => 0x00, // wrong complement for the tester's ACK byte
+                })
+            }
+        }
+        let mut line = BadLine { reads: 0 };
+        let mut client = Kwp1281Client::new(&mut line, SafetyMode::Simulation);
+        let err = client.connect(ADDR_ENGINE).unwrap_err();
+        assert!(err.to_string().contains("complement"), "{err}");
+    }
+}
