@@ -27,6 +27,7 @@ pub mod j2534;
 pub mod json;
 pub mod kwp;
 pub mod kwp1281;
+pub mod kline_hal;
 pub mod lbl;
 pub mod macro_runner;
 pub mod manuals_kb;
