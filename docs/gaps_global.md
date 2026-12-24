@@ -817,3 +817,11 @@ generations.yaml upstream'de yok (8 temel repo).
 | `Volvo-XC40-T4-Recharge` | `be9c72fe325b2e8fdc807c686231745d004a0499` | 381 | 0 / 0 | EMPTY | 1565 | 1862 | 20145 |
 | `Volvo-XC60` | `48519dd34abf30327b343847df52aa1f7f50701c` | 127127 | 400 / 440 | ok | 2454 | 1826 | 20145 |
 | `Volvo-XC90` | `01e0aff717958e356ac76e2b2756983d9e99f027` | 63443 | 185 / 200 | ok | 7217 | 1826 | 20145 |
+
+## Ana ajan entegrasyonu (2026-12-24, main)
+
+- Worktree branch `feat/global` -> `main` merge (`lib.rs` çakışması `oem_mitsubishi` + `oem_nissan` + `oem_lada` + `oem_global` birlikte çözüldü); ana ajan CLI/MCP entegrasyonu: `oem-global <dir> [dtc <code> [auto9_dir]]` (`main.rs`), MCP whitelist'e `oem-global` eklendi; CI fixture smoke satırları (`.github/workflows/ci.yml`).
+- Ana dal gerçek smoke:
+  - `oem-global data/global` -> `models_total=49` (37 Tier A + 12 Tier B; subaru 10 [7 A + 3 B], suzuki 10 [9 A + 1 B], volvo 8 [6 A + 2 B], polestar 3 [1 A + 2 B], land-rover 8 [7 A + 1 B], jaguar 5 [3 A + 2 B], tesla 5 [4 A + 1 B]); `sources`: 25 DBC -> 1.672 mesaj / 37.603 sinyal, 29 Caruspex, 72 OBDb repo -> 7.192 komut / 10.540 sinyal, 10 DTC JSON, 236 diğer (372 dosya / 9,53 MiB).
+  - `oem-global data/global dtc P0301 data/automotive9` -> `count=0` (Automotive-9'da bu 7 marka için sözlük yok; `global_dtc_lookup` eşleme eklenince otomatik).
+- Toplam ana dal testleri: **355 core + 44 CLI** yeşil.
