@@ -2,6 +2,7 @@ pub mod actuation;
 pub mod automotive9;
 pub mod battery;
 pub mod brands;
+pub mod community_sheets;
 pub mod correlate;
 pub mod dbc;
 pub mod ddt4all;
