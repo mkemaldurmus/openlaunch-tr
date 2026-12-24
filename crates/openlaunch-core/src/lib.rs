@@ -6,6 +6,7 @@ pub mod brands;
 pub mod community_sheets;
 pub mod conformance_vectors;
 pub mod correlate;
+pub mod crypto_seedkey;
 pub mod dbc;
 pub mod ddt4all;
 pub mod ddt4all_ecu;
