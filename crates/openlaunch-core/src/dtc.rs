@@ -346,14 +346,110 @@ const DTC_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P0311", "Cylinder 11 Misfire Detected"),
     ("P0312", "Cylinder 12 Misfire Detected"),
     ("P0313", "Misfire Detected with Low Fuel"),
+    ("P0314", "Single Cylinder Misfire (Cylinder Not Specified)"),
+    ("P0315", "Crankshaft Position System Variation Not Learned"),
+    ("P0316", "Engine Misfire Detected on Startup (First 1000 Revolutions)"),
+    ("P0317", "Rough Road Hardware Not Present"),
+    ("P0318", "Rough Road Sensor A Signal Circuit"),
+    ("P0319", "Rough Road Sensor B Signal Circuit"),
+    ("P031A", "Ignition C Control Signal Circuit/Open"),
+    ("P031B", "Ignition C Control Signal Circuit Low"),
+    ("P031C", "Ignition C Control Signal Circuit High"),
+    ("P031D", "Ignition D Control Signal Circuit/Open"),
+    ("P031E", "Ignition D Control Signal Circuit Low"),
+    ("P031F", "Ignition D Control Signal Circuit High"),
+    ("P0320", "Ignition/Distributor Engine Speed Input Circuit"),
+    ("P0321", "Ignition/Distributor Engine Speed Input Circuit Range/Performance"),
+    ("P0322", "Ignition/Distributor Engine Speed Input Circuit No Signal"),
+    ("P0323", "Ignition/Distributor Engine Speed Input Circuit Intermittent"),
+    ("P0324", "Knock/Combustion Vibration Control System Error"),
     ("P0325", "Knock sensor 1 circuit malfunction (bank 1 or single sensor)"),
+    ("P0326", "Knock/Combustion Vibration Sensor A Circuit Range/Performance"),
+    ("P0327", "Knock/Combustion Vibration Sensor A Circuit Low"),
+    ("P0328", "Knock/Combustion Vibration Sensor A Circuit High"),
+    ("P0329", "Knock/Combustion Vibration Sensor A Circuit Intermittent"),
+    ("P032A", "Knock/Combustion Vibration Sensor C Circuit"),
+    ("P032B", "Knock/Combustion Vibration Sensor C Circuit Range/Performance"),
+    ("P032C", "Knock/Combustion Vibration Sensor C Circuit Low"),
+    ("P032D", "Knock/Combustion Vibration Sensor C Circuit High"),
+    ("P032E", "Knock/Combustion Vibration Sensor C Circuit Intermittent"),
+    ("P032F", "Combustion Engine Producing Insufficient Torque"),
+    ("P0330", "Knock/Combustion Vibration Sensor B Circuit"),
+    ("P0331", "Knock/Combustion Vibration Sensor B Circuit Range/Performance"),
+    ("P0332", "Knock/Combustion Vibration Sensor B Circuit Low"),
+    ("P0333", "Knock/Combustion Vibration Sensor B Circuit High"),
+    ("P0334", "Knock/Combustion Vibration Sensor B Circuit Intermittent"),
     ("P0335", "Crankshaft position sensor A circuit malfunction"),
+    ("P0336", "Crankshaft Position Sensor A Circuit Range/Performance"),
+    ("P0337", "Crankshaft Position Sensor A Circuit Low"),
+    ("P0338", "Crankshaft Position Sensor A Circuit High"),
+    ("P0339", "Crankshaft Position Sensor A Circuit Intermittent"),
+    ("P033A", "Knock/Combustion Vibration Sensor D Circuit"),
+    ("P033B", "Knock/Combustion Vibration Sensor D Circuit Range/Performance"),
+    ("P033C", "Knock/Combustion Vibration Sensor D Circuit Low"),
+    ("P033D", "Knock/Combustion Vibration Sensor D Circuit High"),
+    ("P033E", "Knock/Combustion Vibration Sensor D Circuit Intermittent"),
+    ("P033F", "Crankshaft/Camshaft Loss Of Synchronization"),
     ("P0340", "Camshaft position sensor A circuit malfunction (bank 1 or single sensor)"),
+    ("P0341", "Camshaft Position Sensor A Circuit Range/Performance Bank 1 or Single Sensor"),
+    ("P0342", "Camshaft Position Sensor A Circuit Low Bank 1 or Single Sensor"),
+    ("P0343", "Camshaft Position Sensor A Circuit High Bank 1 or Single Sensor"),
+    ("P0344", "Camshaft Position Sensor A Circuit Intermittent Bank 1 or Single Sensor"),
+    ("P0345", "Camshaft Position Sensor A Circuit Bank 2"),
+    ("P0346", "Camshaft Position Sensor A Circuit Range/Performance Bank 2"),
+    ("P0347", "Camshaft Position Sensor A Circuit Low Bank 2"),
+    ("P0348", "Camshaft Position Sensor A Circuit High Bank 2"),
+    ("P0349", "Camshaft Position Sensor A Circuit Intermittent Bank 2"),
+    ("P034A", "Crankshaft Position Sensor - Crankshaft Start Position Incorrect"),
+    ("P034B", "Crankshaft Position Sensor - Crankshaft Direction Incorrect"),
+    ("P034C", "Ion Sense System Performance"),
     ("P0350", "Ignition coil primary/secondary circuit malfunction"),
     ("P0351", "Ignition coil A primary/secondary circuit malfunction"),
     ("P0352", "Ignition coil B primary/secondary circuit malfunction"),
     ("P0353", "Ignition coil C primary/secondary circuit malfunction"),
     ("P0354", "Ignition coil D primary/secondary circuit malfunction"),
+    ("P0355", "Ignition Coil E Primary Control Circuit/Open"),
+    ("P0356", "Ignition Coil F Primary Control Circuit/Open"),
+    ("P0357", "Ignition Coil G Primary Control Circuit/Open"),
+    ("P0358", "Ignition Coil H Primary Control Circuit/Open"),
+    ("P0359", "Ignition Coil I Primary Control Circuit/Open"),
+    ("P035A", "Ignition E Control Signal Circuit/Open"),
+    ("P035B", "Ignition E Control Signal Circuit Low"),
+    ("P035C", "Ignition E Control Signal Circuit High"),
+    ("P035D", "Ignition F Control Signal Circuit/Open"),
+    ("P035E", "Ignition F Control Signal Circuit Low"),
+    ("P035F", "Ignition F Control Signal Circuit High"),
+    ("P0360", "Ignition Coil J Primary Control Circuit/Open"),
+    ("P0361", "Ignition Coil K Primary Control Circuit/Open"),
+    ("P0362", "Ignition Coil L Primary Control Circuit/Open"),
+    ("P0363", "Misfire Detected - Fueling Disabled"),
+    ("P0364", "DC/AC Converter Control Module Control Circuit Range/Performance"),
+    ("P0365", "Camshaft Position Sensor B Circuit Bank 1"),
+    ("P0366", "Camshaft Position Sensor B Circuit Range/Performance Bank 1"),
+    ("P0367", "Camshaft Position Sensor B Circuit Low Bank 1"),
+    ("P0368", "Camshaft Position Sensor B Circuit High Bank 1"),
+    ("P0369", "Camshaft Position Sensor B Circuit Intermittent Bank 1"),
+    ("P036A", "Ignition G Control Signal Circuit/Open"),
+    ("P036B", "Ignition G Control Signal Circuit Low"),
+    ("P036C", "Ignition G Control Signal Circuit High"),
+    ("P036D", "Ignition H Control Signal Circuit/Open"),
+    ("P036E", "Ignition H Control Signal Circuit Low"),
+    ("P036F", "Ignition H Control Signal Circuit High"),
+    ("P0370", "Timing Reference High Resolution Signal A"),
+    ("P0371", "Timing Reference High Resolution Signal A Too Many Pulses"),
+    ("P0372", "Timing Reference High Resolution Signal A Too Few Pulses"),
+    ("P0373", "Timing Reference High Resolution Signal A Intermittent/Erratic Pulses"),
+    ("P0374", "Timing Reference High Resolution Signal A No Pulses"),
+    ("P0375", "Timing Reference High Resolution Signal B"),
+    ("P0376", "Timing Reference High Resolution Signal B Too Many Pulses"),
+    ("P0377", "Timing Reference High Resolution Signal B Too Few Pulses"),
+    ("P0378", "Timing Reference High Resolution Signal B Intermittent/Erratic Pulses"),
+    ("P0379", "Timing Reference High Resolution Signal B No Pulses"),
+    ("P037A", "Glow Plug/Heater Indicator Control Circuit Low"),
+    ("P037B", "Glow Plug/Heater Indicator Control Circuit High"),
+    ("P037C", "Cold Start Camshaft Profile System Performance"),
+    ("P037D", "Glow Plug Sense Circuit"),
+    ("P037E", "Glow Plug Sense Circuit Low"),
     ("P0400", "Exhaust gas recirculation flow malfunction"),
     ("P0401", "Exhaust gas recirculation flow insufficient detected"),
     ("P0402", "Exhaust gas recirculation flow excessive detected"),
@@ -840,14 +936,110 @@ const DTC_TR_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P0311", "Silindir 11 Ateşleme Hatası Algılandı"),
     ("P0312", "Silindir 12 Ateşleme Hatası Algılandı"),
     ("P0313", "Düşük Yakıtla Ateşleme Hatası Algılandı"),
+    ("P0314", "Tek Silindir Ateşleme Hatası (Silindir Belirtilmedi)"),
+    ("P0315", "Krank Mili Konum Sistemi Sapması Öğrenilmedi"),
+    ("P0316", "Kalkışta Motor Ateşleme Hatası Algılandı (İlk 1000 Devir)"),
+    ("P0317", "Zorlu Yol Donanımı Mevcut Değil"),
+    ("P0318", "Zorlu Yol Sensörü A Sinyal Devresi"),
+    ("P0319", "Zorlu Yol Sensörü B Sinyal Devresi"),
+    ("P031A", "Ateşleme C Kontrol Sinyali Devresi/Açık Devre"),
+    ("P031B", "Ateşleme C Kontrol Sinyali Devresi Düşük"),
+    ("P031C", "Ateşleme C Kontrol Sinyali Devresi Yüksek"),
+    ("P031D", "Ateşleme D Kontrol Sinyali Devresi/Açık Devre"),
+    ("P031E", "Ateşleme D Kontrol Sinyali Devresi Düşük"),
+    ("P031F", "Ateşleme D Kontrol Sinyali Devresi Yüksek"),
+    ("P0320", "Ateşleme/Distribütör Motor Hızı Giriş Devresi"),
+    ("P0321", "Ateşleme/Distribütör Motor Hızı Giriş Devresi Aralık/Performans"),
+    ("P0322", "Ateşleme/Distribütör Motor Hızı Giriş Devresi Sinyal Yok"),
+    ("P0323", "Ateşleme/Distribütör Motor Hızı Giriş Devresi Aralıklı"),
+    ("P0324", "Vuruntu/Yanma Titreşimi Kontrol Sistemi Hatası"),
     ("P0325", "Vuruntu sensörü 1 devresi arızası (bank 1 veya tek sensör)"),
+    ("P0326", "Vuruntu/Yanma Titreşim Sensörü A Devresi Aralık/Performans"),
+    ("P0327", "Vuruntu/Yanma Titreşim Sensörü A Devresi Düşük"),
+    ("P0328", "Vuruntu/Yanma Titreşim Sensörü A Devresi Yüksek"),
+    ("P0329", "Vuruntu/Yanma Titreşim Sensörü A Devresi Aralıklı"),
+    ("P032A", "Vuruntu/Yanma Titreşim Sensörü C Devresi"),
+    ("P032B", "Vuruntu/Yanma Titreşim Sensörü C Devresi Aralık/Performans"),
+    ("P032C", "Vuruntu/Yanma Titreşim Sensörü C Devresi Düşük"),
+    ("P032D", "Vuruntu/Yanma Titreşim Sensörü C Devresi Yüksek"),
+    ("P032E", "Vuruntu/Yanma Titreşim Sensörü C Devresi Aralıklı"),
+    ("P032F", "Yanmalı Motor Yetersiz Tork Üretiyor"),
+    ("P0330", "Vuruntu/Yanma Titreşim Sensörü B Devresi"),
+    ("P0331", "Vuruntu/Yanma Titreşim Sensörü B Devresi Aralık/Performans"),
+    ("P0332", "Vuruntu/Yanma Titreşim Sensörü B Devresi Düşük"),
+    ("P0333", "Vuruntu/Yanma Titreşim Sensörü B Devresi Yüksek"),
+    ("P0334", "Vuruntu/Yanma Titreşim Sensörü B Devresi Aralıklı"),
     ("P0335", "Krank mili konum sensörü A devresi arızası"),
+    ("P0336", "Krank Mili Konum Sensörü A Devresi Aralık/Performans"),
+    ("P0337", "Krank Mili Konum Sensörü A Devresi Düşük"),
+    ("P0338", "Krank Mili Konum Sensörü A Devresi Yüksek"),
+    ("P0339", "Krank Mili Konum Sensörü A Devresi Aralıklı"),
+    ("P033A", "Vuruntu/Yanma Titreşim Sensörü D Devresi"),
+    ("P033B", "Vuruntu/Yanma Titreşim Sensörü D Devresi Aralık/Performans"),
+    ("P033C", "Vuruntu/Yanma Titreşim Sensörü D Devresi Düşük"),
+    ("P033D", "Vuruntu/Yanma Titreşim Sensörü D Devresi Yüksek"),
+    ("P033E", "Vuruntu/Yanma Titreşim Sensörü D Devresi Aralıklı"),
+    ("P033F", "Krank Mili/Eksantrik Mili Senkronizasyon Kaybı"),
     ("P0340", "Eksantrik mili konum sensörü A devresi arızası (bank 1 veya tek sensör)"),
+    ("P0341", "Eksantrik Mili Konum Sensörü A Devresi Aralık/Performans Bank 1 veya Tek Sensör"),
+    ("P0342", "Eksantrik Mili Konum Sensörü A Devresi Düşük Bank 1 veya Tek Sensör"),
+    ("P0343", "Eksantrik Mili Konum Sensörü A Devresi Yüksek Bank 1 veya Tek Sensör"),
+    ("P0344", "Eksantrik Mili Konum Sensörü A Devresi Aralıklı Bank 1 veya Tek Sensör"),
+    ("P0345", "Eksantrik Mili Konum Sensörü A Devresi Bank 2"),
+    ("P0346", "Eksantrik Mili Konum Sensörü A Devresi Aralık/Performans Bank 2"),
+    ("P0347", "Eksantrik Mili Konum Sensörü A Devresi Düşük Bank 2"),
+    ("P0348", "Eksantrik Mili Konum Sensörü A Devresi Yüksek Bank 2"),
+    ("P0349", "Eksantrik Mili Konum Sensörü A Devresi Aralıklı Bank 2"),
+    ("P034A", "Krank Mili Konum Sensörü - Krank Mili Başlangıç Konumu Hatalı"),
+    ("P034B", "Krank Mili Konum Sensörü - Krank Mili Dönüş Yönü Hatalı"),
+    ("P034C", "İyon Algılama Sistemi Performansı"),
     ("P0350", "Ateşleme bobini primer/sekunder devre arızası"),
     ("P0351", "Ateşleme bobini A primer/sekunder devre arızası"),
     ("P0352", "Ateşleme bobini B primer/sekunder devre arızası"),
     ("P0353", "Ateşleme bobini C primer/sekunder devre arızası"),
     ("P0354", "Ateşleme bobini D primer/sekunder devre arızası"),
+    ("P0355", "Ateşleme Bobini E Birincil Kontrol Devresi/Açık Devre"),
+    ("P0356", "Ateşleme Bobini F Birincil Kontrol Devresi/Açık Devre"),
+    ("P0357", "Ateşleme Bobini G Birincil Kontrol Devresi/Açık Devre"),
+    ("P0358", "Ateşleme Bobini H Birincil Kontrol Devresi/Açık Devre"),
+    ("P0359", "Ateşleme Bobini I Birincil Kontrol Devresi/Açık Devre"),
+    ("P035A", "Ateşleme E Kontrol Sinyali Devresi/Açık Devre"),
+    ("P035B", "Ateşleme E Kontrol Sinyali Devresi Düşük"),
+    ("P035C", "Ateşleme E Kontrol Sinyali Devresi Yüksek"),
+    ("P035D", "Ateşleme F Kontrol Sinyali Devresi/Açık Devre"),
+    ("P035E", "Ateşleme F Kontrol Sinyali Devresi Düşük"),
+    ("P035F", "Ateşleme F Kontrol Sinyali Devresi Yüksek"),
+    ("P0360", "Ateşleme Bobini J Birincil Kontrol Devresi/Açık Devre"),
+    ("P0361", "Ateşleme Bobini K Birincil Kontrol Devresi/Açık Devre"),
+    ("P0362", "Ateşleme Bobini L Birincil Kontrol Devresi/Açık Devre"),
+    ("P0363", "Ateşleme Hatası Algılandı - Yakıt Beslemesi Devre Dışı"),
+    ("P0364", "DC/AC Dönüştürücü Kontrol Modülü Kontrol Devresi Aralık/Performans"),
+    ("P0365", "Eksantrik Mili Konum Sensörü B Devresi Bank 1"),
+    ("P0366", "Eksantrik Mili Konum Sensörü B Devresi Aralık/Performans Bank 1"),
+    ("P0367", "Eksantrik Mili Konum Sensörü B Devresi Düşük Bank 1"),
+    ("P0368", "Eksantrik Mili Konum Sensörü B Devresi Yüksek Bank 1"),
+    ("P0369", "Eksantrik Mili Konum Sensörü B Devresi Aralıklı Bank 1"),
+    ("P036A", "Ateşleme G Kontrol Sinyali Devresi/Açık Devre"),
+    ("P036B", "Ateşleme G Kontrol Sinyali Devresi Düşük"),
+    ("P036C", "Ateşleme G Kontrol Sinyali Devresi Yüksek"),
+    ("P036D", "Ateşleme H Kontrol Sinyali Devresi/Açık Devre"),
+    ("P036E", "Ateşleme H Kontrol Sinyali Devresi Düşük"),
+    ("P036F", "Ateşleme H Kontrol Sinyali Devresi Yüksek"),
+    ("P0370", "Zamanlama Referansı Yüksek Çözünürlüklü Sinyal A"),
+    ("P0371", "Zamanlama Referansı Yüksek Çözünürlüklü Sinyal A Çok Fazla Darbe"),
+    ("P0372", "Zamanlama Referansı Yüksek Çözünürlüklü Sinyal A Çok Az Darbe"),
+    ("P0373", "Zamanlama Referansı Yüksek Çözünürlüklü Sinyal A Aralıklı/Düzensiz Darbeler"),
+    ("P0374", "Zamanlama Referansı Yüksek Çözünürlüklü Sinyal A Darbe Yok"),
+    ("P0375", "Zamanlama Referansı Yüksek Çözünürlüklü Sinyal B"),
+    ("P0376", "Zamanlama Referansı Yüksek Çözünürlüklü Sinyal B Çok Fazla Darbe"),
+    ("P0377", "Zamanlama Referansı Yüksek Çözünürlüklü Sinyal B Çok Az Darbe"),
+    ("P0378", "Zamanlama Referansı Yüksek Çözünürlüklü Sinyal B Aralıklı/Düzensiz Darbeler"),
+    ("P0379", "Zamanlama Referansı Yüksek Çözünürlüklü Sinyal B Darbe Yok"),
+    ("P037A", "Kızdırma Bujisi/Isıtıcı Gösterge Kontrol Devresi Düşük"),
+    ("P037B", "Kızdırma Bujisi/Isıtıcı Gösterge Kontrol Devresi Yüksek"),
+    ("P037C", "Soğuk Başlatma Eksantrik Mili Profili Sistemi Performansı"),
+    ("P037D", "Kızdırma Bujisi Algılama Devresi"),
+    ("P037E", "Kızdırma Bujisi Algılama Devresi Düşük"),
     ("P0400", "Egzoz gaz devridaim (EGR) akış arızası"),
     ("P0401", "Egzoz gaz devridaim (EGR) akışı yetersiz algılandı"),
     ("P0402", "Egzoz gaz devridaim (EGR) akışı aşırı algılandı"),
@@ -1227,6 +1419,66 @@ mod tests {
         for code in [
             "P024D", "P024F", "P0257", "P0260", "P026E", "P027C", "P028F", "P0295",
             "P029B", "P030F", "P0312",
+        ] {
+            assert!(describe(code).is_some(), "EN missing {code}");
+            assert!(describe_tr(code).is_some(), "TR missing {code}");
+        }
+    }
+
+    #[test]
+    fn turkish_covers_fifth_batch_from_obdex() {
+        // Fifth batch translated from OBDex (CC0) EN+DE titles.
+        assert!(describe_tr("P0314")
+            .unwrap()
+            .contains("Tek Silindir Ateşleme Hatası (Silindir Belirtilmedi)"));
+        assert!(describe("P0316").unwrap().contains("First 1000 Revolutions"));
+        assert!(describe_tr("P0316").unwrap().contains("İlk 1000 Devir"));
+        assert!(describe_tr("P0318")
+            .unwrap()
+            .contains("Zorlu Yol Sensörü A Sinyal Devresi"));
+        assert!(describe_tr("P031A")
+            .unwrap()
+            .contains("Ateşleme C Kontrol Sinyali Devresi/Açık Devre"));
+        assert!(describe_tr("P0320")
+            .unwrap()
+            .contains("Ateşleme/Distribütör Motor Hızı Giriş Devresi"));
+        assert!(describe_tr("P0322").unwrap().contains("Sinyal Yok"));
+        assert!(describe_tr("P0324")
+            .unwrap()
+            .contains("Vuruntu/Yanma Titreşimi Kontrol Sistemi Hatası"));
+        assert!(describe_tr("P0327")
+            .unwrap()
+            .contains("Vuruntu/Yanma Titreşim Sensörü A Devresi Düşük"));
+        assert!(describe_tr("P032F")
+            .unwrap()
+            .contains("Yanmalı Motor Yetersiz Tork Üretiyor"));
+        assert!(describe_tr("P033F")
+            .unwrap()
+            .contains("Krank Mili/Eksantrik Mili Senkronizasyon Kaybı"));
+        assert!(describe_tr("P0341")
+            .unwrap()
+            .contains("Eksantrik Mili Konum Sensörü A Devresi Aralık/Performans Bank 1 veya Tek Sensör"));
+        assert!(describe_tr("P0346")
+            .unwrap()
+            .contains("Eksantrik Mili Konum Sensörü A Devresi Aralık/Performans Bank 2"));
+        assert!(describe_tr("P034C").unwrap().contains("İyon Algılama Sistemi Performansı"));
+        assert!(describe_tr("P0355")
+            .unwrap()
+            .contains("Ateşleme Bobini E Birincil Kontrol Devresi/Açık Devre"));
+        assert!(describe_tr("P0363")
+            .unwrap()
+            .contains("Ateşleme Hatası Algılandı - Yakıt Beslemesi Devre Dışı"));
+        assert!(describe_tr("P0371").unwrap().contains("Çok Fazla Darbe"));
+        assert!(describe_tr("P0374").unwrap().contains("Darbe Yok"));
+        assert!(describe_tr("P037C")
+            .unwrap()
+            .contains("Soğuk Başlatma Eksantrik Mili Profili Sistemi Performansı"));
+        assert!(describe_tr("P037E")
+            .unwrap()
+            .contains("Kızdırma Bujisi Algılama Devresi Düşük"));
+        for code in [
+            "P0317", "P031F", "P0321", "P0330", "P0334", "P033A", "P034B", "P0349",
+            "P035F", "P0364", "P036F", "P037A", "P037D",
         ] {
             assert!(describe(code).is_some(), "EN missing {code}");
             assert!(describe_tr(code).is_some(), "TR missing {code}");
