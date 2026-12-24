@@ -10,7 +10,8 @@ use crate::ddt4all_ecu::EcuDatabase;
 use crate::dtc;
 use crate::json::{self, Json};
 use crate::obd::{
-    FreezeFrame, Mode06Result, MonitorStatus, ObdClient, PidReading, VehicleInfo,
+    decode_pid, snapshot_entries, FreezeFrame, Mode06Result, MonitorStatus, ObdClient,
+    PidReading, VehicleInfo,
 };
 use crate::transport::{SafetyMode, Transport};
 use crate::uds::{DtcRecord, UdsClient};
@@ -774,6 +775,301 @@ fn imported_json(imported: Option<&ImportedHealth>) -> Json {
     }
 }
 
+fn esc_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+/// Format epoch milliseconds as `YYYY-MM-DD HH:MM:SS UTC`.
+fn format_date_ms(ms: u64) -> String {
+    let secs = (ms / 1000) as i64;
+    let days = secs.div_euclid(86_400);
+    let tod = secs.rem_euclid(86_400);
+    let (hh, mm, ss) = (tod / 3600, (tod % 3600) / 60, tod % 60);
+    let z = days + 719_468;
+    let era = (if z >= 0 { z } else { z - 146_096 }) / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02} UTC")
+}
+
+fn fmt_num(v: f64) -> String {
+    if !v.is_finite() {
+        return "—".to_string();
+    }
+    let mut s = format!("{v:.3}");
+    if s.contains('.') {
+        s = s.trim_end_matches('0').trim_end_matches('.').to_string();
+    }
+    if s == "-0" {
+        s = "0".to_string();
+    }
+    s
+}
+
+fn dtc_html_list(codes: &[String]) -> String {
+    if codes.is_empty() {
+        return "<i>none</i>".to_string();
+    }
+    codes
+        .iter()
+        .map(|c| {
+            format!(
+                "<code>{}</code> {} <span class=en>({})</span>",
+                esc_html(c),
+                esc_html(dtc::describe_or_generic_tr(c)),
+                esc_html(dtc::describe_or_generic(c))
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("<br>")
+}
+
+/// Render a standalone, printable HTML health report (browser → PDF).
+pub fn render_html_report(report: &HealthReport) -> String {
+    let mut h = String::with_capacity(8192);
+    h.push_str("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">");
+    h.push_str("<title>OpenLaunch-TR Health Report</title><style>");
+    h.push_str(
+        "body{font-family:system-ui,sans-serif;margin:24px;color:#111} \
+         table{border-collapse:collapse;margin:8px 0 18px} \
+         th,td{border:1px solid #999;padding:4px 8px;text-align:left;vertical-align:top} \
+         th{background:#eee} .en{color:#666;font-size:88%} \
+         .badge{padding:2px 10px;border-radius:10px;color:#fff;font-weight:bold} \
+         .faults{background:#b00} .attention{background:#d80} .healthy{background:#080} \
+         @media print{body{margin:10mm}} \
+         code{font-family:monospace}",
+    );
+    h.push_str("</style></head><body>");
+    h.push_str(&format!(
+        "<h1>Vehicle Health Report — {} ({})</h1>",
+        esc_html(report.brand_display),
+        esc_html(report.brand_id)
+    ));
+    let vin = report
+        .obd
+        .as_ref()
+        .map(|o| o.info.vin.clone())
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            report
+                .modules
+                .iter()
+                .find_map(|m| m.vin.clone())
+        })
+        .unwrap_or_default();
+    h.push_str(&format!(
+        "<p><span class=\"badge {}\">{}</span> &nbsp;Mode: {} &nbsp;·&nbsp; Generated: {}</p>",
+        report.overall,
+        esc_html(report.overall),
+        esc_html(report.mode.as_str()),
+        format_date_ms(report.generated_at_ms)
+    ));
+    h.push_str(&format!(
+        "<table><tr><th>VIN</th><td><code>{}</code></td></tr></table>",
+        esc_html(&vin)
+    ));
+
+    // Modules
+    h.push_str("<h2>Modules</h2><table><tr><th>Module</th><th>IDs</th><th>Online</th><th>VIN</th><th>DTCs</th></tr>");
+    for m in &report.modules {
+        let dtcs = if m.dtcs.is_empty() {
+            "<i>none</i>".to_string()
+        } else {
+            m.dtcs
+                .iter()
+                .map(|d| {
+                    let mut cell = format!(
+                        "<code>{}</code> {} <span class=en>({})</span> [FTB 0x{:02X} · status 0x{:02X}]",
+                        esc_html(&d.code),
+                        esc_html(dtc::describe_or_generic_tr(&d.code)),
+                        esc_html(dtc::describe_or_generic(&d.code)),
+                        d.failure_type,
+                        d.status
+                    );
+                    if let Some(snap) = &d.snapshot {
+                        cell.push_str("<br><b>Snapshot:</b> ");
+                        match snapshot_entries(&snap.data) {
+                            Some(entries) => {
+                                let parts: Vec<String> = entries
+                                    .iter()
+                                    .filter_map(|(did, bytes)| {
+                                        let pid = (*did & 0xFF) as u8;
+                                        decode_pid(pid, bytes).ok().map(|r| {
+                                            format!(
+                                                "{} {}",
+                                                esc_html(r.name),
+                                                esc_html(&r.text)
+                                            )
+                                        })
+                                    })
+                                    .collect();
+                                cell.push_str(&esc_html(&parts.join("; ")));
+                            }
+                            None => {
+                                cell.push_str(&format!("raw {}", esc_html(&hex(&snap.data))));
+                            }
+                        }
+                    }
+                    if let Some(ext) = &d.extended {
+                        cell.push_str("<br><b>Extended:</b> ");
+                        if ext.data.len() >= 8 {
+                            let odo = u32::from_be_bytes([
+                                ext.data[2],
+                                ext.data[3],
+                                ext.data[4],
+                                ext.data[5],
+                            ]);
+                            let batt = u16::from_be_bytes([ext.data[6], ext.data[7]]);
+                            cell.push_str(&format!(
+                                "occurrence {}, aging {}, {} km, {} mV",
+                                ext.data[0], ext.data[1], odo, batt
+                            ));
+                        } else {
+                            cell.push_str(&format!("raw {}", esc_html(&hex(&ext.data))));
+                        }
+                    }
+                    cell
+                })
+                .collect::<Vec<_>>()
+                .join("<br>")
+        };
+        h.push_str(&format!(
+            "<tr><td>{}</td><td>0x{:03X} → 0x{:03X}</td><td>{}</td><td><code>{}</code>{}</td><td>{}</td></tr>",
+            esc_html(m.name),
+            m.request_id,
+            m.response_id,
+            if m.online { "yes" } else { "no" },
+            esc_html(m.vin.as_deref().unwrap_or("")),
+            match &m.error {
+                Some(e) => format!("<br><span class=en>{}</span>", esc_html(e)),
+                None => String::new(),
+            },
+            dtcs
+        ));
+    }
+    h.push_str("</table>");
+
+    // OBD section
+    if let Some(obd) = &report.obd {
+        h.push_str("<h2>OBD-II</h2>");
+        h.push_str(&format!(
+            "<table><tr><th>VIN</th><td><code>{}</code></td></tr><tr><th>ECU name</th><td>{}</td></tr><tr><th>Calibration IDs</th><td>{}</td></tr><tr><th>CVNs</th><td>{}</td></tr></table>",
+            esc_html(&obd.info.vin),
+            esc_html(&obd.info.ecu_name),
+            esc_html(&obd.info.calibration_ids.join(", ")),
+            esc_html(
+                &obd.info
+                    .cvns
+                    .iter()
+                    .map(|c| hex(c))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        ));
+        let mon = &obd.monitor;
+        h.push_str(&format!(
+            "<p>MIL: <b>{}</b> · DTC count: {} · Ignition: {} · Readiness complete: <b>{}</b></p>",
+            if mon.mil_on { "ON" } else { "off" },
+            mon.dtc_count,
+            if mon.compression_ignition { "diesel" } else { "spark" },
+            if mon.readiness_complete() { "yes" } else { "no" }
+        ));
+        h.push_str("<h3>DTCs</h3><table><tr><th>Stored</th><th>Pending</th><th>Permanent</th></tr>");
+        h.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td><td>{}</td></tr></table>",
+            dtc_html_list(&obd.stored_dtcs),
+            dtc_html_list(&obd.pending_dtcs),
+            dtc_html_list(&obd.permanent_dtcs)
+        ));
+        if let Some(ff) = &obd.freeze_frame {
+            h.push_str(&format!(
+                "<h3>Freeze frame</h3><p>DTC <code>{}</code> — {}</p><table><tr><th>PID</th><th>Name</th><th>Value</th></tr>",
+                esc_html(&ff.dtc),
+                esc_html(dtc::describe_or_generic_tr(&ff.dtc))
+            ));
+            for r in &ff.pids {
+                h.push_str(&format!(
+                    "<tr><td>0x{:02X}</td><td>{}</td><td>{}</td></tr>",
+                    r.pid,
+                    esc_html(r.name),
+                    esc_html(&r.text)
+                ));
+            }
+            h.push_str("</table>");
+        }
+        h.push_str("<h3>Mode $06 monitor tests</h3><table><tr><th>Test</th><th>Component</th><th>Min</th><th>Max</th><th>Value</th><th>Result</th></tr>");
+        for r in &obd.mode06_results {
+            let pass = r.value >= r.min && r.value <= r.max;
+            h.push_str(&format!(
+                "<tr><td>0x{:02X}</td><td>0x{:02X}</td><td>{}</td><td>{}</td><td>{}</td><td><b>{}</b></td></tr>",
+                r.test_id,
+                r.component_id,
+                fmt_num(r.min),
+                fmt_num(r.max),
+                fmt_num(r.value),
+                if pass { "PASS" } else { "FAIL" }
+            ));
+        }
+        h.push_str("</table>");
+        h.push_str("<h3>Live data</h3><table><tr><th>PID</th><th>Name</th><th>Value</th></tr>");
+        for r in &obd.live_data {
+            h.push_str(&format!(
+                "<tr><td>0x{:02X}</td><td>{}</td><td>{}</td></tr>",
+                r.pid,
+                esc_html(r.name),
+                esc_html(&r.text)
+            ));
+        }
+        h.push_str("</table>");
+    } else if let Some(e) = &report.obd_error {
+        h.push_str(&format!("<h2>OBD-II</h2><p>Unavailable: {}</p>", esc_html(e)));
+    }
+
+    // Imported section
+    if let Some(imp) = &report.imported {
+        h.push_str(&format!(
+            "<h2>Imported ({} · {})</h2>",
+            esc_html(&imp.ecu_name),
+            esc_html(&imp.request_name)
+        ));
+        match &imp.error {
+            Some(e) => {
+                h.push_str(&format!("<p>Error: {}</p>", esc_html(e)));
+            }
+            None => {
+                h.push_str("<table><tr><th>DID</th><th>Name</th><th>Value</th></tr>");
+                for r in &imp.readings {
+                    h.push_str(&format!(
+                        "<tr><td>0x{:04X}</td><td>{}</td><td>{}</td></tr>",
+                        r.did,
+                        esc_html(&r.name),
+                        esc_html(&r.text)
+                    ));
+                }
+                h.push_str("</table>");
+            }
+        }
+    }
+
+    h.push_str(&format!(
+        "<hr><p class=en>Generated by OpenLaunch-TR · {} · {} · {} modules</p></body></html>",
+        format_date_ms(report.generated_at_ms),
+        esc_html(report.overall),
+        report.modules.len()
+    ));
+    h
+}
+
 impl HealthReport {
     /// Serialize the report to the core JSON tree (also used for stringify).
     pub fn to_json(&self) -> Json {
@@ -1179,6 +1475,26 @@ mod tests {
         assert!(names.contains(&"EngineSpeed"), "{names:?}");
         assert!(names.contains(&"GearState"), "{names:?}");
         assert!(report.to_json_string().contains("GearState"));
+    }
+
+    #[test]
+    fn html_report_contains_modules_dtcs_mode06_and_live() {
+        let brand = by_id("renault").unwrap();
+        let mut mock = MockTransport::new(brand);
+        let report = build_health_report(&mut mock, brand, SafetyMode::Simulation);
+        let html = render_html_report(&report);
+        assert!(html.starts_with("<!DOCTYPE html"), "not a standalone page");
+        assert!(html.contains("Renault / Dacia"));
+        assert!(html.contains(brand.vin));
+        assert!(html.contains("P0301"));
+        assert!(html.contains("Silindir 1")); // Turkish description
+        assert!(html.contains("1450")); // snapshot rpm entry
+        assert!(html.contains("Mode $06"));
+        assert!(html.contains("Engine speed")); // live PID name
+        assert!(html.contains("rpm"));
+        assert_eq!(format_date_ms(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(format_date_ms(1798070305273), "2026-12-23 23:58:25 UTC");
+        assert_eq!(esc_html("<a>&\"'"), "&lt;a&gt;&amp;&quot;&#39;");
     }
 
     #[test]

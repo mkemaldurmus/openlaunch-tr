@@ -104,6 +104,7 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-log renault 0C,05,42 5 /
 # to that request's signals instead of the built-in catalog:
 cargo run -p openlaunch-cli --bin openlaunch-cli -- health renault --ecu-file data/ddt4all/ecu-json/EMS3125.json
 cargo run -p openlaunch-cli --bin openlaunch-cli -- live renault 0 --ecu-file data/ddt4all/ecu-json/EMS3125.json
+cargo run -p openlaunch-cli --bin openlaunch-cli -- health renault --html /tmp/health.html  # printable HTML report
 cargo run -p openlaunch-cli --bin openlaunch-cli -- raw renault 0 22F190       # raw UDS request via ISO-TP
 cargo run -p openlaunch-cli --bin openlaunch-cli -- raw renault 0 2EF199DEADBEEF --mode real # blocked
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-raw renault 010C       # raw OBD request via 0x7DF

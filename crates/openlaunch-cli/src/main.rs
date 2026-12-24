@@ -7,7 +7,9 @@ use openlaunch_core::dtc::{
 };
 use openlaunch_core::elm327::{CanBus, Elm327Stream, Elm327Transport};
 use openlaunch_core::functions::{self as functions, FunctionAction};
-use openlaunch_core::health::{build_health_report, build_health_report_with_imported};
+use openlaunch_core::health::{
+    build_health_report, build_health_report_with_imported, render_html_report,
+};
 use openlaunch_core::json::Json;
 use openlaunch_core::macro_runner::{run_macro, Macro, MacroRun};
 use openlaunch_core::obd::{
@@ -93,6 +95,7 @@ flags:\n\
   --j2534 <dll>          SAE J2534 Pass-Thru DLL over CAN (Windows only)\n\
   --fd                   CAN FD ISO-TP framing (SocketCAN FD interfaces)\n\
   --seedkey <algo[:hex]> seed-key algorithm for guided SecurityAccess (see: seedkeys)\n\
+  --html <path>          also write a printable HTML health report to path (with health)\n\
   --ecu-file <path>      imported ddt4all ECU file merged into functions/function catalogs\n\
   --ecu-dir <dir>        ddt4all data directory for identify auto-matching\n\
   --interval-ms <n>      delay between obd-live samples (default 200)";
@@ -106,6 +109,7 @@ struct Parsed {
     j2534: Option<String>,
     fd: bool,
     seedkey: Option<(String, Vec<u8>)>,
+    html: Option<String>,
     ecu_dir: Option<String>,
     ecu_file: Option<String>,
     baud: u32,
@@ -122,6 +126,7 @@ fn parse_args() -> Result<Parsed> {
     let mut j2534 = None;
     let mut fd = false;
     let mut seedkey: Option<(String, Vec<u8>)> = None;
+    let mut html: Option<String> = None;
     let mut ecu_dir: Option<String> = None;
     let mut ecu_file = None;
     let mut baud = 115_200u32;
@@ -192,6 +197,10 @@ fn parse_args() -> Result<Parsed> {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --j2534".into()))?;
                 j2534 = Some(v);
             }
+            "--html" => {
+                let v = it.next().ok_or_else(|| Error::Protocol("missing value for --html".into()))?;
+                html = Some(v);
+            }
             "--ecu-dir" => {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --ecu-dir".into()))?;
                 ecu_dir = Some(v);
@@ -237,7 +246,7 @@ fn parse_args() -> Result<Parsed> {
             "use only one transport: --elm, --can, --doip or --j2534".into(),
         ));
     }
-    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, ecu_dir, ecu_file, baud, bus, interval_ms, args })
+    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, html, ecu_dir, ecu_file, baud, bus, interval_ms, args })
 }
 
 enum CliTransport {
@@ -1037,6 +1046,10 @@ fn run(parsed: &Parsed) -> Result<String> {
                 None => build_health_report(&mut transport, brand, parsed.mode),
             };
             let text = report.to_json_string();
+            if let Some(html_path) = &parsed.html {
+                std::fs::write(html_path, render_html_report(&report))
+                    .map_err(|e| Error::Io(format!("write {html_path}: {e}")))?;
+            }
             if let Some(path) = args.get(2) {
                 std::fs::write(path, format!("{text}\n"))
                     .map_err(|e| Error::Io(format!("write {path}: {e}")))?;
@@ -3133,7 +3146,8 @@ Request <input id="reqname" size="24" placeholder="request name (run-file/functi
 <option value="headlamp-low">headlamp-low</option>
 <option value="wiper">wiper</option></select>
 <input id="actVal" size="10" value="on" placeholder="on|off|0..100">
-<button id="btnActuate">Actuate</button></div>
+<button id="btnActuate">Actuate</button>
+<button id="btnHtml">HTML report</button></div>
 <pre id="out">Loading brands...</pre>
 <script>
 const $=id=>document.getElementById(id);
@@ -3180,6 +3194,13 @@ async function init(){
   $('btnLiveFile').onclick=()=>{ if(needFile()) run(['live-file',file(),sel(),'0']); };
   $('btnObdb').onclick=()=>{ if(needFile()) run(['obdb',file()]); };
   $('btnLiveObdb').onclick=()=>{ if(needFile()) run(['live-obdb',file(),sel(),'0']); };
+  $('btnHtml').onclick=async()=>{
+    const payload={args:['health',sel()],mode:$('mode').value,html_file:'health-report.html'};
+    const ef=($('ecufile')&&$('ecufile').value.trim())||''; if(ef) payload.ecu_file=ef;
+    const r=await fetch('/api/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    const d=await r.json();
+    $('out').textContent=JSON.stringify(d,null,2)+'\n(HTML report written to health-report.html on the server)';
+  };
   run(['health',sel()]);
 }
 init();
@@ -3265,6 +3286,9 @@ fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
             }
             if let Some(p) = value.get("ecu_file").and_then(Json::as_str) {
                 line_parsed.ecu_file = Some(p.to_string());
+            }
+            if let Some(p) = value.get("html_file").and_then(Json::as_str) {
+                line_parsed.html = Some(p.to_string());
             }
             match run(&line_parsed) {
                 Ok(output) => (200, format!("{{\"ok\":true,\"output\":{output}}}")),
@@ -3406,6 +3430,7 @@ mod tests {
             j2534: None,
             fd: false,
             seedkey: None,
+            html: None,
             ecu_dir: None,
             ecu_file: None,
             baud: 115_200,
@@ -3591,6 +3616,29 @@ mod tests {
         assert_eq!(status, 200);
         assert!(resp.contains("\"imported\":{"), "{resp}");
         assert!(resp.contains("rpm"), "{resp}");
+    }
+
+    #[test]
+    fn web_api_writes_html_report_file() {
+        let base = test_parsed(SafetyMode::Simulation);
+        let out_path = std::env::temp_dir().join("openlaunch-web-health.html");
+        let _ = std::fs::remove_file(&out_path);
+        let body = format!(
+            "{{\"args\":[\"health\",\"renault\"],\"html_file\":\"{}\"}}",
+            out_path.display().to_string().replace('\\', "\\\\")
+        );
+        let req = format!(
+            "POST /api/run HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let (status, resp) = handle_http_request(req.as_bytes(), &base);
+        assert_eq!(status, 200);
+        assert!(resp.contains("\"ok\":true"), "{resp}");
+        let html = std::fs::read_to_string(&out_path).expect("html report written");
+        assert!(html.contains("<!DOCTYPE html"));
+        assert!(html.contains("Silindir 1"));
+        let _ = std::fs::remove_file(&out_path);
     }
 
     #[test]
