@@ -1189,15 +1189,23 @@ mod tests {
 
         // Harsh reset returns to default session and relocks; coding persists.
         client.ecu_reset(req, crate::sim::RESET_HARD).unwrap();
-        assert_eq!(
-            client.write_did(req, WRITABLE_CODING_DID, &[9]),
-            Err(Error::Nrc { service: 0x2E, code: 0x7F })
-        );
+        // A read still works in the default session and shows the reset state.
+        assert_eq!(client.read_did(req, 0xF186).unwrap(), vec![SESSION_DEFAULT]);
         assert_eq!(
             client.read_did(req, WRITABLE_CODING_DID).unwrap(),
             vec![1, 2, 3, 4]
         );
-        assert_eq!(client.read_did(req, 0xF186).unwrap(), vec![SESSION_DEFAULT]);
+        // The next write transparently re-enters the extended session,
+        // redoes SecurityAccess and succeeds.
+        client.write_did(req, WRITABLE_CODING_DID, &[9]).unwrap();
+        assert_eq!(
+            client.read_did(req, WRITABLE_CODING_DID).unwrap(),
+            vec![9]
+        );
+        assert_eq!(
+            client.read_did(req, 0xF186).unwrap(),
+            vec![SESSION_EXTENDED]
+        );
     }
 
     #[test]
