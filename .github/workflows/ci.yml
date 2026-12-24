@@ -121,6 +121,8 @@ jobs:
           ./target/release/openlaunch-cli dtc-code P03DE | grep -q '"description_tr":"Silindir 8 Basınç Sensörü Devresi Yüksek"'
           ./target/release/openlaunch-cli dtc-code P03FA | grep -q '"description_tr":"Ateşleme K Kontrol Sinyali Devresi/Açık Devre"'
           ./target/release/openlaunch-cli dtc-code P0457 | grep -q 'Yakıt Kapağı Gevşek/Açık'
+          ./target/release/openlaunch-cli dtc-code P0496 | grep -q '"description_tr":"EVAP Sistemi Yüksek Purj Akışı"'
+          ./target/release/openlaunch-cli dtc-code P04B5 | grep -q '"description_tr":"Yakıt Dolum Kapağı Açık Takılı Kaldı"'
           ./target/release/openlaunch-cli dtc-code P9999 | grep -q '"known":false'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":1,"dtc_source":"brand:renault"'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":2,"dtc_source":"family:dacia"'

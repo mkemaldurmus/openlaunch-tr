@@ -669,12 +669,108 @@ const DTC_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P0457", "EVAP System Leak Detected (fuel cap loose/off)"),
     ("P0458", "EVAP System Purge Control Valve A Circuit Low"),
     ("P0459", "EVAP System Purge Control Valve A Circuit High"),
+    ("P045A", "EGR B Control Circuit"),
+    ("P045B", "EGR B Control Circuit Range/Performance"),
+    ("P045C", "EGR B Control Circuit Low"),
+    ("P045D", "EGR B Control Circuit High"),
+    ("P045E", "EGR B Control Stuck Open"),
+    ("P045F", "EGR B Control Stuck Closed"),
     ("P0460", "Fuel Level Sensor A Circuit"),
     ("P0461", "Fuel Level Sensor A Circuit Range/Performance"),
     ("P0462", "Fuel Level Sensor A Circuit Low"),
     ("P0463", "Fuel Level Sensor A Circuit High"),
+    ("P0464", "Fuel Level Sensor A Circuit Intermittent"),
+    ("P0465", "EVAP Purge Flow Sensor Circuit"),
+    ("P0466", "EVAP Purge Flow Sensor Circuit Range/Performance"),
+    ("P0467", "EVAP Purge Flow Sensor Circuit Low"),
+    ("P0468", "EVAP Purge Flow Sensor Circuit High"),
+    ("P0469", "EVAP Purge Flow Sensor Circuit Intermittent"),
+    ("P046A", "Catalyst Temperature Sensor 1/2 Correlation Bank 1"),
+    ("P046B", "Catalyst Temperature Sensor 1/2 Correlation Bank 2"),
+    ("P046C", "EGR Sensor A Circuit Range/Performance"),
+    ("P046D", "EGR Sensor A Circuit Intermittent/Erratic"),
+    ("P046E", "EGR Sensor B Circuit Range/Performance"),
+    ("P046F", "EGR Sensor B Circuit Intermittent/Erratic"),
+    ("P0470", "Exhaust Pressure Sensor A Circuit"),
+    ("P0471", "Exhaust Pressure Sensor A Circuit Range/Performance"),
+    ("P0472", "Exhaust Pressure Sensor A Circuit Low"),
+    ("P0473", "Exhaust Pressure Sensor A Circuit High"),
+    ("P0474", "Exhaust Pressure Sensor A Circuit Intermittent/Erratic"),
+    ("P0475", "Exhaust Pressure Control Valve A"),
+    ("P0476", "Exhaust Pressure Control Valve A Range/Performance"),
+    ("P0477", "Exhaust Pressure Control Valve A Low"),
+    ("P0478", "Exhaust Pressure Control Valve A High"),
+    ("P0479", "Exhaust Pressure Control Valve A Intermittent"),
+    ("P047A", "Exhaust Pressure Sensor B Circuit"),
+    ("P047B", "Exhaust Pressure Sensor B Circuit Range/Performance"),
+    ("P047C", "Exhaust Pressure Sensor B Circuit Low"),
+    ("P047D", "Exhaust Pressure Sensor B Circuit High"),
+    ("P047E", "Exhaust Pressure Sensor B Circuit Intermittent/Erratic"),
+    ("P047F", "Exhaust Pressure Control Valve A Stuck Open"),
     ("P0480", "Fan 1 Control Circuit"),
     ("P0481", "Fan 2 Control Circuit"),
+    ("P0482", "Fan 3 Control Circuit"),
+    ("P0483", "Fan Rationality Check"),
+    ("P0484", "Fan Circuit Current High"),
+    ("P0485", "Fan Power/Ground Circuit"),
+    ("P0486", "EGR Sensor B Circuit"),
+    ("P0487", "EGR Throttle Control Circuit A/Open"),
+    ("P0488", "EGR Throttle Control Circuit A Range/Performance"),
+    ("P0489", "EGR A Control Circuit Low"),
+    ("P048A", "Exhaust Pressure Control Valve A Stuck Closed"),
+    ("P048B", "Exhaust Pressure Control Valve A Position Sensor/Switch Circuit"),
+    ("P048C", "Exhaust Pressure Control Valve A Position Sensor/Switch Circuit Range/Performance"),
+    ("P048D", "Exhaust Pressure Control Valve A Position Sensor/Switch Circuit Low"),
+    ("P048E", "Exhaust Pressure Control Valve A Position Sensor/Switch Circuit High"),
+    ("P048F", "Exhaust Pressure Control Valve A Position Sensor/Switch Circuit Intermittent/Erratic"),
+    ("P0490", "EGR A Control Circuit High"),
+    ("P0491", "AIR System Insufficient Flow Bank 1"),
+    ("P0492", "AIR System Insufficient Flow Bank 2"),
+    ("P0493", "Fan Overspeed"),
+    ("P0494", "Fan 1 Underspeed"),
+    ("P0495", "Fan 1 Overspeed"),
+    ("P0496", "EVAP System High Purge Flow"),
+    ("P0497", "EVAP System Low Purge Flow"),
+    ("P0498", "EVAP System Vent Valve Control Circuit Low"),
+    ("P0499", "EVAP System Vent Valve Control Circuit High"),
+    ("P049A", "EGR B Flow"),
+    ("P049B", "EGR B Flow Insufficient Detected"),
+    ("P049C", "EGR B Flow Excessive Detected"),
+    ("P049D", "EGR A Control Position Exceeded Learning Limit"),
+    ("P049E", "EGR B Control Position Exceeded Learning Limit"),
+    ("P049F", "Exhaust Pressure Control Valve B"),
+    ("P04A0", "Exhaust Pressure Control Valve B Range/Performance"),
+    ("P04A1", "Exhaust Pressure Control Valve B Low"),
+    ("P04A2", "Exhaust Pressure Control Valve B High"),
+    ("P04A3", "Exhaust Pressure Control Valve B Intermittent"),
+    ("P04A4", "Exhaust Pressure Control Valve B Stuck Open"),
+    ("P04A5", "Exhaust Pressure Control Valve B Stuck Closed"),
+    ("P04A6", "Exhaust Pressure Control Valve B Position Sensor/Switch Circuit"),
+    ("P04A7", "Exhaust Pressure Control Valve B Position Sensor/Switch Circuit Range/Performance"),
+    ("P04A8", "Exhaust Pressure Control Valve B Position Sensor/Switch Circuit Low"),
+    ("P04A9", "Exhaust Pressure Control Valve B Position Sensor/Switch Circuit High"),
+    ("P04AA", "Exhaust Pressure Control Valve B Position Sensor/Switch Circuit Intermittent/Erratic"),
+    ("P04AB", "EVAP System Purge Control Valve B Circuit/Open"),
+    ("P04AC", "EVAP System Purge Control Valve B Circuit Low"),
+    ("P04AD", "EVAP System Purge Control Valve B Circuit High"),
+    ("P04AE", "EVAP System Purge Control Valve B Performance/Stuck Open"),
+    ("P04AF", "EVAP System Purge Control Valve B Stuck Closed"),
+    ("P04B0", "Refueling Vapor Control Valve Circuit/Open"),
+    ("P04B1", "Refueling Vapor Control Valve Circuit Low"),
+    ("P04B2", "Refueling Vapor Control Valve Circuit High"),
+    ("P04B3", "Refueling Vapor Control Valve Performance/Stuck Open"),
+    ("P04B4", "Refueling Vapor Control Valve Stuck Closed"),
+    ("P04B5", "Fuel Fill Door Stuck Open"),
+    ("P04B6", "Fuel Fill Door Stuck Closed"),
+    ("P04B7", "Fuel Fill Door Position Sensor/Switch Circuit Intermittent/Erratic"),
+    ("P04B8", "Fuel Fill Door Position Sensor/Switch Circuit"),
+    ("P04B9", "Fuel Fill Door Position Sensor/Switch Circuit Low"),
+    ("P04BA", "Fuel Fill Door Position Sensor/Switch Circuit High"),
+    ("P04BB", "Fuel Fill Door Lock Control Circuit/Open"),
+    ("P04BC", "Fuel Fill Door Lock Control Range/Performance"),
+    ("P04BD", "Fuel Fill Door Lock Control Circuit Low"),
+    ("P04BE", "Fuel Fill Door Lock Control Circuit High"),
+    ("P04BF", "Fuel Fill Door Unlock Control Circuit/Open"),
     ("P0500", "Vehicle speed sensor malfunction"),
     ("P0501", "Vehicle Speed Sensor A Circuit Range/Performance"),
     ("P0502", "Vehicle Speed Sensor A Circuit Low"),
@@ -1451,12 +1547,108 @@ const DTC_TR_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P0457", "EVAP Sisteminde Kaçak Algılandı (Yakıt Kapağı Gevşek/Açık)"),
     ("P0458", "EVAP Sistemi Purj Kontrol Valfi A Devresi Düşük"),
     ("P0459", "EVAP Sistemi Purj Kontrol Valfi A Devresi Yüksek"),
+    ("P045A", "EGR B Kontrol Devresi"),
+    ("P045B", "EGR B Kontrol Devresi Aralık/Performans"),
+    ("P045C", "EGR B Kontrol Devresi Düşük"),
+    ("P045D", "EGR B Kontrol Devresi Yüksek"),
+    ("P045E", "EGR B Kontrolü Açık Takılı Kaldı"),
+    ("P045F", "EGR B Kontrolü Kapalı Takılı Kaldı"),
     ("P0460", "Yakıt Seviye Sensörü A Devresi"),
     ("P0461", "Yakıt Seviye Sensörü A Devresi Aralık/Performans"),
     ("P0462", "Yakıt Seviye Sensörü A Devresi Düşük"),
     ("P0463", "Yakıt Seviye Sensörü A Devresi Yüksek"),
+    ("P0464", "Yakıt Seviye Sensörü A Devresi Aralıklı"),
+    ("P0465", "EVAP Purj Akış Sensörü Devresi"),
+    ("P0466", "EVAP Purj Akış Sensörü Devresi Aralık/Performans"),
+    ("P0467", "EVAP Purj Akış Sensörü Devresi Düşük"),
+    ("P0468", "EVAP Purj Akış Sensörü Devresi Yüksek"),
+    ("P0469", "EVAP Purj Akış Sensörü Devresi Aralıklı"),
+    ("P046A", "Katalizör Sıcaklık Sensörü 1/2 Korelasyonu Bank 1"),
+    ("P046B", "Katalizör Sıcaklık Sensörü 1/2 Korelasyonu Bank 2"),
+    ("P046C", "EGR Sensörü A Devresi Aralık/Performans"),
+    ("P046D", "EGR Sensörü A Devresi Aralıklı/Düzensiz"),
+    ("P046E", "EGR Sensörü B Devresi Aralık/Performans"),
+    ("P046F", "EGR Sensörü B Devresi Aralıklı/Düzensiz"),
+    ("P0470", "Egzoz Basınç Sensörü A Devresi"),
+    ("P0471", "Egzoz Basınç Sensörü A Devresi Aralık/Performans"),
+    ("P0472", "Egzoz Basınç Sensörü A Devresi Düşük"),
+    ("P0473", "Egzoz Basınç Sensörü A Devresi Yüksek"),
+    ("P0474", "Egzoz Basınç Sensörü A Devresi Aralıklı/Düzensiz"),
+    ("P0475", "Egzoz Basınç Kontrol Valfi A"),
+    ("P0476", "Egzoz Basınç Kontrol Valfi A Aralık/Performans"),
+    ("P0477", "Egzoz Basınç Kontrol Valfi A Düşük"),
+    ("P0478", "Egzoz Basınç Kontrol Valfi A Yüksek"),
+    ("P0479", "Egzoz Basınç Kontrol Valfi A Aralıklı"),
+    ("P047A", "Egzoz Basınç Sensörü B Devresi"),
+    ("P047B", "Egzoz Basınç Sensörü B Devresi Aralık/Performans"),
+    ("P047C", "Egzoz Basınç Sensörü B Devresi Düşük"),
+    ("P047D", "Egzoz Basınç Sensörü B Devresi Yüksek"),
+    ("P047E", "Egzoz Basınç Sensörü B Devresi Aralıklı/Düzensiz"),
+    ("P047F", "Egzoz Basınç Kontrol Valfi A Açık Takılı Kaldı"),
     ("P0480", "Fan 1 Kontrol Devresi"),
     ("P0481", "Fan 2 Kontrol Devresi"),
+    ("P0482", "Fan 3 Kontrol Devresi"),
+    ("P0483", "Fan Mantıksal Tutarlılık Kontrolü"),
+    ("P0484", "Fan Devresi Akımı Yüksek"),
+    ("P0485", "Fan Güç/Toprak Devresi"),
+    ("P0486", "EGR Sensörü B Devresi"),
+    ("P0487", "EGR Gaz Kelebeği Kontrol Devresi A/Açık"),
+    ("P0488", "EGR Gaz Kelebeği Kontrol Devresi A Aralık/Performans"),
+    ("P0489", "EGR A Kontrol Devresi Düşük"),
+    ("P048A", "Egzoz Basınç Kontrol Valfi A Kapalı Takılı Kaldı"),
+    ("P048B", "Egzoz Basınç Kontrol Valfi A Konum Sensörü/Şalteri Devresi"),
+    ("P048C", "Egzoz Basınç Kontrol Valfi A Konum Sensörü/Şalteri Devresi Aralık/Performans"),
+    ("P048D", "Egzoz Basınç Kontrol Valfi A Konum Sensörü/Şalteri Devresi Düşük"),
+    ("P048E", "Egzoz Basınç Kontrol Valfi A Konum Sensörü/Şalteri Devresi Yüksek"),
+    ("P048F", "Egzoz Basınç Kontrol Valfi A Konum Sensörü/Şalteri Devresi Aralıklı/Düzensiz"),
+    ("P0490", "EGR A Kontrol Devresi Yüksek"),
+    ("P0491", "İkincil Hava Sistemi Yetersiz Akış Bank 1"),
+    ("P0492", "İkincil Hava Sistemi Yetersiz Akış Bank 2"),
+    ("P0493", "Fan Aşırı Hız"),
+    ("P0494", "Fan 1 Düşük Hız"),
+    ("P0495", "Fan 1 Aşırı Hız"),
+    ("P0496", "EVAP Sistemi Yüksek Purj Akışı"),
+    ("P0497", "EVAP Sistemi Düşük Purj Akışı"),
+    ("P0498", "EVAP Sistemi Havalandırma Valfi Kontrol Devresi Düşük"),
+    ("P0499", "EVAP Sistemi Havalandırma Valfi Kontrol Devresi Yüksek"),
+    ("P049A", "EGR B Akışı"),
+    ("P049B", "EGR B Yetersiz Akış Algılandı"),
+    ("P049C", "EGR B Aşırı Akış Algılandı"),
+    ("P049D", "EGR A Kontrol Konumu Öğrenme Sınırını Aştı"),
+    ("P049E", "EGR B Kontrol Konumu Öğrenme Sınırını Aştı"),
+    ("P049F", "Egzoz Basınç Kontrol Valfi B"),
+    ("P04A0", "Egzoz Basınç Kontrol Valfi B Aralık/Performans"),
+    ("P04A1", "Egzoz Basınç Kontrol Valfi B Düşük"),
+    ("P04A2", "Egzoz Basınç Kontrol Valfi B Yüksek"),
+    ("P04A3", "Egzoz Basınç Kontrol Valfi B Aralıklı"),
+    ("P04A4", "Egzoz Basınç Kontrol Valfi B Açık Takılı Kaldı"),
+    ("P04A5", "Egzoz Basınç Kontrol Valfi B Kapalı Takılı Kaldı"),
+    ("P04A6", "Egzoz Basınç Kontrol Valfi B Konum Sensörü/Şalteri Devresi"),
+    ("P04A7", "Egzoz Basınç Kontrol Valfi B Konum Sensörü/Şalteri Devresi Aralık/Performans"),
+    ("P04A8", "Egzoz Basınç Kontrol Valfi B Konum Sensörü/Şalteri Devresi Düşük"),
+    ("P04A9", "Egzoz Basınç Kontrol Valfi B Konum Sensörü/Şalteri Devresi Yüksek"),
+    ("P04AA", "Egzoz Basınç Kontrol Valfi B Konum Sensörü/Şalteri Devresi Aralıklı/Düzensiz"),
+    ("P04AB", "EVAP Sistemi Purj Kontrol Valfi B Devresi/Açık Devre"),
+    ("P04AC", "EVAP Sistemi Purj Kontrol Valfi B Devresi Düşük"),
+    ("P04AD", "EVAP Sistemi Purj Kontrol Valfi B Devresi Yüksek"),
+    ("P04AE", "EVAP Sistemi Purj Kontrol Valfi B Performans/Açık Takılı Kaldı"),
+    ("P04AF", "EVAP Sistemi Purj Kontrol Valfi B Kapalı Takılı Kaldı"),
+    ("P04B0", "Yakıt Dolum Buharı Kontrol Valfi Devresi/Açık Devre"),
+    ("P04B1", "Yakıt Dolum Buharı Kontrol Valfi Devresi Düşük"),
+    ("P04B2", "Yakıt Dolum Buharı Kontrol Valfi Devresi Yüksek"),
+    ("P04B3", "Yakıt Dolum Buharı Kontrol Valfi Performansı/Açık Takılı Kaldı"),
+    ("P04B4", "Yakıt Dolum Buharı Kontrol Valfi Kapalı Takılı Kaldı"),
+    ("P04B5", "Yakıt Dolum Kapağı Açık Takılı Kaldı"),
+    ("P04B6", "Yakıt Dolum Kapağı Kapalı Takılı Kaldı"),
+    ("P04B7", "Yakıt Dolum Kapağı Konum Sensörü/Şalteri Devresi Aralıklı/Düzensiz"),
+    ("P04B8", "Yakıt Dolum Kapağı Konum Sensörü/Şalteri Devresi"),
+    ("P04B9", "Yakıt Dolum Kapağı Konum Sensörü/Şalteri Devresi Düşük"),
+    ("P04BA", "Yakıt Dolum Kapağı Konum Sensörü/Şalteri Devresi Yüksek"),
+    ("P04BB", "Yakıt Dolum Kapağı Kilit Kontrol Devresi/Açık Devre"),
+    ("P04BC", "Yakıt Dolum Kapağı Kilit Kontrolü Aralık/Performans"),
+    ("P04BD", "Yakıt Dolum Kapağı Kilit Kontrol Devresi Düşük"),
+    ("P04BE", "Yakıt Dolum Kapağı Kilit Kontrol Devresi Yüksek"),
+    ("P04BF", "Yakıt Dolum Kapağı Kilit Açma Kontrol Devresi/Açık Devre"),
     ("P0500", "Araç hız sensörü arızası"),
     ("P0501", "Araç Hız Sensörü A Devresi Aralık/Performans"),
     ("P0502", "Araç Hız Sensörü A Devresi Düşük"),
@@ -2019,17 +2211,95 @@ mod tests {
     }
 
     #[test]
+    fn turkish_covers_eighth_batch_from_obdex() {
+        // Eighth batch translated from OBDex (CC0) EN+DE titles.
+        assert!(describe("P045A").unwrap().contains("EGR B Control Circuit"));
+        assert!(describe_tr("P045A").unwrap().contains("EGR B Kontrol Devresi"));
+        assert!(describe_tr("P045E")
+            .unwrap()
+            .contains("EGR B Kontrolü Açık Takılı Kaldı"));
+        assert!(describe_tr("P0464")
+            .unwrap()
+            .contains("Yakıt Seviye Sensörü A Devresi Aralıklı"));
+        assert!(describe_tr("P0465")
+            .unwrap()
+            .contains("EVAP Purj Akış Sensörü Devresi"));
+        assert!(describe_tr("P046A")
+            .unwrap()
+            .contains("Katalizör Sıcaklık Sensörü 1/2 Korelasyonu Bank 1"));
+        assert!(describe("P0470")
+            .unwrap()
+            .contains("Exhaust Pressure Sensor A Circuit"));
+        assert!(describe_tr("P0470")
+            .unwrap()
+            .contains("Egzoz Basınç Sensörü A Devresi"));
+        assert!(describe_tr("P047F")
+            .unwrap()
+            .contains("Egzoz Basınç Kontrol Valfi A Açık Takılı Kaldı"));
+        assert!(describe_tr("P0483")
+            .unwrap()
+            .contains("Fan Mantıksal Tutarlılık Kontrolü"));
+        assert!(describe_tr("P0487")
+            .unwrap()
+            .contains("EGR Gaz Kelebeği Kontrol Devresi A/Açık"));
+        assert!(describe_tr("P048B")
+            .unwrap()
+            .contains("Egzoz Basınç Kontrol Valfi A Konum Sensörü/Şalteri Devresi"));
+        assert!(describe_tr("P0491")
+            .unwrap()
+            .contains("İkincil Hava Sistemi Yetersiz Akış Bank 1"));
+        assert!(describe_tr("P0493").unwrap().contains("Fan Aşırı Hız"));
+        assert!(describe("P0496")
+            .unwrap()
+            .contains("EVAP System High Purge Flow"));
+        assert!(describe_tr("P0496")
+            .unwrap()
+            .contains("EVAP Sistemi Yüksek Purj Akışı"));
+        assert!(describe_tr("P049D")
+            .unwrap()
+            .contains("EGR A Kontrol Konumu Öğrenme Sınırını Aştı"));
+        assert!(describe_tr("P04A4")
+            .unwrap()
+            .contains("Egzoz Basınç Kontrol Valfi B Açık Takılı Kaldı"));
+        assert!(describe_tr("P04AB")
+            .unwrap()
+            .contains("EVAP Sistemi Purj Kontrol Valfi B Devresi/Açık Devre"));
+        assert!(describe_tr("P04B0")
+            .unwrap()
+            .contains("Yakıt Dolum Buharı Kontrol Valfi Devresi/Açık Devre"));
+        assert!(describe_tr("P04B5")
+            .unwrap()
+            .contains("Yakıt Dolum Kapağı Açık Takılı Kaldı"));
+        assert!(describe("P04B8")
+            .unwrap()
+            .contains("Fuel Fill Door Position Sensor/Switch Circuit"));
+        assert!(describe("P04BE")
+            .unwrap()
+            .contains("Fuel Fill Door Lock Control Circuit High"));
+        assert!(describe_tr("P04BE")
+            .unwrap()
+            .contains("Yakıt Dolum Kapağı Kilit Kontrol Devresi Yüksek"));
+        for code in [
+            "P045C", "P0468", "P046F", "P0474", "P047C", "P048A", "P048F", "P0490",
+            "P049C", "P04A3", "P04AD", "P04BC",
+        ] {
+            assert!(describe(code).is_some(), "EN missing {code}");
+            assert!(describe_tr(code).is_some(), "TR missing {code}");
+        }
+    }
+
+    #[test]
     fn describe_tr_enriched_falls_back_to_obdex_title() {
         let db = crate::obdex::ObdexDb::parse_yaml(
-            "- code: P0496\n  title:\n    en: EVAP System High Purge Flow\n",
+            "- code: P04C0\n  title:\n    en: Fuel Fill Door Unlock Control Range/Performance\n",
         )
         .unwrap();
         // Built-in TR wins when present.
         assert!(describe_tr_enriched("P0301", Some(&db)).contains("Silindir"));
         // OBDex title used when no built-in TR translation exists.
         assert_eq!(
-            describe_tr_enriched("P0496", Some(&db)),
-            "EVAP System High Purge Flow"
+            describe_tr_enriched("P04C0", Some(&db)),
+            "Fuel Fill Door Unlock Control Range/Performance"
         );
         // Generic TR fallback without a database.
         assert!(describe_tr_enriched("P9999", None).contains("Güç"));
