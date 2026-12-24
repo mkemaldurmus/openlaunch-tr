@@ -1,0 +1,4155 @@
+#!/usr/bin/env python3
+"""Build the unified, provenance-tagged SQLite index for OpenLaunch (WP10).
+
+Standard-library only (sqlite3 + FTS5, json, csv, pathlib, re, time, hashlib).
+Run from anywhere; paths are resolved relative to the repository root:
+
+    python3 tools/build_unified_sqlite.py
+
+Output: data/openlaunch_unified.sqlite (built in a temp file and atomically
+renamed). Every data row carries source / sources / license / tier /
+confidence / vehicle_verified (always 0: no record has been verified on a
+physical vehicle).
+"""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / "data"
+DB_PATH = DATA / "openlaunch_unified.sqlite"
+
+ALLOWED_CONFIDENCE = (
+    "oem_manual",
+    "multi_source_confirmed",
+    "forum_reported",
+    "imported_unverified",
+)
+CONF_RANK = {c: i for i, c in enumerate(ALLOWED_CONFIDENCE)}
+
+
+class BuildError(RuntimeError):
+    pass
+
+
+def log(msg: str) -> None:
+    print(msg, flush=True)
+
+
+def relpath(path: Path) -> str:
+    p = Path(path)
+    try:
+        return p.relative_to(ROOT).as_posix()
+    except ValueError:
+        return p.as_posix()
+
+
+def read_text(path: Path) -> str:
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return Path(path).read_text(encoding="utf-8", errors="replace")
+
+
+def read_json(path: Path):
+    return json.loads(read_text(path))
+
+
+def clean_text(value) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    s = str(value).strip()
+    return s if s else None
+
+
+def norm_key(value) -> str:
+    if value is None:
+        return ""
+    return re.sub(r"\s+", " ", str(value).strip()).upper()
+
+
+def canonical_code(value) -> str:
+    s = norm_key(value)
+    if s.startswith("0X"):
+        s = s[2:].strip()
+    return s
+
+
+def canon_hex(value) -> str:
+    s = norm_key(value)
+    if s.startswith("0X"):
+        s = s[2:]
+    s = s.replace(" ", "").replace("_", "")
+    return s
+
+
+GENERIC_BRANDS = {
+    "",
+    "generic",
+    "generic/pt",
+    "other",
+    "unknown",
+    "dtcp",
+    "universal",
+    "obd",
+    "obd2",
+    "obdii",
+    "standard",
+    "all",
+}
+BRAND_ALIASES = {
+    "vw": "volkswagen",
+    "v w": "volkswagen",
+    "alfa romeo": "alfaromeo",
+    "alfaromeo": "alfaromeo",
+    "mercedes benz": "mercedes",
+    "mercedes-benz": "mercedes",
+    "chevy": "chevrolet",
+    "chevorlet": "chevrolet",
+    "rolls royce": "rollsroyce",
+    "aston martin": "astonmartin",
+    "land rover": "landrover",
+    "alfa": "alfa",
+}
+
+
+def norm_brand(value, default: str = "generic") -> str:
+    if value is None:
+        return default
+    raw = str(value).strip().lower()
+    if not raw:
+        return default
+    if raw in GENERIC_BRANDS:
+        return default
+    if raw in BRAND_ALIASES:
+        return BRAND_ALIASES[raw]
+    s = re.sub(r"[^a-z0-9]+", "", raw)
+    if not s:
+        return default
+    if s in ("generic", "other", "unknown", "dtcp", "universal"):
+        return default
+    if s in BRAND_ALIASES:
+        return BRAND_ALIASES[s]
+    return s
+
+
+def json_compact(obj) -> str:
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+# ---------------------------------------------------------------------------
+# Licence metadata (from local LICENSE files / crate docs / SOURCES.md)
+# ---------------------------------------------------------------------------
+LICENSE_PREFIXES = [
+    ("data/obdex/", "CC0-1.0"),
+    ("data/global/lucasveneno-dtc/", "MIT"),
+    ("data/global/sensei-caruspex/", "MIT"),
+    ("data/global/wal33d-dtc-database/", "MIT"),
+    ("data/global/erdesigns-delphi-obd/", "Delphi-OBD Proprietary License 1.0"),
+    ("data/stellantis/pypsadiag/", "GPL-2.0"),
+    ("data/staged/seedkey_and_routines/unlock-ecu/", "MIT"),
+    ("data/staged/seedkey_and_routines/psa-seedkey-algorithm/", "GPL-3.0"),
+    ("data/staged/seedkey_and_routines/beemuu/", "GPL-3.0"),
+    ("data/staged/seedkey_and_routines/vag-sa2-seed-key/", "MIT"),
+    ("data/renault/renault-5-e-tech-obd/", "CC-BY-SA-4.0"),
+    ("data/renault/k9k-pids/", "MIT"),
+    ("data/renault/canze-plus/", "CanZE license (see LICENSE.md)"),
+    ("data/ev/mg-ev-obd-pid/", "Apache-2.0"),
+    ("data/global/meatpi-wican-fw/", "GPL-3.0"),
+    ("crates/openlaunch-core/src/dtc.rs", "GPL-3.0"),
+]
+
+DELPHI_FIXED_LICENSES = {
+    "catalogs/vin/wmi.json": "CC BY-SA 4.0; BSD-3-Clause",
+    "catalogs/obd2/pids-mode01.json": "CC BY-SA 4.0",
+    "catalogs/obd2/wwhobd-dids.json": "CC BY-SA 4.0",
+    "catalogs/obd2-pids.json": "CC BY-SA 4.0",
+    "catalogs/uds-standard.json": "CC BY-SA 4.0",
+    "catalogs/j1939/pgns.json": "MIT",
+    "catalogs/j1939-pgns.json": "MIT",
+    "catalogs/j1939/spns.json": "MIT",
+    "catalogs/j1939/fmis.json": "MIT",
+}
+
+
+def license_for(rel: str, hint: str | None = None) -> str:
+    rel = rel.replace("\\", "/")
+    if hint:
+        return hint
+    if rel.startswith("data/global/erdesigns-delphi-obd/"):
+        tail = rel[len("data/global/erdesigns-delphi-obd/") :]
+        if tail in DELPHI_FIXED_LICENSES:
+            return DELPHI_FIXED_LICENSES[tail]
+    for prefix, lic in LICENSE_PREFIXES:
+        if rel == prefix or rel.startswith(prefix):
+            return lic
+    return "unspecified"
+
+
+def license_for_entry(rel: str, text: str | None) -> str:
+    if rel.startswith("data/global/erdesigns-delphi-obd/") and text:
+        low = text.lower()
+        parts = []
+        if "obdb" in low:
+            parts.append("CC BY-SA 4.0")
+        if "python-obd" in low or "python_obd" in low:
+            parts.append("GPL-2.0-or-later")
+        if "wal33d" in low:
+            parts.append("MIT")
+        if "vininfo" in low:
+            parts.append("BSD-3-Clause")
+        if parts:
+            return "; ".join(sorted(set(parts)))
+    return license_for(rel)
+
+
+class SourceRegistry:
+    def __init__(self):
+        self.docs: dict[str, dict] = {}
+
+    def add(
+        self,
+        rel: str,
+        *,
+        kind: str,
+        title: str | None = None,
+        confidence: str = "imported_unverified",
+        license: str | None = None,
+        tier: str | None = None,
+        url: str | None = None,
+        notes: str | None = None,
+        records: int = 0,
+    ) -> None:
+        if confidence not in ALLOWED_CONFIDENCE:
+            raise BuildError(f"invalid confidence {confidence!r} for {rel}")
+        path = ROOT / rel
+        if not path.exists():
+            raise BuildError(f"source path does not exist: {rel}")
+        lic = license or license_for(rel)
+        d = self.docs.get(rel)
+        if d is None:
+            self.docs[rel] = {
+                "source_key": rel,
+                "path": rel,
+                "kind": kind,
+                "title": title or Path(rel).name,
+                "license": lic,
+                "tier": tier,
+                "confidence": confidence,
+                "url": url,
+                "notes": notes,
+                "records": int(records),
+            }
+        else:
+            if title and (d["title"] == Path(rel).name or not d["title"]):
+                d["title"] = title
+            if url and not d["url"]:
+                d["url"] = url
+            if notes and not d["notes"]:
+                d["notes"] = notes
+            if lic and d["license"] == "unspecified":
+                d["license"] = lic
+            if tier and not d["tier"]:
+                d["tier"] = tier
+            d["records"] += int(records)
+
+    def add_records(self, rel: str, n: int) -> None:
+        if rel not in self.docs:
+            raise BuildError(f"add_records before register: {rel}")
+        self.docs[rel]["records"] += int(n)
+
+
+class RowMerger:
+    """Deduplicating accumulator preserving provenance, aliases and conflicts."""
+
+    def __init__(
+        self,
+        table: str,
+        key_fields: tuple[str, ...],
+        scalar_fields: tuple[str, ...] | list[str],
+        list_fields: tuple[str, ...] | list[str] = (),
+        conflict_fields: tuple[str, ...] | list[str] = (),
+    ):
+        self.table = table
+        self.key_fields = tuple(key_fields)
+        self.scalar_fields = tuple(scalar_fields)
+        self.list_fields = tuple(list_fields)
+        self.conflict_fields = set(conflict_fields)
+        self.rows: dict[tuple, dict] = {}
+        self.raw = 0
+        self.skipped = 0
+
+    def add(
+        self,
+        key: tuple,
+        values: dict,
+        *,
+        source: str,
+        confidence: str,
+        license: str = "unspecified",
+        tier: str | None = None,
+        priority: int = 100,
+    ) -> None:
+        if confidence not in ALLOWED_CONFIDENCE:
+            raise BuildError(f"{self.table}: bad confidence {confidence!r}")
+        if len(key) != len(self.key_fields):
+            raise BuildError(f"{self.table}: bad key length")
+        k = tuple("" if v is None else str(v) for v in key)
+        if not any(k):
+            self.skipped += 1
+            return
+        self.raw += 1
+        st = self.rows.get(k)
+        if st is None:
+            st = {
+                "fields": {},
+                "lists": {f: set() for f in self.list_fields},
+                "conflicts": {f: {} for f in self.conflict_fields},
+                "sources": set(),
+                "licenses": set(),
+                "confidences": set(),
+                "tier": None,
+                "best_source": None,
+            }
+            self.rows[k] = st
+        st["sources"].add(source)
+        st["licenses"].add(license or "unspecified")
+        st["confidences"].add(confidence)
+        src_rank = (priority, source)
+        if st["best_source"] is None or src_rank < st["best_source"]:
+            st["best_source"] = src_rank
+        if tier:
+            tier_rank = (priority, source, str(tier))
+            if st["tier"] is None or tier_rank < st["tier"][0]:
+                st["tier"] = (tier_rank, str(tier))
+        for field in self.scalar_fields:
+            val = clean_text(values.get(field))
+            if val is None:
+                continue
+            if field in self.conflict_fields:
+                cm = st["conflicts"][field]
+                cm.setdefault(val, set()).add(source)
+            prev = st["fields"].get(field)
+            if prev is None or src_rank < (prev[0], prev[2]):
+                st["fields"][field] = (priority, val, source)
+        for field in self.list_fields:
+            raw_items = values.get(field)
+            if not raw_items:
+                continue
+            if isinstance(raw_items, str):
+                try:
+                    raw_items = json.loads(raw_items)
+                except Exception:
+                    raw_items = [raw_items]
+            if not isinstance(raw_items, (list, tuple, set)):
+                raw_items = [raw_items]
+            for item in raw_items:
+                item_v = clean_text(item)
+                if item_v:
+                    st["lists"][field].add(item_v)
+
+    def rows_for_insert(self) -> list[dict]:
+        out: list[dict] = []
+        for key in sorted(self.rows):
+            st = self.rows[key]
+            row: dict = dict(zip(self.key_fields, key))
+            for field in self.scalar_fields:
+                item = st["fields"].get(field)
+                row[field] = item[1] if item else None
+            for field in self.list_fields:
+                row[field] = json_compact(sorted(st["lists"][field]))
+            conflicts = []
+            for field in sorted(self.conflict_fields):
+                chosen = row.get(field)
+                for val, srcs in sorted(st["conflicts"][field].items()):
+                    if val != chosen:
+                        conflicts.append(
+                            {
+                                "field": field,
+                                "value": val,
+                                "sources": sorted(srcs),
+                            }
+                        )
+            row["conflicts"] = json_compact(conflicts)
+            row["sources"] = json_compact(sorted(st["sources"]))
+            if row.get("extra") is None and "extra" in row:
+                row["extra"] = "{}"
+            if "keys" in row and row.get("keys") is None:
+                row["keys"] = "{}" if self.table == "ecus" else "[]"
+            if "values_json" in row and row.get("values_json") is None:
+                row["values_json"] = "{}"
+            if "fields_json" in row and row.get("fields_json") is None:
+                row["fields_json"] = "{}"
+            if "keywords" in row and row.get("keywords") is None:
+                row["keywords"] = "{}"
+            if "brand" in row and row.get("brand") is None:
+                row["brand"] = "generic"
+            if "scope" in row and row.get("scope") is None:
+                row["scope"] = ""
+            lics = sorted(st["licenses"])
+            row["license"] = "; ".join(lics) if lics else "unspecified"
+            row["confidence"] = max(st["confidences"], key=lambda c: CONF_RANK[c])
+            row["tier"] = st["tier"][1] if st["tier"] else None
+            row["source"] = st["best_source"][1] if st["best_source"] else sorted(st["sources"])[0]
+            row["vehicle_verified"] = 0
+            out.append(row)
+        return out
+
+
+PROV_COLUMNS = [
+    "source",
+    "sources",
+    "license",
+    "tier",
+    "confidence",
+    "vehicle_verified",
+]
+
+PROV_DDL = """
+    source TEXT NOT NULL,
+    sources TEXT NOT NULL DEFAULT '[]',
+    license TEXT NOT NULL DEFAULT 'unspecified',
+    tier TEXT,
+    confidence TEXT NOT NULL CHECK (confidence IN ('oem_manual','multi_source_confirmed','forum_reported','imported_unverified')),
+    vehicle_verified INTEGER NOT NULL DEFAULT 0 CHECK (vehicle_verified = 0)
+"""
+
+SCHEMA: dict[str, str] = {
+    "dtcs": f"""
+        CREATE TABLE dtcs (
+            id INTEGER PRIMARY KEY,
+            code TEXT NOT NULL,
+            brand TEXT NOT NULL DEFAULT 'generic',
+            scope TEXT NOT NULL DEFAULT '',
+            title TEXT,
+            title_tr TEXT,
+            description TEXT,
+            description_tr TEXT,
+            system TEXT,
+            category TEXT,
+            severity TEXT,
+            aliases TEXT NOT NULL DEFAULT '[]',
+            related_codes TEXT NOT NULL DEFAULT '[]',
+            extra TEXT NOT NULL DEFAULT '{{}}',
+            conflicts TEXT NOT NULL DEFAULT '[]',
+            {PROV_DDL},
+            UNIQUE (code, brand, scope)
+        )
+    """,
+    "dids_pids": f"""
+        CREATE TABLE dids_pids (
+            id INTEGER PRIMARY KEY,
+            kind TEXT NOT NULL,
+            identifier TEXT NOT NULL,
+            name TEXT,
+            description TEXT,
+            brand TEXT NOT NULL DEFAULT 'generic',
+            scope TEXT NOT NULL DEFAULT '',
+            header TEXT,
+            ecu TEXT,
+            unit TEXT,
+            formula TEXT,
+            min_value TEXT,
+            max_value TEXT,
+            aliases TEXT NOT NULL DEFAULT '[]',
+            extra TEXT NOT NULL DEFAULT '{{}}',
+            conflicts TEXT NOT NULL DEFAULT '[]',
+            {PROV_DDL},
+            UNIQUE (kind, identifier, brand, scope)
+        )
+    """,
+    "proxi_coding": f"""
+        CREATE TABLE proxi_coding (
+            id INTEGER PRIMARY KEY,
+            kind TEXT NOT NULL,
+            identifier TEXT NOT NULL,
+            brand TEXT NOT NULL DEFAULT 'generic',
+            platform TEXT NOT NULL DEFAULT '',
+            scope TEXT NOT NULL DEFAULT '',
+            byte_index INTEGER,
+            bit_mask TEXT,
+            feature TEXT,
+            values_json TEXT NOT NULL DEFAULT '{{}}',
+            notes TEXT,
+            aliases TEXT NOT NULL DEFAULT '[]',
+            extra TEXT NOT NULL DEFAULT '{{}}',
+            conflicts TEXT NOT NULL DEFAULT '[]',
+            {PROV_DDL},
+            UNIQUE (kind, identifier, platform, scope)
+        )
+    """,
+    "ecus": f"""
+        CREATE TABLE ecus (
+            id INTEGER PRIMARY KEY,
+            kind TEXT NOT NULL,
+            identifier TEXT NOT NULL,
+            name TEXT,
+            brand TEXT NOT NULL DEFAULT 'generic',
+            scope TEXT NOT NULL DEFAULT '',
+            platform TEXT,
+            part_number TEXT,
+            engine TEXT,
+            vehicle TEXT,
+            tx_id TEXT,
+            rx_id TEXT,
+            protocol TEXT,
+            keys TEXT NOT NULL DEFAULT '{{}}',
+            aliases TEXT NOT NULL DEFAULT '[]',
+            extra TEXT NOT NULL DEFAULT '{{}}',
+            conflicts TEXT NOT NULL DEFAULT '[]',
+            {PROV_DDL},
+            UNIQUE (kind, identifier, brand, scope)
+        )
+    """,
+    "seedkey_refs": f"""
+        CREATE TABLE seedkey_refs (
+            id INTEGER PRIMARY KEY,
+            kind TEXT NOT NULL,
+            identifier TEXT NOT NULL,
+            name TEXT,
+            provider TEXT NOT NULL DEFAULT '',
+            access_level TEXT,
+            seed_length INTEGER,
+            key_length INTEGER,
+            brand TEXT NOT NULL DEFAULT 'generic',
+            scope TEXT NOT NULL DEFAULT '',
+            keys TEXT NOT NULL DEFAULT '[]',
+            aliases TEXT NOT NULL DEFAULT '[]',
+            extra TEXT NOT NULL DEFAULT '{{}}',
+            conflicts TEXT NOT NULL DEFAULT '[]',
+            {PROV_DDL},
+            UNIQUE (kind, identifier, provider, scope)
+        )
+    """,
+    "routines": f"""
+        CREATE TABLE routines (
+            id INTEGER PRIMARY KEY,
+            kind TEXT NOT NULL,
+            identifier TEXT NOT NULL,
+            name TEXT,
+            description TEXT,
+            ecu TEXT,
+            routine_id TEXT,
+            options TEXT,
+            procedure TEXT,
+            brand TEXT NOT NULL DEFAULT 'generic',
+            scope TEXT NOT NULL DEFAULT '',
+            extra TEXT NOT NULL DEFAULT '{{}}',
+            conflicts TEXT NOT NULL DEFAULT '[]',
+            {PROV_DDL},
+            UNIQUE (kind, identifier, brand, scope)
+        )
+    """,
+    "can_messages": f"""
+        CREATE TABLE can_messages (
+            id INTEGER PRIMARY KEY,
+            kind TEXT NOT NULL,
+            identifier TEXT NOT NULL,
+            name TEXT,
+            bus TEXT,
+            dlc TEXT,
+            period_ms TEXT,
+            content TEXT,
+            fields_json TEXT NOT NULL DEFAULT '{{}}',
+            brand TEXT NOT NULL DEFAULT 'generic',
+            vehicle TEXT,
+            scope TEXT NOT NULL DEFAULT '',
+            extra TEXT NOT NULL DEFAULT '{{}}',
+            conflicts TEXT NOT NULL DEFAULT '[]',
+            {PROV_DDL},
+            UNIQUE (kind, identifier, scope)
+        )
+    """,
+    "manuals": f"""
+        CREATE TABLE manuals (
+            id INTEGER PRIMARY KEY,
+            kind TEXT NOT NULL,
+            identifier TEXT NOT NULL,
+            title TEXT,
+            path TEXT,
+            url TEXT,
+            chars INTEGER,
+            keywords TEXT NOT NULL DEFAULT '{{}}',
+            content TEXT,
+            brand TEXT NOT NULL DEFAULT 'generic',
+            scope TEXT NOT NULL DEFAULT '',
+            extra TEXT NOT NULL DEFAULT '{{}}',
+            conflicts TEXT NOT NULL DEFAULT '[]',
+            {PROV_DDL},
+            UNIQUE (kind, identifier)
+        )
+    """,
+    "translations": f"""
+        CREATE TABLE translations (
+            id INTEGER PRIMARY KEY,
+            locale TEXT NOT NULL,
+            context TEXT NOT NULL,
+            key TEXT NOT NULL,
+            value TEXT,
+            scope TEXT NOT NULL DEFAULT '',
+            extra TEXT NOT NULL DEFAULT '{{}}',
+            conflicts TEXT NOT NULL DEFAULT '[]',
+            {PROV_DDL},
+            UNIQUE (locale, context, key, scope)
+        )
+    """,
+    "wmi": f"""
+        CREATE TABLE wmi (
+            id INTEGER PRIMARY KEY,
+            kind TEXT NOT NULL,
+            code TEXT NOT NULL,
+            name TEXT,
+            scope TEXT NOT NULL DEFAULT '',
+            extra TEXT NOT NULL DEFAULT '{{}}',
+            source TEXT NOT NULL,
+            sources TEXT NOT NULL DEFAULT '[]',
+            license TEXT NOT NULL DEFAULT 'unspecified',
+            tier TEXT,
+            confidence TEXT NOT NULL CHECK (confidence IN ('oem_manual','multi_source_confirmed','forum_reported','imported_unverified')),
+            vehicle_verified INTEGER NOT NULL DEFAULT 0 CHECK (vehicle_verified = 0),
+            UNIQUE (kind, code, scope)
+        )
+    """,
+    "sources": f"""
+        CREATE TABLE sources (
+            id INTEGER PRIMARY KEY,
+            source_key TEXT NOT NULL UNIQUE,
+            path TEXT NOT NULL,
+            title TEXT,
+            kind TEXT,
+            license TEXT NOT NULL DEFAULT 'unspecified',
+            tier TEXT,
+            confidence TEXT NOT NULL CHECK (confidence IN ('oem_manual','multi_source_confirmed','forum_reported','imported_unverified')),
+            vehicle_verified INTEGER NOT NULL DEFAULT 0 CHECK (vehicle_verified = 0),
+            sha256 TEXT,
+            bytes INTEGER,
+            records INTEGER NOT NULL DEFAULT 0,
+            url TEXT,
+            notes TEXT,
+            source TEXT NOT NULL,
+            sources TEXT NOT NULL DEFAULT '[]'
+        )
+    """,
+}
+
+TABLE_COLUMNS: dict[str, list[str]] = {
+    "dtcs": [
+        "code",
+        "brand",
+        "scope",
+        "title",
+        "title_tr",
+        "description",
+        "description_tr",
+        "system",
+        "category",
+        "severity",
+        "aliases",
+        "related_codes",
+        "extra",
+        "conflicts",
+    ]
+    + PROV_COLUMNS,
+    "dids_pids": [
+        "kind",
+        "identifier",
+        "name",
+        "description",
+        "brand",
+        "scope",
+        "header",
+        "ecu",
+        "unit",
+        "formula",
+        "min_value",
+        "max_value",
+        "aliases",
+        "extra",
+        "conflicts",
+    ]
+    + PROV_COLUMNS,
+    "proxi_coding": [
+        "kind",
+        "identifier",
+        "brand",
+        "platform",
+        "scope",
+        "byte_index",
+        "bit_mask",
+        "feature",
+        "values_json",
+        "notes",
+        "aliases",
+        "extra",
+        "conflicts",
+    ]
+    + PROV_COLUMNS,
+    "ecus": [
+        "kind",
+        "identifier",
+        "name",
+        "brand",
+        "scope",
+        "platform",
+        "part_number",
+        "engine",
+        "vehicle",
+        "tx_id",
+        "rx_id",
+        "protocol",
+        "keys",
+        "aliases",
+        "extra",
+        "conflicts",
+    ]
+    + PROV_COLUMNS,
+    "seedkey_refs": [
+        "kind",
+        "identifier",
+        "name",
+        "provider",
+        "access_level",
+        "seed_length",
+        "key_length",
+        "brand",
+        "scope",
+        "keys",
+        "aliases",
+        "extra",
+        "conflicts",
+    ]
+    + PROV_COLUMNS,
+    "routines": [
+        "kind",
+        "identifier",
+        "name",
+        "description",
+        "ecu",
+        "routine_id",
+        "options",
+        "procedure",
+        "brand",
+        "scope",
+        "extra",
+        "conflicts",
+    ]
+    + PROV_COLUMNS,
+    "can_messages": [
+        "kind",
+        "identifier",
+        "name",
+        "bus",
+        "dlc",
+        "period_ms",
+        "content",
+        "fields_json",
+        "brand",
+        "vehicle",
+        "scope",
+        "extra",
+        "conflicts",
+    ]
+    + PROV_COLUMNS,
+    "manuals": [
+        "kind",
+        "identifier",
+        "title",
+        "path",
+        "url",
+        "chars",
+        "keywords",
+        "content",
+        "brand",
+        "scope",
+        "extra",
+        "conflicts",
+    ]
+    + PROV_COLUMNS,
+    "translations": [
+        "locale",
+        "context",
+        "key",
+        "value",
+        "scope",
+        "extra",
+        "conflicts",
+    ]
+    + PROV_COLUMNS,
+    "wmi": ["kind", "code", "name", "scope", "extra"] + PROV_COLUMNS,
+}
+
+FTS_SPECS = [
+    (
+        "dtcs_fts",
+        "dtcs",
+        "code, title, title_tr, description, description_tr, brand, aliases",
+    ),
+    (
+        "dids_pids_fts",
+        "dids_pids",
+        "identifier, name, description, aliases, brand, formula, header, ecu, unit",
+    ),
+    (
+        "proxi_coding_fts",
+        "proxi_coding",
+        "identifier, feature, platform, values_json, notes, brand",
+    ),
+    (
+        "ecus_fts",
+        "ecus",
+        "identifier, name, brand, platform, part_number, engine, vehicle, aliases",
+    ),
+    (
+        "seedkey_refs_fts",
+        "seedkey_refs",
+        "identifier, name, provider, aliases, keys, extra, brand",
+    ),
+    (
+        "manuals_fts",
+        "manuals",
+        "identifier, title, content, keywords, brand",
+    ),
+    (
+        "can_messages_fts",
+        "can_messages",
+        "identifier, name, content, bus, vehicle",
+    ),
+]
+
+INDEXES = [
+    "CREATE INDEX idx_dtcs_code ON dtcs(code)",
+    "CREATE INDEX idx_dtcs_brand_code ON dtcs(brand, code)",
+    "CREATE INDEX idx_dtcs_scope ON dtcs(scope)",
+    "CREATE INDEX idx_dids_identifier ON dids_pids(identifier)",
+    "CREATE INDEX idx_dids_kind_identifier ON dids_pids(kind, identifier)",
+    "CREATE INDEX idx_proxi_byte ON proxi_coding(byte_index)",
+    "CREATE INDEX idx_proxi_kind ON proxi_coding(kind)",
+    "CREATE INDEX idx_ecus_identifier ON ecus(identifier)",
+    "CREATE INDEX idx_ecus_kind ON ecus(kind)",
+    "CREATE INDEX idx_seed_identifier ON seedkey_refs(identifier)",
+    "CREATE INDEX idx_seed_kind ON seedkey_refs(kind)",
+    "CREATE INDEX idx_routines_identifier ON routines(identifier)",
+    "CREATE INDEX idx_can_identifier ON can_messages(identifier)",
+    "CREATE INDEX idx_manuals_identifier ON manuals(identifier)",
+    "CREATE INDEX idx_translations_key ON translations(key)",
+    "CREATE INDEX idx_wmi_code ON wmi(code)",
+]
+
+
+# ---------------------------------------------------------------------------
+# Loaders: dtcs
+# ---------------------------------------------------------------------------
+def unquote_scalar(v: str) -> str:
+    v = v.strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+        inner = v[1:-1]
+        if v[0] == '"':
+            try:
+                return json.loads(v)
+            except Exception:
+                return inner
+        return inner.replace("''", "'")
+    return v
+
+
+def parse_flow_list(v: str) -> list[str]:
+    v = v.strip()
+    if v.startswith("[") and v.endswith("]"):
+        v = v[1:-1]
+    out = []
+    for part in v.split(","):
+        p = part.strip()
+        if p:
+            out.append(unquote_scalar(p))
+    return out
+
+
+def parse_obdex_yaml(path: Path) -> list[dict]:
+    entries = []
+    cur = None
+    section = None
+    for raw in read_text(path).splitlines():
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip())
+        s = raw.strip()
+        if indent == 0 and s.startswith("- code:"):
+            if cur is not None:
+                entries.append(cur)
+            cur = {
+                "code": canonical_code(s.split(":", 1)[1]),
+                "title": "",
+                "description": "",
+                "title_tr": "",
+                "description_tr": "",
+                "category": "",
+                "related_codes": [],
+            }
+            section = None
+            continue
+        if cur is None:
+            continue
+        if indent == 2:
+            key, _, val = s.partition(":")
+            key = key.strip()
+            val = val.strip()
+            if key == "category":
+                cur["category"] = unquote_scalar(val)
+                section = None
+            elif key == "title":
+                section = "title"
+            elif key == "description":
+                section = "description"
+            elif key == "related_codes":
+                section = "related"
+                if val.startswith("["):
+                    cur["related_codes"] = [canonical_code(x) for x in parse_flow_list(val) if x]
+            else:
+                section = None
+        elif indent == 4:
+            key, _, val = s.partition(":")
+            key = key.strip()
+            val = val.strip()
+            if section == "title":
+                if key == "en":
+                    cur["title"] = unquote_scalar(val)
+                elif key == "tr":
+                    cur["title_tr"] = unquote_scalar(val)
+            elif section == "description":
+                if key == "en":
+                    cur["description"] = unquote_scalar(val)
+                elif key == "tr":
+                    cur["description_tr"] = unquote_scalar(val)
+            elif section == "related" and s.startswith("- "):
+                c = canonical_code(unquote_scalar(s[2:]))
+                if c:
+                    cur["related_codes"].append(c)
+    if cur is not None:
+        entries.append(cur)
+    return [e for e in entries if e["code"]]
+
+
+def load_obdex(m: RowMerger, reg: SourceRegistry) -> None:
+    for path in sorted((DATA / "obdex").glob("*_enriched.yaml")):
+        rel = relpath(path)
+        entries = parse_obdex_yaml(path)
+        for e in entries:
+            m.add(
+                (e["code"], "generic", ""),
+                {
+                    "title": e["title"],
+                    "description": e["description"],
+                    "title_tr": e["title_tr"] or None,
+                    "description_tr": e["description_tr"] or None,
+                    "system": e["category"] or None,
+                    "category": e["category"] or None,
+                    "related_codes": e["related_codes"],
+                    "extra": json_compact({"format": "obdex_enriched_yaml"}),
+                },
+                source=rel,
+                confidence="imported_unverified",
+                license="CC0-1.0",
+                tier="generic",
+                priority=10,
+            )
+        reg.add(rel, kind="obdex_yaml", title=f"OBDex {path.name}", confidence="imported_unverified", license="CC0-1.0", records=len(entries))
+
+
+def parse_rust_str_table(text: str, name: str) -> list[tuple[str, str]]:
+    marker = "const " + name
+    i = text.find(marker)
+    if i < 0:
+        raise BuildError(f"missing {marker} in dtc.rs")
+    j = text.find("];", i)
+    if j < 0:
+        raise BuildError(f"unterminated {marker}")
+    block = text[i:j]
+    pat = re.compile(r'\(\s*"([^"]+)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*\)')
+    out = []
+    for match in pat.finditer(block):
+        raw = match.group(2)
+        try:
+            val = json.loads('"' + raw + '"')
+        except Exception:
+            val = raw.replace('\\"', '"').replace("\\\\", "\\")
+        out.append((match.group(1).strip().upper(), val))
+    return out
+
+
+def load_builtin_dtc_rs(m: RowMerger, reg: SourceRegistry) -> None:
+    path = ROOT / "crates/openlaunch-core/src/dtc.rs"
+    rel = relpath(path)
+    text = read_text(path)
+    en = dict(parse_rust_str_table(text, "DTC_DESCRIPTIONS"))
+    tr = dict(parse_rust_str_table(text, "DTC_TR_DESCRIPTIONS"))
+    all_codes = sorted(set(en) | set(tr))
+    for code in all_codes:
+        m.add(
+            (code, "generic", ""),
+            {
+                "title": en.get(code),
+                "title_tr": tr.get(code),
+                "description_tr": tr.get(code),
+                "extra": json_compact({"format": "builtin_dtc_rs"}),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            license=license_for(rel),
+            tier="builtin",
+            priority=11,
+        )
+    reg.add(
+        rel,
+        kind="builtin_rust_table",
+        title="Built-in DTC EN/TR tables in dtc.rs (OBDex TR translations)",
+        confidence="imported_unverified",
+        license=license_for(rel),
+        records=len(en),
+    )
+
+
+def load_automotive9(m: RowMerger, reg: SourceRegistry) -> None:
+    for path in sorted((DATA / "automotive9").glob("*.json")):
+        rel = relpath(path)
+        data = read_json(path)
+        if not isinstance(data, dict):
+            raise BuildError(f"automotive9 {rel}: expected dict")
+        brand = norm_brand(path.stem)
+        n = 0
+        for raw_code, desc in sorted(data.items()):
+            code = canonical_code(raw_code)
+            if not code:
+                continue
+            m.add(
+                (code, brand, ""),
+                {"description": desc, "extra": json_compact({"format": "automotive9"})},
+                source=rel,
+                confidence="imported_unverified",
+                tier="automotive9",
+                priority=45,
+            )
+            n += 1
+        reg.add(rel, kind="automotive9_json", title=f"automotive9 {path.stem}", confidence="imported_unverified", records=n)
+
+
+def load_lucasveneno(m: RowMerger, reg: SourceRegistry) -> None:
+    base = DATA / "global/lucasveneno-dtc/data/processed"
+    for name, priority in (
+        ("merged_total_v2.json", 40),
+        ("generic.json", 41),
+        ("manufacturer.json", 42),
+    ):
+        path = base / name
+        rel = relpath(path)
+        rows = read_json(path)
+        if not isinstance(rows, list):
+            raise BuildError(f"{rel}: expected list")
+        n = 0
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            code = canonical_code(row.get("code"))
+            if not code:
+                continue
+            brand = norm_brand(row.get("manufacturer"))
+            title = row.get("title")
+            if title and str(title).strip().lower() == "no title":
+                title = None
+            aliases = [canonical_code(a) for a in (row.get("aliases") or []) if canonical_code(a)]
+            related = [canonical_code(a) for a in (row.get("related_codes") or []) if canonical_code(a)]
+            m.add(
+                (code, brand, ""),
+                {
+                    "title": title,
+                    "description": row.get("description"),
+                    "system": row.get("system"),
+                    "severity": row.get("severity"),
+                    "aliases": aliases,
+                    "related_codes": related,
+                    "extra": json_compact({"format": "lucasveneno", "file": name}),
+                },
+                source=rel,
+                confidence="imported_unverified",
+                license="MIT",
+                tier="lucasveneno",
+                priority=priority,
+            )
+            n += 1
+        reg.add(rel, kind="lucasveneno_processed_json", title=f"lucasveneno-dtc {name}", confidence="imported_unverified", license="MIT", records=n)
+
+
+def iter_semicolon_csv(path: Path):
+    for line in read_text(path).splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        try:
+            yield next(csv.reader([line], delimiter=";"))
+        except Exception:
+            continue
+
+
+def load_sensei(m: RowMerger, reg: SourceRegistry) -> None:
+    base = DATA / "global/sensei-caruspex/tools/dtc"
+    path = base / "brand_codes.csv"
+    rel = relpath(path)
+    n = 0
+    for fields in iter_semicolon_csv(path):
+        if len(fields) < 11:
+            m.skipped += 1
+            continue
+        family, code, part, args, fault, form, severity, system, detail, tier, src = fields[:11]
+        code_c = canonical_code(code)
+        if not code_c:
+            m.skipped += 1
+            continue
+        tier_l = (tier or "").strip().lower()
+        conf = "multi_source_confirmed" if tier_l == "confirmed" else "imported_unverified"
+        m.add(
+            (code_c, norm_brand(family), ""),
+            {
+                "description": part if part and part != "-" else None,
+                "system": system or None,
+                "severity": severity or None,
+                "extra": json_compact(
+                    {
+                        "family": family,
+                        "part": part,
+                        "args": args,
+                        "fault": fault,
+                        "form": form,
+                        "detail": detail,
+                        "source_codes": src,
+                    }
+                ),
+            },
+            source=rel,
+            confidence=conf,
+            license="MIT",
+            tier=tier or None,
+            priority=35,
+        )
+        n += 1
+    reg.add(rel, kind="sensei_caruspex_csv", title="sensei-caruspex brand_codes.csv", confidence="imported_unverified", license="MIT", records=n)
+
+    path = base / "extended.csv"
+    rel = relpath(path)
+    n = 0
+    for fields in iter_semicolon_csv(path):
+        if len(fields) < 9:
+            m.skipped += 1
+            continue
+        code, part, args, fault, form, severity, system, detail, tier = fields[:9]
+        code_c = canonical_code(code)
+        if not code_c:
+            m.skipped += 1
+            continue
+        tier_l = (tier or "").strip().lower()
+        conf = "multi_source_confirmed" if tier_l == "confirmed" else "imported_unverified"
+        m.add(
+            (code_c, "generic", ""),
+            {
+                "description": part if part and part != "-" else None,
+                "system": system or None,
+                "severity": severity or None,
+                "extra": json_compact(
+                    {
+                        "part": part,
+                        "args": args,
+                        "fault": fault,
+                        "form": form,
+                        "detail": detail,
+                    }
+                ),
+            },
+            source=rel,
+            confidence=conf,
+            license="MIT",
+            tier=tier or None,
+            priority=36,
+        )
+        n += 1
+    reg.add(rel, kind="sensei_caruspex_csv", title="sensei-caruspex extended.csv", confidence="imported_unverified", license="MIT", records=n)
+
+
+def load_wal33d(m: RowMerger, reg: SourceRegistry) -> None:
+    base = DATA / "global/wal33d-dtc-database/data/source-data"
+    for path in sorted(base.glob("*.txt")):
+        rel = relpath(path)
+        stem = path.stem
+        if stem.endswith("_codes"):
+            stem = stem[: -len("_codes")]
+        if stem in ("p", "b", "c", "u", "other"):
+            brand = "generic"
+        else:
+            brand = norm_brand(stem)
+        n = 0
+        for raw in read_text(path).splitlines():
+            line = raw.strip()
+            if not line:
+                continue
+            match = re.match(r"^(.+?)\s+-\s+(.*)$", line)
+            if not match:
+                m.skipped += 1
+                continue
+            code = canonical_code(match.group(1))
+            desc = clean_text(match.group(2))
+            if not code or not desc:
+                m.skipped += 1
+                continue
+            m.add(
+                (code, brand, ""),
+                {"description": desc, "extra": json_compact({"format": "wal33d_txt", "file": path.name})},
+                source=rel,
+                confidence="imported_unverified",
+                license="MIT",
+                tier="wal33d",
+                priority=50,
+            )
+            n += 1
+        reg.add(rel, kind="wal33d_txt", title=f"wal33d {path.name}", confidence="imported_unverified", license="MIT", records=n)
+
+
+def delphi_brand_catalog_paths() -> list[tuple[Path, dict]]:
+    base = DATA / "global/erdesigns-delphi-obd/catalogs"
+    out: list[tuple[Path, dict]] = []
+    for path in sorted(base.glob("*.json")):
+        if path.name.startswith("test-"):
+            continue
+        data = read_json(path)
+        if not isinstance(data, dict):
+            continue
+        mk = data.get("manufacturer_key")
+        if not mk:
+            continue
+        if mk == "SCHEMA_V2_FIXTURE":
+            continue
+        if any(k in data for k in ("ecus", "dids", "routines", "coding_blocks", "live_pids", "adaptations", "actuator_tests")):
+            out.append((path, data))
+    for sub in ("agricultural", "marine", "motorcycle", "powersports"):
+        subdir = base / sub
+        if not subdir.is_dir():
+            continue
+        for path in sorted(subdir.glob("*.json")):
+            data = read_json(path)
+            if isinstance(data, dict) and data.get("manufacturer_key"):
+                out.append((path, data))
+    return out
+
+
+def load_delphi_dtcs(m: RowMerger, reg: SourceRegistry) -> None:
+    base = DATA / "global/erdesigns-delphi-obd/catalogs"
+    for path in sorted(base.glob("dtc-*.json")):
+        rel = relpath(path)
+        data = read_json(path)
+        if not isinstance(data, dict):
+            continue
+        key = path.stem[len("dtc-") :]
+        brand = "generic" if key == "iso-15031" else norm_brand(key)
+        default_source = data.get("default_source") or ""
+        n = 0
+        for entry in data.get("dtcs") or []:
+            if not isinstance(entry, dict):
+                continue
+            code = canonical_code(entry.get("code"))
+            if not code:
+                m.skipped += 1
+                continue
+            verified = bool(entry.get("verified"))
+            extra = {
+                "format": "erdesigns_dtc_catalog",
+                "catalog": path.name,
+                "default_source": default_source,
+                "verified": verified,
+            }
+            for k in ("possible_causes", "symptoms", "repair_guidance", "source", "severity"):
+                if entry.get(k) not in (None, "", []):
+                    extra[k] = entry.get(k)
+            m.add(
+                (code, brand, ""),
+                {
+                    "description": entry.get("description"),
+                    "severity": entry.get("severity"),
+                    "extra": json_compact(extra),
+                },
+                source=rel,
+                confidence="multi_source_confirmed" if verified else "imported_unverified",
+                license=license_for_entry(rel, " ".join(str(entry.get(k, "")) for k in ("source", "default_source")) + " " + default_source),
+                tier="verified" if verified else "unverified",
+                priority=25,
+            )
+            n += 1
+        reg.add(rel, kind="delphi_dtc_catalog", title=str(data.get("name") or path.name), confidence="imported_unverified", records=n)
+
+    for path in sorted((base / "oem").glob("*/dtcs.json")):
+        rel = relpath(path)
+        data = read_json(path)
+        if not isinstance(data, dict):
+            continue
+        brand = norm_brand(path.parent.name)
+        entries = data.get("entries") or []
+        n = 0
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            code = canonical_code(entry.get("code"))
+            if not code:
+                continue
+            m.add(
+                (code, brand, ""),
+                {
+                    "description": entry.get("text") or entry.get("description"),
+                    "extra": json_compact({"format": "erdesigns_oem_dtc_overlay", "file": rel}),
+                },
+                source=rel,
+                confidence="imported_unverified",
+                license=license_for(rel),
+                tier="overlay",
+                priority=30,
+            )
+            n += 1
+        reg.add(rel, kind="delphi_oem_dtc_overlay", title=f"oem/{path.parent.name} DTC overlay", confidence="imported_unverified", records=n)
+
+    path = base / "obd2" / "dtcs.json"
+    rel = relpath(path)
+    data = read_json(path)
+    entries = data.get("entries") or []
+    n = 0
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        code = canonical_code(entry.get("code"))
+        if not code:
+            continue
+        m.add(
+            (code, "generic", "obd2_hex"),
+            {
+                "description": entry.get("text") or entry.get("description"),
+                "extra": json_compact({"format": "erdesigns_obd2_dtcs"}),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            license=license_for_entry(rel, "python-obd Wal33D"),
+            tier="obd2_hex",
+            priority=55,
+        )
+        n += 1
+    reg.add(rel, kind="delphi_obd2_dtcs", title="OBD-II DTC text catalog", confidence="imported_unverified", records=n)
+
+
+def load_pypsadiag_dtcs(m: RowMerger, reg: SourceRegistry) -> None:
+    base = DATA / "stellantis/pypsadiag/data/dtc"
+    for path in sorted(base.glob("*.json")):
+        rel = relpath(path)
+        data = read_json(path)
+        if not isinstance(data, dict):
+            continue
+        module = path.stem
+        n = 0
+        for code_raw, entry in sorted(data.items()):
+            if code_raw.startswith("_") or not isinstance(entry, dict):
+                continue
+            code = canonical_code(code_raw)
+            if not code:
+                continue
+            m.add(
+                (code, "stellantis", module),
+                {
+                    "description": entry.get("name"),
+                    "extra": json_compact({"module": module, "format": "pypsadiag_diagbox_dtc"}),
+                },
+                source=rel,
+                confidence="imported_unverified",
+                license="GPL-2.0",
+                tier="diagbox",
+                priority=30,
+            )
+            n += 1
+        reg.add(rel, kind="pypsadiag_dtc", title=f"PyPSADiag {module} DTCs", confidence="imported_unverified", license="GPL-2.0", records=n)
+
+
+def load_bimmercode(m: RowMerger, reg: SourceRegistry) -> None:
+    base = DATA / "bmw/gtsulaia-bimmercode/data"
+    for name, priority in (("codes.json", 20), ("data.json", 21)):
+        path = base / name
+        rel = relpath(path)
+        data = read_json(path)
+        entries = data.get("codes") if isinstance(data, dict) else None
+        if not isinstance(entries, list):
+            raise BuildError(f"{rel}: missing codes list")
+        n = 0
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            code = canonical_code(entry.get("code"))
+            if not code:
+                continue
+            title = entry.get("title")
+            desc = entry.get("description")
+            if isinstance(title, dict):
+                title = title.get("en") or next((v for v in title.values() if v), None)
+            if isinstance(desc, dict):
+                desc = desc.get("en") or next((v for v in desc.values() if v), None)
+            extra = {}
+            for k in ("solutions", "applicableModels", "engineCodes", "software"):
+                if entry.get(k):
+                    extra[k] = entry.get(k)
+            m.add(
+                (code, "bmw", ""),
+                {
+                    "title": title,
+                    "description": desc,
+                    "system": entry.get("category"),
+                    "severity": entry.get("severity"),
+                    "extra": json_compact(extra) if extra else json_compact({"format": "bimmercode"}),
+                },
+                source=rel,
+                confidence="imported_unverified",
+                tier="bimmercode",
+                priority=priority,
+            )
+            n += 1
+        reg.add(rel, kind="bimmercode_json", title=f"BimmerCode {name}", confidence="imported_unverified", records=n)
+
+
+def load_fiat_manual_dtcs(m: RowMerger, reg: SourceRegistry) -> None:
+    path = DATA / "staged/manuals_pipeline/parsed/fiat_ducato_edc16c39_manual.json"
+    rel = relpath(path)
+    data = read_json(path)
+    dtcs = data.get("dtcs") or {}
+    n = 0
+    for raw_code, desc in sorted(dtcs.items()):
+        code = canonical_code(raw_code)
+        if not code:
+            continue
+        m.add(
+            (code, "fiat", "edc16c39"),
+            {
+                "description": desc,
+                "extra": json_compact(
+                    {
+                        "format": "fiat_ducato_edc16c39_manual",
+                        "ecu": data.get("ecu"),
+                        "manual_source": data.get("source"),
+                    }
+                ),
+            },
+            source=rel,
+            confidence="oem_manual",
+            tier="manual",
+            priority=5,
+        )
+        n += 1
+    reg.add(rel, kind="fiat_edc16c39_manual_json", title="Fiat Ducato EDC16C39 manual (110 DTC)", confidence="oem_manual", records=n)
+
+    # Diagnostic report observed codes (parsed JSON sidecar of 49 reports)
+    path = DATA / "staged/manuals_pipeline/parsed/archive_diag_reports_dtcs.json"
+    rel = relpath(path)
+    data = read_json(path)
+    reports = data.get("reports") or []
+    grouped: dict[tuple[str, str], dict] = {}
+    total_hits = 0
+    for report in reports:
+        if not isinstance(report, dict):
+            continue
+        fname = str(report.get("file") or "")
+        prefix = fname.split("_", 1)[0].lower()
+        if prefix in ("dacia", "renault", "peugeot", "vw", "volkswagen", "volvo"):
+            brand = norm_brand(prefix)
+        else:
+            brand = "generic"
+        codes = []
+        for key in ("df_codes", "obd_codes"):
+            for c in report.get(key) or []:
+                codes.append(canonical_code(c))
+        for code in codes:
+            if not code:
+                continue
+            total_hits += 1
+            g = grouped.setdefault((code, brand), {"reports": set(), "df": set(), "obd": set()})
+            if fname:
+                g["reports"].add(fname)
+            for c in report.get("df_codes") or []:
+                if canonical_code(c) == code:
+                    g["df"].add(code)
+            for c in report.get("obd_codes") or []:
+                if canonical_code(c) == code:
+                    g["obd"].add(code)
+    for (code, brand), g in sorted(grouped.items()):
+        m.add(
+            (code, brand, "diag_report"),
+            {
+                "extra": json_compact(
+                    {
+                        "format": "archive_diag_reports",
+                        "report_count": len(g["reports"]),
+                        "reports": sorted(g["reports"]),
+                    }
+                )
+            },
+            source=rel,
+            confidence="imported_unverified",
+            tier="report_observed",
+            priority=90,
+        )
+    reg.add(rel, kind="diag_reports_dtcs_json", title="Archive diagnostic report observed DTCs", confidence="imported_unverified", records=total_hits)
+
+
+def load_beemuu_dtcs(m: RowMerger, reg: SourceRegistry) -> None:
+    path = DATA / "staged/seedkey_and_routines/beemuu/research/bmw_diag_dim01_dtcs.md"
+    rel = relpath(path)
+    text = read_text(path)
+    lines = text.splitlines()
+    entries = []
+    cur = None
+    for line in lines:
+        match = re.match(r"^####\s+([0-9A-Fa-f]{2,8})\s*$", line)
+        if match:
+            if cur:
+                entries.append(cur)
+            cur = {"code": match.group(1).upper(), "fields": {}}
+            continue
+        if line.startswith("### ") or line.startswith("## "):
+            if cur:
+                entries.append(cur)
+                cur = None
+            continue
+        if cur is None:
+            continue
+        fm = re.match(r"^-\s+\*\*(.+?):\*\*\s*(.*)$", line.strip())
+        if fm:
+            cur["fields"][fm.group(1).strip().lower()] = fm.group(2).strip()
+    if cur:
+        entries.append(cur)
+    for e in entries:
+        fields = e["fields"]
+        desc = fields.get("description") or None
+        tier = fields.get("confidence") or None
+        extra = {
+            "format": "beemuu_dim01_research",
+            "source": fields.get("source"),
+            "url": fields.get("url"),
+        }
+        m.add(
+            (e["code"], "bmw", ""),
+            {
+                "title": desc,
+                "description": desc,
+                "system": fields.get("category"),
+                "extra": json_compact(extra),
+            },
+            source=rel,
+            confidence="forum_reported",
+            tier=tier,
+            priority=22,
+        )
+    reg.add(rel, kind="beemuu_research_md", title="BeeEmUu BMW Dim01 DTC research", confidence="forum_reported", records=len(entries))
+
+
+def load_renault_dtcs(m: RowMerger, reg: SourceRegistry) -> None:
+    path = DATA / "renault/renault_df_dtc_pcode_leverandco.json"
+    rel = relpath(path)
+    rows = read_json(path)
+    if not isinstance(rows, list):
+        raise BuildError(f"{rel}: expected list")
+    for row in rows:
+        if not isinstance(row, list) or len(row) < 3:
+            continue
+        code = canonical_code(row[0])
+        if not code:
+            continue
+        label = str(row[1] or "").strip()
+        aliases = []
+        for tok in re.split(r"[/,]", label):
+            t = canonical_code(tok)
+            if t and t not in ("—", "-", "–"):
+                aliases.append(t)
+        m.add(
+            (code, "renault", "df_map"),
+            {
+                "description": row[2],
+                "aliases": aliases,
+                "extra": json_compact({"format": "renault_df_pcode_map", "obd_label": label}),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            tier="df_map",
+            priority=30,
+        )
+    reg.add(rel, kind="renault_df_map_json", title="Renault DF / OBD DTC map (leverandco)", confidence="imported_unverified", records=len(rows))
+
+    spring = DATA / "renault/canze-plus/app/src/main/assets/Spring"
+    for path in sorted(spring.glob("*_Dtcs.csv")):
+        rel = relpath(path)
+        stem = path.name[: -len("_Dtcs.csv")]
+        n = 0
+        skipped = 0
+        for raw in read_text(path).splitlines():
+            line = raw.lstrip("\ufeff").strip()
+            if not line or line.startswith("#"):
+                continue
+            content = line.split("#", 1)[0].strip()
+            if not content:
+                skipped += 1
+                continue
+            try:
+                fields = next(csv.reader([content]))
+            except Exception:
+                fields = content.split(",", 1)
+            if len(fields) < 2:
+                skipped += 1
+                continue
+            code = canonical_code(fields[0])
+            desc = clean_text(fields[1])
+            if not code or not desc:
+                skipped += 1
+                continue
+            m.add(
+                (code, "dacia", f"canze_spring:{stem}"),
+                {
+                    "description": desc,
+                    "extra": json_compact({"format": "canze_spring_dtc", "module": stem}),
+                },
+                source=rel,
+                confidence="imported_unverified",
+                license=license_for(rel),
+                tier="canze_spring",
+                priority=60,
+            )
+            n += 1
+        m.skipped += skipped
+        reg.add(rel, kind="canze_spring_dtc", title=f"CanZE Spring {stem} DTCs", confidence="imported_unverified", license=license_for(rel), records=n)
+
+
+# ---------------------------------------------------------------------------
+# Loaders: dids_pids
+# ---------------------------------------------------------------------------
+def load_fiat_tr_dids(m: RowMerger, reg: SourceRegistry) -> None:
+    parsed = DATA / "stellantis/fiat_tr/parsed"
+    path = parsed / "fiat_fca_29bit_uds_pids.json"
+    rel = relpath(path)
+    data = read_json(path)
+    n = 0
+    for entry in data.get("danardi78_pids") or []:
+        if not isinstance(entry, dict):
+            continue
+        command = canon_hex(entry.get("command"))
+        if not command:
+            continue
+        name = entry.get("name") or entry.get("short")
+        m.add(
+            ("fiat_uds_pid", command, "fiat", f"danardi78|{entry.get('header','')}|{entry.get('name','')}"),
+            {
+                "name": name,
+                "description": entry.get("short"),
+                "header": entry.get("header"),
+                "formula": entry.get("formula"),
+                "unit": entry.get("unit"),
+                "min_value": clean_text(entry.get("min")),
+                "max_value": clean_text(entry.get("max")),
+                "aliases": [entry.get("short")] if entry.get("short") else [],
+                "extra": json_compact({"format": "fiat_fca_29bit_uds_pid", "fuel": "multi", "original_source": entry.get("source")}),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            tier="fca_29bit_uds",
+            priority=20,
+        )
+        n += 1
+    for entry in data.get("dpf_monitor_pids") or []:
+        if not isinstance(entry, dict):
+            continue
+        did = canon_hex(entry.get("did"))
+        if not did:
+            continue
+        m.add(
+            (
+                "fiat_dpf_pid",
+                did,
+                "fiat",
+                f"dpf_monitor|{entry.get('group','')}|{entry.get('header','')}|{entry.get('name','')}",
+            ),
+            {
+                "name": entry.get("name"),
+                "description": f"{entry.get('service','')} {entry.get('did','')} bytes={entry.get('bytes','')} scale={entry.get('scale','')} offset={entry.get('offset','')}",
+                "header": entry.get("header"),
+                "formula": f"service={entry.get('service')}; scale={entry.get('scale')}; offset={entry.get('offset')}",
+                "extra": json_compact(
+                    {
+                        "format": "fiat_dpf_monitor_pid",
+                        "group": entry.get("group"),
+                        "active_default": entry.get("active_default"),
+                        "bytes": entry.get("bytes"),
+                        "original_source": entry.get("source"),
+                    }
+                ),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            tier="fiat_dpf_monitor",
+            priority=21,
+        )
+        n += 1
+    reg.add(rel, kind="fiat_parsed_json", title="FCA 29-bit UDS PIDs (danardi78 + DPF monitor)", confidence="imported_unverified", records=n)
+
+    path = parsed / "clubalfa_obd2_pids_raw.json"
+    rel = relpath(path)
+    data = read_json(path)
+    contexts = data.get("contexts") or []
+    n = 0
+    for pid_raw in data.get("unique_pids") or []:
+        pid = canon_hex(pid_raw)
+        if not pid:
+            continue
+        matched = []
+        low = str(pid_raw).lower()
+        for ctx in contexts:
+            txt = str(ctx.get("text") if isinstance(ctx, dict) else ctx)
+            if low in txt.lower():
+                matched.append(txt)
+        m.add(
+            ("clubalfa_forum_pid", pid, "fiat", "clubalfa"),
+            {
+                "description": (matched[0] if matched else None),
+                "extra": json_compact({"format": "clubalfa_forum_pid", "contexts": matched[:10]}),
+            },
+            source=rel,
+            confidence="forum_reported",
+            tier="forum",
+            priority=25,
+        )
+        n += 1
+    reg.add(rel, kind="fiat_forum_pids_json", title="forum.clubalfa.it raw 22xxxx PID contexts", confidence="forum_reported", records=n)
+
+    path = parsed / "opel_diesel_dpf_pids.json"
+    rel = relpath(path)
+    data = read_json(path)
+    n = 0
+    for entry in data.get("pids") or []:
+        if not isinstance(entry, dict):
+            continue
+        command = canon_hex(entry.get("command"))
+        if not command:
+            continue
+        m.add(
+            ("opel_dpf_pid", command, "opel", "opel_dpf_monitor"),
+            {
+                "name": entry.get("name"),
+                "description": entry.get("name"),
+                "header": data.get("header"),
+                "unit": entry.get("unit"),
+                "extra": json_compact(
+                    {
+                        "format": "opel_diesel_dpf_pid",
+                        "original_source": data.get("source"),
+                        "raw_tokens": data.get("raw_22_tokens_in_code"),
+                    }
+                ),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            tier="opel_dpf_monitor",
+            priority=20,
+        )
+        n += 1
+    reg.add(rel, kind="opel_dpf_pids_json", title="Opel diesel DPF PIDs (miery)", confidence="imported_unverified", records=n)
+
+
+def load_delphi_dids(m: RowMerger, reg: SourceRegistry) -> None:
+    for path, data in delphi_brand_catalog_paths():
+        rel = relpath(path)
+        mk = data.get("manufacturer_key") or ""
+        brand = norm_brand(mk)
+        display = data.get("display_name") or mk
+        default_source = data.get("default_source") or ""
+        counts = {"dids": 0, "live": 0, "adapt": 0}
+
+        for entry in data.get("dids") or []:
+            if not isinstance(entry, dict):
+                continue
+            ident = canon_hex(entry.get("did"))
+            if not ident:
+                counts["dids"] += 1
+                m.skipped += 1
+                continue
+            decoder = entry.get("decoder")
+            unit = decoder.get("unit") if isinstance(decoder, dict) else None
+            ecu_addr = entry.get("ecu_address")
+            verified = bool(entry.get("verified"))
+            src_txt = str(entry.get("source") or default_source)
+            m.add(
+                ("delphi_did", ident, brand, str(ecu_addr or "")),
+                {
+                    "name": entry.get("name"),
+                    "description": entry.get("description"),
+                    "ecu": ecu_addr,
+                    "unit": unit,
+                    "formula": json_compact(decoder) if decoder is not None else None,
+                    "extra": json_compact(
+                        {
+                            "format": "erdesigns_did",
+                            "catalog": path.name,
+                            "display_name": display,
+                            "verified": verified,
+                            "entry_source": entry.get("source") or default_source,
+                        }
+                    ),
+                },
+                source=rel,
+                confidence="multi_source_confirmed" if verified else "imported_unverified",
+                license=license_for_entry(rel, src_txt),
+                tier="verified" if verified else "unverified",
+                priority=30,
+            )
+            counts["dids"] += 1
+
+        for entry in data.get("live_pids") or []:
+            if not isinstance(entry, dict):
+                continue
+            ident = canon_hex(entry.get("pid"))
+            if not ident:
+                m.skipped += 1
+                continue
+            decoder = entry.get("decoder")
+            m.add(
+                ("delphi_live_pid", ident, brand, str(entry.get("ecu_address") or "")),
+                {
+                    "name": entry.get("name"),
+                    "description": entry.get("description"),
+                    "ecu": entry.get("ecu_address"),
+                    "unit": decoder.get("unit") if isinstance(decoder, dict) else None,
+                    "formula": json_compact(decoder) if decoder is not None else None,
+                    "extra": json_compact(
+                        {
+                            "format": "erdesigns_live_pid",
+                            "catalog": path.name,
+                            "mode": entry.get("mode"),
+                            "frame_offset": entry.get("frame_offset"),
+                            "display_name": display,
+                        }
+                    ),
+                },
+                source=rel,
+                confidence="imported_unverified",
+                license=license_for_entry(rel, str(entry.get("source") or default_source)),
+                tier="unverified",
+                priority=30,
+            )
+            counts["live"] += 1
+
+        for entry in data.get("adaptations") or []:
+            if not isinstance(entry, dict):
+                continue
+            ident = canon_hex(entry.get("channel")) or norm_key(entry.get("name"))
+            if not ident:
+                m.skipped += 1
+                continue
+            extra = {
+                "format": "erdesigns_adaptation",
+                "catalog": path.name,
+                "kind": entry.get("kind"),
+                "default": entry.get("default"),
+                "values": entry.get("values"),
+                "entry_source": entry.get("source") or default_source,
+                "verified": bool(entry.get("verified")),
+            }
+            m.add(
+                ("delphi_adaptation", ident, brand, str(entry.get("ecu_address") or "")),
+                {
+                    "name": entry.get("name"),
+                    "description": entry.get("description"),
+                    "ecu": entry.get("ecu_address"),
+                    "unit": entry.get("unit"),
+                    "formula": entry.get("kind"),
+                    "min_value": clean_text(entry.get("min")),
+                    "max_value": clean_text(entry.get("max")),
+                    "extra": json_compact(extra),
+                },
+                source=rel,
+                confidence="imported_unverified",
+                license=license_for_entry(rel, str(entry.get("source") or default_source)),
+                tier="unverified",
+                priority=30,
+            )
+            counts["adapt"] += 1
+
+        total = counts["dids"] + counts["live"] + counts["adapt"]
+        if total:
+            reg.add(
+                rel,
+                kind="delphi_brand_catalog",
+                title=f"Delphi-OBD {display} catalog",
+                confidence="imported_unverified",
+                records=total,
+            )
+
+    base = DATA / "global/erdesigns-delphi-obd/catalogs"
+    # Universal OBD-II Mode 01 PIDs
+    path = base / "obd2/pids-mode01.json"
+    rel = relpath(path)
+    data = read_json(path)
+    entries = data.get("entries") or []
+    n = 0
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        ident = canon_hex(entry.get("id"))
+        if not ident:
+            continue
+        m.add(
+            ("obd2_pid", ident, "generic", "mode01"),
+            {
+                "name": entry.get("name"),
+                "description": entry.get("description"),
+                "formula": entry.get("decoder"),
+                "extra": json_compact({"format": "obd2_mode01_pid", "length": entry.get("length"), "mode": data.get("mode")}),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            license="CC BY-SA 4.0",
+            tier="mode01",
+            priority=20,
+        )
+        n += 1
+    reg.add(rel, kind="delphi_obd2_pids", title="OBD-II Mode 01 PIDs", confidence="imported_unverified", license="CC BY-SA 4.0", records=n)
+
+    # Generic UDS DIDs
+    path = base / "uds/dids-generic.json"
+    rel = relpath(path)
+    data = read_json(path)
+    entries = data.get("entries") or []
+    n = 0
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        ident = canon_hex(entry.get("id"))
+        if not ident:
+            continue
+        m.add(
+            ("uds_generic_did", ident, "generic", ""),
+            {
+                "name": entry.get("name"),
+                "description": entry.get("description"),
+                "unit": entry.get("unit"),
+                "formula": entry.get("decoder"),
+                "extra": json_compact(
+                    {
+                        "format": "uds_generic_did",
+                        "length": entry.get("length"),
+                        "scale": entry.get("scale"),
+                        "offset": entry.get("offset"),
+                    }
+                ),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            tier="uds_generic",
+            priority=30,
+        )
+        n += 1
+    reg.add(rel, kind="delphi_uds_dids", title="Generic UDS DIDs", confidence="imported_unverified", records=n)
+
+    # KWP common identifiers
+    path = base / "kwp/common-ids.json"
+    rel = relpath(path)
+    data = read_json(path)
+    n = 0
+    for scope_key in ("ecu_identification", "common_identifiers"):
+        for entry in data.get(scope_key) or []:
+            if not isinstance(entry, dict):
+                continue
+            ident = canon_hex(entry.get("id"))
+            if not ident:
+                continue
+            m.add(
+                ("kwp_identifier", ident, "generic", scope_key),
+                {
+                    "name": entry.get("name"),
+                    "description": entry.get("notes"),
+                    "formula": entry.get("service"),
+                    "extra": json_compact({"format": "kwp_common_id", "length": entry.get("length"), "source": data.get("source")}),
+                },
+                source=rel,
+                confidence="imported_unverified",
+                tier="kwp",
+                priority=30,
+            )
+            n += 1
+    reg.add(rel, kind="delphi_kwp_ids", title="KWP2000 common identifiers", confidence="imported_unverified", records=n)
+
+    # J1939 PGNs / SPNs
+    path = base / "j1939/pgns.json"
+    rel = relpath(path)
+    data = read_json(path)
+    entries = data.get("entries") or []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        code = canon_hex(entry.get("code"))
+        if not code:
+            continue
+        m.add(
+            ("j1939_pgn", code, "generic", ""),
+            {
+                "name": entry.get("text") or entry.get("name"),
+                "description": entry.get("text") or entry.get("name"),
+                "extra": json_compact({"format": "j1939_pgn", "source": data.get("source")}),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            license="MIT",
+            tier="j1939",
+            priority=40,
+        )
+    reg.add(rel, kind="delphi_j1939_pgns", title="J1939 PGN catalog", confidence="imported_unverified", license="MIT", records=len(entries))
+
+    path = base / "j1939/spns.json"
+    rel = relpath(path)
+    data = read_json(path)
+    entries = data.get("entries") or []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        spn = entry.get("spn")
+        if spn is None:
+            continue
+        m.add(
+            ("j1939_spn", str(spn), "generic", ""),
+            {
+                "name": entry.get("name"),
+                "description": entry.get("name"),
+                "unit": entry.get("unit"),
+                "extra": json_compact({"format": "j1939_spn", "category": entry.get("category")}),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            license="MIT",
+            tier="j1939",
+            priority=40,
+        )
+    reg.add(rel, kind="delphi_j1939_spns", title="J1939 SPN catalog", confidence="imported_unverified", license="MIT", records=len(entries))
+
+    # EV battery fields
+    ev_base = base / "ev-battery"
+    for path in sorted(ev_base.glob("*.json")):
+        if path.name.startswith("_"):
+            continue
+        rel = relpath(path)
+        data = read_json(path)
+        if not isinstance(data, dict):
+            continue
+        vendor = norm_brand(data.get("vendor") or path.stem)
+        ecu = data.get("ecu")
+        ecu_name = ecu.get("name") if isinstance(ecu, dict) else str(ecu or "")
+        request_id = None
+        if isinstance(ecu, dict):
+            request_id = ecu.get("request_id_hex")
+        n = 0
+        for field in data.get("fields") or []:
+            if not isinstance(field, dict):
+                continue
+            fname = field.get("field")
+            did = canon_hex(field.get("did_hex"))
+            ident = did or norm_key(fname)
+            if not ident:
+                continue
+            src_txt = str(field.get("source") or "")
+            extra = {k: v for k, v in field.items() if k not in ("field", "notes")}
+            extra["format"] = "erdesigns_ev_battery_field"
+            extra["vendor"] = vendor
+            extra["ecu_name"] = ecu_name
+            variant = "|".join(
+                str(field.get(k, ""))
+                for k in ("min_model_year", "max_model_year", "scale", "offset", "length", "offset_value", "array", "element_size")
+            )
+            m.add(
+                ("ev_battery_field", ident, vendor, f"{path.name}|{fname}|{variant}"),
+                {
+                    "name": fname,
+                    "description": field.get("notes"),
+                    "header": request_id,
+                    "ecu": ecu_name,
+                    "unit": field.get("unit"),
+                    "formula": json_compact({k: field.get(k) for k in ("service_hex", "offset", "length", "scale", "offset_value")}),
+                    "extra": json_compact(extra),
+                },
+                source=rel,
+                confidence="imported_unverified",
+                license=license_for_entry(rel, src_txt or "OBDb"),
+                tier="ev_battery",
+                priority=35,
+            )
+            n += 1
+        reg.add(rel, kind="delphi_ev_battery", title=f"EV battery decoders {path.stem}", confidence="imported_unverified", records=n)
+
+
+def load_renault_dids(m: RowMerger, reg: SourceRegistry) -> None:
+    # K9K Torque CSVs
+    k9k_base = DATA / "renault/k9k-pids"
+    for path in sorted(k9k_base.rglob("*.csv")):
+        rel = relpath(path)
+        text = read_text(path).lstrip("\ufeff")
+        reader = csv.DictReader(io.StringIO(text))
+        if not reader.fieldnames:
+            continue
+        norm_fields = {re.sub(r"\s+", "", f.strip().lower()): f for f in reader.fieldnames}
+        name_col = norm_fields.get("name")
+        pid_col = norm_fields.get("modeandpid") or norm_fields.get("pid")
+        if not name_col or not pid_col:
+            continue
+        n = 0
+        skipped = 0
+        for row in reader:
+            name = clean_text(row.get(name_col))
+            pid = canon_hex(row.get(pid_col))
+            if not name or not pid or pid in ("-", "NA", "N/A"):
+                skipped += 1
+                continue
+            m.add(
+                ("renault_k9k_pid", pid, "renault", f"{relpath(path)}|{name}"),
+                {
+                    "name": name,
+                    "description": clean_text(row.get(norm_fields.get("shortname"))),
+                    "header": clean_text(row.get(norm_fields.get("header"))),
+                    "unit": clean_text(row.get(norm_fields.get("units"))),
+                    "formula": clean_text(row.get(norm_fields.get("equation"))),
+                    "min_value": clean_text(row.get(norm_fields.get("minvalue"))),
+                    "max_value": clean_text(row.get(norm_fields.get("maxvalue"))),
+                    "extra": json_compact({"format": "renault_k9k_torque_pid", "file": path.name}),
+                },
+                source=rel,
+                confidence="imported_unverified",
+                tier="torque",
+                priority=40,
+            )
+            n += 1
+        m.skipped += skipped
+        reg.add(rel, kind="renault_k9k_pid_csv", title=f"Renault K9K Torque PIDs ({path.name})", confidence="imported_unverified", records=n)
+
+    # Renault 5 E-Tech 29-bit DIDs
+    path = DATA / "renault/renault-5-e-tech-obd/data/pids-29bit.csv"
+    rel = relpath(path)
+    text = read_text(path).lstrip("\ufeff")
+    reader = csv.DictReader(io.StringIO(text))
+    n = 0
+    for row in reader:
+        eu = (row.get("ecu") or "").strip()
+        request_id = (row.get("request_id") or "").strip().upper()
+        did = canon_hex(row.get("did"))
+        if not eu or not did:
+            m.skipped += 1
+            continue
+        m.add(
+            ("renault_r5_did", did, "renault", f"r5:{eu}@{request_id}"),
+            {
+                "name": clean_text(row.get("meaning_en")) or clean_text(row.get("meaning_fr")),
+                "description": clean_text(row.get("notes_en")) or clean_text(row.get("notes_fr")),
+                "header": request_id,
+                "ecu": eu,
+                "formula": clean_text(row.get("decoding_en")),
+                "extra": json_compact(
+                    {
+                        "format": "renault_r5_29bit_did",
+                        "length_bytes": row.get("length_bytes"),
+                        "status": row.get("status"),
+                        "confidence": row.get("confidence"),
+                        "evidence": row.get("evidence"),
+                        "meaning_fr": row.get("meaning_fr"),
+                        "decoding_fr": row.get("decoding_fr"),
+                        "example": row.get("example"),
+                        "notes_fr": row.get("notes_fr"),
+                    }
+                ),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            license="CC-BY-SA-4.0",
+            tier="renault_r5",
+            priority=25,
+        )
+        n += 1
+    reg.add(rel, kind="renault_r5_pids_csv", title="Renault 5 E-Tech 29-bit DIDs", confidence="imported_unverified", license="CC-BY-SA-4.0", records=n)
+
+
+def load_beemuu_dids(m: RowMerger, reg: SourceRegistry) -> None:
+    path = DATA / "staged/seedkey_and_routines/beemuu/src/js/signal_index.json"
+    rel = relpath(path)
+    data = read_json(path)
+    profiles = data.get("profiles") if isinstance(data, dict) else None
+    if not isinstance(profiles, list):
+        raise BuildError(f"{rel}: missing profiles")
+    n = 0
+    for profile in profiles:
+        if not isinstance(profile, dict):
+            continue
+        pid = profile.get("id") or ""
+        for param in profile.get("param") or []:
+            if not isinstance(param, dict):
+                continue
+            ident = norm_key(param.get("id"))
+            if not ident:
+                continue
+            m.add(
+                ("beemuu_signal", ident, "bmw", str(pid)),
+                {
+                    "name": param.get("label"),
+                    "description": param.get("decode"),
+                    "formula": param.get("query"),
+                    "unit": param.get("unit"),
+                    "min_value": clean_text(param.get("min")),
+                    "max_value": clean_text(param.get("max")),
+                    "extra": json_compact(
+                        {
+                            "format": "beemuu_signal",
+                            "profile": pid,
+                            "target": param.get("target"),
+                            "decode": param.get("decode"),
+                        }
+                    ),
+                },
+                source=rel,
+                confidence="forum_reported",
+                license="GPL-3.0",
+                tier="community",
+                priority=35,
+            )
+            n += 1
+    reg.add(rel, kind="beemuu_signal_index", title="BeeEmUu BMW signal index", confidence="forum_reported", license="GPL-3.0", records=n)
+
+    path = DATA / "staged/seedkey_and_routines/beemuu/research/bmw_diag_dim04_uds_dids.md"
+    rel = relpath(path)
+    text = read_text(path)
+    lines = text.splitlines()
+    sections = []
+    cur = None
+    for line in lines:
+        if line.startswith("## "):
+            if cur:
+                sections.append(cur)
+            cur = {"heading": line[3:].strip(), "lines": []}
+        elif cur is not None:
+            cur["lines"].append(line)
+    if cur:
+        sections.append(cur)
+    n = 0
+    for sec in sections:
+        match = re.match(r"^Verified DID:\s*did:([0-9A-Fa-f]{2,8})(?:\s*\(Target:\s*(0x[0-9A-Fa-f]+)\s*[—-]\s*([^)]*)\))?", sec["heading"])
+        if not match:
+            continue
+        did = canonical_code(match.group(1))
+        target = match.group(2) or ""
+        target_name = (match.group(3) or "").strip()
+        fields = {}
+        for line in sec["lines"]:
+            fm = re.match(r"^\*\*(.+?)\*\*:\s*(.*)$", line.strip())
+            if fm:
+                fields[fm.group(1).strip().lower()] = fm.group(2).strip()
+        name = fields.get("parameter") or sec["heading"]
+        m.add(
+            ("beemuu_uds_did", did, "bmw", f"target:{target}:{target_name}"),
+            {
+                "name": name,
+                "description": fields.get("decode"),
+                "header": target,
+                "formula": fields.get("decode"),
+                "extra": json_compact(
+                    {
+                        "format": "beemuu_dim04_uds_did",
+                        "heading": sec["heading"],
+                        "year_coverage": fields.get("year coverage"),
+                        "obdb_source": fields.get("obdb source"),
+                        "confidence_note": fields.get("confidence"),
+                    }
+                ),
+            },
+            source=rel,
+            confidence="forum_reported",
+            license="GPL-3.0",
+            tier="community",
+            priority=35,
+        )
+        n += 1
+    reg.add(rel, kind="beemuu_research_md", title="BeeEmUu BMW Dim04 UDS DID research", confidence="forum_reported", license="GPL-3.0", records=n)
+
+
+def load_wican_dids(m: RowMerger, reg: SourceRegistry) -> None:
+    path = DATA / "global/meatpi-wican-fw/vehicle_profiles.json"
+    rel = relpath(path)
+    data = read_json(path)
+    cars = data.get("cars") if isinstance(data, dict) else None
+    if not isinstance(cars, list):
+        raise BuildError(f"{rel}: missing cars list")
+    n = 0
+    for car in cars:
+        if not isinstance(car, dict):
+            continue
+        model = car.get("car_model") or ""
+        for pid in car.get("pids") or []:
+            if not isinstance(pid, dict):
+                continue
+            pid_code = pid.get("pid") or ""
+            for param in pid.get("parameters") or []:
+                if not isinstance(param, dict):
+                    continue
+                name = clean_text(param.get("name"))
+                if not name:
+                    continue
+                m.add(
+                    ("wican_param", norm_key(name), "generic", f"wican:{model}|{pid_code}"),
+                    {
+                        "name": name,
+                        "description": clean_text(param.get("class")),
+                        "header": clean_text(pid_code),
+                        "formula": clean_text(param.get("expression")),
+                        "unit": clean_text(param.get("unit")),
+                        "min_value": clean_text(param.get("min")),
+                        "max_value": clean_text(param.get("max")),
+                        "extra": json_compact(
+                            {
+                                "format": "wican_vehicle_profile",
+                                "car_model": model,
+                                "pid": pid_code,
+                                "pid_init": pid.get("pid_init"),
+                                "class": param.get("class"),
+                                "type": param.get("type"),
+                                "init": car.get("init"),
+                            }
+                        ),
+                    },
+                    source=rel,
+                    confidence="imported_unverified",
+                    license="GPL-3.0",
+                    tier="wican",
+                    priority=60,
+                )
+                n += 1
+    reg.add(rel, kind="wican_vehicle_profiles_json", title="WiCAN vehicle profiles (90 vehicles)", confidence="imported_unverified", license="GPL-3.0", records=n)
+
+
+def parse_torque_csv(
+    m: RowMerger,
+    reg: SourceRegistry,
+    rel: str,
+    *,
+    kind: str,
+    brand: str,
+    scope_prefix: str,
+    license: str,
+    confidence: str = "imported_unverified",
+    tier: str = "torque",
+    priority: int = 50,
+    title: str | None = None,
+) -> int:
+    path = ROOT / rel
+    text = read_text(path).lstrip("\ufeff")
+    try:
+        reader = csv.DictReader(io.StringIO(text))
+    except Exception:
+        return 0
+    if not reader.fieldnames:
+        return 0
+    mapping = {}
+    for f in reader.fieldnames:
+        cleaned = re.sub(r"\s+", "", str(f).strip().strip('"').lower())
+        cleaned = cleaned.replace("minvalue", "minvalue").replace("maxvalue", "maxvalue")
+        mapping[cleaned] = f
+    def col(row, *names):
+        for n in names:
+            key = n.lower().replace(" ", "")
+            f = mapping.get(key) or mapping.get(key.replace("_", ""))
+            if f is not None and f in row:
+                return row.get(f)
+        return None
+    # prefer exact keys
+    name_col = mapping.get("name")
+    pid_col = mapping.get("modeandpid") or mapping.get("pid")
+    if not name_col or not pid_col:
+        return 0
+    n = 0
+    skipped = 0
+    for row in reader:
+        name = clean_text(row.get(name_col))
+        pid = canon_hex(row.get(pid_col))
+        if not name or not pid or pid in ("-", "NA", "N/A"):
+            skipped += 1
+            continue
+        short = clean_text(col(row, "shortname"))
+        m.add(
+            (kind, pid, brand, f"{scope_prefix}:{short or name}"),
+            {
+                "name": name,
+                "description": short,
+                "header": clean_text(col(row, "header")),
+                "unit": clean_text(col(row, "units")),
+                "formula": clean_text(col(row, "equation")),
+                "min_value": clean_text(col(row, "minvalue")),
+                "max_value": clean_text(col(row, "maxvalue")),
+                "aliases": [short] if short else [],
+                "extra": json_compact(
+                    {
+                        "format": "torque_pid_csv",
+                        "file": Path(rel).name,
+                        "scale": clean_text(col(row, "scale")),
+                        "start_diagnostic": clean_text(col(row, "startdiagnostic")),
+                        "stop_diagnostic": clean_text(col(row, "stopdiagnostic")),
+                    }
+                ),
+            },
+            source=rel,
+            confidence=confidence,
+            license=license,
+            tier=tier,
+            priority=priority,
+        )
+        n += 1
+    m.skipped += skipped
+    reg.add(rel, kind=kind + "_csv", title=title or f"Torque PID CSV {Path(rel).name}", confidence=confidence, license=license, records=n)
+    return n
+
+
+def load_torque_csvs(m: RowMerger, reg: SourceRegistry) -> None:
+    specs = [
+        ("data/staged/google_sheets/volvo_p3_pids.csv", "torque_pid", "volvo", "volvo_p3", "community_sheets"),
+        ("data/staged/google_sheets/volvo_p3_pids__Книга_1.csv", "torque_pid", "volvo", "volvo_p3", "community_sheets"),
+        ("data/hyundai/elantra-cn7-pids/CN7.csv", "torque_pid", "hyundai", "elantra_cn7", "torque"),
+        ("data/toyota/pids/prius-gen1-torque/nhw11.csv", "torque_pid", "toyota", "prius_gen1", "torque"),
+        ("data/toyota/pids/prius-gen2-torque/nhw20-metric.csv", "torque_pid", "toyota", "prius_gen2", "torque"),
+        ("data/toyota/pids/prius-gen2-torque/nhw20-us.csv", "torque_pid", "toyota", "prius_gen2", "torque"),
+        ("data/vag/mqb-simos-logs/exportedPIDs.csv", "torque_pid", "volkswagen", "mqb_simos", "torque"),
+        ("data/ev/mg-ev-obd-pid/extendedpids/MG5 EV.csv", "torque_pid", "mg", "mg5_ev", "mg_ev"),
+        ("data/ev/mg-ev-obd-pid/extendedpids/MG ZS EV.csv", "torque_pid", "mg", "mg_zs_ev", "mg_ev"),
+        ("data/ev/mg-ev-obd-pid/extendedpids/MG ZS EV (Imperial).csv", "torque_pid", "mg", "mg_zs_ev_imperial", "mg_ev"),
+        ("data/ev/mgzsev-uk-torque-pids/MGZSEV PIDs Ver2a.csv", "torque_pid", "mg", "mg_zs_ev_uk_v2a", "mg_zs_ev_uk"),
+        ("data/ev/mgzsev-uk-torque-pids/MGZSEV PIDs Ver 3a.csv", "torque_pid", "mg", "mg_zs_ev_uk_v3a", "mg_zs_ev_uk"),
+    ]
+    for rel, kind, brand, scope, group in specs:
+        path = ROOT / rel
+        if not path.exists():
+            continue
+        lic = license_for(rel)
+        parse_torque_csv(
+            m,
+            reg,
+            rel,
+            kind=kind,
+            brand=brand,
+            scope_prefix=f"{group}:{scope}",
+            license=lic,
+            tier=group,
+            priority=50,
+            title=f"{group} {path.name}",
+        )
+
+
+# ---------------------------------------------------------------------------
+# Loaders: proxi_coding
+# ---------------------------------------------------------------------------
+def load_fiat_proxi(m: RowMerger, reg: SourceRegistry) -> None:
+    parsed = DATA / "stellantis/fiat_tr/parsed"
+    path = parsed / "fiat_proxi_bytes_verified.json"
+    rel = relpath(path)
+    data = read_json(path)
+    n = 0
+    for entry in data.get("bytes") or []:
+        if not isinstance(entry, dict):
+            continue
+        byte_index = entry.get("byte_index")
+        if byte_index is None:
+            continue
+        try:
+            byte_i = int(byte_index)
+        except Exception:
+            byte_i = None
+        platforms = entry.get("platforms") or []
+        if isinstance(platforms, str):
+            platforms = [platforms]
+        conf = entry.get("confidence")
+        if conf not in ALLOWED_CONFIDENCE:
+            conf = "imported_unverified"
+        m.add(
+            ("proxi_byte", f"BYTE_{byte_i if byte_i is not None else byte_index}", "; ".join(str(p) for p in platforms) or "fiat", "fiat_tr"),
+            {
+                "brand": "fiat",
+                "platform": "; ".join(str(p) for p in platforms) or "fiat",
+                "byte_index": byte_i,
+                "feature": entry.get("feature"),
+                "values_json": json_compact(entry.get("values") or {}),
+                "notes": entry.get("notes"),
+                "extra": json_compact({"format": "fiat_proxi_verified", "byte_index": byte_index, "evidence_sources": entry.get("sources") or []}),
+            },
+            source=rel,
+            confidence=conf,
+            tier="proxi_verified",
+            priority=5,
+        )
+        n += 1
+    reg.add(rel, kind="fiat_proxi_json", title="Fiat PROXI bytes verified (16 sources)", confidence="multi_source_confirmed", records=n)
+
+    path = parsed / "fiat_nuova_tipo_pdf_extracts.md"
+    # registered with manuals loader; nothing here
+
+    path = DATA / "stellantis/fiat_tr/forum_proxi_snippets.json"
+    rel = relpath(path)
+    snippets = read_json(path)
+    n = 0
+    if isinstance(snippets, list):
+        for idx, item in enumerate(snippets):
+            if isinstance(item, list) and len(item) >= 2:
+                fname, txt = str(item[0]), str(item[1])
+            elif isinstance(item, dict):
+                fname, txt = str(item.get("file", "")), str(item.get("text", ""))
+            else:
+                continue
+            m.add(
+                ("proxi_evidence", f"FORUM_SNIPPET_{idx:03d}", "Fiat Tipo/Egea 356 forums", "forum_proxi_snippets"),
+                {
+                    "brand": "fiat",
+                    "platform": "Fiat Tipo/Egea 356 forums",
+                    "feature": txt[:500],
+                    "values_json": json_compact({}),
+                    "notes": f"{fname}: {txt}",
+                    "extra": json_compact({"format": "forum_proxi_snippet", "file": fname}),
+                },
+                source=rel,
+                confidence="forum_reported",
+                tier="forum",
+                priority=80,
+            )
+            n += 1
+    reg.add(rel, kind="fiat_forum_proxi_json", title="Fiat forum PROXI snippets", confidence="forum_reported", records=n)
+
+    path = DATA / "stellantis/fiat_tr/akhu_proxi_gist.txt"
+    rel = relpath(path)
+    text = read_text(path)
+    m.add(
+        ("proxi_evidence", "AKHU_PROXI_GIST", "Fiat Tipo/Egea 356", "akhu_gist"),
+        {
+            "brand": "fiat",
+            "platform": "Fiat Tipo/Egea 356",
+            "feature": text.splitlines()[0] if text.splitlines() else "Akhu PROXI gist",
+            "values_json": json_compact({}),
+            "notes": text,
+            "extra": json_compact({"format": "akhu_proxi_gist", "chars": len(text)}),
+        },
+        source=rel,
+        confidence="forum_reported",
+        tier="forum",
+        priority=80,
+    )
+    reg.add(rel, kind="fiat_proxi_gist_txt", title="Akhu PROXI gist", confidence="forum_reported", records=1)
+
+    path = DATA / "staged/manuals_pipeline/parsed/vag_pq25_vcds_coding.json"
+    rel = relpath(path)
+    data = read_json(path)
+    entries = data.get("entries") or []
+    n = 0
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        component = str(entry.get("component") or "").strip()
+        byte_v = entry.get("byte")
+        bits = str(entry.get("bits") or "").strip()
+        try:
+            byte_i = int(byte_v)
+        except Exception:
+            byte_i = None
+        ident = norm_key(f"{component}|BYTE {byte_i if byte_i is not None else byte_v}|BITS {bits}")
+        m.add(
+            ("vcds_coding", ident, component, "pq25"),
+            {
+                "brand": "vag",
+                "platform": component,
+                "byte_index": byte_i,
+                "bit_mask": bits,
+                "feature": entry.get("purpose"),
+                "values_json": json_compact({}),
+                "notes": entry.get("purpose"),
+                "extra": json_compact({"format": "vag_pq25_vcds", "platforms": data.get("platforms") or []}),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            tier="vcds_pq25",
+            priority=20,
+        )
+        n += 1
+    reg.add(rel, kind="vag_pq25_vcds_json", title="VAG PQ25 VCDS coding rules (39)", confidence="imported_unverified", records=n)
+
+
+def collect_pypsadiag_fields(node, path: list[str], out: list[tuple[list[str], dict]]) -> None:
+    if isinstance(node, dict):
+        if "byte" in node and "mask" in node:
+            out.append((path, node))
+            return
+        for k, v in node.items():
+            collect_pypsadiag_fields(v, path + [str(k)], out)
+    elif isinstance(node, list):
+        for idx, v in enumerate(node):
+            collect_pypsadiag_fields(v, path + [str(idx)], out)
+
+
+def load_pypsadiag_proxi(m: RowMerger, reg: SourceRegistry) -> None:
+    base = DATA / "stellantis/pypsadiag/json"
+    for path in sorted(base.glob("*/*.json")):
+        rel = relpath(path)
+        data = read_json(path)
+        if not isinstance(data, dict):
+            continue
+        module = path.parent.name
+        fields: list[tuple[list[str], dict]] = []
+        collect_pypsadiag_fields(data.get("zones") or {}, [], fields)
+        n = 0
+        for fpath, node in fields:
+            if not fpath:
+                continue
+            field_key = fpath[-1]
+            zone_id = fpath[0] if len(fpath) > 1 else ""
+            ident = norm_key(field_key)
+            if not ident:
+                continue
+            try:
+                byte_i = int(node.get("byte"))
+            except Exception:
+                byte_i = None
+            params = node.get("params")
+            values = json_compact(params if params is not None else {})
+            notes = (
+                node.get("tooltip")
+                or node.get("cfg_tooltip")
+                or node.get("alt_name")
+                or node.get("comment")
+            )
+            extra = {
+                k: v
+                for k, v in node.items()
+                if k not in ("name", "byte", "mask", "tooltip", "alt_name", "params", "comment")
+            }
+            extra["format"] = "pypsadiag_telecoding_field"
+            extra["zone_id"] = zone_id
+            extra["file"] = path.name
+            extra["path"] = "/".join(fpath)
+            m.add(
+                ("telecoding_field", ident, module, f"{path.parent.name}/{path.name}|{zone_id}|{'/'.join(fpath)}"),
+                {
+                    "brand": "stellantis",
+                    "platform": module,
+                    "byte_index": byte_i,
+                    "bit_mask": clean_text(node.get("mask")),
+                    "feature": node.get("name") or field_key,
+                    "values_json": values,
+                    "notes": notes,
+                    "extra": json_compact(extra),
+                },
+                source=rel,
+                confidence="imported_unverified",
+                license="GPL-2.0",
+                tier="telecoding",
+                priority=30,
+            )
+            n += 1
+        reg.add(rel, kind="pypsadiag_ecu_json", title=f"PyPSADiag telecoding fields {path.name}", confidence="imported_unverified", license="GPL-2.0", records=n)
+
+
+def load_delphi_proxi(m: RowMerger, reg: SourceRegistry) -> None:
+    for path, data in delphi_brand_catalog_paths():
+        rel = relpath(path)
+        mk = data.get("manufacturer_key") or ""
+        brand = norm_brand(mk)
+        display = data.get("display_name") or mk
+        entries = data.get("coding_blocks") or []
+        n = 0
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            did = canon_hex(entry.get("did"))
+            name = entry.get("name")
+            ident = norm_key(f"{did}:{name}")
+            if not ident:
+                continue
+            verified = bool(entry.get("verified"))
+            m.add(
+                ("coding_block", ident, display, str(entry.get("ecu_address") or "")),
+                {
+                    "brand": brand,
+                    "platform": display,
+                    "feature": name,
+                    "values_json": json_compact(entry.get("fields") or []),
+                    "notes": entry.get("description"),
+                    "extra": json_compact(
+                        {
+                            "format": "erdesigns_coding_block",
+                            "catalog": path.name,
+                            "did": did,
+                            "ecu_address": entry.get("ecu_address"),
+                            "payload_size": entry.get("payload_size"),
+                            "entry_source": entry.get("source"),
+                            "verified": verified,
+                        }
+                    ),
+                },
+                source=rel,
+                confidence="multi_source_confirmed" if verified else "imported_unverified",
+                license=license_for_entry(rel, str(entry.get("source") or data.get("default_source") or "")),
+                tier="verified" if verified else "unverified",
+                priority=30,
+            )
+            n += 1
+        if n:
+            reg.add(rel, kind="delphi_brand_catalog", title=f"Delphi-OBD {display} catalog", confidence="imported_unverified", records=n)
+
+
+# ---------------------------------------------------------------------------
+# Loaders: ecus
+# ---------------------------------------------------------------------------
+def load_fiat_ecus(m: RowMerger, reg: SourceRegistry) -> None:
+    path = DATA / "stellantis/fiat_tr/parsed/marelli_kalkofen_ecus.txt"
+    rel = relpath(path)
+    lines = [line.strip() for line in read_text(path).splitlines() if line.strip()]
+    n = 0
+    for raw in lines:
+        line = re.sub(r"\s+", " ", raw).strip()
+        part_match = re.search(r"\b(\d{12})\b", line)
+        part = part_match.group(1) if part_match else None
+        ecu_tokens = re.findall(r"\b(?:MJD[0-9A-Z]+|IAW[0-9A-Z./]+)\b", line.upper())
+        ecu = ecu_tokens[-1] if ecu_tokens else None
+        name = ecu or line[:200]
+        m.add(
+            ("marelli_catalog", norm_key(line), "fiat", "magneti_marelli_kalkofen"),
+            {
+                "name": name,
+                "platform": "Magneti Marelli MJD/IAW (kalkofen 2010-11)",
+                "part_number": part,
+                "extra": json_compact({"format": "marelli_kalkofen_line", "raw_line": line, "ecus_found": ecu_tokens}),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            tier="catalog_line",
+            priority=50,
+        )
+        n += 1
+    reg.add(rel, kind="fiat_marelli_txt", title="Magneti Marelli MJD/IAW catalog extracts (541 lines)", confidence="imported_unverified", records=n)
+
+    path = DATA / "stellantis/fiat_tr/dpf-monitor/compatibile_ecu.txt"
+    rel = relpath(path)
+    lines = [line.strip() for line in read_text(path).splitlines() if line.strip()]
+    n = 0
+    skipped = 0
+    for line in lines:
+        if line.lower().startswith("bosch edc16c39"):
+            skipped += 1
+            continue
+        if "," not in line:
+            skipped += 1
+            continue
+        brand = norm_brand(line.split(",", 1)[0])
+        m.add(
+            ("edc16_compat", norm_key(line), brand, "bosch_edc16c39"),
+            {
+                "name": line,
+                "engine": "Bosch EDC16C39 CF4/EOBD 1.9/2.4",
+                "platform": "Bosch EDC16C39",
+                "extra": json_compact({"format": "edc16_compatibility_line", "raw_line": line}),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            tier="compatibility",
+            priority=50,
+        )
+        n += 1
+    m.skipped += skipped
+    reg.add(rel, kind="fiat_edc16_compat_txt", title="Bosch EDC16C39 compatible ECU list", confidence="imported_unverified", records=n)
+
+
+def load_delphi_ecus(m: RowMerger, reg: SourceRegistry) -> None:
+    for path, data in delphi_brand_catalog_paths():
+        rel = relpath(path)
+        mk = data.get("manufacturer_key") or ""
+        brand = norm_brand(mk)
+        display = data.get("display_name") or mk
+        n = 0
+        for entry in data.get("ecus") or []:
+            if not isinstance(entry, dict):
+                continue
+            raw_name = str(entry.get("name") or "").strip()
+            address = str(entry.get("address") or "").strip()
+            if not raw_name and not address:
+                continue
+            ident = norm_key(f"{raw_name}@{address}")
+            m.add(
+                ("delphi_ecu", ident, brand, "catalog"),
+                {
+                    "name": entry.get("common_name") or raw_name,
+                    "platform": display,
+                    "tx_id": address or None,
+                    "extra": json_compact(
+                        {
+                            "format": "erdesigns_ecu",
+                            "catalog": path.name,
+                            "address": address,
+                            "raw_name": raw_name,
+                            "common_name": entry.get("common_name"),
+                        }
+                    ),
+                },
+                source=rel,
+                confidence="imported_unverified",
+                license=license_for(rel),
+                tier="catalog",
+                priority=30,
+            )
+            n += 1
+        if n:
+            reg.add(rel, kind="delphi_brand_catalog", title=f"Delphi-OBD {display} catalog", confidence="imported_unverified", records=n)
+
+
+def load_pypsadiag_ecus(m: RowMerger, reg: SourceRegistry) -> None:
+    base = DATA / "stellantis/pypsadiag/json"
+    for path in sorted(base.glob("*/*.json")):
+        rel = relpath(path)
+        data = read_json(path)
+        if not isinstance(data, dict):
+            continue
+        module = path.parent.name
+        raw_name = clean_text(data.get("name")) or path.stem
+        ident = norm_key(raw_name)
+        if not ident:
+            continue
+        keys = data.get("keys")
+        m.add(
+            ("pypsadiag_ecu", ident, "stellantis", f"{module}/{path.name}"),
+            {
+                "name": raw_name,
+                "platform": module,
+                "tx_id": clean_text(data.get("tx_id")),
+                "rx_id": clean_text(data.get("rx_id")),
+                "protocol": clean_text(data.get("protocol")),
+                "keys": json_compact(keys if keys is not None else {}),
+                "extra": json_compact(
+                    {
+                        "format": "pypsadiag_ecu_json",
+                        "file": rel,
+                        "dtc_lookup": data.get("dtc_lookup"),
+                        "key_type": data.get("key_type"),
+                        "coding": data.get("coding"),
+                        "errors": data.get("errors"),
+                        "zone_count": len(data.get("zones") or {}) if isinstance(data.get("zones"), dict) else 0,
+                        "tabs": data.get("tabs"),
+                    }
+                ),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            license="GPL-2.0",
+            tier="pypsadiag",
+            priority=30,
+        )
+        reg.add(rel, kind="pypsadiag_ecu_json", title=f"PyPSADiag ECU {raw_name}", confidence="imported_unverified", license="GPL-2.0", records=1)
+
+
+def load_renault_ecus(m: RowMerger, reg: SourceRegistry) -> None:
+    spring = DATA / "renault/canze-plus/app/src/main/assets/Spring"
+    path = spring / "_Ecus.csv"
+    rel = relpath(path)
+    n = 0
+    skipped = 0
+    for raw in read_text(path).splitlines():
+        line = raw.lstrip("\ufeff").strip()
+        if not line or line.startswith("#"):
+            continue
+        try:
+            fields = next(csv.reader([line]))
+        except Exception:
+            skipped += 1
+            continue
+        if len(fields) != 10:
+            skipped += 1
+            continue
+        name, renault_id, net, from_id, to_id, mnemonic, alias_raw, get_dtc, start_diag, session_req = fields
+        if not name.strip() or not mnemonic.strip():
+            skipped += 1
+            continue
+        aliases = []
+        if alias_raw.strip() and alias_raw.strip() != "-":
+            aliases = [x.strip() for x in alias_raw.split(";") if x.strip() and x.strip() != "-"]
+        m.add(
+            ("canze_spring_ecu", norm_key(mnemonic), "dacia", "spring"),
+            {
+                "name": name.strip(),
+                "platform": "CanZE Spring",
+                "vehicle": "Dacia Spring",
+                "tx_id": from_id.strip(),
+                "rx_id": to_id.strip(),
+                "protocol": "CAN",
+                "aliases": aliases,
+                "extra": json_compact(
+                    {
+                        "format": "canze_spring_ecu",
+                        "renault_id": renault_id.strip(),
+                        "network": net.strip(),
+                        "networks": [x.strip() for x in net.split(";") if x.strip()],
+                        "get_dtc_response_ids": [x.strip() for x in get_dtc.split(";") if x.strip()],
+                        "start_diag": start_diag.strip(),
+                        "session_required": session_req.strip(),
+                    }
+                ),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            license=license_for(rel),
+            tier="canze_spring",
+            priority=40,
+        )
+        n += 1
+    m.skipped += skipped
+    reg.add(rel, kind="canze_spring_ecus_csv", title="CanZE Spring ECUs", confidence="imported_unverified", license=license_for(rel), records=n)
+
+    path = DATA / "renault/renault-5-e-tech-obd/data/ecus.csv"
+    rel = relpath(path)
+    text = read_text(path).lstrip("\ufeff")
+    reader = csv.DictReader(io.StringIO(text))
+    n = 0
+    for row in reader:
+        request_id = (row.get("request_id") or "").strip().upper()
+        response_id = (row.get("response_id") or "").strip().upper()
+        address = (row.get("renault_address") or "").strip().upper()
+        func_en = clean_text(row.get("function_en"))
+        if not request_id and not address:
+            continue
+        ident = norm_key(f"{address}:{request_id}")
+        m.add(
+            ("renault_r5_ecu", ident, "renault", "renault-5-e-tech"),
+            {
+                "name": func_en or clean_text(row.get("ddt_acronym")) or ident,
+                "platform": "Renault 5 E-Tech",
+                "vehicle": "Renault 5 E-Tech",
+                "tx_id": request_id,
+                "rx_id": response_id,
+                "protocol": "UDS" if "18DA" in request_id else "CAN",
+                "part_number": clean_text(row.get("part_number_f187")),
+                "aliases": [x for x in [clean_text(row.get("ddt_acronym")), clean_text(row.get("function_fr"))] if x],
+                "extra": json_compact(
+                    {
+                        "format": "renault_r5_ecu",
+                        "bus": row.get("bus"),
+                        "function_en": row.get("function_en"),
+                        "function_fr": row.get("function_fr"),
+                        "ddt_acronym": row.get("ddt_acronym"),
+                        "supplier": row.get("supplier"),
+                        "network_name_f011": row.get("network_name_f011"),
+                        "software_number_f188": row.get("software_number_f188"),
+                        "hardware_number_f191": row.get("hardware_number_f191"),
+                        "vdiag_f1a0": row.get("vdiag_f1a0"),
+                        "readable_dids": row.get("readable_dids"),
+                        "confidence": row.get("confidence"),
+                    }
+                ),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            license="CC-BY-SA-4.0",
+            tier="renault_r5",
+            priority=25,
+        )
+        n += 1
+    reg.add(rel, kind="renault_r5_ecus_csv", title="Renault 5 E-Tech ECUs", confidence="imported_unverified", license="CC-BY-SA-4.0", records=n)
+
+
+def load_wican_ecus(m: RowMerger, reg: SourceRegistry) -> None:
+    path = DATA / "global/meatpi-wican-fw/vehicle_profiles.json"
+    rel = relpath(path)
+    data = read_json(path)
+    cars = data.get("cars") if isinstance(data, dict) else []
+    n = 0
+    for car in cars or []:
+        if not isinstance(car, dict):
+            continue
+        model = clean_text(car.get("car_model"))
+        if not model:
+            continue
+        pids = car.get("pids") or []
+        params = sum(len(p.get("parameters") or []) for p in pids if isinstance(p, dict))
+        m.add(
+            ("wican_vehicle", norm_key(model), "generic", "wican"),
+            {
+                "name": model,
+                "platform": "WiCAN",
+                "vehicle": model,
+                "extra": json_compact({"format": "wican_vehicle_profile", "init": car.get("init"), "pid_count": len(pids), "param_count": params}),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            license="GPL-3.0",
+            tier="wican",
+            priority=40,
+        )
+        n += 1
+    reg.add(rel, kind="wican_vehicle_profiles_json", title="WiCAN vehicle profiles", confidence="imported_unverified", license="GPL-3.0", records=n)
+
+
+def load_beemuu_ecus(m: RowMerger, reg: SourceRegistry) -> None:
+    path = DATA / "staged/seedkey_and_routines/beemuu/src/js/signal_index.json"
+    rel = relpath(path)
+    data = read_json(path)
+    profiles = data.get("profiles") if isinstance(data, dict) else []
+    n = 0
+    for profile in profiles or []:
+        if not isinstance(profile, dict):
+            continue
+        pid = clean_text(profile.get("id"))
+        if not pid:
+            continue
+        params = profile.get("param") or []
+        m.add(
+            ("beemuu_profile", norm_key(pid), "bmw", "beemuu"),
+            {
+                "name": profile.get("label"),
+                "platform": "BeeEmUu",
+                "vehicle": "BMW",
+                "extra": json_compact({"format": "beemuu_signal_profile", "param_count": len(params)}),
+            },
+            source=rel,
+            confidence="forum_reported",
+            license="GPL-3.0",
+            tier="community",
+            priority=40,
+        )
+        n += 1
+    reg.add(rel, kind="beemuu_signal_index", title="BeeEmUu BMW signal profiles", confidence="forum_reported", license="GPL-3.0", records=n)
+
+
+# ---------------------------------------------------------------------------
+# Loaders: seedkey_refs
+# ---------------------------------------------------------------------------
+def load_seedkey_refs(m: RowMerger, reg: SourceRegistry) -> None:
+    path = DATA / "staged/seedkey_and_routines/unlock-ecu/UnlockECU/db.json"
+    rel = relpath(path)
+    rows = read_json(path)
+    if not isinstance(rows, list):
+        raise BuildError(f"{rel}: expected list")
+    groups: dict[tuple[str, str, str], list[dict]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        name = norm_key(row.get("EcuName"))
+        if not name:
+            continue
+        provider = str(row.get("Provider") or "")
+        access = "" if row.get("AccessLevel") is None else str(row.get("AccessLevel"))
+        groups.setdefault((name, provider, access), []).append(row)
+    for (name, provider, access), variants in sorted(groups.items()):
+        variants_sorted = sorted(variants, key=lambda r: str(r.get("Origin") or ""))
+        first = variants_sorted[0]
+        aliases = set()
+        for r in variants_sorted:
+            for a in r.get("Aliases") or []:
+                if str(a).strip():
+                    aliases.add(str(a).strip())
+        extra = {"format": "unlockecu_db", "origin": first.get("Origin")}
+        if len(variants_sorted) > 1:
+            extra["variants"] = [
+                {
+                    "origin": r.get("Origin"),
+                    "parameters": r.get("Parameters") or [],
+                    "seed_length": r.get("SeedLength"),
+                    "key_length": r.get("KeyLength"),
+                }
+                for r in variants_sorted
+            ]
+        m.add(
+            ("unlockecu_ecu", name, provider, access),
+            {
+                "name": first.get("EcuName"),
+                "brand": "generic",
+                "provider": provider,
+                "access_level": access or None,
+                "seed_length": first.get("SeedLength"),
+                "key_length": first.get("KeyLength"),
+                "keys": json_compact(first.get("Parameters") or []),
+                "aliases": sorted(aliases),
+                "extra": json_compact(extra),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            license="MIT",
+            tier="unlockecu",
+            priority=10,
+        )
+    reg.add(rel, kind="unlockecu_db_json", title="UnlockECU db.json (3039 entries, 2634 merged)", confidence="imported_unverified", license="MIT", records=len(rows))
+
+    sec_dir = DATA / "staged/seedkey_and_routines/unlock-ecu/UnlockECU/UnlockECU/Security"
+    for path in sorted(sec_dir.glob("*.cs")):
+        rel = relpath(path)
+        stem = path.stem
+        m.add(
+            ("unlockecu_algorithm", norm_key(stem), "UnlockECU", ""),
+            {
+                "name": stem,
+                "brand": "generic",
+                "provider": "UnlockECU",
+                "keys": json_compact([]),
+                "extra": json_compact({"format": "unlockecu_security_cs", "file": rel}),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            license="MIT",
+            tier="unlockecu",
+            priority=10,
+        )
+        reg.add(rel, kind="unlockecu_security_cs", title=f"UnlockECU Security algorithm {stem}", confidence="imported_unverified", license="MIT", records=1)
+
+    path = DATA / "staged/seedkey_and_routines/psa-seedkey-algorithm/ECU_KEYS.md"
+    rel = relpath(path)
+    text = read_text(path)
+    section = ""
+    n = 0
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            section = stripped.lstrip("#").strip()
+            continue
+        if not stripped.startswith("|"):
+            continue
+        cells = [c.strip() for c in stripped.strip("|").split("|")]
+        if len(cells) < 2:
+            continue
+        ecu, key = cells[0], cells[1]
+        if not ecu or not key:
+            continue
+        if ecu.upper() == "ECU" or key.upper() == "KEY" or set(ecu) <= {"-", ":", " "}:
+            continue
+        keys_list = [k.strip() for k in re.split(r"[/,]", key) if k.strip()]
+        m.add(
+            ("psa_ecu_key", norm_key(ecu), "psa-seedkey-algorithm", norm_key(section)),
+            {
+                "name": ecu,
+                "provider": "psa-seedkey-algorithm",
+                "brand": "psa",
+                "keys": json_compact(keys_list or [key]),
+                "extra": json_compact({"format": "psa_ecu_keys_md", "section": section, "raw_key": key}),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            license="GPL-3.0",
+            tier="psa_ecu_keys",
+            priority=20,
+        )
+        n += 1
+    reg.add(rel, kind="psa_ecu_keys_md", title="PSA ECU_KEYS.md", confidence="imported_unverified", license="GPL-3.0", records=n)
+
+    path = DATA / "staged/seedkey_and_routines/ford_seedkey_jjtech_gist.py"
+    rel = relpath(path)
+    m.add(
+        ("seedkey_reference", "FORD_SEEDKEY_JJTECH_GIST", "JJTech0130", ""),
+        {
+            "name": "Ford JJTech seed-key gist (legacy LFSR + HMAC-SHA1)",
+            "brand": "ford",
+            "provider": "JJTech0130",
+            "keys": json_compact([]),
+            "extra": json_compact({"format": "ford_seedkey_gist", "file": rel}),
+        },
+        source=rel,
+        confidence="imported_unverified",
+        license=license_for(rel),
+        tier="reference",
+        priority=20,
+    )
+    reg.add(rel, kind="seedkey_reference_py", title="Ford JJTech seed-key gist", confidence="imported_unverified", records=1)
+
+    kp_base = DATA / "global/erdesigns-delphi-obd/catalogs"
+    for path in sorted(kp_base.glob("key-platforms-*.json")):
+        rel = relpath(path)
+        data = read_json(path)
+        brand = norm_brand(path.stem[len("key-platforms-") :])
+        entries = data.get("entries") or []
+        n = 0
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            chassis = clean_text(entry.get("chassis_key"))
+            if not chassis:
+                continue
+            m.add(
+                ("key_platform", norm_key(chassis), brand, ""),
+                {
+                    "name": entry.get("display_name") or chassis,
+                    "provider": "key-platforms",
+                    "access_level": clean_text(entry.get("access")),
+                    "brand": brand,
+                    "keys": json_compact([]),
+                    "extra": json_compact({"format": "erdesigns_key_platform", "notes": entry.get("notes"), "access": entry.get("access")}),
+                },
+                source=rel,
+                confidence="imported_unverified",
+                license=license_for(rel),
+                tier="key_platform",
+                priority=20,
+            )
+            n += 1
+        reg.add(rel, kind="delphi_key_platforms", title=f"Key platforms {brand}", confidence="imported_unverified", records=n)
+
+
+# ---------------------------------------------------------------------------
+# Loaders: routines
+# ---------------------------------------------------------------------------
+def load_routines(m: RowMerger, reg: SourceRegistry) -> None:
+    # Fiat EDC16C39 manual service procedure text
+    path = DATA / "staged/manuals_pipeline/parsed/fiat_ducato_edc16c39_manual.json"
+    rel = relpath(path)
+    data = read_json(path)
+    proc = data.get("service_commands_extract")
+    if proc:
+        m.add(
+            ("manual_service_procedure", "FIAT_EDC16C39_SERVICE_COMMANDS", "fiat", "edc16c39"),
+            {
+                "name": "Fiat Ducato EDC16C39 service commands",
+                "description": "Teach-in reset / injector codes / lambda sensor procedures",
+                "procedure": proc,
+                "extra": json_compact({"format": "fiat_edc16c39_manual_service", "ecu": data.get("ecu"), "manual_source": data.get("source")}),
+            },
+            source=rel,
+            confidence="oem_manual",
+            tier="manual",
+            priority=5,
+        )
+        reg.add(rel, kind="fiat_edc16c39_manual_json", title="Fiat Ducato EDC16C39 manual service commands", confidence="oem_manual", records=1)
+
+    for path, data in delphi_brand_catalog_paths():
+        rel = relpath(path)
+        mk = data.get("manufacturer_key") or ""
+        brand = norm_brand(mk)
+        display = data.get("display_name") or mk
+        n = 0
+        for entry in data.get("routines") or []:
+            if not isinstance(entry, dict):
+                continue
+            rid = canon_hex(entry.get("id"))
+            name = entry.get("name")
+            ident = rid or norm_key(name)
+            if not ident:
+                continue
+            verified = bool(entry.get("verified"))
+            src_txt = str(entry.get("source") or data.get("default_source") or "")
+            m.add(
+                ("uds_routine", ident, brand, str(entry.get("ecu_address") or "")),
+                {
+                    "name": name,
+                    "description": entry.get("description"),
+                    "ecu": entry.get("ecu_address"),
+                    "routine_id": entry.get("id"),
+                    "options": None,
+                    "brand": brand,
+                    "extra": json_compact(
+                        {
+                            "format": "erdesigns_routine",
+                            "catalog": path.name,
+                            "display_name": display,
+                            "entry_source": entry.get("source") or data.get("default_source"),
+                            "verified": verified,
+                        }
+                    ),
+                },
+                source=rel,
+                confidence="multi_source_confirmed" if verified else "imported_unverified",
+                license=license_for_entry(rel, src_txt),
+                tier="verified" if verified else "unverified",
+                priority=30,
+            )
+            n += 1
+        for entry in data.get("actuator_tests") or []:
+            if not isinstance(entry, dict):
+                continue
+            rid = canon_hex(entry.get("id"))
+            name = entry.get("name")
+            ident = rid or norm_key(name)
+            if not ident:
+                continue
+            m.add(
+                ("actuator_test", ident, brand, str(entry.get("ecu_address") or "")),
+                {
+                    "name": name,
+                    "description": entry.get("description"),
+                    "ecu": entry.get("ecu_address"),
+                    "routine_id": entry.get("id"),
+                    "options": entry.get("response_label"),
+                    "brand": brand,
+                    "extra": json_compact(
+                        {
+                            "format": "erdesigns_actuator_test",
+                            "catalog": path.name,
+                            "display_name": display,
+                            "duration_ms": entry.get("duration_ms"),
+                            "safety_warning": entry.get("safety_warning"),
+                            "response_kind": entry.get("response_kind"),
+                        }
+                    ),
+                },
+                source=rel,
+                confidence="imported_unverified",
+                license=license_for_entry(rel, str(entry.get("source") or data.get("default_source") or "")),
+                tier="unverified",
+                priority=30,
+            )
+            n += 1
+        if n:
+            reg.add(rel, kind="delphi_brand_catalog", title=f"Delphi-OBD {display} catalog", confidence="imported_unverified", records=n)
+
+    base = DATA / "global/erdesigns-delphi-obd/catalogs"
+    path = base / "service-routines.json"
+    rel = relpath(path)
+    data = read_json(path)
+    entries = data.get("entries") or []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        key = clean_text(entry.get("key"))
+        if not key:
+            continue
+        m.add(
+            ("service_routine", norm_key(key), norm_brand(entry.get("applicability")), "workshop"),
+            {
+                "name": entry.get("display_name") or key,
+                "description": " | ".join(
+                    x for x in [clean_text(entry.get("pre_conditions")), clean_text(entry.get("post_conditions"))] if x
+                )
+                or None,
+                "routine_id": entry.get("routine_identifier"),
+                "options": entry.get("option_record_hex"),
+                "procedure": entry.get("citation"),
+                "brand": norm_brand(entry.get("applicability")),
+                "extra": json_compact({"format": "erdesigns_service_routine", **entry}),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            license=license_for(rel),
+            tier=clean_text(entry.get("category")),
+            priority=25,
+        )
+    reg.add(rel, kind="delphi_service_routines", title="Workshop service routines catalog", confidence="imported_unverified", records=len(entries))
+
+    path = base / "uds/routines-generic.json"
+    rel = relpath(path)
+    data = read_json(path)
+    entries = data.get("entries") or []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        rid = canon_hex(entry.get("rid"))
+        if not rid:
+            continue
+        m.add(
+            ("uds_generic_routine", rid, "generic", "uds"),
+            {
+                "name": entry.get("name"),
+                "description": entry.get("notes"),
+                "routine_id": entry.get("rid"),
+                "brand": "generic",
+                "extra": json_compact({"format": "uds_generic_routine", "category": entry.get("category"), "source": data.get("source")}),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            license=license_for(rel),
+            tier="uds_generic",
+            priority=25,
+        )
+    reg.add(rel, kind="delphi_uds_routines", title="Generic UDS routines", confidence="imported_unverified", records=len(entries))
+
+
+# ---------------------------------------------------------------------------
+# Loaders: can_messages / manuals / translations / wmi
+# ---------------------------------------------------------------------------
+def load_can_messages(m: RowMerger, reg: SourceRegistry) -> None:
+    docs = [
+        ("data/stellantis/fiat_tr/ducato-x250-tr/docs/CAN_MESSAGES.md", "Ducato X250 (2009)"),
+        ("data/stellantis/fiat_tr/ducato-2023-tr/docs/CAN_MESSAGES.md", "Ducato (2023)"),
+    ]
+    for rel, vehicle in docs:
+        text = read_text(ROOT / rel)
+        sections: list[dict] = []
+        cur = None
+        for line in text.splitlines():
+            if line.startswith("## "):
+                if cur is not None:
+                    sections.append(cur)
+                cur = {"heading": line[3:].strip(), "lines": []}
+            elif cur is not None:
+                cur["lines"].append(line)
+        if cur is not None:
+            sections.append(cur)
+        n = 0
+        for sec in sections:
+            heading = sec["heading"]
+            content = heading + "\n" + "\n".join(sec["lines"]).strip()
+            frame_match = re.match(r"^([0-9A-Fa-f]{2,8})(?:\s|$)", heading)
+            if frame_match:
+                ident = frame_match.group(1).upper()
+                kind = "can_frame"
+                name = heading
+            else:
+                ident = norm_key(heading)
+                kind = "can_reference"
+                name = heading
+            m.add(
+                (kind, ident, norm_key(vehicle)),
+                {
+                    "name": name,
+                    "bus": "CAN",
+                    "content": content.strip(),
+                    "brand": "fiat",
+                    "vehicle": vehicle,
+                    "fields_json": json_compact({}),
+                    "extra": json_compact({"format": "fiat_can_messages_md", "vehicle": vehicle, "heading": heading}),
+                },
+                source=rel,
+                confidence="forum_reported",
+                license=license_for(rel),
+                tier="bench_observed",
+                priority=20,
+            )
+            n += 1
+        reg.add(rel, kind="fiat_can_messages_md", title=f"{vehicle} CAN message reference", confidence="forum_reported", records=n)
+
+    # fiatcan trace summaries (non-decoded .log files)
+    for path in sorted((DATA / "stellantis/fiat_tr/fiatcan/Traces").glob("*.log")):
+        if path.name.endswith(".decoded.log"):
+            continue
+        rel = relpath(path)
+        counts: dict[str, int] = {}
+        total = 0
+        for line in read_text(path).splitlines():
+            match = re.search(r"\bcan\d+\s+([0-9A-Fa-f]+)#", line)
+            if not match:
+                continue
+            total += 1
+            cid = match.group(1).upper()
+            counts[cid] = counts.get(cid, 0) + 1
+        top = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:15]
+        m.add(
+            ("fiatcan_trace", norm_key(path.stem), "fiatcan_traces"),
+            {
+                "name": path.stem,
+                "bus": "CAN",
+                "content": f"frames={total} unique_ids={len(counts)} top={top}",
+                "brand": "fiat",
+                "vehicle": "Fiat Doblo 263 / Punto / Panda / Qubo (fiatcan)",
+                "fields_json": json_compact({"frame_count": total, "unique_ids": len(counts)}),
+                "extra": json_compact({"format": "fiatcan_log_summary", "file": rel, "top_ids": top, "all_ids": sorted(counts)}),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            license=license_for(rel),
+            tier="trace_summary",
+            priority=40,
+        )
+        reg.add(rel, kind="fiatcan_trace_log", title=f"fiatcan trace {path.name}", confidence="imported_unverified", records=1)
+
+    # Community spreadsheet summaries (WP9 community_sheets corpus)
+    sheet_base = DATA / "staged/google_sheets"
+    for path in sorted(sheet_base.glob("*.csv")):
+        rel = relpath(path)
+        text = read_text(path)
+        rows = []
+        row_count = 0
+        try:
+            reader = csv.reader(io.StringIO(text))
+            header = next(reader, [])
+            for row in reader:
+                row_count += 1
+                if len(rows) < 5:
+                    rows.append(row)
+        except Exception:
+            header = []
+        content = " | ".join(header) + "\n" + "\n".join(" | ".join(r[:12]) for r in rows)
+        m.add(
+            ("sheet_tab", norm_key(path.stem), "community_sheets"),
+            {
+                "name": path.name,
+                "bus": "CAN",
+                "content": content.strip(),
+                "brand": "generic",
+                "vehicle": None,
+                "fields_json": json_compact({"columns": header}),
+                "extra": json_compact(
+                    {
+                        "format": "google_sheets_csv_summary",
+                        "file": rel,
+                        "row_count": row_count,
+                        "columns": header,
+                        "sample_rows": rows,
+                    }
+                ),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            license=license_for(rel),
+            tier="sheet_tab",
+            priority=60,
+        )
+        reg.add(rel, kind="community_sheet_csv", title=f"Community sheet {path.name}", confidence="imported_unverified", records=row_count)
+
+
+KEYWORD_TERMS = ["CAN", "DPF", "injector", "PROXI", "EDC16", "reset", "DTC", "UDS", "DSG", "KWP", "OBD"]
+
+
+def keyword_counts(text: str) -> dict[str, int]:
+    low = text.lower()
+    return {term: low.count(term.lower()) for term in KEYWORD_TERMS}
+
+
+def load_manuals(m: RowMerger, reg: SourceRegistry) -> None:
+    mp = DATA / "staged/manuals_pipeline"
+    catalog_path = mp / "volkspage_ssp_catalog.json"
+    catalog_rel = relpath(catalog_path)
+    catalog = read_json(catalog_path)
+    report_path = mp / "pdf_pipeline_report.json"
+    report_rel = relpath(report_path)
+    report = read_json(report_path) if report_path.exists() else []
+    report_by_file = {}
+    if isinstance(report, list):
+        for item in report:
+            if isinstance(item, dict) and item.get("file"):
+                report_by_file[item["file"]] = item
+    local_ssp: dict[str, tuple[Path, str, str]] = {}
+    for path in sorted((mp / "pdfs").glob("*.txt")):
+        match = re.search(r"ssp[_-]?(\d+)", path.name, re.IGNORECASE)
+        if not match:
+            continue
+        local_ssp[match.group(1).lstrip("0") or "0"] = (path, read_text(path), relpath(path))
+    catalog_numbers = set()
+    n = 0
+    for entry in catalog:
+        if not isinstance(entry, str):
+            continue
+        match = re.search(r"ssp[_-]?(\d+)", entry, re.IGNORECASE)
+        num = (match.group(1).lstrip("0") or "0") if match else re.sub(r"[^A-Za-z0-9]+", "_", entry)
+        catalog_numbers.add(num)
+        local = local_ssp.get(num)
+        local_path = local[2] if local else None
+        text = local[1] if local else None
+        pdf_name = Path(local_path).name[:-4] if local_path and local_path.endswith(".txt") else None
+        rep = report_by_file.get(pdf_name) if pdf_name else None
+        keywords = keyword_counts(text) if text else {}
+        extra = {
+            "format": "volkspage_ssp_catalog",
+            "catalog_entry": entry,
+            "local_present": bool(local),
+            "report": rep,
+        }
+        m.add(
+            ("vw_ssp", f"SSP_{num.upper()}"),
+            {
+                "title": f"VW Self-Study Programme SSP {num}",
+                "path": local_path or entry,
+                "url": rep.get("url") if rep else None,
+                "chars": len(text) if text else None,
+                "keywords": json_compact(keywords) if keywords else json_compact({}),
+                "content": text,
+                "brand": "volkswagen",
+                "extra": json_compact(extra),
+            },
+            source=local_path or catalog_rel,
+            confidence="oem_manual",
+            license=license_for(local_path or catalog_rel),
+            tier="ssp",
+            priority=10,
+        )
+        if local_path:
+            reg.add(local_path, kind="vw_ssp_text", title=f"VW SSP {num} extracted text", confidence="oem_manual", records=1)
+        n += 1
+    for num, (path, text, rel) in sorted(local_ssp.items()):
+        if num in catalog_numbers:
+            continue
+        keywords = keyword_counts(text)
+        m.add(
+            ("vw_ssp", f"SSP_{num.upper()}"),
+            {
+                "title": f"VW Self-Study Programme SSP {num}",
+                "path": rel,
+                "chars": len(text),
+                "keywords": json_compact(keywords),
+                "content": text,
+                "brand": "volkswagen",
+                "extra": json_compact({"format": "volkspage_ssp_local_only", "local_present": True}),
+            },
+            source=rel,
+            confidence="oem_manual",
+            license=license_for(rel),
+            tier="ssp",
+            priority=10,
+        )
+        reg.add(rel, kind="vw_ssp_text", title=f"VW SSP {num} extracted text", confidence="oem_manual", records=1)
+        n += 1
+    reg.add(catalog_rel, kind="manuals_catalog_json", title="Volkspage SSP catalog (61 entries)", confidence="imported_unverified", records=len(catalog))
+    if report_path.exists():
+        reg.add(report_rel, kind="manuals_report_json", title="Manuals pipeline PDF report", confidence="imported_unverified", records=len(report_by_file))
+
+    # Archive PDF text extracts
+    for path in sorted((mp / "archive_pdfs").glob("*.txt")):
+        rel = relpath(path)
+        text = read_text(path)
+        keywords = keyword_counts(text)
+        lower = path.name.lower()
+        if "fiat" in lower:
+            brand = "fiat"
+        elif "seat" in lower or "vw" in lower:
+            brand = "volkswagen"
+        elif "renault" in lower or "manualzilla-id-6215982" in lower:
+            brand = "renault"
+        else:
+            brand = "generic"
+        m.add(
+            ("archive_manual", norm_key(path.stem)),
+            {
+                "title": path.name[:-4],
+                "path": rel,
+                "chars": len(text),
+                "keywords": json_compact(keywords),
+                "content": text,
+                "brand": brand,
+                "extra": json_compact({"format": "manuals_pipeline_archive_txt", "file": path.name}),
+            },
+            source=rel,
+            confidence="oem_manual",
+            license=license_for(rel),
+            tier="manual_pdf_text",
+            priority=15,
+        )
+        reg.add(rel, kind="archive_manual_text", title=f"Archive manual text {path.name}", confidence="oem_manual", records=1)
+        n += 1
+
+    # Diagnostic report text files
+    reports_parsed_path = mp / "parsed" / "archive_diag_reports_dtcs.json"
+    reports_parsed = read_json(reports_parsed_path) if reports_parsed_path.exists() else {}
+    report_map = {}
+    if isinstance(reports_parsed, dict):
+        for r in reports_parsed.get("reports") or []:
+            if isinstance(r, dict) and r.get("file"):
+                report_map[r["file"]] = r
+    for path in sorted((mp / "diag_reports_146").glob("*.txt")):
+        rel = relpath(path)
+        text = read_text(path)
+        keywords = keyword_counts(text)
+        pdf_name = path.name[:-4]
+        rep = report_map.get(pdf_name, {})
+        prefix = pdf_name.split("_", 1)[0].lower()
+        brand = norm_brand(prefix) if prefix in ("dacia", "renault", "peugeot", "vw", "volkswagen", "volvo") else "generic"
+        m.add(
+            ("diag_report", norm_key(pdf_name)),
+            {
+                "title": pdf_name,
+                "path": rel,
+                "chars": len(text),
+                "keywords": json_compact(keywords),
+                "content": text,
+                "brand": brand,
+                "extra": json_compact(
+                    {
+                        "format": "manuals_pipeline_diag_report",
+                        "file": path.name,
+                        "report": rep,
+                    }
+                ),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            license=license_for(rel),
+            tier="diag_report",
+            priority=35,
+        )
+        reg.add(rel, kind="diag_report_text", title=f"Diagnostic report text {path.name}", confidence="imported_unverified", records=1)
+        n += 1
+
+    # Fiat TR docs / PDF text extracts
+    fiat_docs = [
+        ("data/stellantis/fiat_tr/docs/attivazione-aa-carplay-fiat-tipo-2015-v2.txt", "fiat_doc", "imported_unverified"),
+        ("data/stellantis/fiat_tr/pdfs/fl_proxi_1.txt", "fiat_document", "oem_manual"),
+        ("data/stellantis/fiat_tr/pdfs/nhtsa_proxi.txt", "fiat_document", "oem_manual"),
+        ("data/stellantis/fiat_tr/pdfs/kalkofen_marelli.txt", "fiat_document", "oem_manual"),
+        ("data/stellantis/fiat_tr/parsed/fiat_nuova_tipo_pdf_extracts.md", "fiat_document", "oem_manual"),
+    ]
+    for rel, kind, conf in fiat_docs:
+        path = ROOT / rel
+        if not path.exists():
+            continue
+        text = read_text(path)
+        keywords = keyword_counts(text)
+        m.add(
+            (kind, norm_key(path.stem)),
+            {
+                "title": path.name,
+                "path": rel,
+                "chars": len(text),
+                "keywords": json_compact(keywords),
+                "content": text,
+                "brand": "fiat",
+                "extra": json_compact({"format": "fiat_tr_document", "file": path.name}),
+            },
+            source=rel,
+            confidence=conf,
+            license=license_for(rel),
+            tier="manual_doc",
+            priority=15,
+        )
+        reg.add(rel, kind="fiat_tr_document_text", title=f"Fiat TR document {path.name}", confidence=conf, records=1)
+        n += 1
+
+
+def load_translations(m: RowMerger, reg: SourceRegistry) -> None:
+    qt_translated = DATA / "stellantis/pypsadiag/i18n/PyPSADiag_translated_tr.qt.ts"
+    qt_untranslated = DATA / "stellantis/pypsadiag/i18n/PyPSADiag_tr.qt.ts"
+    for path, is_translated in ((qt_translated, True), (qt_untranslated, False)):
+        rel = relpath(path)
+        if not is_translated:
+            reg.add(rel, kind="qt_ts_untranslated", title="PyPSADiag tr.qt.ts (unfinished GUI translations)", confidence="imported_unverified", license="GPL-2.0", records=0)
+            continue
+        root = ET.parse(path).getroot()
+        rows = 0
+        for ctx in root.findall("context"):
+            cname = (ctx.findtext("name") or "default").strip() or "default"
+            for msg in ctx.findall("message"):
+                source = (msg.findtext("source") or "").strip()
+                tr_el = msg.find("translation")
+                translation = "".join(tr_el.itertext()).strip() if tr_el is not None else ""
+                if not source or not translation:
+                    continue
+                loc = msg.find("location")
+                filename = (loc.attrib.get("filename") if loc is not None else "") or ""
+                m.add(
+                    ("tr", cname, source, filename),
+                    {
+                        "value": translation,
+                        "extra": json_compact({"format": "qt_ts", "location": filename, "line": loc.attrib.get("line") if loc is not None else None}),
+                    },
+                    source=rel,
+                    confidence="imported_unverified",
+                    license="GPL-2.0",
+                    tier="qt_ts",
+                    priority=20,
+                )
+                rows += 1
+        reg.add(rel, kind="qt_ts_translated", title="PyPSADiag Turkish GUI translations (9889 messages)", confidence="imported_unverified", license="GPL-2.0", records=rows)
+
+    path = DATA / "global/erdesigns-delphi-obd/languages/tr.json"
+    rel = relpath(path)
+    data = read_json(path)
+    strings = data.get("strings") if isinstance(data, dict) else {}
+    n = 0
+    for k, v in sorted((strings or {}).items()):
+        if not str(k).strip() or not str(v).strip():
+            continue
+        m.add(
+            ("tr", "erdesigns", str(k), relpath(path)),
+            {
+                "value": str(v),
+                "extra": json_compact({"format": "erdesigns_i18n", "language": data.get("language"), "status": data.get("status")}),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            license=license_for(rel),
+            tier="i18n",
+            priority=20,
+        )
+        n += 1
+    reg.add(rel, kind="erdesigns_i18n_json", title="Delphi-OBD Turkish UI strings", confidence="imported_unverified", records=n)
+
+
+def load_wmi(m: RowMerger, reg: SourceRegistry) -> None:
+    path = DATA / "global/erdesigns-delphi-obd/catalogs/vin/wmi.json"
+    rel = relpath(path)
+    data = read_json(path)
+    entries = data.get("entries") or []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        code = norm_key(entry.get("wmi"))
+        if not code:
+            continue
+        m.add(
+            ("wmi", code, ""),
+            {"name": entry.get("name"), "extra": json_compact({"format": "erdesigns_wmi"})},
+            source=rel,
+            confidence="imported_unverified",
+            license="CC BY-SA 4.0; BSD-3-Clause",
+            tier="wmi",
+            priority=20,
+        )
+    reg.add(rel, kind="delphi_wmi_json", title="VIN WMI table (914 entries)", confidence="imported_unverified", license="CC BY-SA 4.0; BSD-3-Clause", records=len(entries))
+
+
+# ---------------------------------------------------------------------------
+# Build orchestration
+# ---------------------------------------------------------------------------
+def check_fts5() -> None:
+    con = sqlite3.connect(":memory:")
+    try:
+        con.execute("CREATE VIRTUAL TABLE _fts5_probe USING fts5(x)")
+    except sqlite3.OperationalError as exc:
+        raise BuildError(
+            "SQLite FTS5 is not available in this Python sqlite3 build: "
+            f"{exc}. Install a Python built against SQLite with FTS5."
+        ) from exc
+    finally:
+        con.close()
+
+
+def ensure_inputs() -> None:
+    required = [
+        DATA / "obdex",
+        DATA / "automotive9",
+        DATA / "global/lucasveneno-dtc/data/processed",
+        DATA / "global/sensei-caruspex/tools/dtc",
+        DATA / "global/wal33d-dtc-database/data/source-data",
+        DATA / "global/erdesigns-delphi-obd/catalogs",
+        DATA / "stellantis/pypsadiag/data/dtc",
+        DATA / "stellantis/pypsadiag/json",
+        DATA / "stellantis/pypsadiag/i18n/PyPSADiag_translated_tr.qt.ts",
+        DATA / "bmw/gtsulaia-bimmercode/data",
+        DATA / "stellantis/fiat_tr/parsed",
+        DATA / "staged/manuals_pipeline/parsed",
+        DATA / "staged/manuals_pipeline/volkspage_ssp_catalog.json",
+        DATA / "staged/seedkey_and_routines/unlock-ecu/UnlockECU/db.json",
+        DATA / "staged/seedkey_and_routines/psa-seedkey-algorithm/ECU_KEYS.md",
+        DATA / "staged/seedkey_and_routines/beemuu/src/js/signal_index.json",
+        DATA / "global/meatpi-wican-fw/vehicle_profiles.json",
+        DATA / "renault/renault_df_dtc_pcode_leverandco.json",
+        ROOT / "crates/openlaunch-core/src/dtc.rs",
+    ]
+    missing = [str(p.relative_to(ROOT) if p.is_relative_to(ROOT) else p) for p in required if not p.exists()]
+    if missing:
+        raise BuildError("missing required corpus paths:\n  " + "\n  ".join(missing))
+
+
+def create_schema(con: sqlite3.Connection) -> None:
+    for name, ddl in SCHEMA.items():
+        con.execute(ddl)
+
+
+def insert_rows(con: sqlite3.Connection, table: str, rows: list[dict]) -> None:
+    cols = TABLE_COLUMNS[table]
+    placeholders = ",".join("?" for _ in cols)
+    sql = f"INSERT INTO {table} ({','.join(cols)}) VALUES ({placeholders})"
+    con.executemany(sql, [tuple(row.get(c) for c in cols) for row in rows])
+
+
+def run_table(con: sqlite3.Connection, reg: SourceRegistry, table: str, loader) -> int:
+    start = time.perf_counter()
+    if table == "dtcs":
+        m = RowMerger(
+            table,
+            ("code", "brand", "scope"),
+            (
+                "title",
+                "title_tr",
+                "description",
+                "description_tr",
+                "system",
+                "category",
+                "severity",
+                "extra",
+            ),
+            list_fields=("aliases", "related_codes"),
+            conflict_fields=("title", "title_tr", "description", "description_tr", "system", "category", "severity"),
+        )
+    elif table == "dids_pids":
+        m = RowMerger(
+            table,
+            ("kind", "identifier", "brand", "scope"),
+            (
+                "name",
+                "description",
+                "header",
+                "ecu",
+                "unit",
+                "formula",
+                "min_value",
+                "max_value",
+                "extra",
+            ),
+            list_fields=("aliases",),
+            conflict_fields=("name", "description", "header", "formula", "unit"),
+        )
+    elif table == "proxi_coding":
+        m = RowMerger(
+            table,
+            ("kind", "identifier", "platform", "scope"),
+            ("brand", "byte_index", "bit_mask", "feature", "values_json", "notes", "extra"),
+            list_fields=("aliases",),
+            conflict_fields=("feature", "values_json", "notes"),
+        )
+    elif table == "ecus":
+        m = RowMerger(
+            table,
+            ("kind", "identifier", "brand", "scope"),
+            (
+                "name",
+                "platform",
+                "part_number",
+                "engine",
+                "vehicle",
+                "tx_id",
+                "rx_id",
+                "protocol",
+                "keys",
+                "extra",
+            ),
+            list_fields=("aliases",),
+            conflict_fields=("name", "platform", "part_number", "engine", "vehicle"),
+        )
+    elif table == "seedkey_refs":
+        m = RowMerger(
+            table,
+            ("kind", "identifier", "provider", "scope"),
+            (
+                "name",
+                "access_level",
+                "seed_length",
+                "key_length",
+                "brand",
+                "keys",
+                "extra",
+            ),
+            list_fields=("aliases",),
+            conflict_fields=("name", "keys", "access_level"),
+        )
+    elif table == "routines":
+        m = RowMerger(
+            table,
+            ("kind", "identifier", "brand", "scope"),
+            ("name", "description", "ecu", "routine_id", "options", "procedure", "extra"),
+            conflict_fields=("name", "description", "procedure"),
+        )
+    elif table == "can_messages":
+        m = RowMerger(
+            table,
+            ("kind", "identifier", "scope"),
+            ("name", "bus", "dlc", "period_ms", "content", "fields_json", "brand", "vehicle", "extra"),
+            conflict_fields=("name", "content"),
+        )
+    elif table == "manuals":
+        m = RowMerger(
+            table,
+            ("kind", "identifier"),
+            ("title", "path", "url", "chars", "keywords", "content", "brand", "scope", "extra"),
+            conflict_fields=("title", "content"),
+        )
+    elif table == "translations":
+        m = RowMerger(
+            table,
+            ("locale", "context", "key", "scope"),
+            ("value", "extra"),
+            conflict_fields=("value",),
+        )
+    elif table == "wmi":
+        m = RowMerger(
+            table,
+            ("kind", "code", "scope"),
+            ("name", "extra"),
+            conflict_fields=("name",),
+        )
+    else:
+        raise BuildError(f"unknown table {table}")
+
+    loader(m, reg)
+    rows = m.rows_for_insert()
+    insert_rows(con, table, rows)
+    elapsed = time.perf_counter() - start
+    log(
+        f"  {table:<14} raw={m.raw:>7}  rows={len(rows):>7}  skipped={m.skipped:>5}  {elapsed:5.2f}s"
+    )
+    return len(rows)
+
+
+def build() -> dict:
+    start = time.perf_counter()
+    if not DATA.exists():
+        raise BuildError(f"data directory not found: {DATA}")
+    ensure_inputs()
+    check_fts5()
+    tmp_path = DATA / f".openlaunch_unified.sqlite.tmp.{os.getpid()}"
+    if tmp_path.exists():
+        tmp_path.unlink()
+    reg = SourceRegistry()
+    counts: dict[str, int] = {}
+    con = sqlite3.connect(str(tmp_path))
+    try:
+        con.execute("PRAGMA page_size = 4096")
+        con.execute("PRAGMA journal_mode = DELETE")
+        con.execute("PRAGMA synchronous = OFF")
+        con.execute("PRAGMA temp_store = MEMORY")
+        con.execute("PRAGMA cache_size = -65536")
+        create_schema(con)
+        con.execute("BEGIN")
+        log("Indexing tables:")
+        plan = [
+            ("dtcs", lambda m, r: (
+                load_obdex(m, r),
+                load_builtin_dtc_rs(m, r),
+                load_automotive9(m, r),
+                load_lucasveneno(m, r),
+                load_sensei(m, r),
+                load_wal33d(m, r),
+                load_delphi_dtcs(m, r),
+                load_pypsadiag_dtcs(m, r),
+                load_bimmercode(m, r),
+                load_fiat_manual_dtcs(m, r),
+                load_beemuu_dtcs(m, r),
+                load_renault_dtcs(m, r),
+            )),
+            ("dids_pids", lambda m, r: (
+                load_fiat_tr_dids(m, r),
+                load_delphi_dids(m, r),
+                load_renault_dids(m, r),
+                load_beemuu_dids(m, r),
+                load_wican_dids(m, r),
+                load_torque_csvs(m, r),
+            )),
+            ("proxi_coding", lambda m, r: (
+                load_fiat_proxi(m, r),
+                load_pypsadiag_proxi(m, r),
+                load_delphi_proxi(m, r),
+            )),
+            ("ecus", lambda m, r: (
+                load_fiat_ecus(m, r),
+                load_delphi_ecus(m, r),
+                load_pypsadiag_ecus(m, r),
+                load_renault_ecus(m, r),
+                load_wican_ecus(m, r),
+                load_beemuu_ecus(m, r),
+            )),
+            ("seedkey_refs", lambda m, r: (load_seedkey_refs(m, r),)),
+            ("routines", lambda m, r: (load_routines(m, r),)),
+            ("can_messages", lambda m, r: (load_can_messages(m, r),)),
+            ("manuals", lambda m, r: (load_manuals(m, r),)),
+            ("translations", lambda m, r: (load_translations(m, r),)),
+            ("wmi", lambda m, r: (load_wmi(m, r),)),
+        ]
+        for table, loader in plan:
+            counts[table] = run_table(con, reg, table, loader)
+        # indexes
+        for ddl in INDEXES:
+            con.execute(ddl)
+        # sources table
+        source_rows = []
+        for rel in sorted(reg.docs):
+            d = reg.docs[rel]
+            path = ROOT / rel
+            try:
+                raw = path.read_bytes()
+                sha = hashlib.sha256(raw).hexdigest()
+                size = len(raw)
+            except Exception:
+                sha = None
+                size = None
+            source_rows.append(
+                {
+                    "source_key": d["source_key"],
+                    "path": d["path"],
+                    "title": d["title"],
+                    "kind": d["kind"],
+                    "license": d["license"] or "unspecified",
+                    "tier": d["tier"],
+                    "confidence": d["confidence"] if d["confidence"] in CONF_RANK else "imported_unverified",
+                    "vehicle_verified": 0,
+                    "sha256": sha,
+                    "bytes": size,
+                    "records": d["records"],
+                    "url": d["url"],
+                    "notes": d["notes"],
+                    "source": d["source_key"],
+                    "sources": json_compact([d["source_key"]]),
+                }
+            )
+        con.executemany(
+            """INSERT INTO sources
+               (source_key, path, title, kind, license, tier, confidence, vehicle_verified,
+                sha256, bytes, records, url, notes, source, sources)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            [
+                (
+                    r["source_key"],
+                    r["path"],
+                    r["title"],
+                    r["kind"],
+                    r["license"],
+                    r["tier"],
+                    r["confidence"],
+                    r["vehicle_verified"],
+                    r["sha256"],
+                    r["bytes"],
+                    r["records"],
+                    r["url"],
+                    r["notes"],
+                    r["source"],
+                    r["sources"],
+                )
+                for r in source_rows
+            ],
+        )
+        counts["sources"] = len(source_rows)
+        log(f"  {'sources':<14} rows={len(source_rows):>7}")
+        # FTS5 external-content tables
+        log("Building FTS5 indexes:")
+        for fts_name, base, cols in FTS_SPECS:
+            if fts_name == "dids_pids_fts":
+                # dids_pids has no vehicle_models column; index aliases + header/ecu
+                cols = "identifier, name, description, aliases, brand, formula, header, ecu, unit"
+            con.execute(
+                f"CREATE VIRTUAL TABLE {fts_name} USING fts5({cols}, content='{base}', content_rowid='id', tokenize='unicode61 remove_diacritics 2')"
+            )
+            con.execute(f"INSERT INTO {fts_name}({fts_name}) VALUES('rebuild')")
+            log(f"  {fts_name:<18} <- {base}")
+        con.commit()
+        con.execute("PRAGMA optimize")
+        con.commit()
+        integrity = con.execute("PRAGMA integrity_check").fetchone()
+        if not integrity or integrity[0] != "ok":
+            raise BuildError(f"integrity_check failed: {integrity}")
+    except Exception:
+        con.close()
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
+    finally:
+        try:
+            con.close()
+        except Exception:
+            pass
+    os.replace(tmp_path, DB_PATH)
+    size = DB_PATH.stat().st_size
+    elapsed = time.perf_counter() - start
+    log(f"Built {DB_PATH} ({size / (1024 * 1024):.1f} MiB) in {elapsed:.2f}s")
+    return counts
+
+
+def main() -> int:
+    try:
+        counts = build()
+    except BuildError as exc:
+        print(f"build_unified_sqlite: error: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        print(f"build_unified_sqlite: unexpected error: {exc}", file=sys.stderr)
+        return 1
+    print("Summary:")
+    for table, count in counts.items():
+        print(f"  {table:<14} {count}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
