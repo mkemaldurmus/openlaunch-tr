@@ -40,6 +40,7 @@ jobs:
           ./target/release/openlaunch-cli live-file /tmp/ems3125.json renault 0
           ./target/release/openlaunch-cli health renault --ecu-file /tmp/ems3125.json | grep -q '"imported":{'
           ./target/release/openlaunch-cli live renault 0 --ecu-file /tmp/ems3125.json | grep -q 'EngineSpeed'
+          printf '%s' '{"commands":[{"hdr":"7E0","rax":"7E8","cmd":{"22":"2001"},"signals":[{"id":"RPM","name":"Engine speed","fmt":{"len":16,"div":4,"unit":"rpm"}}]}]}' > /tmp/obdb-fixture.json
           ./target/release/openlaunch-cli health renault --ecu-file /tmp/obdb-fixture.json | grep -q '"imported":{'
           ./target/release/openlaunch-cli live renault 0 --ecu-file /tmp/obdb-fixture.json | grep -q '780 rpm'
           printf '%s' '{"endian":"Big","ecuname":"EMS_TEST","obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8"},"devices":[],"requests":[{"name":"OilReset","sentbytes":"31 01 FF 00","receivebyte_dataitems":{"Status":{"firstbyte":5}}}],"data":{"Status":{"bitscount":8,"bytescount":1}}}' > /tmp/run-fixture.json
