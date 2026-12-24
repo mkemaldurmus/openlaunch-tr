@@ -212,6 +212,8 @@ struct Parsed {
     unified_db: Option<String>,
     session_dir: String,
     no_session_log: bool,
+    web_token: Option<String>,
+    report_dir: String,
     args: Vec<String>,
 }
 
@@ -454,7 +456,7 @@ fn parse_args() -> Result<Parsed> {
     } else {
         SafetyMode::Simulation
     };
-    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, backup_dir, unified_db, session_dir, no_session_log, args })
+    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, backup_dir, unified_db, session_dir, no_session_log, web_token: None, report_dir: "reports".to_string(), args })
 }
 
 enum CliTransport {
@@ -9253,7 +9255,7 @@ pre{background:#000;border:1px solid #333;border-radius:8px;padding:12px;white-s
 </style></head><body>
 <h1>OpenLaunch-TR</h1>
 <div class="row">Brand <select id="brand"></select>
-Mode <select id="mode"><option value="sim">sim</option><option value="real">real (read-only)</option><option value="real-clear-dtc">real + clear DTC</option><option value="real-write">real write (--allow-write)</option></select></div>
+Mode <span id="mode">__OPENLAUNCH_MODE__</span></div>
 <div class="row" id="buttons"></div>
 <div class="row"><input id="cmd" size="60" placeholder="custom command, e.g. read-dtc renault 0">
 <button id="run">Run</button></div>
@@ -9288,6 +9290,8 @@ Request <input id="reqname" size="24" placeholder="request/service name (run-fil
 <pre id="out">Loading brands...</pre>
 <script>
 const $=id=>document.getElementById(id);
+const AUTH_TOKEN="__OPENLAUNCH_TOKEN__";
+function authHeaders(){const h={'Content-Type':'application/json'};if(AUTH_TOKEN)h['X-OpenLaunch-Token']=AUTH_TOKEN;return h;}
 const SERIES_COLORS=['#4fc3f7','#ffb74d','#81c784','#e57373','#ba68c8','#ffd54f','#4db6ac','#f06292'];
 function collectSeries(out){
   const samples=(out&&Array.isArray(out.samples))?out.samples:[];
@@ -9360,10 +9364,10 @@ function renderChart(out){
   });
 }
 async function run(args){
-  const payload={args,mode:$('mode').value};
+  const payload={args};
   const ef=($('ecufile')&&$('ecufile').value.trim())||'';
   if(ef){ payload.ecu_file=ef; payload.obdex_file=ef; }
-  const r=await fetch('/api/run',{method:'POST',headers:{'Content-Type':'application/json'},
+  const r=await fetch('/api/run',{method:'POST',headers:authHeaders(),
     body:JSON.stringify(payload)});
   const d=await r.json();
   const out=d.output??d;
@@ -9411,9 +9415,9 @@ async function init(){
   $('btnRunOdx').onclick=()=>{ if(needFile()) run(['run-odx',file(),sel(),'0',req()]); };
   $('btnLiveOdx').onclick=()=>{ if(needFile()) run(['live-odx',file(),sel(),'0']); };
   $('btnHtml').onclick=async()=>{
-    const payload={args:['health',sel()],mode:$('mode').value,html_file:'health-report.html'};
+    const payload={args:['health',sel()],html_file:'health-report.html'};
     const ef=($('ecufile')&&$('ecufile').value.trim())||''; if(ef) payload.ecu_file=ef;
-    const r=await fetch('/api/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    const r=await fetch('/api/run',{method:'POST',headers:authHeaders(),body:JSON.stringify(payload)});
     const d=await r.json();
     $('out').textContent=JSON.stringify(d,null,2)+'\n(HTML report written to health-report.html on the server)';
   };
@@ -9787,10 +9791,154 @@ fn url_decode_query(raw: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+fn http_header_values<'a>(head: &'a str, name: &str) -> Vec<&'a str> {
+    let mut values = Vec::new();
+    for line in head.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case(name) {
+                values.push(v.trim());
+            }
+        }
+    }
+    values
+}
+
+fn valid_port(port: &str) -> bool {
+    !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok()
+}
+
+fn is_loopback_host_header(host: &str) -> bool {
+    let host = host.trim().to_ascii_lowercase();
+    if host.is_empty() {
+        return false;
+    }
+    if let Some(rest) = host.strip_prefix('[') {
+        let Some((inside, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if inside != "::1" {
+            return false;
+        }
+        return after.is_empty() || after.strip_prefix(':').is_some_and(valid_port);
+    }
+    let (name, port) = match host.split_once(':') {
+        Some((name, port)) => (name, Some(port)),
+        None => (host.as_str(), None),
+    };
+    if port.is_some_and(|p| !valid_port(p)) {
+        return false;
+    }
+    matches!(name, "127.0.0.1" | "localhost")
+}
+
+fn split_authority(authority: &str) -> Option<(String, Option<String>)> {
+    let authority = authority.to_ascii_lowercase();
+    if authority.is_empty()
+        || authority.contains('/')
+        || authority.contains('?')
+        || authority.contains('#')
+        || authority.contains('@')
+        || authority.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (inside, after) = rest.split_once(']')?;
+        if inside.is_empty() {
+            return None;
+        }
+        let port = if after.is_empty() {
+            None
+        } else {
+            let p = after.strip_prefix(':')?;
+            if !valid_port(p) {
+                return None;
+            }
+            Some(p.to_string())
+        };
+        return Some((format!("[{inside}]"), port));
+    }
+    match authority.split_once(':') {
+        Some((host, port)) => {
+            if host.is_empty() || !valid_port(port) {
+                return None;
+            }
+            Some((host.to_string(), Some(port.to_string())))
+        }
+        None => Some((authority, None)),
+    }
+}
+
+fn origin_matches_host(origin: &str, host: &str) -> bool {
+    let origin = origin.trim().to_ascii_lowercase();
+    let host = host.trim();
+    let (scheme_default_port, origin_authority) =
+        if let Some(rest) = origin.strip_prefix("http://") {
+            ("80", rest)
+        } else if let Some(rest) = origin.strip_prefix("https://") {
+            ("443", rest)
+        } else {
+            return false;
+        };
+    let Some((origin_host, origin_port)) = split_authority(origin_authority) else {
+        return false;
+    };
+    let Some((host_name, host_port)) = split_authority(host) else {
+        return false;
+    };
+    origin_host == host_name
+        && origin_port.as_deref().unwrap_or(scheme_default_port)
+            == host_port.as_deref().unwrap_or(scheme_default_port)
+}
+
+fn is_safe_html_report_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() > ".html".len()
+        && name.ends_with(".html")
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+        && !name.contains('\0')
+        && !name.contains(':')
+        && !name.chars().any(char::is_control)
+}
+
+fn generate_web_token() -> String {
+    use std::fmt::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let pid = u64::from(std::process::id());
+    let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let local = 0u64;
+    let stack_addr = (&local as *const u64) as usize as u64;
+    let mut state = nanos
+        ^ pid.rotate_left(17)
+        ^ stack_addr.rotate_left(33)
+        ^ counter.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut token = String::with_capacity(32);
+    for _ in 0..4 {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        let _ = write!(token, "{z:016x}");
+    }
+    token
+}
+
 /// Pure HTTP request handling: returns `(status, body)`. `GET /` serves
-/// the embedded UI; `POST /api/run` dispatches `{args, mode?}` through
-/// the normal command runner on top of the launch-time base flags;
-/// `POST /mcp` serves the read-only MCP JSON-RPC endpoint.
+/// the embedded UI with the per-launch token and server mode injected;
+/// `POST /api/run` dispatches `{args}` through the normal command runner
+/// on top of the launch-time base flags (request bodies can never change
+/// the server mode tier); `POST /mcp` serves the read-only MCP JSON-RPC
+/// endpoint.
 fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
     let text = String::from_utf8_lossy(request);
     let mut split = text.splitn(2, "\r\n\r\n");
@@ -9805,7 +9953,13 @@ fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("");
     match (method, path) {
-        ("GET", "/") => (200, WEB_HTML.to_string()),
+        ("GET", "/") => {
+            let token = base.web_token.as_deref().unwrap_or("");
+            let html = WEB_HTML
+                .replace("__OPENLAUNCH_TOKEN__", &esc(token))
+                .replace("__OPENLAUNCH_MODE__", &esc(base.mode.as_str()));
+            (200, html)
+        }
         ("GET", p) if p.starts_with("/api/unified/search") => {
             let raw_query = p.split_once('?').map(|(_, q)| q).unwrap_or("");
             let mut query = String::new();
@@ -9867,6 +10021,63 @@ fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
             }
         }
         ("POST", "/api/run") => {
+            if let Some(token) = base.web_token.as_deref() {
+                let token_values = http_header_values(head, "X-OpenLaunch-Token");
+                if token_values.len() != 1 || token_values[0] != token {
+                    return (
+                        401,
+                        "{\"ok\":false,\"error\":\"unauthorized: missing or invalid X-OpenLaunch-Token\"}".to_string(),
+                    );
+                }
+                let content_types = http_header_values(head, "Content-Type");
+                if content_types.len() != 1
+                    || !content_types[0]
+                        .to_ascii_lowercase()
+                        .contains("application/json")
+                {
+                    return (
+                        415,
+                        "{\"ok\":false,\"error\":\"Content-Type must be application/json\"}"
+                            .to_string(),
+                    );
+                }
+                let origin_values = http_header_values(head, "Origin");
+                let host_values = http_header_values(head, "Host");
+                if origin_values.len() > 1 || host_values.len() > 1 {
+                    return (
+                        403,
+                        "{\"ok\":false,\"error\":\"duplicate Origin or Host header\"}"
+                            .to_string(),
+                    );
+                }
+                let host = host_values.first().copied();
+                if let Some(host) = host {
+                    if !is_loopback_host_header(host) {
+                        return (
+                            403,
+                            "{\"ok\":false,\"error\":\"Host header must be a loopback address (127.0.0.1, localhost or [::1])\"}".to_string(),
+                        );
+                    }
+                }
+                if let Some(origin) = origin_values.first().copied() {
+                    let Some(host) = host else {
+                        return (
+                            403,
+                            "{\"ok\":false,\"error\":\"Origin requires a matching Host header\"}"
+                                .to_string(),
+                        );
+                    };
+                    if origin.trim().eq_ignore_ascii_case("null")
+                        || !origin_matches_host(origin, host)
+                    {
+                        return (
+                            403,
+                            "{\"ok\":false,\"error\":\"cross-origin request rejected\"}"
+                                .to_string(),
+                        );
+                    }
+                }
+            }
             let value = match openlaunch_core::json::parse(body) {
                 Ok(v) => v,
                 Err(e) => {
@@ -9894,8 +10105,14 @@ fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
             }
             let mut line_parsed = base.clone();
             line_parsed.args = args;
-            if let Some(mode) = value.get("mode").and_then(Json::as_str) {
-                line_parsed.mode = match mode {
+            if let Some(requested_mode) = value.get("mode") {
+                let Some(mode_str) = requested_mode.as_str() else {
+                    return (
+                        400,
+                        "{\"ok\":false,\"error\":\"mode must be a string\"}".to_string(),
+                    );
+                };
+                let requested = match mode_str {
                     "sim" => SafetyMode::Simulation,
                     "real" => SafetyMode::RealReadOnly,
                     "real-clear-dtc" | "real_clear_dtc" | "allow-clear-dtc" => {
@@ -9911,12 +10128,46 @@ fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
                         )
                     }
                 };
+                if requested != base.mode {
+                    return (
+                        400,
+                        format!(
+                            "{{\"ok\":false,\"error\":\"{}\"}}",
+                            esc(&format!(
+                                "mode '{mode_str}' is not allowed: server launched in '{}'; restart the web server with launch flags (--mode real, --allow-clear-dtc, --allow-write) to change tier",
+                                base.mode.as_str()
+                            ))
+                        ),
+                    );
+                }
             }
             if let Some(p) = value.get("ecu_file").and_then(Json::as_str) {
                 line_parsed.ecu_file = Some(p.to_string());
             }
-            if let Some(p) = value.get("html_file").and_then(Json::as_str) {
-                line_parsed.html = Some(p.to_string());
+            if let Some(html_value) = value.get("html_file") {
+                let Some(name) = html_value.as_str() else {
+                    return (
+                        400,
+                        "{\"ok\":false,\"error\":\"html_file must be a string\"}".to_string(),
+                    );
+                };
+                if !is_safe_html_report_name(name) {
+                    return (
+                        400,
+                        "{\"ok\":false,\"error\":\"invalid html_file: must be a plain .html filename inside the reports directory (no path separators or '..')\"}".to_string(),
+                    );
+                }
+                let report_dir = std::path::Path::new(&base.report_dir);
+                if let Err(e) = std::fs::create_dir_all(report_dir) {
+                    return (
+                        500,
+                        format!(
+                            "{{\"ok\":false,\"error\":\"cannot create report directory: {}\"}}",
+                            esc(&e.to_string())
+                        ),
+                    );
+                }
+                line_parsed.html = Some(report_dir.join(name).to_string_lossy().into_owned());
             }
             if let Some(p) = value.get("obdex_file").and_then(Json::as_str) {
                 line_parsed.obdex = Some(p.to_string());
@@ -9980,8 +10231,11 @@ fn serve_listener(listener: std::net::TcpListener, base: &Parsed) -> ! {
                     200 => "OK",
                     202 => "Accepted",
                     400 => "Bad Request",
+                    401 => "Unauthorized",
+                    403 => "Forbidden",
                     404 => "Not Found",
                     405 => "Method Not Allowed",
+                    415 => "Unsupported Media Type",
                     _ => "Error",
                 };
                 let ctype = if is_index {
@@ -10010,13 +10264,17 @@ fn web_server(base: &Parsed) -> Result<()> {
         .unwrap_or_else(|| "127.0.0.1:8080".to_string());
     let listener = std::net::TcpListener::bind(&addr)
         .map_err(|e| Error::Io(format!("bind {addr}: {e}")))?;
+    let mut base = base.clone();
+    if base.web_token.is_none() {
+        base.web_token = Some(generate_web_token());
+    }
     println!(
         "{{\"command\":\"serve\",\"protocol\":\"http\",\"addr\":\"{}\",\"mode\":\"{}\"}}",
         esc(&addr),
         base.mode.as_str()
     );
     let _ = std::io::stdout().flush();
-    serve_listener(listener, base)
+    serve_listener(listener, &base)
 }
 
 fn main() {
@@ -10090,6 +10348,8 @@ mod tests {
             unified_db: None,
             session_dir: "sessions".to_string(),
             no_session_log: true,
+            web_token: None,
+            report_dir: "reports".to_string(),
             args: Vec::new(),
         }
     }
@@ -10162,7 +10422,7 @@ mod tests {
         assert!(resp_body.contains("\"ok\":true"), "{resp_body}");
         assert!(resp_body.contains("renault"));
 
-        // Mode override + command error surfaces as ok:false, not HTTP 500.
+        // Request bodies cannot escalate the launch-time mode tier.
         let body = r#"{"args":["obd-clear-dtc","renault"],"mode":"real"}"#;
         let req = format!(
             "POST /api/run HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
@@ -10170,9 +10430,23 @@ mod tests {
             body
         );
         let (status, resp_body) = handle_http_request(req.as_bytes(), &base);
-        assert_eq!(status, 200);
+        assert_eq!(status, 400, "{resp_body}");
         assert!(resp_body.contains("\"ok\":false"), "{resp_body}");
-        assert!(resp_body.contains("blocked"));
+        assert!(resp_body.contains("server launched in 'sim'"), "{resp_body}");
+
+        // With a launch-time real base, a matching mode name is accepted and
+        // the read-only gate blocks DTC clearing with ok:false, not HTTP 500.
+        let base_real = test_parsed(SafetyMode::RealReadOnly);
+        let body = r#"{"args":["obd-clear-dtc","renault"],"mode":"real"}"#;
+        let req = format!(
+            "POST /api/run HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let (status, resp_body) = handle_http_request(req.as_bytes(), &base_real);
+        assert_eq!(status, 200, "{resp_body}");
+        assert!(resp_body.contains("\"ok\":false"), "{resp_body}");
+        assert!(resp_body.contains("blocked"), "{resp_body}");
     }
 
     #[test]
@@ -10182,6 +10456,20 @@ mod tests {
         assert_eq!(status, 200);
         assert!(body.contains("<!DOCTYPE html"));
         assert!(body.contains("/api/run"));
+        assert!(body.contains("const AUTH_TOKEN=\"\";"), "{body}");
+        assert!(body.contains(r#"<span id="mode">sim</span>"#), "{body}");
+        assert!(!body.contains("__OPENLAUNCH_TOKEN__"));
+        assert!(!body.contains("__OPENLAUNCH_MODE__"));
+
+        let mut tok = test_parsed(SafetyMode::RealReadOnly);
+        tok.web_token = Some("test-token".into());
+        let (status, body) =
+            handle_http_request(b"GET / HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", &tok);
+        assert_eq!(status, 200);
+        assert!(body.contains("const AUTH_TOKEN=\"test-token\";"), "{body}");
+        assert!(body.contains(r#"<span id="mode">real</span>"#), "{body}");
+        assert!(!body.contains("__OPENLAUNCH_TOKEN__"));
+        assert!(!body.contains("__OPENLAUNCH_MODE__"));
 
         let (status, _) = handle_http_request(b"GET /nope HTTP/1.1\r\n\r\n", &base);
         assert_eq!(status, 404);
@@ -10189,6 +10477,31 @@ mod tests {
         let (status, _) =
             handle_http_request(b"POST /api/run HTTP/1.1\r\nContent-Length: 5\r\n\r\n{oops", &base);
         assert_eq!(status, 400);
+    }
+
+    #[test]
+    fn web_html_has_no_mode_escalation_and_sends_token() {
+        assert!(
+            WEB_HTML.contains("X-OpenLaunch-Token"),
+            "UI must send the per-launch token header"
+        );
+        assert!(WEB_HTML.contains("AUTH_TOKEN"));
+        assert!(WEB_HTML.contains("__OPENLAUNCH_TOKEN__"));
+        assert!(WEB_HTML.contains(r#"<span id="mode">__OPENLAUNCH_MODE__</span>"#));
+        assert!(
+            !WEB_HTML.contains("<select id=\"mode\""),
+            "mode must not be an editable select"
+        );
+        assert!(
+            !WEB_HTML.contains("real-write"),
+            "real-write must not be selectable in the UI"
+        );
+        assert!(!WEB_HTML.contains("real-clear-dtc"));
+        assert!(
+            !WEB_HTML.contains("mode:$('mode').value"),
+            "UI must not send a request-level mode override"
+        );
+        assert_eq!(WEB_HTML.matches("headers:authHeaders()").count(), 2);
     }
 
     #[test]
@@ -11029,13 +11342,10 @@ mod tests {
 
     #[test]
     fn web_api_writes_html_report_file() {
-        let base = test_parsed(SafetyMode::Simulation);
-        let out_path = std::env::temp_dir().join("openlaunch-web-health.html");
-        let _ = std::fs::remove_file(&out_path);
-        let body = format!(
-            "{{\"args\":[\"health\",\"renault\"],\"html_file\":\"{}\"}}",
-            out_path.display().to_string().replace('\\', "\\\\")
-        );
+        let dir = unique_tmp_dir("web-report");
+        let mut base = test_parsed(SafetyMode::Simulation);
+        base.report_dir = dir.to_string_lossy().to_string();
+        let body = r#"{"args":["health","renault"],"html_file":"health-report.html"}"#;
         let req = format!(
             "POST /api/run HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
             body.len(),
@@ -11044,10 +11354,242 @@ mod tests {
         let (status, resp) = handle_http_request(req.as_bytes(), &base);
         assert_eq!(status, 200);
         assert!(resp.contains("\"ok\":true"), "{resp}");
-        let html = std::fs::read_to_string(&out_path).expect("html report written");
+        let out_path = dir.join("health-report.html");
+        let html = std::fs::read_to_string(&out_path).expect("html report written under reports dir");
         assert!(html.contains("<!DOCTYPE html"));
         assert!(html.contains("Silindir 1"));
-        let _ = std::fs::remove_file(&out_path);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_api_rejects_html_file_traversal() {
+        let dir = unique_tmp_dir("web-report-traversal");
+        let reports = dir.join("reports");
+        let mut base = test_parsed(SafetyMode::Simulation);
+        base.report_dir = reports.to_string_lossy().to_string();
+        for bad in [
+            "../evil.html",
+            "sub/x.html",
+            "..\\evil.html",
+            "sub\\x.html",
+            "/tmp/evil.html",
+            "C:evil.html",
+            "evil.htm",
+            ".html",
+            "",
+            "evil\u{0}.html",
+        ] {
+            let body = format!(
+                "{{\"args\":[\"health\",\"renault\"],\"html_file\":\"{}\"}}",
+                bad.replace('\\', "\\\\").replace('\u{0}', "\\u0000")
+            );
+            let req = format!(
+                "POST /api/run HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let (status, resp) = handle_http_request(req.as_bytes(), &base);
+            assert_eq!(status, 400, "bad html_file {bad:?}: {resp}");
+            assert!(resp.contains("\"ok\":false"), "{resp}");
+            assert!(resp.contains("html_file"), "{resp}");
+        }
+        assert!(!dir.join("evil.html").exists());
+        assert!(!reports.join("evil.html").exists());
+        assert!(!reports.join("sub").exists());
+        assert!(!reports.exists(), "invalid request must not create reports dir");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_api_requires_token_and_validates_requests() {
+        let mut base = test_parsed(SafetyMode::Simulation);
+        base.web_token = Some("test-token".into());
+        let body = r#"{"args":["brands"]}"#;
+        let post = |headers: &str, body: &str| {
+            let req = format!(
+                "POST /api/run HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n{headers}Content-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            handle_http_request(req.as_bytes(), &base)
+        };
+
+        // Missing and wrong token -> 401.
+        let (status, resp) = post("Content-Type: application/json\r\n", body);
+        assert_eq!(status, 401, "{resp}");
+        assert!(resp.contains("\"ok\":false"), "{resp}");
+        let (status, resp) = post(
+            "Content-Type: application/json\r\nX-OpenLaunch-Token: wrong\r\n",
+            body,
+        );
+        assert_eq!(status, 401, "{resp}");
+        let (status, resp) = post(
+            "Content-Type: application/json\r\nX-OpenLaunch-Token: test-token\r\nX-OpenLaunch-Token: test-token\r\n",
+            body,
+        );
+        assert_eq!(status, 401, "{resp}");
+
+        // Missing or non-JSON Content-Type -> 415.
+        let (status, resp) = post("X-OpenLaunch-Token: test-token\r\n", body);
+        assert_eq!(status, 415, "{resp}");
+        assert!(resp.contains("\"ok\":false"), "{resp}");
+        let (status, resp) = post(
+            "Content-Type: text/plain\r\nX-OpenLaunch-Token: test-token\r\n",
+            body,
+        );
+        assert_eq!(status, 415, "{resp}");
+
+        // Cross-origin, null-origin and non-loopback Host -> 403.
+        for headers in [
+            "Content-Type: application/json\r\nX-OpenLaunch-Token: test-token\r\nOrigin: http://evil.example\r\n",
+            "Content-Type: application/json\r\nX-OpenLaunch-Token: test-token\r\nOrigin: null\r\n",
+            "Content-Type: application/json\r\nX-OpenLaunch-Token: test-token\r\nOrigin: http://127.0.0.1:9999\r\n",
+        ] {
+            let (status, resp) = post(headers, body);
+            assert_eq!(status, 403, "{headers}: {resp}");
+            assert!(resp.contains("\"ok\":false"), "{resp}");
+        }
+        let req = format!(
+            "POST /api/run HTTP/1.1\r\nHost: 192.168.1.5:8080\r\nContent-Type: application/json\r\nX-OpenLaunch-Token: test-token\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let (status, resp) = handle_http_request(req.as_bytes(), &base);
+        assert_eq!(status, 403, "{resp}");
+
+        // Case-insensitive headers and same-origin loopback requests work.
+        let (status, resp) = post(
+            "content-type: APPLICATION/JSON; charset=utf-8\r\nx-openlaunch-token: test-token\r\nOrigin: http://127.0.0.1:8080\r\n",
+            body,
+        );
+        assert_eq!(status, 200, "{resp}");
+        assert!(resp.contains("\"ok\":true"), "{resp}");
+        assert!(resp.contains("renault"), "{resp}");
+        let req = format!(
+            "POST /api/run HTTP/1.1\r\nHost: localhost:8443\r\nContent-Type: application/json\r\nX-OpenLaunch-Token: test-token\r\nOrigin: https://localhost:8443\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let (status, resp) = handle_http_request(req.as_bytes(), &base);
+        assert_eq!(status, 200, "{resp}");
+        assert!(resp.contains("\"ok\":true"), "{resp}");
+        let req = format!(
+            "POST /api/run HTTP/1.1\r\nHost: [::1]:8080\r\nContent-Type: application/json\r\nX-OpenLaunch-Token: test-token\r\nOrigin: http://[::1]:8080\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let (status, resp) = handle_http_request(req.as_bytes(), &base);
+        assert_eq!(status, 200, "{resp}");
+        assert!(resp.contains("\"ok\":true"), "{resp}");
+
+        // Authenticated requests still cannot escalate mode or escape reports.
+        let auth = "Content-Type: application/json\r\nX-OpenLaunch-Token: test-token\r\n";
+        let (status, resp) = post(
+            auth,
+            r#"{"args":["obd-clear-dtc","renault"],"mode":"real-write"}"#,
+        );
+        assert_eq!(status, 400, "{resp}");
+        assert!(resp.contains("\"ok\":false"), "{resp}");
+        let (status, resp) = post(
+            auth,
+            r#"{"args":["health","renault"],"html_file":"../evil.html"}"#,
+        );
+        assert_eq!(status, 400, "{resp}");
+        assert!(resp.contains("\"ok\":false"), "{resp}");
+        assert!(resp.contains("html_file"), "{resp}");
+
+        // Non-loopback/absent Origin still works when Host is loopback or omitted.
+        let req = format!(
+            "POST /api/run HTTP/1.1\r\nContent-Type: application/json\r\nX-OpenLaunch-Token: test-token\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let (status, resp) = handle_http_request(req.as_bytes(), &base);
+        assert_eq!(status, 200, "{resp}");
+        assert!(resp.contains("\"ok\":true"), "{resp}");
+    }
+
+    #[test]
+    fn web_api_rejects_request_mode_escalation() {
+        let cases = [
+            (SafetyMode::Simulation, "real"),
+            (SafetyMode::Simulation, "real-clear-dtc"),
+            (SafetyMode::Simulation, "real-write"),
+            (SafetyMode::RealReadOnly, "real-clear-dtc"),
+            (SafetyMode::RealReadOnly, "real-write"),
+            (SafetyMode::RealClearDtc, "real-write"),
+            (SafetyMode::RealWrite, "sim"),
+        ];
+        for (base_mode, requested) in cases {
+            let base = test_parsed(base_mode);
+            let body = format!(r#"{{"args":["brands"],"mode":"{requested}"}}"#);
+            let req = format!(
+                "POST /api/run HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let (status, resp) = handle_http_request(req.as_bytes(), &base);
+            assert_eq!(status, 400, "{base_mode:?} -> {requested}: {resp}");
+            assert!(resp.contains("\"ok\":false"), "{resp}");
+            assert!(resp.contains("not allowed"), "{resp}");
+        }
+
+        // Matching names/aliases for the launch-time mode are accepted.
+        for (base_mode, requested) in [
+            (SafetyMode::Simulation, "sim"),
+            (SafetyMode::RealReadOnly, "real"),
+            (SafetyMode::RealClearDtc, "real-clear-dtc"),
+            (SafetyMode::RealClearDtc, "real_clear_dtc"),
+            (SafetyMode::RealClearDtc, "allow-clear-dtc"),
+            (SafetyMode::RealWrite, "real-write"),
+            (SafetyMode::RealWrite, "real_write"),
+            (SafetyMode::RealWrite, "allow-write"),
+        ] {
+            let base = test_parsed(base_mode);
+            let body = format!(r#"{{"args":["brands"],"mode":"{requested}"}}"#);
+            let req = format!(
+                "POST /api/run HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let (status, resp) = handle_http_request(req.as_bytes(), &base);
+            assert_eq!(status, 200, "{base_mode:?} -> {requested}: {resp}");
+            assert!(resp.contains("\"ok\":true"), "{resp}");
+        }
+
+        // Unknown/non-string mode values are 400.
+        for body in [r#"{"args":["brands"],"mode":"bogus"}"#, r#"{"args":["brands"],"mode":true}"#] {
+            let base = test_parsed(SafetyMode::Simulation);
+            let req = format!(
+                "POST /api/run HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let (status, resp) = handle_http_request(req.as_bytes(), &base);
+            assert_eq!(status, 400, "{body}: {resp}");
+            assert!(resp.contains("\"ok\":false"), "{resp}");
+        }
+    }
+
+    #[test]
+    fn web_token_generation_is_hex_and_unique() {
+        let a = generate_web_token();
+        let b = generate_web_token();
+        assert_eq!(a.len(), 64, "{a}");
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()), "{a}");
+        assert!(b.chars().all(|c| c.is_ascii_hexdigit()), "{b}");
+        assert_ne!(a, b);
+        assert!(is_loopback_host_header("127.0.0.1"));
+        assert!(is_loopback_host_header("127.0.0.1:8080"));
+        assert!(is_loopback_host_header("localhost:8080"));
+        assert!(is_loopback_host_header("[::1]:8080"));
+        assert!(!is_loopback_host_header("127.0.0.1.evil:80"));
+        assert!(!is_loopback_host_header("192.168.1.2:80"));
+        assert!(!is_loopback_host_header("localhost:"));
+        assert!(origin_matches_host("http://127.0.0.1:8080", "127.0.0.1:8080"));
+        assert!(origin_matches_host("https://localhost:8443", "localhost:8443"));
+        assert!(!origin_matches_host("http://127.0.0.1:8081", "127.0.0.1:8080"));
+        assert!(!origin_matches_host("null", "127.0.0.1:8080"));
     }
 
     #[test]
