@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 187 core + 18 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **HEAD:** `2645018` (CI `51485073410` green: Linux + Windows) · **Tests:** 187 core + 18 CLI
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 
@@ -127,7 +127,7 @@ milestone and keep the numbers honest.
       optional `PassThruStartMsgFilter` resolution.
 - [x] KWP2000 (ISO 14230) client + simulator, ELM K-line link (fake-ELM
       tested), ISO 9141-2 mode on both simulator and ELM link.
-- [x] UDS: sessions, SecurityAccess (+ `--seedkey` deriver, 15 algorithms),
+- [x] UDS: sessions, SecurityAccess (+ `--seedkey` deriver, 16 algorithms),
       DID read/write, RoutineControl (start/stop/results), ECU reset, IO
       control, CommunicationControl, ControlDTCSetting, DTC read with
       subfunctions 01/02/04/06/0A + snapshots/extended, standard ID DIDs
@@ -334,9 +334,11 @@ v04.04 headers, filter format cross-checked against MIT-licensed
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
 cd openlaunch-tr
-cargo test --workspace --offline --locked          # 161 core + 12 CLI tests
+cargo test --workspace --offline --locked          # 187 core + 18 CLI tests
 cargo build --workspace --release --offline --locked
 ./target/release/openlaunch-cli brands
+./target/release/openlaunch-cli seedkey vw-sa2 1a1b1c1d 6802814993a55a55aa4a05878105952668058249845aa5aa558703f7806a4c
+./target/release/openlaunch-cli kwp1281-dtc vag
 ./target/release/openlaunch-cli health renault --obdex data/obdex --html /tmp/health.html
 ./target/release/openlaunch-cli macro renault macros/routine_echo.json
 ./target/release/openlaunch-cli obdb data/obdb/nissan-leaf.json
