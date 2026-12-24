@@ -68,6 +68,9 @@ pub struct UdsClient<'a, T: Transport> {
     unlocked: Vec<(u32, u8)>,
     /// Cached successful RealWrite battery/RPM preflight (once per client).
     write_preflight: Option<WritePreflight>,
+    /// Explicit request_id -> response_id overrides for OEM/custom CAN id
+    /// pairs that do not follow the standard +8 / normal-fixed mapping.
+    response_ids: Vec<(u32, u32)>,
 }
 
 pub struct FoundEcu {
@@ -102,6 +105,7 @@ impl<'a, T: Transport> UdsClient<'a, T> {
             desired_session: Vec::new(),
             unlocked: Vec::new(),
             write_preflight: None,
+            response_ids: Vec::new(),
         }
     }
 
@@ -110,6 +114,26 @@ impl<'a, T: Transport> UdsClient<'a, T> {
     /// (e.g. a `crate::seedkey` algorithm with ECU parameters).
     pub fn set_key_deriver(&mut self, deriver: KeyDeriver) {
         self.key_deriver = Some(deriver);
+    }
+
+    /// Override the expected response CAN id for `request_id` when the OEM
+    /// pair does not follow the standard 11-bit `+8` / 29-bit normal-fixed
+    /// swap rule (e.g. Leaf `0x79B -> 0x7BB`, VW MEB extended IDs).
+    pub fn set_response_id(&mut self, request_id: u32, response_id: u32) {
+        self.response_ids.retain(|(req, _)| *req != request_id);
+        self.response_ids.push((request_id, response_id));
+    }
+
+    fn response_matches(&self, request_id: u32, response_id: u32) -> bool {
+        if let Some((_, expected)) = self
+            .response_ids
+            .iter()
+            .rev()
+            .find(|(req, _)| *req == request_id)
+        {
+            return *expected == response_id;
+        }
+        response_id_matches(request_id, response_id)
     }
 
     pub fn mode(&self) -> SafetyMode {
@@ -348,7 +372,7 @@ impl<'a, T: Transport> UdsClient<'a, T> {
         let mut pending_count = 0usize;
         for _ in 0..4096 {
             let resp = self.transport.recv()?.ok_or(Error::Timeout)?;
-            if !response_id_matches(request_id, resp.id) {
+            if !self.response_matches(request_id, resp.id) {
                 continue;
             }
             let is_first_frame = resp.data.first().is_some_and(|b| b >> 4 == 1);
@@ -396,7 +420,7 @@ impl<'a, T: Transport> UdsClient<'a, T> {
         let mut waits = 0usize;
         for _ in 0..4096 {
             let frame = self.transport.recv()?.ok_or(Error::Timeout)?;
-            if !response_id_matches(request_id, frame.id) {
+            if !self.response_matches(request_id, frame.id) {
                 continue;
             }
             let fc = decode_flow_control(&frame.data)?;

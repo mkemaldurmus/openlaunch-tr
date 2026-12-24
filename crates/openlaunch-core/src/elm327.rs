@@ -375,6 +375,19 @@ fn parse_response_frames(resp: &str) -> Vec<Frame> {
 
 impl<S: Read + Write> Transport for Elm327Transport<S> {
     fn send(&mut self, frame: &Frame) -> Result<()> {
+        // Flow Control after a multi-frame response: when ELM already
+        // delivered the consecutive frames in `pending` (e.g. the adapter
+        // drained the whole ECU response in one command), no extra ELM
+        // command should be sent. When the ECU is actually waiting for FC
+        // (`pending` empty), transmit the FC frame below as a normal command.
+        if frame
+            .data
+            .first()
+            .is_some_and(|b| (0x30..=0x32).contains(b))
+            && !self.pending.is_empty()
+        {
+            return Ok(());
+        }
         self.set_header(frame.id, frame.extended)?;
         let mut cmd = String::with_capacity(frame.data.len() * 2);
         for b in &frame.data {
@@ -389,6 +402,10 @@ impl<S: Read + Write> Transport for Elm327Transport<S> {
 
     fn recv(&mut self) -> Result<Option<Frame>> {
         Ok(self.pending.pop_front())
+    }
+
+    fn drain_rx(&mut self) -> Vec<Frame> {
+        self.pending.drain(..).collect()
     }
 }
 

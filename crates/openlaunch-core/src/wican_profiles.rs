@@ -1983,6 +1983,7 @@ mod tests {
         let db = EcuDatabase::parse_json(db_json).unwrap();
         let mut transport = ImportedTransport::new(db);
         let mut client = UdsClient::new(&mut transport, SafetyMode::Simulation);
+        client.set_response_id(0xFC007B, 0x17FE007B);
         let record = client.read_did(0xFC007B, 0x028C).unwrap();
         assert_eq!(record, vec![0x01]);
 

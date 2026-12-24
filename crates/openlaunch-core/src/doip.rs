@@ -304,6 +304,16 @@ impl DoipTransport {
 
 impl Transport for DoipTransport {
     fn send(&mut self, frame: &Frame) -> Result<()> {
+        // Tester-side ISO-TP Flow Control for a multi-frame diagnostic
+        // response is local transport bookkeeping; DoIP carries the whole
+        // UDS message, so never feed FC into the request reassembler.
+        if frame
+            .data
+            .first()
+            .is_some_and(|b| (0x30..=0x32).contains(b))
+        {
+            return Ok(());
+        }
         let (idx, target) = self.target_for_frame(frame)?;
         let was_ff = !frame.data.is_empty() && frame.data[0] >> 4 == 1;
         if was_ff {

@@ -195,6 +195,9 @@ pub fn read_live_command<T: Transport>(
             command.mode
         )));
     }
+    if let Some(rax) = command.rax {
+        client.set_response_id(request_id, rax);
+    }
     let payload = command.request_payload();
     let data = client.request(request_id, &payload)?;
     let header_len = command.response_header_len();
@@ -734,7 +737,7 @@ mod tests {
     #[test]
     fn mode21_live_rejects_wrong_response_header() {
         let file = ObdbFile::parse(
-            r#"{"commands":[{"hdr":"79B","cmd":{"21":"61"},"signals":[
+            r#"{"commands":[{"hdr":"79B","rax":"7BB","cmd":{"21":"61"},"signals":[
               {"id":"SOH","fmt":{"len":16,"div":100,"unit":"percent"}}]}]}"#,
         )
         .unwrap();

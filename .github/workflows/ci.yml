@@ -371,12 +371,20 @@ jobs:
             if grep -q '"command":"serve"' /tmp/web.log 2>/dev/null; then break; fi
             sleep 0.2
           done
-          curl -fsS http://127.0.0.1:18080/ | grep -q '/api/run'
-          curl -fsS http://127.0.0.1:18080/ | grep -q 'id="chart"'
-          curl -fsS http://127.0.0.1:18080/ | grep -q 'renderChart'
-          curl -fsS -X POST -H 'Content-Type: application/json' -d '{"args":["brands"]}' http://127.0.0.1:18080/api/run | grep -q renault
-          curl -fsS -X POST -H 'Content-Type: application/json' -d '{"args":["obd-live","renault","0C,42","2"]}' http://127.0.0.1:18080/api/run | grep -q '"samples":\['
-          curl -fsS -X POST -H 'Content-Type: application/json' -d '{"args":["health","renault"],"mode":"real"}' http://127.0.0.1:18080/api/run | grep -q '"overall"'
+          HTML=$(curl -fsS http://127.0.0.1:18080/)
+          printf '%s' "$HTML" | grep -q '/api/run'
+          printf '%s' "$HTML" | grep -q 'id="chart"'
+          printf '%s' "$HTML" | grep -q 'renderChart'
+          TOKEN=$(printf '%s' "$HTML" | sed -n 's/.*const AUTH_TOKEN="\([0-9a-f]*\)".*/\1/p' | head -1)
+          test -n "$TOKEN"
+          AUTH="X-OpenLaunch-Token: $TOKEN"
+          # Unauthenticated /api/run must be rejected (401), not executed.
+          UNAUTH_STATUS=$(curl -s -o /tmp/web-unauth.out -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"args":["brands"]}' http://127.0.0.1:18080/api/run)
+          test "$UNAUTH_STATUS" = "401"
+          curl -fsS -X POST -H 'Content-Type: application/json' -H "$AUTH" -d '{"args":["brands"]}' http://127.0.0.1:18080/api/run | grep -q renault
+          curl -fsS -X POST -H 'Content-Type: application/json' -H "$AUTH" -d '{"args":["obd-live","renault","0C,42","2"]}' http://127.0.0.1:18080/api/run | grep -q '"samples":\['
+          curl -fsS -X POST -H 'Content-Type: application/json' -H "$AUTH" -d '{"args":["health","renault"]}' http://127.0.0.1:18080/api/run | grep -q '"overall"'
+          ! curl -fsS -X POST -H 'Content-Type: application/json' -H "$AUTH" -d '{"args":["health","renault"],"mode":"real"}' http://127.0.0.1:18080/api/run 2>/dev/null | grep -q '"overall"'
           curl -fsS -X POST -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' http://127.0.0.1:18080/mcp | grep -q '"serverInfo":{"name":"openlaunch-tr"'
           curl -fsS -X POST -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' http://127.0.0.1:18080/mcp | grep -q '"name":"dtc_lookup"'
           curl -fsS -X POST -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"dtc_lookup","arguments":{"code":"P033F"}}}' http://127.0.0.1:18080/mcp | grep -q 'Krank Mili/Eksantrik Mili Senkronizasyon'
@@ -410,9 +418,12 @@ jobs:
             if grep -q '"command":"serve"' /tmp/web-doip.log 2>/dev/null; then break; fi
             sleep 0.2
           done
-          curl -fsS http://127.0.0.1:18083/ | grep -q 'live-file'
-          curl -fsS -X POST -H 'Content-Type: application/json' -d '{"args":["macro","renault","macros/oil_reset.json"]}' http://127.0.0.1:18083/api/run | grep -q '"passed":true'
-          curl -fsS -X POST -H 'Content-Type: application/json' -d '{"args":["health","renault"]}' http://127.0.0.1:18083/api/run | grep -q '"overall"'
+          HTML2=$(curl -fsS http://127.0.0.1:18083/)
+          printf '%s' "$HTML2" | grep -q 'live-file'
+          TOKEN2=$(printf '%s' "$HTML2" | sed -n 's/.*const AUTH_TOKEN="\([0-9a-f]*\)".*/\1/p' | head -1)
+          test -n "$TOKEN2"
+          curl -fsS -X POST -H 'Content-Type: application/json' -H "X-OpenLaunch-Token: $TOKEN2" -d '{"args":["macro","renault","macros/oil_reset.json"]}' http://127.0.0.1:18083/api/run | grep -q '"passed":true'
+          curl -fsS -X POST -H 'Content-Type: application/json' -H "X-OpenLaunch-Token: $TOKEN2" -d '{"args":["health","renault"]}' http://127.0.0.1:18083/api/run | grep -q '"overall"'
 
       - name: Smoke test SocketCAN vcan loopback (10 brands + CAN-FD)
         run: |

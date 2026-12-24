@@ -3491,6 +3491,7 @@ mod tests {
         let db = EcuDatabase::parse_json(&db_json).unwrap();
         let mut transport = ImportedTransport::new(db);
         let mut client = UdsClient::new(&mut transport, SafetyMode::Simulation);
+        client.set_response_id(tx, rx);
         let record = client.read_did(tx, did).unwrap();
         assert_eq!(record, vec![0x01]);
         // Grounded second DID from the same file is not in this one-request

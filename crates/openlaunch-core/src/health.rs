@@ -328,6 +328,9 @@ pub fn read_imported_obdb_live<T: Transport>(
     };
     let ecu_name = format!("OBDb 0x{:03X}", command.hdr.unwrap_or(request_id));
     let mut uds = UdsClient::new(transport, mode);
+    if let Some(rax) = command.rax {
+        uds.set_response_id(request_id, rax);
+    }
     if command.mode != 0x22 {
         // Any other service mode: one command request (positive SID echo
         // checked and decoded by the OBDb reader).

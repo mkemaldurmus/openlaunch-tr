@@ -800,6 +800,7 @@ pub fn simulate_read_did(send_id: u32, recv_id: u32, did: u16) -> Result<Vec<u8>
     let db = EcuDatabase::parse_json(&json_text)?;
     let mut transport = ImportedTransport::new(db);
     let mut client = UdsClient::new(&mut transport, SafetyMode::Simulation);
+    client.set_response_id(send_id, recv_id);
     client.read_did(send_id, did)
 }
 
@@ -1467,6 +1468,15 @@ impl ImportedTransport {
 
 impl Transport for ImportedTransport {
     fn send(&mut self, frame: &Frame) -> Result<()> {
+        // Ignore tester-side ISO-TP Flow Control frames generated while
+        // receiving a multi-frame response.
+        if frame
+            .data
+            .first()
+            .is_some_and(|b| (0x30..=0x32).contains(b))
+        {
+            return Ok(());
+        }
         if let Some(send_id) = self.db.meta.send_id {
             if frame.id != send_id && frame.id != 0x7DF {
                 return Ok(());

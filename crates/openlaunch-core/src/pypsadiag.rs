@@ -2697,6 +2697,7 @@ mod tests {
         assert_eq!(request.read_did(), Some(did));
         let mut transport = ImportedTransport::new(db.clone());
         let mut client = UdsClient::new(&mut transport, SafetyMode::Simulation);
+        client.set_response_id(parsed_vcu.tx_id, parsed_vcu.rx_id);
         let raw_record = client
             .read_did(parsed_vcu.tx_id, did)
             .expect("ImportedTransport read speed DID");

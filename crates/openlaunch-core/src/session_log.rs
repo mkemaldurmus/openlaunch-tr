@@ -226,6 +226,10 @@ impl<T: Transport> Transport for LoggingTransport<T> {
             }
         }
     }
+
+    fn drain_rx(&mut self) -> Vec<Frame> {
+        self.inner.drain_rx()
+    }
 }
 
 impl<T: crate::auto_detect::AutoTransport> crate::auto_detect::AutoTransport

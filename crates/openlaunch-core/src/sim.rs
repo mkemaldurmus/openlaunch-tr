@@ -1014,6 +1014,7 @@ pub struct MockTransport {
     inbox: VecDeque<Frame>,
     /// In-progress multi-frame request: (ECU index, reassembler).
     rx_request: Option<(usize, Reassembler)>,
+    rx_response_override: Option<u32>,
     /// Current request arrived in CAN FD ISO-TP framing; answer in kind.
     rx_fd: bool,
     /// Counter that makes repeated Mode 01 reads return slightly changing
@@ -1030,6 +1031,7 @@ impl MockTransport {
             ecus: brand.ecus.iter().map(SimEcu::new).collect(),
             inbox: VecDeque::new(),
             rx_request: None,
+            rx_response_override: None,
             rx_fd: false,
             obd_tick: 0,
             uds_tick: 0,
@@ -1040,8 +1042,13 @@ impl MockTransport {
         self.brand
     }
 
-    fn respond(&mut self, idx: usize, payload: &[u8]) -> Result<Vec<Frame>> {
-        let response_id = self.ecus[idx].profile.response_id;
+    fn respond(
+        &mut self,
+        idx: usize,
+        payload: &[u8],
+        response_override: Option<u32>,
+    ) -> Result<Vec<Frame>> {
+        let response_id = response_override.unwrap_or(self.ecus[idx].profile.response_id);
         let response = if payload.first().is_some_and(|sid| *sid <= 0x0A) {
             let tick = self.obd_tick;
             self.obd_tick = self.obd_tick.wrapping_add(1);
@@ -1106,19 +1113,23 @@ impl MockTransport {
                 if payload.is_empty() {
                     return Ok(Vec::new());
                 }
-                self.respond(idx, &payload)
+                let override_id = (frame.id == 0x7DF && !frame.extended).then_some(0x7E8);
+                self.respond(idx, &payload, override_id)
             }
             // First frame of a multi-frame request: reply with Flow Control (CTS).
             1 => {
                 let mut reassembler = Reassembler::new();
+                let override_id = (frame.id == 0x7DF && !frame.extended).then_some(0x7E8);
                 match reassembler.push(&frame.data)? {
                     Some(payload) => {
                         self.rx_request = None;
-                        self.respond(idx, &payload)
+                        self.respond(idx, &payload, override_id)
                     }
                     None => {
                         self.rx_request = Some((idx, reassembler));
-                        let response_id = self.ecus[idx].profile.response_id;
+                        self.rx_response_override = override_id;
+                        let response_id = override_id
+                            .unwrap_or(self.ecus[idx].profile.response_id);
                         Ok(vec![Frame::standard(
                             response_id,
                             encode_flow_control(0, 0, 0),
@@ -1138,7 +1149,10 @@ impl MockTransport {
                     ));
                 }
                 match reassembler.push(&frame.data)? {
-                    Some(payload) => self.respond(idx, &payload),
+                    Some(payload) => {
+                        let override_id = self.rx_response_override.take();
+                        self.respond(idx, &payload, override_id)
+                    }
                     None => {
                         self.rx_request = Some((pending_idx, reassembler));
                         Ok(Vec::new())

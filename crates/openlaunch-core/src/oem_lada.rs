@@ -599,6 +599,9 @@ fn probe_request(
     let mut transport = ImportedTransport::new(db.clone());
     let request_id = db.meta.send_id.unwrap_or(0x7E0);
     let mut client = UdsClient::new(&mut transport, SafetyMode::Simulation);
+    if let Some(recv_id) = db.meta.recv_id {
+        client.set_response_id(request_id, recv_id);
+    }
     run_service_request(&mut client, db, request, request_id, action)
 }
 

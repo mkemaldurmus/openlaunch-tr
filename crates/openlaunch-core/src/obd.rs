@@ -1371,6 +1371,13 @@ mod tests {
 
     impl crate::transport::Transport for ScriptedObd {
         fn send(&mut self, frame: &crate::transport::Frame) -> Result<()> {
+            if frame
+                .data
+                .first()
+                .is_some_and(|b| (0x30..=0x32).contains(b))
+            {
+                return Ok(());
+            }
             let len = (frame.data[0] & 0x0F) as usize;
             self.sent.push(frame.data[1..1 + len].to_vec());
             let payload = self
