@@ -19,9 +19,9 @@ Protocols & transports            ███████████████�
 Workshop functions & actuation    █████████████████░░░░  ✅ 21 guided + 10 actuators + battery test
 Data importers & analysis         ██████████████████░░░  ✅ ddt4all/OBDb/OBDex/ODX/.lbl/.x431/DBC
 CLI · REPL · Web GUI · MCP        ████████████████░░░░░  ✅ web GUI + live chart + read-only MCP
-OEM vehicle/model depth           ██████████░░░░░░░░░░░░  🟡 179 ddt4all vehicles indexed; oem-stats/
-                                                          oem-search/oem-vehicle + 149-model Renault pack;
-                                                          VW Group etc. roadmap
+OEM vehicle/model depth           █████████████░░░░░░░░░  🟡 Renault/Dacia Tier A 23/23 sim-verified;
+                                                          VW 36-model catalog + 521 .lbl/7 DBC/9,137 DTC;
+                                                          other brand groups roadmap
 Real hardware validation          ░░░░░░░░░░░░░░░░░░░░░  🔴 no real vehicle/ELM/J2534/KKL run yet
 Native tablet/desktop UI          ░░░░░░░░░░░░░░░░░░░░░  ⬜ deferred — web GUI is the front end
 ```
@@ -49,6 +49,8 @@ export PATH="$HOME/.cargo/bin:$PATH"
 ./target/release/openlaunch-cli oem-search data/ddt4all dpf --kind request --limit 5
 ./target/release/openlaunch-cli oem-vehicle data/ddt4all X52 10
 ./target/release/openlaunch-cli brands --oem-dir data/ddt4all
+./target/release/openlaunch-cli oem-renault data/ddt4all all data/renault   # Tier A sim verification + external data
+./target/release/openlaunch-cli oem-vag data/vag                           # VW Group catalog + .lbl/DBC scan
 ./target/release/openlaunch-cli web 127.0.0.1:8080   # open http://127.0.0.1:8080/
 ```
 
@@ -105,7 +107,11 @@ The local `data/ddt4all/` database (5.674 ECU definition JSONs, ~4.14 million re
 
 **WP3 OEM engine (done):** `oem-stats data/ddt4all` indexes 185 project keys (179 real vehicles + 5 training + `All`), **5,673 ECU files** (3.69 GB, 0 skipped) plus the `db.json` manifest (5,673 entries), 4,137,982 requests, 9,953,323 data definitions, 93,892 routines, 58,733 auto-idents; links **165/179 vehicles** to ECU files (Renault Group 121, Dacia 14, Nissan 20, Daimler 6, Lada 4; remaining 14 are new/EV projects) and extracts guided OEM routines for linked ECUs. Cache: 7.5 MB `.oem-index.cache.json` (first build ~33 s, cached commands ~1.1 s, `--no-oem-cache` / MCP never write). `brands --oem-dir`, `identify --oem-dir` (part-number/auto-ident matching), `health --oem-dir` (JSON + HTML OEM section) and `oem-search`/`oem-vehicle` are wired through the CLI, web API and read-only MCP.
 
-Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle list with project codes, CAN/DoIP ID counts, gaps and next actions: **[VEHICLE_COVERAGE.md](VEHICLE_COVERAGE.md)**.
+Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle list with project codes, CAN/DoIP ID counts, years, Tier and next actions: **[VEHICLE_COVERAGE.md](VEHICLE_COVERAGE.md)**.
+
+**WP4 brand depth (started 2026-12-24):**
+- **Renault / Dacia / Alpine / RSM / Mobilize (priority #1):** `oem-renault data/ddt4all all data/renault` reports **23/23 Tier A model families verified in the imported-ECU simulator** (one live `0x22` read + one `0x31` routine each, `ImportedTransport`); 149 projects mapped to 78 model entries (23 Tier A + 55 Tier B, 135/149 linked to ECU files). Local external data (`data/renault/`, ~1.0 MB): OBDb 6 repos (ZOE 215 commands/367 signals/190 converted; Clio 746/1,238/655; Megane E-Tech 22/34/12; Kadjar 1/1/1), CanZE 4 vehicles (82 ECUs, 1,065 fields, 3,456 DTCs; `oem-renault dtc <code>`), Caruspex 4 CSV (MIT/CC BY-SA notes). Remaining: 14 new/EV projects (`BLOCKED-USER-SEARCH`) and Renault/Dacia ICE OEM DTC dictionaries — see **[docs/gaps_renault.md](docs/gaps_renault.md)**.
+- **Volkswagen Group (priority #2):** `oem-vag data/vag` scans **36 model families** (28 Tier A + 8 Tier B, 6 brands), **521 VCDS `.lbl` files** (497 parsed, 7,070 blocks), **7 DBC files** (618 messages / 7,274 signals), 6 Caruspex files and 3 VW DTC sources; Automotive-9 `Volkswagen` **9,137 DTC** lookup wired (`oem-vag data/vag dtc P0301 data/automotive9`). Shared parsers improved: `dbc.rs` now skips `BO_TX_BU_`/`SG_MUL_VAL_`, `lbl.rs` reads CP1252 labels lossily. ECU JSON/ODX/PDX definitions are still missing (`BLOCKED-USER-SEARCH`) — see **[docs/gaps_vag.md](docs/gaps_vag.md)**.
 
 ### 3.3 Brand groups on the roadmap (OEM depth — active goal)
 
@@ -113,8 +119,8 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
 
 | Priority | Brand group | Today | Target | First source candidates |
 | :---: | :--- | ---: | :--- | :--- |
-| **1** | Renault / Dacia / Alpine / RSM / Mobilize | 149 ddt4all | 179 + ECU catalog + guided functions | ddt4all, CanZE, OBDb Leaf, public Renault CLIP archives |
-| **2** | **Volkswagen Group** (VW, Audi, Seat, Cupra, Skoda, Porsche, Bentley, Lamborghini) | **0** | **≥25 model families** + `.lbl` corpus + DBC/ODX | `jazdw/vag-blocks` `.lbl`, OPEN-Vag, PyVCDS, Caruspex, opendbc `volkswagen`, ODX/PDX, Automotive-9 `Volkswagen` (9.137 DTC) |
+| **1** | Renault / Dacia / Alpine / RSM / Mobilize | 149 ddt4all | ✅ Tier A 23/23 sim-verified; 14 Tier B `BLOCKED-USER-SEARCH` | ddt4all, CanZE, OBDb (6 repos), Caruspex, public Renault CLIP archives |
+| **2** | **Volkswagen Group** (VW, Audi, Seat, Cupra, Skoda, Porsche, Bentley, Lamborghini) | **36 model catalog** (28 Tier A) + 521 `.lbl` + 7 DBC + 9,137 DTC | ECU JSON/ODX/PDX deep search (`BLOCKED-USER-SEARCH`) | VAGDroid/`vag-blocks` `.lbl`, OPEN-Vag (no data), PyVCDS, Caruspex, opendbc `volkswagen`, ODX/PDX, Automotive-9 `Volkswagen` |
 | 3 | Fiat / Alfa Romeo / Lancia / Jeep / Chrysler / Peugeot / Citroën / DS / Opel / Maserati | 0 | ≥20 model families | Automotive-9 Fiat/Alfa/Chrysler, opendbc `chrysler`/`psa`, PSA seedkey |
 | 4 | Ford / Mazda | 0 | ≥12 models | Automotive-9 Ford, opendbc `ford`/`mazda`, obd2-core |
 | 5 | GM (Opel, Chevrolet, Cadillac, GMC, Buick) | 0 | ≥10 models | Automotive-9 GM, opendbc `gm`/`cadillac` |
@@ -149,18 +155,22 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
 ✅ Imports       ddt4all projects.json + ECU XML/JSON (5.674 files verified) · OBDb (Leaf any-mode live)
                  OBDex YAML · ODX/PDX (variants, TEXTTABLE, truncation, DTC-DOP) · VCDS .lbl (REDIRECT)
                  LAUNCH .x431/.dzx logs · DBC parser · Torque equations
-✅ OEM catalog   oem-stats/oem-search/oem-vehicle, cached ddt4all index (7.3 MB), 179-vehicle catalog in
+✅ OEM catalog   oem-stats/oem-search/oem-vehicle, cached ddt4all index (7.5 MB), 179-vehicle catalog in
                  brands/identify/health (--oem-dir), guided OEM routines + simulator runs, read-only MCP
+✅ Brand depth   oem-renault (23 Tier A models sim-verified, CanZE DTC/OBDb/Caruspex summary), oem-vag
+                 (36 models, 521 .lbl / 7 DBC / 618 messages / 7,274 signals, 9,137 VW DTC), gaps reports
 ✅ Analysis      JSON + printable HTML health report · live-data JSONL logs · Pearson correlation across logs
 ✅ Security      16 seed-key algorithms (UnlockECU ports, PSA, VW/Audi SA2 bytecode VM) · read-only gate
 ✅ Interfaces    CLI · REPL · Web GUI with live chart · read-only MCP endpoint (POST /mcp) · launcher script
-✅ Quality       TDD, 273 core + 30 CLI tests at last green commit, Linux + Windows CI, offline tests/build
+✅ Quality       TDD, 286 core + 32 CLI tests at last green commit, Linux + Windows CI, offline tests/build
 ```
 
 **Not done yet (honest list):**
 
 ```text
-⬜ WP4  Brand-by-brand deep search (Renault/Dacia active → VW Group → Fiat/Stellantis → Ford → GM → …)
+🟡 WP4  Renault/Dacia Tier A done + VW Group catalog/data; remaining: 14 Renault Tier B projects +
+        Renault/Dacia ICE OEM DTC + VW ECU JSON/ODX (user deep-search prompts in docs/gaps_*.md);
+        next brand groups: Fiat/Stellantis → Ford/Mazda → GM/Opel → Hyundai/Kia → Toyota → …
 ⬜ Real hardware validation: ELM/STN adapter, J2534 DLL, KKL serial link, real cars
 ⬜ Native desktop/tablet/Android UI (web GUI exists; Tauri needs download approval)
 ⬜ --unsafe-write / safe write engine in real mode (needs explicit policy decision)
@@ -249,7 +259,7 @@ CLI / Web / MCP
 
 | ID | Main objective | What it means | Status |
 | :---: | :--- | :--- | :--- |
-| **H1** | **OEM content depth** | Expand brand → model → ECU → request → DTC/guided-function coverage group by group | 🟡 **active main goal** — 179 ddt4all vehicles indexed (90.9%); VW Group etc. roadmap |
+| **H1** | **OEM content depth** | Expand brand → model → ECU → request → DTC/guided-function coverage group by group | 🟡 **active main goal** — 179 ddt4all vehicles indexed (90.9%); Renault Tier A 23/23 sim-verified; VW 36-model catalog; next groups roadmap |
 | **H2** | **Feature breadth & workshop capability** | Protocols, diagnostics, 21 guided functions, 10 actuators, battery test, macros, simulation | ✅ broad on simulator; grows with OEM imports |
 | **H3** | **Hardware-validated reliability** | Real ELM/STN, J2534 DLL, KKL serial link, real vehicles | 🔴 blocked — hardware/vehicle required |
 | **H4** | **Usable interfaces & native UI** | CLI, REPL, Web GUI, MCP → native desktop/tablet/Android UI | 🟡 CLI/Web/MCP done; native UI deferred (download approval) |
@@ -287,7 +297,7 @@ Scoring rubric (per vehicle/brand): inventory+topology 20 · ECU definition 25 �
 | **WP1** | Collect local OEM data — ✅ Automotive-9 done | `data/automotive9/` (10 brands, 31.272 raw / 31.268 unique); VCDS labels/Nexon/opendbc next |
 | **WP2** | Automotive-9 importer — ✅ done | `automotive9.rs` + CLI `automotive9` + DTC resolver (`--auto9`, `dtc_source:"auto9:<Manufacturer>"`) |
 | **WP3** | ddt4all OEM engine — ✅ done | `oem-stats`/`oem-search`/`oem-vehicle`, cached index (7.5 MB), 179-vehicle catalog in `brands`/`identify`/`health`, guided OEM functions + sim test, `db.json` manifest linking (165/179 vehicles) |
-| **WP4** | Brand-by-brand deep search & import | Renault/Dacia first, then VW Group, then Fiat/Stellantis, Ford, GM, … each with gap report |
+| **WP4** | Brand-by-brand deep search & import — 🟡 Renault/VW done | `oem-renault.rs` (23 Tier A sim-verified, 78 model entries, CanZE parser) + `oem-vag.rs` (36 models, `.lbl`/DBC scanner, VW DTC) + `docs/gaps_renault.md`, `docs/gaps_vag.md`; next: Fiat/Stellantis → Ford → GM → … |
 | **WP5** | Verification & docs | TDD, offline tests, release build, fixture CI smoke, README/PLAN/ledger updates, both-OS CI |
 | **WP6** | Hardware/UI decisions | Real adapter/vehicle/DLL/KKL, native UI approval, `--unsafe-write` policy |
 
@@ -298,7 +308,7 @@ Scoring rubric (per vehicle/brand): inventory+topology 20 · ECU definition 25 �
 | **M0** | ✅ WP0 done: 13th DTC batch (1313 TR codes), tests + CI green |
 | **M1** | ✅ Automotive-9 importer + DTC resolver working on 31.268 unique codes (31.272 raw) |
 | **M2** | ✅ ddt4all OEM engine: 185 projects / 5,673 ECUs + 5,673-entry `db.json` manifest / 4.14M requests searchable; 179-model catalog; 165/179 vehicles linked; coverage 44.3% → 90.9% |
-| **M3** | VW Group + VCDS `.lbl` corpus: ≥25 model families, catalog + tests |
+| **M3** | 🟡 VW Group + VCDS `.lbl` corpus: 36 model families (28 Tier A), 521 `.lbl` (497 parsed/7,070 blocks), 7 DBC (618 messages/7,274 signals), 9,137 VW DTC; ECU JSON/ODX missing (`BLOCKED-USER-SEARCH`) |
 | **M4** | Other brand groups: Fiat/Stellantis, Ford, GM, Hyundai/Kia, Toyota, Mercedes, BMW, Nissan/Honda/Mitsubishi, EV |
 | **M5** | Hardware validation (when provided) + high OEM coverage across all major groups |
 
@@ -351,7 +361,9 @@ Detailed plan and vehicle tracker: **[PLAN.md](PLAN.md) §10–§11** · **[VEHI
 | :--- | :--- |
 | [docs/README_DETAILED.md](docs/README_DETAILED.md) | Full feature reference (all commands, modules, formats and examples moved from the old long README) |
 | [PLAN.md](PLAN.md) | Living plan: current status, gap analysis vs PAD9 LINK, OEM content-depth goal, brand-sequential execution, backlog |
-| [VEHICLE_COVERAGE.md](VEHICLE_COVERAGE.md) | 179-vehicle coverage list, per-brand percentages, gaps and next steps |
+| [VEHICLE_COVERAGE.md](VEHICLE_COVERAGE.md) | 179-vehicle coverage list with years/Tier, per-brand percentages, gaps and next steps |
+| [docs/gaps_renault.md](docs/gaps_renault.md) | Renault/Dacia WP4 gap report: 23 Tier A verification table, Tier B, sources, deep-search prompt |
+| [docs/gaps_vag.md](docs/gaps_vag.md) | VW Group WP4 gap report: 36-model catalog, `.lbl`/DBC/Caruspex/DTC ledger, deep-search prompt |
 | [OpenLaunch_TR_Implementation_Guide.md](OpenLaunch_TR_Implementation_Guide.md) | Original hardware kit and brand-by-brand engineering blueprint |
 | [README.tr.md](README.tr.md) | Turkish version of this README |
 | [LICENSE](LICENSE) | GPL-3.0 |

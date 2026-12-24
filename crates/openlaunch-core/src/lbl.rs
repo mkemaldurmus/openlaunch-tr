@@ -350,8 +350,11 @@ pub fn resolve_in_dir(
     let mut chain = vec![current.clone()];
     let mut redirected = false;
     for _ in 0..10 {
-        let text = std::fs::read_to_string(std::path::Path::new(dir).join(&current))
+        let bytes = std::fs::read(std::path::Path::new(dir).join(&current))
             .map_err(|e| Error::Io(format!("read {dir}/{current}: {e}")))?;
+        // Real VCDS label files may be CP1252/Latin-1 (e.g. 0xB0 degree sign);
+        // decode lossily instead of rejecting the whole file.
+        let text = String::from_utf8_lossy(&bytes).into_owned();
         let label = LblFile::parse(&text)
             .map_err(|e| Error::Protocol(format!("{current}: {e}")))?;
         let matched = label.redirects.iter().find(|r| {
@@ -538,6 +541,24 @@ mod tests {
         assert!(resolve_in_dir(&d, "111 222 333 AA", None).is_err());
         assert!(resolve_in_dir(&d, "222 222 222 AA", None).is_err());
         assert!(resolve_in_dir(&d, "999 999 999 ZZ", None).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_reads_cp1252_labels_lossily() {
+        let dir = std::env::temp_dir().join(format!("openlaunch-lbl-cp1252-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 0xB0 is the CP1252/Latin-1 degree sign, invalid UTF-8.
+        let bytes = b"001,0,Coolant 80\xb0C\n001,1,Temp \xb0C,(G62)\n";
+        std::fs::write(dir.join("000-000-001-AA.LBL"), bytes).unwrap();
+        let d = dir.to_string_lossy().to_string();
+        let resolved = resolve_in_dir(&d, "000 000 001 AA", None).unwrap();
+        assert_eq!(resolved.file, "000-000-001-AA.LBL");
+        let title = resolved.label.block(1).unwrap().title().unwrap().to_string();
+        assert!(title.contains("Coolant") && title.contains("80"), "{title}");
+        let field = resolved.label.block(1).unwrap().text(1).unwrap().to_string();
+        assert!(field.contains("Temp"), "{field}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

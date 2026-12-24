@@ -156,6 +156,13 @@ jobs:
           ./target/release/openlaunch-cli oem-vehicle /tmp/oem-fixture X52 10 | grep -q '"guided_total":1'
           ./target/release/openlaunch-cli brands --oem-dir /tmp/oem-fixture | grep -q '"brand_pack":"renault"'
           ./target/release/openlaunch-cli health renault --oem-dir /tmp/oem-fixture | grep -q '"oem":{"source"'
+          ./target/release/openlaunch-cli oem-renault /tmp/oem-fixture X52 | grep -q '"ok":true'
+          ./target/release/openlaunch-cli oem-renault /tmp/oem-fixture all | grep -q '"tier_a_verified":1'
+          mkdir -p /tmp/oem-canze/ZOE && printf '%s\n' '33E2,[P33E2]Battery High Temperature Diagnosis' > /tmp/oem-canze/ZOE/LBC_Dtcs.csv
+          ./target/release/openlaunch-cli oem-renault /tmp/oem-fixture dtc 33E2 /tmp/oem-canze | grep -q 'Battery High Temperature Diagnosis'
+          mkdir -p /tmp/vag-fixture/caruspex && printf '%s\n' '001,0,Title' '001,1,Field' > /tmp/vag-fixture/000-000-001-AA.lbl && printf '%s\n' 'BO_ 256 Engine: 8 ECU' ' SG_ Rpm : 0|16@1+ (0.25,0) [0|16383.75] "rpm" ECU' > /tmp/vag-fixture/sample.dbc && printf '%s\n' '# header' > /tmp/vag-fixture/caruspex/x.csv
+          ./target/release/openlaunch-cli oem-vag /tmp/vag-fixture | grep -q '"models_total":36'
+          ./target/release/openlaunch-cli oem-vag /tmp/vag-fixture | grep -q '"dbc_messages":1,"dbc_signals":1'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":1,"dtc_source":"brand:renault"'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":2,"dtc_source":"family:dacia"'
           ./target/release/openlaunch-cli dtc-info renault 0 | grep -q '"dtc_tier":3,"dtc_source":"builtin"'

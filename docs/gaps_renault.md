@@ -225,4 +225,14 @@ test result: ok. 279 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fi
 ```
 
 - `real_data_tier_a_smoke` çıktısı (özet): `catalog: cache_hit=true manifest_present=true manifest_entries=5673 ecus=5673 projects_total=185`; `real projects: total=149 renault=132 (linked 121) dacia=17 (linked 14) linked_total=135`; 23/23 Tier A `ok=true`; `tier_b_unmatched` 14 kod; `canze: total_ecus=82 total_fields=1065 total_dtcs=3456`; `obdb repos: 6`.
-- **Dokunulan dosyalar:** `crates/openlaunch-core/src/oem_renault.rs` (tek üretim kodu), `docs/gaps_renault.md` (bu rapor). Başka hiçbir kaynak/paylaşılan dosya değiştirilmedi; `data/` altına yazılmadı.
+- **Dokunulan dosyalar (worktree):** `crates/openlaunch-core/src/oem_renault.rs` (tek üretim kodu), `docs/gaps_renault.md` (bu rapor). Başka hiçbir kaynak/paylaşılan dosya değiştirilmedi; `data/` altına yazılmadı.
+
+## 8. Ana ajan entegrasyonu (2026-12-24, main)
+
+- Worktree branch `feat/renault` (`5b375da`) -> `main` fast-forward; ardından ana ajan CLI/MCP entegrasyonu (`bdad154`):
+  `oem-renault <oem_dir> [all|model_id|code] [renault_data_dir]`, `oem-renault <oem_dir> dtc <code> [canze_dir]`; MCP whitelist'e `oem-renault` eklendi (cache yazmaz). `SimCheck::to_json` `did`/`routine_id` alanları repo standardına uygun hex string (`"0x2001"`, `"0x0201"`) olarak değiştirildi ve modül testi güncellendi.
+- Ana dal gerçek smoke (release binary):
+  - `./target/release/openlaunch-cli oem-renault data/ddt4all all data/renault` → 1,63 s; `tier_a_total=23`, `tier_a_linked=23`, `tier_a_verified=23`, `tier_b_total=55`, `tier_b_unmatched` 14; `external.canze` 82 ECU / 1.065 alan / 3.456 DTC; `external.obdb` 6 repo (Clio 746/1.238/655, ZOE 215/367/190, Megane E-Tech 22/34/12, Kadjar 1/1/1, Symbol 0, Kwid 0); `external.caruspex_files=5` (4 CSV + LICENSE).
+  - `oem-renault data/ddt4all X52` → 1,18 s; `dacia-sandero-logan` 1.005 dosya, `ok=true`, live `DataRead.diagnosticVersion` DID `0xF1A0` (`4GRIP_ECU_xJI_xJF_V1_20191112T171342.json`), routine `RoutineControl` `0x0000` (`5DH_DCDC_EXTID_V3.1_20201110T132310.json`).
+  - `oem-renault data/ddt4all dtc 33E2 data/renault/canze` → `ZOE / LBC_Dtcs.csv / [P33E2]Battery High Temperature Diagnosis`.
+- `VEHICLE_COVERAGE.md` 149 Renault/Dacia satırı yıllar + Tier + sim doğrulama durumu ile güncellendi (Tier A 23 model `sim doğrulandı`, Tier B bağlı dosyalar `manifest bağlı`, 14 unmatched `BLOCKED-USER-SEARCH`); `docs/gaps_renault.md` lead olarak ana dal testleri: **286 core + 32 CLI** (worktree 279 core + CLI 30 + birleşme sonrası 5 VAG + 2 parser + 2 CLI testi).

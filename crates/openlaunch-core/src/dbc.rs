@@ -96,10 +96,18 @@ impl DbcDatabase {
                 continue;
             }
             if let Some(rest) = line.strip_prefix("BO_") {
+                // `BO_TX_BU_` (transmitter list) is not a message definition.
+                if rest.chars().next().is_some_and(|c| !c.is_whitespace()) {
+                    continue;
+                }
                 let message = parse_bo_line(rest, line_no)?;
                 db.messages.push(message);
                 current_message = Some(db.messages.len() - 1);
             } else if let Some(rest) = line.strip_prefix("SG_") {
+                // `SG_MUL_VAL_` (multiplexer range) is not a signal definition.
+                if rest.chars().next().is_some_and(|c| !c.is_whitespace()) {
+                    continue;
+                }
                 let signal = parse_sg_line(rest, line_no)?;
                 let msg_index = current_message
                     .ok_or_else(|| line_err(line_no, "SG_ signal appears before any BO_ message"))?;
@@ -1189,5 +1197,43 @@ SG_ Big16 : 7|16@1+ (1,0) [0|65535] "" ECU
         assert_eq!(fmt_value(f64::NAN), "NaN");
         assert_eq!(fmt_value(f64::INFINITY), "inf");
         assert_eq!(fmt_value(f64::NEG_INFINITY), "-inf");
+    }
+
+    #[test]
+    fn ignores_bo_tx_bu_and_sg_mul_val_statements() {
+        let src = r#"VERSION ""
+
+NS_ :
+    NS_DESC_
+    BO_TX_BU_
+    SG_MUL_VAL_
+
+BS_:
+
+BU_: ECU GATEWAY
+
+BO_ 256 Engine: 8 ECU
+ SG_ Rpm : 0|16@1+ (0.25,0) [0|16383.75] "rpm" GATEWAY
+ SG_ Load : 16|8@0+ (1,0) [0|255] "%" GATEWAY
+
+BO_TX_BU_ 256 : ECU,GATEWAY;
+SG_MUL_VAL_ 256 Rpm RpmMux 0-7, 8-15;
+
+BO_ 512 Body: 8 GATEWAY
+ SG_ Door : 0|1@0+ (1,0) [0|1] "" ECU
+"#;
+        let db = DbcDatabase::parse(src).unwrap();
+        assert_eq!(db.messages.len(), 2);
+        assert_eq!(db.messages[0].name, "Engine");
+        assert_eq!(
+            db.messages[0]
+                .signals
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Rpm", "Load"]
+        );
+        assert_eq!(db.messages[1].name, "Body");
+        assert_eq!(db.messages[1].signals.len(), 1);
     }
 }

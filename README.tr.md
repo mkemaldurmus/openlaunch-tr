@@ -19,9 +19,9 @@ Protokoller & taşımalar          ███████████████
 Atölye fonksiyonları & aktüatör   █████████████████░░░░  ✅ 21 rehberli + 10 aktüatör + akü testi
 Veri import & analiz              ██████████████████░░░  ✅ ddt4all/OBDb/OBDex/ODX/.lbl/.x431/DBC
 CLI · REPL · Web GUI · MCP        ████████████████░░░░░  ✅ web GUI + canlı grafik + salt-okunur MCP
-OEM araç/model derinliği          ██████████░░░░░░░░░░░░  🟡 179 ddt4all aracı dizinlendi; oem-stats/
-                                                          oem-search/oem-vehicle + 149 modelli Renault paketi;
-                                                          VW Grubu vb. yol haritasında
+OEM araç/model derinliği          █████████████░░░░░░░░░  🟡 Renault/Dacia Tier A 23/23 sim doğrulandı;
+                                                          VW 36 model kataloğu + 521 .lbl/7 DBC/9.137 DTC;
+                                                          diğer marka grupları sırada
 Gerçek donanım doğrulaması        ░░░░░░░░░░░░░░░░░░░░░  🔴 henüz gerçek araç/ELM/J2534/KKL yok
 Native tablet/masaüstü UI         ░░░░░░░░░░░░░░░░░░░░░  ⬜ ertelendi — şu an web GUI ön planda
 ```
@@ -49,6 +49,8 @@ export PATH="$HOME/.cargo/bin:$PATH"
 ./target/release/openlaunch-cli oem-search data/ddt4all dpf --kind request --limit 5
 ./target/release/openlaunch-cli oem-vehicle data/ddt4all X52 10
 ./target/release/openlaunch-cli brands --oem-dir data/ddt4all
+./target/release/openlaunch-cli oem-renault data/ddt4all all data/renault   # Tier A sim doğrulama + harici veri özeti
+./target/release/openlaunch-cli oem-vag data/vag                           # VW Grubu katalog + .lbl/DBC tarama
 ./target/release/openlaunch-cli web 127.0.0.1:8080   # tarayıcı: http://127.0.0.1:8080/
 ```
 
@@ -105,7 +107,11 @@ Lokal `data/ddt4all/` veritabanı (5.674 ECU tanım JSON'u, ~4,14 milyon request
 
 **WP3 OEM motoru (bitti):** `oem-stats data/ddt4all` 185 proje anahtarı (179 gerçek + 5 eğitim + `All`), **5.673 ECU dosyası** (3,69 GB, 0 atlandı) + **`db.json` manifesti (5.673 kayıt)**, 4.137.982 request, 9.953.323 data tanımı, 93.892 rutin, 58.733 autoidents dizinler; **165/179 aracı** ECU dosyalarına bağlar (Renault Grubu 121, Dacia 14, Nissan 20, Daimler 6, Lada 4; kalan 14 yeni/EV proje) ve bağlı ECU'ların guided OEM rutinlerini çıkarır. Cache: 7,5 MB `.oem-index.cache.json` (ilk kurulum ~33 s, cache'li komutlar ~1,1 s; `--no-oem-cache` / MCP asla yazmaz). `brands --oem-dir`, `identify --oem-dir` (parça numarası/auto-ident eşleşmesi), `health --oem-dir` (JSON + HTML OEM bölümü) ile `oem-search`/`oem-vehicle` CLI, web API ve salt-okunur MCP'ye bağlı.
 
-Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları, CAN/DoIP ID sayıları, eksikler ve sonraki adımlarla araç araç liste: **[VEHICLE_COVERAGE.md](VEHICLE_COVERAGE.md)**.
+Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları, CAN/DoIP ID sayıları, yıllar, Tier ve sonraki adımlarla araç araç liste: **[VEHICLE_COVERAGE.md](VEHICLE_COVERAGE.md)**.
+
+**WP4 marka derinliği (2026-12-24 itibarıyla):**
+- **Renault / Dacia / Alpine / RSM / Mobilize (öncelik #1):** `oem-renault data/ddt4all all data/renault` **23/23 Tier A model ailesini içe aktarılmış ECU simülatöründe doğrular** (her modelde bir canlı `0x22` okuma + bir `0x31` rutini, `ImportedTransport`); 149 proje 78 model girdisine eşlendi (23 Tier A + 55 Tier B, 135/149 ECU dosyasına bağlı). Lokal harici veri (`data/renault/`, ~1,0 MB): OBDb 6 repo (ZOE 215 komut/367 sinyal/190 converted; Clio 746/1.238/655; Megane E-Tech 22/34/12; Kadjar 1/1/1), CanZE 4 araç (82 ECU, 1.065 alan, 3.456 DTC; `oem-renault dtc <kod>`), Caruspex 4 CSV (MIT/CC BY-SA notlu). Kalanlar: 14 yeni/EV proje (`BLOCKED-USER-SEARCH`) ve Renault/Dacia ICE OEM DTC sözlükleri — **[docs/gaps_renault.md](docs/gaps_renault.md)**.
+- **Volkswagen Grubu (öncelik #2):** `oem-vag data/vag` **36 model ailesi** (28 Tier A + 8 Tier B, 6 marka), **521 VCDS `.lbl`** (497 parse, 7.070 blok), **7 DBC** (618 mesaj / 7.274 sinyal), 6 Caruspex dosyası ve 3 VW DTC kaynağı tarar; Automotive-9 `Volkswagen` **9.137 DTC** lookup bağlı (`oem-vag data/vag dtc P0301 data/automotive9`). Ortak parser'lar iyileştirildi: `dbc.rs` `BO_TX_BU_`/`SG_MUL_VAL_` atlar, `lbl.rs` CP1252 etiketleri lossy okur. ECU JSON/ODX/PDX tanımları hâlâ yok (`BLOCKED-USER-SEARCH`) — **[docs/gaps_vag.md](docs/gaps_vag.md)**.
 
 ### 3.3 Yol haritasındaki marka grupları (OEM derinliği — aktif hedef)
 
@@ -113,8 +119,8 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
 
 | Öncelik | Marka grubu | Bugün | Hedef | İlk kaynak adayları |
 | :---: | :--- | ---: | :--- | :--- |
-| **1** | Renault / Dacia / Alpine / RSM / Mobilize | 149 ddt4all | 179 + ECU katalog + guided fonksiyonlar | ddt4all, CanZE, OBDb Leaf, public Renault CLIP arşivleri |
-| **2** | **Volkswagen Grubu** (VW, Audi, Seat, Cupra, Skoda, Porsche, Bentley, Lamborghini) | **0** | **≥25 model ailesi** + `.lbl` külliyatı + DBC/ODX | `jazdw/vag-blocks` `.lbl`, OPEN-Vag, PyVCDS, Caruspex, opendbc `volkswagen`, ODX/PDX, Automotive-9 `Volkswagen` (9.137 DTC) |
+| **1** | Renault / Dacia / Alpine / RSM / Mobilize | 149 ddt4all | ✅ Tier A 23/23 sim doğrulandı; 14 Tier B `BLOCKED-USER-SEARCH` | ddt4all, CanZE, OBDb (6 repo), Caruspex, public Renault CLIP arşivleri |
+| **2** | **Volkswagen Grubu** (VW, Audi, Seat, Cupra, Skoda, Porsche, Bentley, Lamborghini) | **36 model kataloğu** (28 Tier A) + 521 `.lbl` + 7 DBC + 9.137 DTC | ECU JSON/ODX/PDX deep search (`BLOCKED-USER-SEARCH`) | VAGDroid/`vag-blocks` `.lbl`, OPEN-Vag (veri yok), PyVCDS, Caruspex, opendbc `volkswagen`, ODX/PDX, Automotive-9 `Volkswagen` |
 | 3 | Fiat / Alfa Romeo / Lancia / Jeep / Chrysler / Peugeot / Citroën / DS / Opel / Maserati | 0 | ≥20 model ailesi | Automotive-9 Fiat/Alfa/Chrysler, opendbc `chrysler`/`psa`, PSA seedkey |
 | 4 | Ford / Mazda | 0 | ≥12 model | Automotive-9 Ford, opendbc `ford`/`mazda`, obd2-core |
 | 5 | GM (Opel, Chevrolet, Cadillac, GMC, Buick) | 0 | ≥10 model | Automotive-9 GM, opendbc `gm`/`cadillac` |
@@ -149,18 +155,22 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
 ✅ Import        ddt4all projects.json + ECU XML/JSON (5.674 dosya doğrulandı) · OBDb (Leaf any-mode live)
                  OBDex YAML · ODX/PDX (varyant, TEXTTABLE, truncation, DTC-DOP) · VCDS .lbl (REDIRECT)
                  LAUNCH .x431/.dzx logları · DBC parser · Torque denklemleri
-✅ OEM katalog    oem-stats/oem-search/oem-vehicle, cache'li ddt4all dizini (7,3 MB), brands/identify/health
+✅ OEM katalog    oem-stats/oem-search/oem-vehicle, cache'li ddt4all dizini (7,5 MB), brands/identify/health
                  içinde 179 araç kataloğu (--oem-dir), guided OEM rutinler + simülatör koşusu, salt-okunur MCP
+✅ Marka derinliği oem-renault (23 Tier A model sim doğrulandı, CanZE DTC/OBDb/Caruspex özeti), oem-vag
+                 (36 model, 521 .lbl / 7 DBC / 618 mesaj / 7.274 sinyal, 9.137 VW DTC), gap raporları
 ✅ Analiz        JSON + yazdırılabilir HTML sağlık raporu · JSONL canlı loglar · Pearson korelasyon
 ✅ Güvenlik      16 seed-key algoritması (UnlockECU portları, PSA, VW/Audi SA2 VM) · salt-okunur kapı
 ✅ Arayüzler     CLI · REPL · canlı grafikli Web GUI · salt-okunur MCP endpoint (POST /mcp) · başlatıcı
-✅ Kalite        TDD, son yeşil commit'te 273 core + 30 CLI testi, Linux + Windows CI, çevrimdışı test/build
+✅ Kalite        TDD, son yeşil commit'te 286 core + 32 CLI testi, Linux + Windows CI, çevrimdışı test/build
 ```
 
 **Henüz bitmeyenler (dürüst liste):**
 
 ```text
-⬜ WP4  Marka sıralı deep search (Renault/Dacia aktif → VW Grubu → Fiat/Stellantis → Ford → GM → …)
+🟡 WP4  Renault/Dacia Tier A bitti + VW Grubu katalog/veri; kalan: 14 Renault Tier B proje +
+        Renault/Dacia ICE OEM DTC + VW ECU JSON/ODX (kullanıcı promptları docs/gaps_*.md);
+        sıradaki marka grupları: Fiat/Stellantis → Ford/Mazda → GM/Opel → Hyundai/Kia → Toyota → …
 ⬜ Gerçek donanım doğrulaması: ELM/STN adaptör, J2534 DLL, KKL seri link, gerçek araçlar
 ⬜ Native masaüstü/tablet/Android UI (web GUI var; Tauri indirme onayı gerekli)
 ⬜ --unsafe-write / gerçek modda güvenli yazma motoru (açık politika kararı)
@@ -249,7 +259,7 @@ CLI / Web / MCP
 
 | ID | Ana hedef | Ne demek? | Durum |
 | :---: | :--- | :--- | :--- |
-| **H1** | **OEM içerik derinliği** | Marka → model → ECU → request → DTC/guided fonksiyon kapsamını grup grup genişletmek | 🟡 **aktif ana hedef** — 179 ddt4all aracı dizinlendi (%90,9); VW Grubu vb. yol haritasında |
+| **H1** | **OEM içerik derinliği** | Marka → model → ECU → request → DTC/guided fonksiyon kapsamını grup grup genişletmek | 🟡 **aktif ana hedef** — 179 ddt4all aracı dizinlendi (%90,9); Renault Tier A 23/23 sim doğrulandı; VW 36 model kataloğu; sıradaki gruplar |
 | **H2** | **Özellik genişliği & atölye** | Protokoller, teşhis, 21 rehberli fonksiyon, 10 aktüatör, akü testi, makrolar, simülasyon | ✅ simülatörde geniş; OEM importlarıyla büyüyor |
 | **H3** | **Donanım-doğrulanmış güvenilirlik** | Gerçek ELM/STN, J2534 DLL, KKL seri link, gerçek araçlar | 🔴 bloke — araç/donanım gerekli |
 | **H4** | **Kullanılabilir arayüzler & native UI** | CLI, REPL, Web GUI, MCP → native masaüstü/tablet/Android | 🟡 CLI/Web/MCP hazır; native UI ertelendi (indirme onayı) |
@@ -287,7 +297,7 @@ Puanlama rubriği (araç/marka başına): envanter+topoloji 20 · ECU tanımı 2
 | **WP1** | Lokal OEM veri toplama — ✅ Automotive-9 bitti | `data/automotive9/` (10 marka, 31.272 ham / 31.268 tekil); VCDS etiketleri/Nexon/opendbc sırada |
 | **WP2** | Automotive-9 importer — ✅ bitti | `automotive9.rs` + CLI `automotive9` + DTC resolver (`--auto9`, `dtc_source:"auto9:<Manufacturer>"`) |
 | **WP3** | ddt4all OEM motoru — ✅ bitti | `oem-stats`/`oem-search`/`oem-vehicle`, cache'li dizin (7,5 MB), `brands`/`identify`/`health` içinde 179 araç kataloğu, guided OEM fonksiyonlar + sim testi, `db.json` manifest (165/179 araç) |
-| **WP4** | Marka sıralı deep search & import | Önce Renault/Dacia, sonra VW Grubu, Fiat/Stellantis, Ford, GM, … her biri gap raporuyla |
+| **WP4** | Marka sıralı deep search & import — 🟡 Renault/VW bitti | `oem-renault.rs` (23 Tier A sim doğrulandı, 78 model girdisi, CanZE parser) + `oem-vag.rs` (36 model, `.lbl`/DBC tarayıcı, VW DTC) + `docs/gaps_renault.md`, `docs/gaps_vag.md`; sırada: Fiat/Stellantis → Ford → GM → … |
 | **WP5** | Doğrulama & dokümantasyon | TDD, çevrimdışı testler, release build, fixture CI smoke, README/PLAN/ledger, iki OS CI |
 | **WP6** | Donanım/UI kararları | Gerçek adaptör/araç/DLL/KKL, native UI onayı, `--unsafe-write` politikası |
 
@@ -298,7 +308,7 @@ Puanlama rubriği (araç/marka başına): envanter+topoloji 20 · ECU tanımı 2
 | **M0** | ✅ WP0 bitti: 13. DTC partisi (1313 TR kod), testler + CI yeşil |
 | **M1** | ✅ Automotive-9 importer + DTC resolver 31.268 tekil kodla (31.272 ham) çalışıyor |
 | **M2** | ✅ ddt4all OEM motoru: 185 proje / 5.673 ECU + 5.673 kayıtlı `db.json` manifesti / 4,14M istek aranabilir; 179 model kataloğu; 165/179 araç bağlı; kapsam %44,3 → %90,9 |
-| **M3** | VW Grubu + VCDS `.lbl` külliyatı: ≥25 model ailesi, katalog + testler |
+| **M3** | 🟡 VW Grubu + VCDS `.lbl` külliyatı: 36 model ailesi (28 Tier A), 521 `.lbl` (497 parse/7.070 blok), 7 DBC (618 mesaj/7.274 sinyal), 9.137 VW DTC; ECU JSON/ODX eksik (`BLOCKED-USER-SEARCH`) |
 | **M4** | Diğer marka grupları: Fiat/Stellantis, Ford, GM, Hyundai/Kia, Toyota, Mercedes, BMW, Nissan/Honda/Mitsubishi, EV |
 | **M5** | Donanım doğrulaması (sağlanınca) + tüm büyük gruplarda yüksek OEM kapsamı |
 
@@ -351,7 +361,9 @@ Ayrıntılı plan ve araç takibi: **[PLAN.md](PLAN.md) §10–§11** · **[VEHI
 | :--- | :--- |
 | [docs/README_DETAILED.md](docs/README_DETAILED.md) | Tam özellik referansı (eski uzun README'den taşınan tüm komutlar, modüller, formatlar, örnekler) |
 | [PLAN.md](PLAN.md) | Yaşayan plan: mevcut durum, PAD9 LINK gap analizi, OEM içerik derinliği hedefi, marka sıralı yürütme, backlog |
-| [VEHICLE_COVERAGE.md](VEHICLE_COVERAGE.md) | 179 araçlık kapsama listesi, marka yüzdeleri, eksikler, sonraki adımlar |
+| [VEHICLE_COVERAGE.md](VEHICLE_COVERAGE.md) | 179 araçlık kapsama listesi (yıllar/Tier dahil), marka yüzdeleri, eksikler, sonraki adımlar |
+| [docs/gaps_renault.md](docs/gaps_renault.md) | Renault/Dacia WP4 gap raporu: 23 Tier A doğrulama tablosu, Tier B, kaynak ledger, deep-search promptu |
+| [docs/gaps_vag.md](docs/gaps_vag.md) | VW Grubu WP4 gap raporu: 36 model kataloğu, `.lbl`/DBC/Caruspex/DTC ledger, deep-search promptu |
 | [OpenLaunch_TR_Implementation_Guide.md](OpenLaunch_TR_Implementation_Guide.md) | Orijinal donanım kiti ve marka bazlı mühendislik planı |
 | [README.md](README.md) | Bu README'nin İngilizcesi |
 | [LICENSE](LICENSE) | GPL-3.0 |

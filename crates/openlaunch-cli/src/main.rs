@@ -120,6 +120,7 @@ flags:\n\
   oem-vehicle <dir> <code|name> [max_functions]      OEM vehicle detail: ECUs, linked ECU files, guided OEM routines\n\
   oem-renault <oem_dir> [all|model_id|code] [renault_data_dir]  Renault/Dacia Tier A catalog + simulator verification (+ external data summary)\n\
   oem-renault <oem_dir> dtc <code> [canze_dir]       CanZE EV DTC lookup (Renault Zoe/Twingo/Twizy)\n\
+  oem-vag <vag_dir> [dtc <code> [auto9_dir]]         VW Group catalog + VCDS .lbl/DBC/Caruspex scan (+ Automotive-9 VW DTC lookup)\n\
   obdex <path> [code]    look up one OBDex entry, or summarize the database\n\
   odx <file|dir|pdx> [variant]                       summarize an ODX-D database or a flattened variant (inheritance/exclusions)\n\
   lbl <labels_dir> <part_number> [address]           resolve a VCDS .lbl label file (REDIRECT chains, blocks/fields)\n\
@@ -1577,6 +1578,56 @@ fn run(parsed: &Parsed) -> Result<String> {
                     ("model".into(), Json::Object(model_entries)),
                 ])))
             }
+        }
+        "oem-vag" => {
+            let dir = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing VAG data dir\n{USAGE}")))?;
+            if args.get(2).map(String::as_str).is_some_and(|a| a.eq_ignore_ascii_case("dtc")) {
+                let code = args.get(3).map(String::as_str).ok_or_else(|| {
+                    Error::Protocol(format!("missing DTC code\n{USAGE}"))
+                })?;
+                let auto9_dir = args
+                    .get(4)
+                    .map(String::as_str)
+                    .unwrap_or("data/automotive9");
+                let db = openlaunch_core::automotive9::Auto9Db::load(auto9_dir)?;
+                let matches = openlaunch_core::oem_vag::vag_dtc_lookup(&db, code);
+                let list: Vec<Json> = matches
+                    .iter()
+                    .map(|(mfr, description)| {
+                        Json::Object(vec![
+                            ("manufacturer".into(), Json::String(mfr.clone())),
+                            (
+                                "description".into(),
+                                Json::String(description.clone()),
+                            ),
+                        ])
+                    })
+                    .collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-vag".into())),
+                    ("mode".into(), Json::String("dtc".into())),
+                    (
+                        "code".into(),
+                        Json::String(code.trim().to_ascii_uppercase()),
+                    ),
+                    ("auto9_dir".into(), Json::String(auto9_dir.to_string())),
+                    ("count".into(), Json::Number(list.len() as f64)),
+                    ("matches".into(), Json::Array(list)),
+                ])));
+            }
+            let sources = openlaunch_core::oem_vag::scan_vag_dir(dir)?;
+            let report = openlaunch_core::oem_vag::vag_report_json(Some(&sources));
+            let mut entries = vec![
+                ("command".into(), Json::String("oem-vag".into())),
+                ("root".into(), Json::String(dir.to_string())),
+            ];
+            if let Json::Object(fields) = report {
+                entries.extend(fields);
+            }
+            Ok(json::stringify(&Json::Object(entries)))
         }
         "seedkeys" => {
             let list: Vec<String> = openlaunch_core::seedkey::SEEDKEY_ALGOS
@@ -5572,6 +5623,7 @@ const MCP_READ_ONLY_COMMANDS: &[&str] = &[
     "oem-search",
     "oem-vehicle",
     "oem-renault",
+    "oem-vag",
 ];
 
 /// Flags that could escape read-only mode or write files; rejected in
@@ -7409,6 +7461,78 @@ mod tests {
             "33E2".into(),
             "/nonexistent-canze-dir-xyz".into(),
         ];
+        assert!(run(&parsed).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn oem_vag_cli_scan_and_dtc() {
+        let tmp = std::env::temp_dir().join(format!(
+            "openlaunch-oem-vag-cli-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let vag = tmp.join("vag");
+        let auto9 = tmp.join("auto9");
+        std::fs::create_dir_all(vag.join("Labels")).unwrap();
+        std::fs::create_dir_all(vag.join("caruspex")).unwrap();
+        std::fs::create_dir_all(vag.join("dtc")).unwrap();
+        std::fs::create_dir_all(&auto9).unwrap();
+        std::fs::write(
+            vag.join("Labels").join("000-000-001-AA.lbl"),
+            "001,0,Title\n001,1,Field\n",
+        )
+        .unwrap();
+        std::fs::write(
+            vag.join("sample.dbc"),
+            "BO_ 256 Engine: 8 ECU\n SG_ Rpm : 0|16@1+ (0.25,0) [0|16383.75] \"rpm\" ECU\n",
+        )
+        .unwrap();
+        std::fs::write(vag.join("caruspex").join("renault.csv"), "# header\n").unwrap();
+        std::fs::write(vag.join("dtc").join("vw.json"), "{}").unwrap();
+        std::fs::write(
+            auto9.join("Volkswagen.json"),
+            r#"{"P0301":"VW misfire","P0420":"VW catalyst"}"#,
+        )
+        .unwrap();
+        let v = vag.to_string_lossy().to_string();
+        let a = auto9.to_string_lossy().to_string();
+
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec!["oem-vag".into(), v.clone()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"command\":\"oem-vag\""), "{out}");
+        assert!(out.contains("\"models_total\":36"), "{out}");
+        assert!(out.contains("\"tier_a_total\":28"), "{out}");
+        assert!(
+            out.contains("\"label_files\":1,\"labels_parsed\":1,\"label_blocks\":1,\"dbc_files\":1,\"dbc_messages\":1,\"dbc_signals\":1,\"caruspex_files\":1,\"other_files\":1"),
+            "{out}"
+        );
+
+        parsed.args = vec![
+            "oem-vag".into(),
+            v.clone(),
+            "dtc".into(),
+            "p0301".into(),
+            a.clone(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"dtc\""), "{out}");
+        assert!(out.contains("\"count\":1"), "{out}");
+        assert!(out.contains("\"manufacturer\":\"Volkswagen\""), "{out}");
+        assert!(out.contains("\"description\":\"VW misfire\""), "{out}");
+        parsed.args = vec![
+            "oem-vag".into(),
+            v.clone(),
+            "dtc".into(),
+            "P9999".into(),
+            a.clone(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"count\":0"), "{out}");
+        parsed.args = vec!["oem-vag".into()];
+        assert!(run(&parsed).is_err());
+        parsed.args = vec!["oem-vag".into(), "/nonexistent-vag-dir-xyz".into()];
         assert!(run(&parsed).is_err());
         let _ = std::fs::remove_dir_all(&tmp);
     }
