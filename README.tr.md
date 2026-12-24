@@ -1,0 +1,368 @@
+# OpenLaunch-TR (Türkçe)
+
+**Çok markalı araçlar için açık, std-only Rust diyagnostik platformu — önce simülatör, güvenlik kontrollü, Launch X-431 PAD9 LINK özellik setine yaklaşmayı hedefliyor.**
+
+> Kişisel, ticari olmayan proje. Simülatör, protokoller ve veri importer'ları geniş ve testli; gerçek araç donanım doğrulaması henüz bekliyor. Bu README rehber turu: şu an ne var, hangi araçlar kapsanıyor, nasıl tasarlandı ve nereye gidiyor.
+
+**Türkçe** · [English](README.md) · [Tam özellik referansı](docs/README_DETAILED.md) · [Yaşayan plan](PLAN.md) · [Araç kapsama listesi](VEHICLE_COVERAGE.md)
+
+---
+
+## 1. Şu anki durum — tek bakışta
+
+> Görsel özet; resmi skor değil. Resmi takip: [PLAN.md](PLAN.md) · araç başına yüzdeler: [VEHICLE_COVERAGE.md](VEHICLE_COVERAGE.md).
+
+```text
+Simülatörde çekirdek teşhis       ████████████████████░  ✅ geniş — 10 marka paketi, UDS/KWP/OBD
+Protokoller & taşımalar          ██████████████████░░░  ✅ kod + sim/fake-ELM/fake-DLL testli
+                                                          🔴 gerçek araç/adaptör koşusu bekliyor
+Atölye fonksiyonları & aktüatör   █████████████████░░░░  ✅ 21 rehberli + 10 aktüatör + akü testi
+Veri import & analiz              ██████████████████░░░  ✅ ddt4all/OBDb/OBDex/ODX/.lbl/.x431/DBC
+CLI · REPL · Web GUI · MCP        ████████████████░░░░░  ✅ web GUI + canlı grafik + salt-okunur MCP
+OEM araç/model derinliği          ███████░░░░░░░░░░░░░░  🟡 179 ddt4all aracı (Renault/Nissan/
+                                                          Daimler/Lada); VW Grubu vb. yol haritasında
+Gerçek donanım doğrulaması        ░░░░░░░░░░░░░░░░░░░░░  🔴 henüz gerçek araç/ELM/J2534/KKL yok
+Native tablet/masaüstü UI         ░░░░░░░░░░░░░░░░░░░░░  ⬜ ertelendi — şu an web GUI ön planda
+```
+
+**Şu an kanıtlanmış:** bellek-içi simülatör, sentetik fixture'lar, fake ELM/J2534 taşımaları ve çevrimdışı testlerle çalışan her şey.
+**Henüz kanıtlanmamış:** gerçek araçlar, gerçek ELM327/STN adaptörleri, gerçek J2534 DLL'leri, gerçek KKL seri K-line ve native UI.
+
+---
+
+## 2. Hızlı başlangıç (donanım ve indirme gerekmez)
+
+Gereken: Rust araç zinciri, Linux veya Windows. Harici crate yoktur.
+
+```sh
+cargo build --workspace --release --offline --locked
+
+export PATH="$HOME/.cargo/bin:$PATH"
+./target/release/openlaunch-cli brands
+./target/release/openlaunch-cli health renault
+./target/release/openlaunch-cli read-dtc renault 0
+./target/release/openlaunch-cli obd-live renault 0C,05,42 3
+./target/release/openlaunch-cli dtc-code P0301
+./target/release/openlaunch-cli web 127.0.0.1:8080   # tarayıcı: http://127.0.0.1:8080/
+```
+
+Başlatıcı (terminal kapanmaz):
+
+```sh
+./openlaunch.sh          # web GUI
+./openlaunch.sh brands   # herhangi bir CLI komutu
+```
+
+Testler (çevrimdışı):
+
+```sh
+cargo test --workspace --offline --locked
+```
+
+---
+
+## 3. Hangi araçları kapsıyoruz?
+
+Üç katman var — simülatör marka paketleri (tüm yığını test etmek için) ile içe aktarılan OEM araç verisini (gerçek içerik derinliği) karıştırmayalım.
+
+### 3.1 Dahili simülatör marka paketleri — 10 marka × 8–9 ECU (bugün çalışıyor)
+
+| Marka paketi | ECU | Örnek model aileleri* | Simüle edilen |
+| :--- | :---: | :--- | :--- |
+| **Renault / Dacia** | 9 | Clio, Megane, Captur, Kadjar, Duster, Logan/Sandero | motor, ABS, body/UCH, şanzıman, SRS, kadran, EPS, HVAC, park |
+| **Fiat / Stellantis** | 9 | Egea/Tipo, Panda, 500, Doblo, Alfa Giulietta | motor, ABS, BCM, şanzıman, SRS, kadran, EPS, HVAC, park |
+| **Ford** | 9 | Focus, Fiesta, Kuga, Puma, Transit | PCM, ABS, BCM, şanzıman, SRS, kadran, EPS, HVAC, park |
+| **VAG (VW/Audi/Seat/Skoda)** | 8 | Golf, Passat, Polo, Octavia, A3, Leon | motor, şanzıman, ABS, SRS, kadran, EPS, HVAC, park |
+| **Hyundai** | 9 | i20, i30, Tucson, Santa Fe, Kona | motor, ABS, body, şanzıman, SRS, kadran, EPS, HVAC, park |
+| **Kia** | 9 | Ceed, Sportage, Sorento, Stonic | motor, ABS, body, şanzıman, SRS, kadran, EPS, HVAC, park |
+| **Toyota** | 9 | Corolla, Yaris, C-HR, RAV4 | motor, ABS, body, şanzıman, SRS, kadran, EPS, HVAC, park |
+| **Opel** | 9 | Astra, Corsa, Insignia, Mokka | motor, ABS, body, şanzıman, SRS, kadran, EPS, HVAC, park |
+| **BMW / MINI** | 9 | 3/5 Serisi, X1/X3, MINI | DME, DSC, CAS, EGS, SRS, KOMBI, EPS, HVAC, PDC |
+| **Mercedes-Benz** | 9 | A/C/E/S sınıfı, GLC/GLE, Sprinter/Vito | ME, ESP, SAM, şanzıman, SRS, kadran, EPS, HVAC, park |
+
+\* Model adları ilgili pazar segmentini temsil eder; paketler oturum/güvenlik kapılı, yazılabilir DID `F199`, simüle rutinler ve canlı sinyalli jenerik 8–9 ECU topolojileridir. Henüz modele özel OEM veritabanı değillerdir.
+
+### 3.2 İçe aktarılmış OEM araç projeleri — lokal ddt4all verisinde 179 gerçek araç
+
+Lokal `data/ddt4all/` veritabanı (5.674 ECU tanım JSON'u, ~4,14 milyon request, 58.733 kimlik kaydı) şunları içeriyor:
+
+| Grup | Model | ECU dosya eşleşmesi* | Ortalama tamamlanma** |
+| :--- | ---: | ---: | ---: |
+| **Renault Grubu** (Renault, Alpine, RSM, Mobilize) | 132 | 91/132 | 47.2% |
+| **Dacia** | 17 | 12/17 | 47.6% |
+| **Nissan** | 20 | 7/20 | 28.8% |
+| **Mercedes-Benz / Daimler / Smart** | 6 | 2/6 | 38.3% |
+| **Lada** | 4 | 0/4 | 20.0% |
+| **Toplam gerçek araç** | **179** | **112/179 (62.6%)** | **44.3%** |
+
+\* Dosya adı token eşleşmesi (içerik deep search ile artacak). \** Rubrik: envanter+topoloji 20 · ECU dosyası 25 · marka paketi 10 · OEM katalog 15 · OEM DTC 15 · guided/sim testi 10 · gerçek araç doğrulaması 5. Gerçek araç doğrulaması tüm modellerde %0'dır.
+
+Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları, CAN/DoIP ID sayıları, eksikler ve sonraki adımlarla araç araç liste: **[VEHICLE_COVERAGE.md](VEHICLE_COVERAGE.md)**.
+
+### 3.3 Yol haritasındaki marka grupları (OEM derinliği — aktif hedef)
+
+`PLAN.md` §10 marka sıralı genişlemeyi tanımlar. `0 model` = lokal ddt4all'da henüz proje yok; kaynaklar `VEHICLE_COVERAGE.md`'de.
+
+| Öncelik | Marka grubu | Bugün | Hedef | İlk kaynak adayları |
+| :---: | :--- | ---: | :--- | :--- |
+| **1** | Renault / Dacia / Alpine / RSM / Mobilize | 149 ddt4all | 179 + ECU katalog + guided fonksiyonlar | ddt4all, CanZE, OBDb Leaf, public Renault CLIP arşivleri |
+| **2** | **Volkswagen Grubu** (VW, Audi, Seat, Cupra, Skoda, Porsche, Bentley, Lamborghini) | **0** | **≥25 model ailesi** + `.lbl` külliyatı + DBC/ODX | `jazdw/vag-blocks` `.lbl`, OPEN-Vag, PyVCDS, Caruspex, opendbc `volkswagen`, ODX/PDX, Automotive-9 `Volkswagen` (9.137 DTC) |
+| 3 | Fiat / Alfa Romeo / Lancia / Jeep / Chrysler / Peugeot / Citroën / DS / Opel / Maserati | 0 | ≥20 model ailesi | Automotive-9 Fiat/Alfa/Chrysler, opendbc `chrysler`/`psa`, PSA seedkey |
+| 4 | Ford / Mazda | 0 | ≥12 model | Automotive-9 Ford, opendbc `ford`/`mazda`, obd2-core |
+| 5 | GM (Opel, Chevrolet, Cadillac, GMC, Buick) | 0 | ≥10 model | Automotive-9 GM, opendbc `gm`/`cadillac` |
+| 6 | Hyundai / Kia / Genesis | 0 | ≥12 model | opendbc `hyundai`, Caruspex, GDS/KDS arşivleri |
+| 7 | Toyota / Lexus / Daihatsu | 0 | ≥10 model | opendbc `toyota`, Caruspex, Techstream arşivleri |
+| 8 | Mercedes-Benz / Smart / Maybach | 6 ddt4all | ≥10 model | ddt4all, openStar, ediabaslib, ODX/odxtools |
+| 9 | BMW / MINI / Rolls-Royce | 0 | ≥10 model | ediabaslib, BimmerDis, Caruspex, opendbc BMW DBC, ODX |
+| 10 | Nissan / Infiniti | 20 ddt4all | ≥25 model | ddt4all, opendbc `nissan`, Automotive-9 Nissan |
+| 11 | Honda / Acura | 0 | ≥6 model | Automotive-9 Honda, opendbc `honda` |
+| 12 | Mitsubishi | 0 | ≥5 model | Automotive-9 Mitsubishi, OBDex |
+| 13 | Lada | 4 ddt4all | ≥6 model | ddt4all, public Lada verileri |
+| 14 | EV özel (Tata Nexon EV, Renault Zoe, Nissan Leaf) | Zoe/Leaf kısmi | NexonEV + Zoe + Leaf batarya/SOH/PID | NexonEV-ECU-PIDs, CanZE, OBDb Leaf |
+| 15 | Diğer global (Subaru, Suzuki, Volvo/Polestar, JLR, Tesla, BYD, MG, Chery/Geely/GWM, Rivian) | 0 | opendbc marka klasörleri + online arama | opendbc, Caruspex, ODX |
+
+### 3.4 DTC sözlükleri (arıza kodu bilgisi)
+
+- **OBDex:** 9.533 jenerik DTC kaydı (başlık, nedenler, belirtiler) lokal mevcut.
+- **Builtin TR tablosu:** 1.217 kod Türkçe çevrili; +96 kodluk parti işlemde (WP0) → 1.313.
+- **Automotive-9:** 10 markada 31.272 üreticiye özel kod (Fiat, Alfa Romeo, Chrysler, BMW, Ford, GM, Honda, Mitsubishi, Nissan, Volkswagen) — kişisel lokal kullanım için onaylandı; importer WP1/WP2'de.
+
+---
+
+## 4. Neler bitti? (uygulanmış ve testli)
+
+```text
+✅ Protokoller   UDS (ISO 14229) · KWP2000 · KWP1281 (sim) · OBD-II SAE J1979 mod 01/02/03/06/07/09/0A
+                 ISO-TP (SF/FF/CF/FC) · CAN FD · Linux SocketCAN · DoIP · ELM327/STN · J2534 v04.04 (Win)
+✅ Teşhis        scan · sweep · identify · VIN decode · DID oku/yaz (sim) · rutinler · DTC oku/sil (sim)
+                 reset sonrası oturum/security otomatik geri yükleme · NRC 0x78 ResponsePending
+✅ Atölye        21 rehberli fonksiyon (yağ sıfırlama, DPF regen, EPB, ABS hava, gaz kelebeği, enjektör kodlama,
+                 proxy alignment, BSI reset, …) · 10 aktüatör testi · 4 adımlı akü/alternatör testi
+✅ Import        ddt4all projects.json + ECU XML/JSON (5.674 dosya doğrulandı) · OBDb (Leaf any-mode live)
+                 OBDex YAML · ODX/PDX (varyant, TEXTTABLE, truncation, DTC-DOP) · VCDS .lbl (REDIRECT)
+                 LAUNCH .x431/.dzx logları · DBC parser · Torque denklemleri
+✅ Analiz        JSON + yazdırılabilir HTML sağlık raporu · JSONL canlı loglar · Pearson korelasyon
+✅ Güvenlik      16 seed-key algoritması (UnlockECU portları, PSA, VW/Audi SA2 VM) · salt-okunur kapı
+✅ Arayüzler     CLI · REPL · canlı grafikli Web GUI · salt-okunur MCP endpoint (POST /mcp) · başlatıcı
+✅ Kalite        TDD, son yeşil commit'te 260 core + 28 CLI testi, Linux + Windows CI, çevrimdışı test/build
+```
+
+**Henüz bitmeyenler (dürüst liste):**
+
+```text
+⬜ WP0  13. TR DTC partisi (P0670 eksik; uncommitted kırmızı test)
+⬜ WP1/WP2  Automotive-9 lokal veri (31.272 kod) + automotive9 importer/resolver
+⬜ WP3  ddt4all OEM katalog/arama (oem-stats/oem-search/oem-vehicle), 179 model kataloğu, guided OEM fonksiyonlar
+⬜ WP4  Marka sıralı deep search (Renault/Dacia aktif → VW Grubu → Fiat/Stellantis → Ford → GM → …)
+⬜ Gerçek donanım doğrulaması: ELM/STN adaptör, J2534 DLL, KKL seri link, gerçek araçlar
+⬜ Native masaüstü/tablet/Android UI (web GUI var; Tauri indirme onayı gerekli)
+⬜ --unsafe-write / gerçek modda güvenli yazma motoru (açık politika kararı)
+```
+
+---
+
+## 5. Mimari (görsel)
+
+```text
+                         ┌───────────────────────────────────────────────────────┐
+                         │                  openlaunch-cli                       │
+                         │   CLI  ·  REPL  ·  Web GUI :8080  ·  MCP POST /mcp   │
+                         └──────────────────────────┬────────────────────────────┘
+                                                    │  run()  → JSON çıktısı
+        ┌───────────────────────────────────────────▼───────────────────────────────────────────┐
+        │                          openlaunch-core (std-only Rust)                              │
+        ├────────────────────────────────────────────────────────────────────────────────────────┤
+        │ Teşhis       │ UDS client · KWP2000 · KWP1281(sim) · OBD-II J1979 · DTC resolver        │
+        │ Atölye       │ 21 rehberli fonksiyon · 10 aktüatör · akü testi · makro runner           │
+        │ Import       │ ddt4all · OBDb · OBDex · ODX/PDX · .lbl · .x431/.dzx · DBC · denklem     │
+        │ Analiz       │ health JSON/HTML · canlı loglar · korelasyon · provenance işaretleri     │
+        │ Güvenlik     │ seed-key türeticileri (16) · SA2 VM · güvenlik kapısı (--mode real RO)   │
+        │ Simülatör    │ MockTransport: 10 marka × 8–9 ECU, oturum/güvenlik, canlı sinyaller       │
+        └───────────────────────────────────────────┬───────────────────────────────────────────┘
+                                                    │  Transport trait
+        ┌──────────────────┬──────────────────┬─────┴──────────────┬──────────────────┬────────────────┐
+        │ Dahili sim       │ ELM327 / STN     │ SocketCAN / CAN FD │ DoIP (ISO 13400) │ J2534 DLL      │
+        │ bellek içi       │ seri veya TCP    │ Linux vcan / iface │ TCP              │ yalnız Windows │
+        └──────────────────┴──────────────────┴────────────────────┴──────────────────┴────────────────┘
+                                                    │
+                         data/ (lokal, opsiyonel): ddt4all · OBDb · OBDex · Automotive-9 ·
+                                  VCDS etiketleri · ODX/PDX · DBC · kayıtlı loglar
+```
+
+### Teşhis akışı
+
+```text
+CLI / Web / MCP
+      │  argümanlar (ör. health renault)
+      ▼
+  komut ayrıştırıcı ─▶ transport aç  (bayrak yok → bellek içi simülatör; --elm/--can/--doip/--j2534 → donanım)
+      │                                  │
+      │                                  ▼
+      │                    Transport trait (çerçeve gir / çerçeve çık)
+      │                                  │
+      │                    UDS / OBD / KWP istemcisi
+      │                                  │
+      │                    GÜVENLİK KAPISI (--mode real: yalnız okuma servisleri)
+      │                                  │
+      │                                  ▼
+      │                    ECU veya dahili simülatör
+      │                                  │
+      └──────────── JSON sonuç ◀─────────┘
+                         │
+             ┌───────────┴────────────┐
+             ▼                        ▼
+       terminal / script      Web GUI canlı grafik
+                              health HTML raporu
+                              MCP tool sonucu
+```
+
+---
+
+## 6. Tasarım ve neden bu yolu seçtik?
+
+| Karar | Neden |
+| :--- | :--- |
+| **std-only Rust (sıfır crate)** | Çevrimdışı derleme/test, bağımlılık indirmesi yok, Linux/Windows'ta tekrarlanabilir, küçük ikililer, protokol baytları üzerinde tam kontrol. Kendi JSON/XML/YAML-altküme parser'larımız derlemeyi kendi kendine yeterli tutar. |
+| **Simülatör-öncelikli** | Araç veya adaptör olmadan tüm teşhis akışlarını geliştirip test etmeyi sağlar: deterministik ECU yanıtları, oturum/güvenlik kapıları, canlı sinyaller, rutinler, OBD PID'leri. Tüm taşımalar aynı `Transport` trait'ini uygular; gerçek donanım aynı kodun altına takılır. |
+| **Güvenlik kapısı çekirdekte** | Gerçek mod **tasarım gereği salt-okunurdur** (UDS `0x19/0x21/0x22/0x3E`, OBD `01/02/03/06/07/09/0A`). Yazma/silme/kontrol servisleri çerçeve gönderilmeden engellenir. MCP ayrıca whitelist-only ve zorunlu salt-okunurdur. |
+| **Veri odaklı importer'lar, sabit OEM verisi değil** | OEM kapsamı devasa ve farklı formatlarda gelir (ddt4all JSON/XML, OBDb JSON, OBDex YAML, ODX XML, VCDS `.lbl`, `.x431` binary, DBC). Parser'lar Rust'ta; veri `data/` altında; kapsam kod yazmadan veri ekleyerek büyür. |
+| **JSON-öncelikli CLI + ortak `run()`** | Her komut JSON üretir; terminal, web GUI, makrolar ve MCP aynı komut çalıştırıcıyı ve güvenlik kurallarını paylaşır. |
+| **Marka paketleri + simülatör iskele olarak** | Gerçek araç doğrulamasından önce tam ve test edilebilir bir ürün yüzeyi verir (10 marka, 8–9 ECU, DTC, canlı veri, rutinler); gerçek araç derinliği lokal OEM importlarıyla eklenir. |
+| **Provenance & dürüstlük** | Simülatör/import verisi işaretlenir (`provenance`, `unconfirmed`), test sayıları ve eksikler dürüstçe raporlanır, donanım yolları gerçek araçta kanıtlanana kadar açıkça "doğrulanmadı" kalır. |
+
+---
+
+## 7. Hedefler — ana hedefler ve ara hedefler
+
+### Ana hedef (kuzey yıldızı)
+
+> **OpenLaunch-TR'yi Launch X-431 PAD9 LINK özellik setine ve kapasitesine olabildiğince yaklaştırmak** — çok markalı teşhis, rehberli atölye fonksiyonları, canlı veri, veri importu — proje kişisel, çevrimdışı-öncelikli, std-only ve güvenlik kontrollü kalarak.
+
+### Ana hedefler (H1–H5)
+
+| ID | Ana hedef | Ne demek? | Durum |
+| :---: | :--- | :--- | :--- |
+| **H1** | **OEM içerik derinliği** | Marka → model → ECU → request → DTC/guided fonksiyon kapsamını grup grup genişletmek | 🟡 **aktif ana hedef** — 179 ddt4all aracı; VW Grubu vb. yol haritasında |
+| **H2** | **Özellik genişliği & atölye** | Protokoller, teşhis, 21 rehberli fonksiyon, 10 aktüatör, akü testi, makrolar, simülasyon | ✅ simülatörde geniş; OEM importlarıyla büyüyor |
+| **H3** | **Donanım-doğrulanmış güvenilirlik** | Gerçek ELM/STN, J2534 DLL, KKL seri link, gerçek araçlar | 🔴 bloke — araç/donanım gerekli |
+| **H4** | **Kullanılabilir arayüzler & native UI** | CLI, REPL, Web GUI, MCP → native masaüstü/tablet/Android | 🟡 CLI/Web/MCP hazır; native UI ertelendi (indirme onayı) |
+| **H5** | **Güvenlik, provenance, kalite** | Salt-okunur gerçek mod, TDD çevrimdışı testler, Linux+Windows CI, kaynak/lisans ledger'ı | ✅ kurulu; yeni işler bunu yeşil korumalı |
+
+### Ara hedefler A — Marka grupları (yürütme sırası, marka kapısı)
+
+Bir marka tamamlanır, sonra sıradaki başlar. Marka ancak tüm deep search + entegrasyon + eksik raporu bittikten sonra kapanır. Eksik veri ikinci aramadan sonra hâlâ bulunamazsa **kullanıcı deep-search prompt'u** üretilir (`BLOCKED-USER-SEARCH`).
+
+```text
+1  Renault / Dacia / Alpine / RSM / Mobilize   ◀── AKTİF (149 model; 103 ECU eşl.; 46 eksik)
+2  Volkswagen Grubu (VW/Audi/Seat/Cupra/Skoda/Porsche/...)   hedef ≥25 model ailesi
+3  Fiat / Alfa Romeo / Stellantis (Peugeot, Citroën, Opel, … dahil)
+4  Ford / Mazda
+5  GM (Opel, Chevrolet, Cadillac, GMC, Buick)
+6  Hyundai / Kia / Genesis
+7  Toyota / Lexus / Daihatsu
+8  Mercedes-Benz / Smart / Maybach
+9  BMW / MINI / Rolls-Royce
+10 Nissan / Infiniti
+11 Honda / Acura
+12 Mitsubishi
+13 Lada
+14 EV özel (Nexon EV, Renault Zoe, Nissan Leaf)
+15 Diğer global markalar (Subaru, Suzuki, Volvo/Polestar, JLR, Tesla, BYD, MG, Rivian, …)
+```
+
+Puanlama rubriği (araç/marka başına): envanter+topoloji 20 · ECU tanımı 25 · marka paketi 10 · OEM katalog/arama 15 · OEM DTC kaynağı 15 · guided/sim testi 10 · gerçek araç doğrulaması 5. Donanım olmadan üst sınır **%95**.
+
+### Ara hedefler B — Yakın dönem iş paketleri (WP0–WP6)
+
+| WP | Kapsam | Çıktı |
+| :--- | :--- | :--- |
+| **WP0** | Bekleyen 13. TR DTC partisi (`P0670` eksik) | 1217 → 1313 kod; test/CI yeşil |
+| **WP1** | Lokal OEM veri toplama | `data/automotive9` (31.272 kod), `data/vag-labels`, `data/nexon`, `data/opendbc`, seçmeli diğer kaynaklar |
+| **WP2** | Automotive-9 importer | `automotive9.rs` + CLI + 3-katman DTC resolver (`dtc_source:"auto9:<marka>"`) |
+| **WP3** | ddt4all OEM motoru | `oem-stats`/`oem-search`/`oem-vehicle`, cache, 179 model kataloğu, guided OEM fonksiyonlar, health OEM bölümü |
+| **WP4** | Marka sıralı deep search & import | Önce Renault/Dacia, sonra VW Grubu, Fiat/Stellantis, Ford, GM, … her biri gap raporuyla |
+| **WP5** | Doğrulama & dokümantasyon | TDD, çevrimdışı testler, release build, fixture CI smoke, README/PLAN/ledger, iki OS CI |
+| **WP6** | Donanım/UI kararları | Gerçek adaptör/araç/DLL/KKL, native UI onayı, `--unsafe-write` politikası |
+
+### Ara hedefler C — Kilometre taşları
+
+| Kilometre taşı | Sonuç |
+| :--- | :--- |
+| **M0** | WP0 bitti: 13. DTC partisi, testler + CI yeşil |
+| **M1** | Automotive-9 importer + DTC resolver 31.272 kodla çalışıyor |
+| **M2** | ddt4all OEM motoru: 185 proje / 5.674 ECU / 4,1M istek aranabilir; 179 model kataloğu |
+| **M3** | VW Grubu + VCDS `.lbl` külliyatı: ≥25 model ailesi, katalog + testler |
+| **M4** | Diğer marka grupları: Fiat/Stellantis, Ford, GM, Hyundai/Kia, Toyota, Mercedes, BMW, Nissan/Honda/Mitsubishi, EV |
+| **M5** | Donanım doğrulaması (sağlanınca) + tüm büyük gruplarda yüksek OEM kapsamı |
+
+### Paralel çalışma & subagent
+
+- **Marka kapısı seridir** (entegrasyon, skor, commit).
+- **Araştırma paralel olabilir:** bir markanın ddt4all içerik taraması, dış kaynak taraması ve sonraki markanın ön araştırması paralel şeritlerde yürüyebilir.
+- **Subagent'lar** yalnızca **tek yeni dosya** yazar (modül veya araştırma raporu), mevcut dosyaları değiştirmez, git çalıştırmaz. Ana ajan CLI/test/docs entegrasyonunu, test/release'i, commit+push ve iki OS CI doğrulamasını yapar.
+
+Ayrıntılı plan ve araç takibi: **[PLAN.md](PLAN.md) §10–§11** · **[VEHICLE_COVERAGE.md](VEHICLE_COVERAGE.md)**.
+
+---
+
+## 8. Teknik referans linkleri — nedir, neden kullanıyoruz?
+
+| Terim | Nedir? | Burada neden önemli? |
+| :--- | :--- | :--- |
+| [UDS (ISO 14229)](https://en.wikipedia.org/wiki/Unified_Diagnostic_Services) | CAN/DoIP üzerinden Birleşik Teşhis Servisleri | Modern ECU teşhisinin ana protokolü: oturumlar, güvenlik, DID, rutinler, DTC |
+| [OBD-II / SAE J1979](https://en.wikipedia.org/wiki/On-board_diagnostics) | Standart emisyon/teşhis arayüzü | Markalar arası jenerik salt-okunur erişim (mod 01/02/03/06/07/09/0A, PID, readiness) |
+| [KWP2000 (ISO 14230)](https://en.wikipedia.org/wiki/Keyword_Protocol_2000) | Keyword Protocol 2000 | 2012 öncesi Avrupa araçları K-line üzerinden |
+| [KWP1281](https://github.com/gmenounos/kw1281test) | Eski VAG blok protokolü | 2002 öncesi VW/Audi/Seat/Skoda ECU'ları; referans `gmenounos/kw1281test` (MIT) |
+| [ISO-TP (ISO 15765-2)](https://en.wikipedia.org/wiki/ISO_15765-2) | CAN üzerinde teşhis taşıma katmanı | Uzun UDS mesajlarını böler/birleştirir (SF/FF/CF/FC) |
+| [CAN FD](https://en.wikipedia.org/wiki/CAN_FD) | Esnek veri hızlı CAN | Yeni araçlar; 64 baytlık çerçeveler, ISO-TP escape framing |
+| [SocketCAN](https://docs.kernel.org/networking/can.html) | Linux CAN soket API'si | Harici crate olmadan doğrudan Linux CAN erişimi (raw FFI) |
+| [DoIP (ISO 13400)](https://en.wikipedia.org/wiki/DoIP) | Ethernet üzerinden teşhis | Modern Ethernet ağ geçitleri/araçlar (ör. BMW F/G serisi) |
+| [J2534 (SAE)](https://en.wikipedia.org/wiki/SAE_J2534) | Windows Pass-Thru DLL standardı | Ticari araçların kullandığı endüstri standardı adaptör arayüzü |
+| [ELM327 / STN](https://www.elmelectronics.com/products/ics/obd/elm327/) | Seri/TCP OBD adaptör çipleri | AT/ST komutlu ucuz USB/Bluetooth/Wi-Fi adaptörler |
+| [ODX (ASAM MCD-2 D)](https://www.asam.net/standards/detail/mcd-2-d/) · [odxtools](https://github.com/mercedes-benz/odxtools) | Standart OEM teşhis tanım formatı (ISO 22901) | Gerçek OEM veri sözlükleri: DOP'lar, compu yöntemleri, servisler, DTC-DOP'lar |
+| [ddt4all](https://github.com/cedricp/ddt4all) | Açık Renault/Dacia/Nissan teşhis uygulaması | ECU tanımları ve araç projeleri (lokal veri) |
+| [OBDb](https://github.com/OBDb) | Açık araç sinyal/PID tanımları | Topluluk signalset'leri, ör. Nissan Leaf batarya/SOH (CC BY-SA 4.0) |
+| [OBDex](https://github.com/foerbsnavi/OBDex) | Açık DTC ansiklopedisi (başlık/neden/belirti) | Jenerik arıza kodu açıklamaları ve rehberliği (CC0) |
+| [Automotive-9 DTC](https://gitlab.com/GhostTypes/dtc-codes) | 10 markada 31.272 üreticiye özel DTC | Kişisel kullanım için marka bazlı DTC açıklamaları (WP1/WP2) |
+| [opendbc](https://github.com/commaai/opendbc) | Topluluk DBC/sinyal veritabanı (MIT) | 15 markada CAN sinyal tanımları; DBC kataloğunu besler (WP4) |
+| [DBC formatı](https://www.csselectronics.com/pages/can-dbc-file-database-intro) | CAN veritabanı formatı (mesaj/sinyal/ölçek) | Ham CAN çerçevelerini mühendislik değerlerine çevirir |
+| [VCDS etiket dosyaları](https://ross-tech.com/vag-com/labelsredirect.html) | Ross-Tech `.lbl` ölçüm bloğu etiketleri | VAG ölçüm blokları/adaptasyon etiketleri; `.lbl` parser + REDIRECT çözümü |
+| [`.x431`/`.dzx` logları](https://github.com/ucukertz/x431-to-csv) | LAUNCH teşhis log formatları | Gerçek Launch loglarını yapısal/CSV veriye çevirme (MIT port) |
+| [MCP](https://modelcontextprotocol.io/) | Model Context Protocol (JSON-RPC) | AI/salt-okunur istemcilerin teşhis araçlarını çağırması; `POST /mcp` whitelist + zorunlu RO |
+| [SA2 bytecode VM](https://github.com/bri3d/sa2_seed_key) | VW/Audi seed-key bytecode algoritması | VAG ECU'ları için SecurityAccess anahtar türetimi |
+| [UnlockECU](https://github.com/jglim/UnlockECU) | Açık seed-key algoritma koleksiyonu | Birçok marka için portlanan 13 algoritma (MIT) |
+| [PSA seedkey](https://github.com/ludwig-v/psa-seedkey-algorithm) | PSA/Stellantis seed-key dönüşümü | PSA/Opel araçları için SecurityAccess (GPL-3.0) |
+| [Nexon EV ECU PID](https://github.com/amethyst8118/NexonEV-ECU-PIDs) · [CanZE](https://github.com/fesch/CanZE) | EV topluluk PID/veri referansları | Planlanan Tata Nexon EV / Renault Zoe veri entegrasyonu (WP4) |
+| [Caruspex](https://github.com/SenseiIssei/Caruspex) | Açık çok markalı teşhis projesi | Marka/ECU/fonksiyon verisi keşfi (seçmeli tarama) |
+| [VIN / WMI](https://en.wikipedia.org/wiki/Vehicle_identification_number) | Araç kimlik numarası / dünya üretici kodu | Marka/model-yılı tanıma ve otomatik VIN eşleme |
+
+---
+
+## 9. Doküman haritası
+
+| Belge | Ne için? |
+| :--- | :--- |
+| [docs/README_DETAILED.md](docs/README_DETAILED.md) | Tam özellik referansı (eski uzun README'den taşınan tüm komutlar, modüller, formatlar, örnekler) |
+| [PLAN.md](PLAN.md) | Yaşayan plan: mevcut durum, PAD9 LINK gap analizi, OEM içerik derinliği hedefi, marka sıralı yürütme, backlog |
+| [VEHICLE_COVERAGE.md](VEHICLE_COVERAGE.md) | 179 araçlık kapsama listesi, marka yüzdeleri, eksikler, sonraki adımlar |
+| [OpenLaunch_TR_Implementation_Guide.md](OpenLaunch_TR_Implementation_Guide.md) | Orijinal donanım kiti ve marka bazlı mühendislik planı |
+| [README.md](README.md) | Bu README'nin İngilizcesi |
+| [LICENSE](LICENSE) | GPL-3.0 |
+
+## 10. Proje düzeni
+
+```text
+crates/openlaunch-core/   std-only kütüphane: protokoller, istemciler, importer'lar, simülatör, sağlık, güvenlik
+crates/openlaunch-cli/    openlaunch-cli + openlaunch-sim + openlaunch-can-sim + openlaunch-doip-sim
+data/                     lokal veriler (ddt4all, OBDb, OBDex, …; repoda durabilir; repo sonra private)
+docs/                     ayrıntılı dokümantasyon (docs/README_DETAILED.md)
+macros/                   örnek JSON servis rutinleri
+openlaunch.sh             terminali açık tutan başlatıcı
+PLAN.md                   yaşayan plan, OEM yol haritası + marka kapısı
+VEHICLE_COVERAGE.md       araç kapsama takibi
+README.md / README.tr.md  kısa rehber (İngilizce / Türkçe)
+```
+
+## 11. Lisans ve üçüncü taraf veriler
+
+OpenLaunch-TR **GPL-3.0** lisanslıdır ([LICENSE](LICENSE)). Üçüncü taraf veri ve referanslar kendi lisanslarını ve atıflarını korur; kaynak/lisans ledger'ı [PLAN.md](PLAN.md) §4'te ve modül kaynak başlıklarındadır. `data/` altındaki veriler simülatörü derlemek/çalıştırmak için gerekli değildir.

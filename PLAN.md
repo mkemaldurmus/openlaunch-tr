@@ -1,8 +1,9 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 260 core + 28 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 260 core + 28 CLI on HEAD (all green, Linux + Windows CI); 13. TR DTC batch red test uncommitted (§10 WP0)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
+**Active OEM content depth goal (2026-12-24):** brand-by-brand model/ECU/DTC/function depth with a brand gate + parallel research/subagents — see §10–§11 and `VEHICLE_COVERAGE.md`.
 
 This file is the living plan. It supersedes the status parts of
 `OpenLaunch_TR_Implementation_Guide.md` (the original blueprint, kept for the
@@ -19,8 +20,12 @@ milestone and keep the numbers honest.
   `cargo test --workspace --offline --locked`; release builds with
   `cargo build --workspace --release --offline --locked`.
 - **No download > 50 MB without asking.** Current Linux path needs 0 MB of new
-  downloads. Large data (`ddt4all` `ecu.zip`, OBDex YAMLs) stays local under
-  `data/` (gitignored) and is never redistributed.
+  downloads. Large data (`ddt4all` `ecu.zip`, OBDex YAMLs, Automotive-9 JSON,
+  VCDS labels, DBC/ODX/PIDs) is kept under `data/`. **User decision
+  (2026-12-24):** data may live in the repo under `data/` (repo will be made
+  private later); unlicensed sources are allowed for this personal,
+  non-commercial project; public/closed tool data available online may be used.
+  Keep the source/license ledger current and never copy closed-source code.
 - **Safety:** `--mode sim` allows write tests (DTC clear, write DID, routines).
   `--mode real` is read-only, enforced in core: UDS `0x19/0x21/0x22/0x3E` and
   OBD modes `01/02/03/06/07/09/0A` allowed (`0x21` = ReadDataByLocalIdentifier,
@@ -448,15 +453,19 @@ milestone and keep the numbers honest.
 
 ---
 
-## 4. Data & licensing ledger (local-only, `data/` is gitignored)
+## 4. Data & licensing ledger (`data/`; repo'da durabilir, repo private yapılacak)
 
 | Data | Path | Size | License | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| ddt4all `projects.json` | `data/ddt4all/projects.json` | 5.2 MB | GPL-3.0 (third-party data) | local only, importer verified |
-| ddt4all `ecu-json/` (from `ecu.zip`, 462 MiB) | `data/ddt4all/ecu-json/` | 5,674 files, ~3.5 GB | GPL-3.0 | local only; batch parse verified; full index built |
-| OBDex `*_enriched.yaml` | `data/obdex/` | ~33 MB | CC0-1.0 (data), MIT (code) | local only; 9,533 codes |
-| OBDb/Nissan-Leaf | `data/obdb/nissan-leaf.json` | 77 KB | CC BY-SA 4.0 | local only; imported, battery signals verified |
+| ddt4all `projects.json` | `data/ddt4all/projects.json` | 5.2 MB | GPL-3.0 (third-party data) | kept in `data/`; 185 proje (184 araç + All), importer verified |
+| ddt4all `ecu-json/` (from `ecu.zip`, 462 MiB) | `data/ddt4all/ecu-json/` | 5,674 files, ~3.5 GB | GPL-3.0 | kept in `data/`; 5.674 ECU JSON, **4.137.982 request**, **58.733 autoidents**; OEM motoru WP3 |
+| OBDex `*_enriched.yaml` | `data/obdex/` | ~33 MB | CC0-1.0 (data), MIT (code) | kept in `data/`; 9,533 codes |
+| OBDb/Nissan-Leaf | `data/obdb/nissan-leaf.json` | 77 KB | CC BY-SA 4.0 | kept in `data/`; imported, battery signals verified |
 | OBDb Chevrolet Bolt (earlier) | local (if kept) | small | CC BY-SA 4.0 | importer verified earlier |
+| Automotive-9 DTC JSON (10 marka, 31.272 kod) | `data/automotive9/` (WP1) | ~470 KB | **yok** (`license: null`) | **user decision 2026-12-24: personal/noncommercial → kullan (WP2 importer); repo private later** |
+| VCDS `.lbl` külliyatı (`jazdw/vag-blocks`) | `data/vag-labels/` (WP1) | ~473 KB repo | GPL-3.0 | gerçek `.lbl` dosyaları; `.lbl` resolver ile kullanılacak |
+| NexonEV ECU PID'leri | `data/nexon/` (WP1) | ~929 KB | **yok** | personal project → kullan (WP4 EV) |
+| opendbc seçmeli DBC'ler | `data/opendbc/` (WP1) | repo 44 MB | MIT | 15 marka klasörü + 61 DBC; seçmeli kullanılacak |
 
 In-repo (GPL-3.0, attributed): seed-key algorithm ports in `seedkey.rs`
 (UnlockECU MIT, PSA transform GPL-3.0), ODX fixture structure mirrored from
@@ -469,18 +478,29 @@ from `ucukertz/x431-to-csv` (MIT, © 2025 ucukertz).
 
 | Repo | License | Size | Last push | Verdict |
 | :--- | :--- | :--- | :--- | :--- |
-| `foerbsnavi/OBDex` | CC0-1.0 data / MIT code | 29.5 MB repo | active | used (local YAML) |
-| `OBDb/Nissan-Leaf` | CC-BY-SA-4.0 | 632 KB | 2026-12-23 | used (local JSON) |
-| `amethyst8118/NexonEV-ECU-PIDs` | **none** (`license: null`) | 929 KB | 2026-09-07 | reference only — do not copy |
-| `fesch/CanZE` | NOASSERTION | 10 MB | 2024-03-27 | reference only unless license clarified |
+| `foerbsnavi/OBDex` | CC0-1.0 data / MIT code | 29.5 MB repo | active | used (`data/obdex/`, 9,533 codes) |
+| `OBDb/Nissan-Leaf` | CC-BY-SA-4.0 | 632 KB | 2026-12-23 | used (`data/obdb/nissan-leaf.json`) |
+| `Automotive-9/dtc-codes` (+ GitLab `GhostTypes/dtc-codes`) | **yok** (`license: null`; no LICENSE file) | ~470 KB, 10 marka / 31.272 kod | moved 2026-11-20 | **user decision 2026-12-24: personal/noncommercial → kullan (WP1/WP2, `data/automotive9/`; repo later private)** |
+| `amethyst8118/NexonEV-ECU-PIDs` | **yok** (`license: null`) | 929 KB | 2026-09-07 | **kullan (lokal, WP4 EV)** |
+| `fesch/CanZE` | NOASSERTION | 10 MB | 2024-03-27 | **kullan (lokal/referans, WP4 EV)** |
+| `baconwaifu/PyVCDS` | NOASSERTION | 333 KB | — | planlı (VW Grubu, WP4) |
+| `ugtuner05-sys/OPEN-Vag` | **yok** | 15 MB | — | planlı (VW Grubu, WP4) |
+| `jazdw/vag-blocks` | GPL-3.0 | 473 KB | — | kullanıldı (`.lbl` smoke); gerçek `.lbl` külliyatı WP1/WP4 |
+| `commaai/opendbc` | MIT | 44 MB | active | seçmeli DBC/sinyal (15 marka klasörü, 61 DBC; WP1/WP4) |
+| `SenseiIssei/Caruspex` | MIT | 260 MB | — | seçmeli tarama (WP4) |
+| `kierandrewett/obd` | MIT | 7.2 MB | — | referans/veri taraması (WP4) |
+| `uholeschak/ediabaslib` | GPL-3.0 | 144 MB | — | seçmeli BMW/Mercedes (WP4) |
+| `radelbro/BimmerDis` | **yok** | 1.7 MB | — | referans (BMW `.prg`, WP4) |
+| `rnd-ash/openStar` | **yok** | 213 KB | — | referans (Mercedes, WP4) |
+| `HaulLogic/obd2-core` | NOASSERTION | 870 KB | — | referans (OBD2, WP4) |
+| `maximus64/opendiag-cli` | GPL-3.0 | 373 KB | — | referans |
+| `psa-diagbox/diagbox-ecu-programming` | — | 404 | — | erişilemez; alternatif aranacak |
 | `keenanlaws/Python-J2534-Interface` | MIT | 177 KB | 2026-02-09 | constants/format reference (verified) |
 | `mercedes-benz/odxtools` | MIT | — | active | format reference + somersault fixture |
-| `SenseiIssei/Caruspex` | MIT (per report; not re-verified this session) | — | v0.29.0 Dec 2026 (per report) | concept reference only (no code taken) |
 | `TUMFTM/*` (UDS RE, EV dataset, uds-decoder) | not verified | — | — | research/ideas only |
 | `ludwig-v/arduino-psa-diag` | not verified | — | — | reference only |
 | `ucukertz/x431-to-csv` | MIT (LICENSE © 2025 ucukertz) | small (Go) | 2026-09-29 | ported reader logic (`x431.rs`, `.x431`/`.dzx`) with attribution |
-| `Automotive-9/dtc-codes` (+ GitLab `GhostTypes/dtc-codes`) | **none** (`license: null`; no LICENSE file at GitHub or GitLab, README has no terms) | ~470 KB | moved 2026-11-20 | **blocked — all rights reserved, do not import** |
-| `ludwig-v/psa-seedkey-algorithm` | GPL-3.0 (verified earlier) | — | — | ported (PSA transform + key table) |
+| `ludwig-v/psa-seedkey-algorithm` | GPL-3.0 | — | — | ported (PSA transform + key table) |
 
 ---
 
@@ -496,6 +516,8 @@ from `ucukertz/x431-to-csv` (MIT, © 2025 ucukertz).
 | Actuator tests (bi-directional) | ✅ have | 10 actuators via `0x2F` |
 | ECU coding / write DID | ✅ sim | real mode read-only by design |
 | Imported brand data (ddt4all / OBDb / ODX) | ✅ have | ddt4all huge local DB, OBDb EV profile, ODX (LINEAR/TEXTTABLE, dir/.pdx) |
+| **OEM content depth: brand/model coverage** | 🟡 **active main goal** | 10 static packs ×8–9 ECU + 179 ddt4all projects (Renault 132, Dacia 17, Nissan 20, Mercedes/Daimler 6, Lada 4); VW Grubu, Fiat/Stellantis, Ford, GM, Hyundai/Kia, Toyota, BMW, Honda, Mitsubishi vb. **0 model**; brand-sequential plan §10–§11 + `VEHICLE_COVERAGE.md` |
+| **VCDS/OEM veri külliyatı (`.lbl`/ODX/DBC/DTC/PID)** | 🟡 partial | `.lbl` parser + ODX + DBC + OBDex mevcut; gerçek VCDS `.lbl`, Automotive-9 31.272 DTC, NexonEV/CanZE, opendbc DBC, VW Grubu/GM/Ford/BMW... deep search WP1/WP4'te |
 | EV battery health (SOH) | 🟡 partial | Leaf profile imported + `battery_signals`; Mode `0x21` SOH live-readable via `live-obdb` and health imported section (incl. own-`hdr` 0x79B fallback; sim answers synthetic 79.95 %). Other EVs not imported (Nexon unlicensed, CanZE stale/unclear) |
 | J2534 Pass-Thru | 🟡 code-complete, **unproven** | never run against a real DLL/vehicle; classic 04.04 only (no v05 pointer-buffer ABI) |
 | ELM/STN real adapter | 🟡 code-complete, **unproven** | serial + TCP; KWP/ISO9141 paths fake-ELM tested only |
@@ -511,6 +533,13 @@ from `ucukertz/x431-to-csv` (MIT, © 2025 ucukertz).
 ## 6. Prioritized backlog (next steps)
 
 ### P0 — simulator-side, no hardware, no big downloads
+0. **OEM content depth — ACTIVE MAIN GOAL (2026-12-24; see §10–§11 + `VEHICLE_COVERAGE.md`)**
+   - WP0: finish pending 13th TR DTC batch (`P0670` missing in `/tmp/opencode/tr_batch13.py`; 1217→1313 codes, 261 core + 28 CLI, commit+CI).
+   - WP1/WP2: `data/automotive9/` (10 JSON, 31.272 codes) → `automotive9.rs` + CLI `automotive9` + DTC resolver (`dtc_source:"auto9:<marka>"`) TDD.
+   - WP3: ddt4all OEM engine — `oem-stats`/`oem-search`/`oem-vehicle`, cached index, 179 araç model kataloğu (`brands`/`identify`), guided OEM fonksiyonları, health `oem` bölümü.
+   - WP4: **marka sıralı deep search:** Renault/Dacia aktif (149 model, 46 eşleşmeyen) → VW Grubu (`.lbl`/OPEN-Vag/PyVCDS/Caruspex/opendbc/ODX) → Fiat/Stellantis → Ford/Mazda → GM/Opel → Hyundai/Kia → Toyota → Mercedes → BMW/MINI → Nissan → Honda → Mitsubishi → Lada → EV → diğerleri.
+   - **Marka kapısı:** tüm deep search + entegrasyon + eksik raporu bitmeden sonraki markaya geçilmez; eksik kalırsa ikinci tur arama → hâlâ yoksa kullanıcıya deep-search prompt'u (`BLOCKED-USER-SEARCH`).
+   - Paralel araştırma şeritleri/subagent'lar serbest; entegrasyon/test/commit/CI ana ajanda seri.
 1. **OBDex Turkish expansion** (medium, incremental; 1217 done, 8,316 to go)
    - Grow builtin TR table in batches from OBDex EN+DE context; keep EN/TR
      set-equality + sorted tests. Next batches: P0665+ / P066x–P06Fx
@@ -542,8 +571,10 @@ from `ucukertz/x431-to-csv` (MIT, © 2025 ucukertz).
   stays out of std-only scope unless user approves a dependency or a separate
   feature-gated module.
 - Optional data: OBDb profiles for other EVs (each small; CC BY-SA 4.0) and any
-  OBDb brand repo that is newly relevant. Never import unlicensed sets
-  (NexonEV has no license).
+  OBDb brand repo that is newly relevant. **User decision (2026-12-24):**
+  unlicensed sets (Automotive-9, NexonEV, CanZE, VW labels, etc.) may be used
+  under `data/` for this personal/noncommercial project; repo will be made
+  private later; keep the source/license ledger current.
 
 ---
 
@@ -574,22 +605,32 @@ next backlog item.
 
 ## 8. Immediate next move
 
-OBDb Mode `0x21` live support, the 4-step battery/alternator test, the
-Caruspex patterns (unconfirmed marks, pending-DTC monitor), the web live
-chart, the second TR DTC batch (257 codes), ODX-D depth (TEXTTABLE + `.pdx`
-dir/archive), the health imported OBDb any-mode support, the KWP1281
-simulator subset, the VW/Audi SA2 seed-key VM, the Torque equation
-evaluator, the read-only DBC decoder, the UDS robustness work (NRC 0x78
-pending, session/SecurityAccess restore after reset), the 3-tier DTC
-resolver, the hidden-signal correlation tool, ODX variant inheritance /
-truncation, the twelve TR DTC batches (1217 builtin codes), the VCDS
-`.lbl` parser with `REDIRECT` chains, ODX DTC-DOP descriptions, the
-read-only MCP endpoint (`POST /mcp`, whitelist + activity log) and the
-std-only `.x431`/`.dzx` log reader (`x431.rs` + CLI `x431`) are done. Next
-from §9/P0: **another TR DTC batch** (thirteenth; Automotive-9 data stays
-blocked — no license anywhere, do not import); each with TDD red → green,
-simulator/fixture smoke, README + CI updates, commit+push, and both-OS
-CI verification. Everything P1 waits on physical hardware.
+**Aktif ana hedef: OEM içerik derinliği** (§10–§11, `VEHICLE_COVERAGE.md`).
+
+1. **WP0 (hemen):** uncommitted 13. TR DTC kırmızı testini kapat —
+   `/tmp/opencode/tr_batch13.py`'ye
+   `"P0670": "Kızdırma Bujisi Kontrol Modülü 1 Kontrol Devresi/Açık Devre"`
+   ekle, scripti çalıştır (**1217→1313**), testler (**261 core + 28 CLI**),
+   `dtc-code P06AF/P06C7` smoke, README/CI/PLAN, commit+push, iki OS CI.
+2. **WP1/WP2:** `data/automotive9/` 10 JSON (31.272 kod) + `automotive9.rs`
+   importer + CLI `automotive9` + DTC resolver (`dtc_source:"auto9:<marka>"`),
+   fixture testleri.
+3. **WP3:** ddt4all OEM motoru — `oem-stats`/`oem-search`/`oem-vehicle`, cache,
+   179 araç model kataloğu (`brands`/`identify`/`health`), guided OEM
+   fonksiyonları.
+4. **WP4 marka sıralı deep search (marka kapısı):**
+   **Renault / Dacia / Alpine / RSM / Mobilize** (149 model, 103 ECU eşl.,
+   46 eksik) → **Volkswagen Grubu** (VW/Audi/Seat/Cupra/Skoda/Porsche;
+   `.lbl`/OPEN-Vag/PyVCDS/Caruspex/opendbc/ODX + Automotive-9 Volkswagen
+   9.137 DTC) → Fiat/Stellantis → Ford/Mazda → GM/Opel → Hyundai/Kia →
+   Toyota/Lexus → Mercedes → BMW/MINI → Nissan → Honda → Mitsubishi → Lada →
+   EV → diğerleri. Her markada tam deep search → entegrasyon → gap raporu;
+   eksik varsa ikinci tur arama → hâlâ yoksa kullanıcı deep-search prompt'u
+   (`BLOCKED-USER-SEARCH`); **%100 olmadan (donanımsız üst sınır %95) sonraki
+   markaya geçilmez.**
+5. P1 hardware validation (adaptör/araç/J2534 DLL/KKL), native UI (Tauri
+   indirme onayı) ve `--mode real --unsafe-write` politikası kullanıcı girdisi
+   bekliyor.
 
 ---
 
@@ -613,7 +654,7 @@ was downloaded this session.
 | Faz 2: 3-tier corporate-family DTC resolver (brand → family → OBDex) with source label | ✅ done | `dtc_resolver.rs` + `--dtc-table`; family chains; `dtc_tier`/`dtc_source` in `read-dtc`/`dtc-info`/`kwp-dtc` |
 | Faz 2: OBDex causes/symptoms/flags in CLI/web | ✅ done | `obdex` JSON object in `read-dtc`/`dtc-info`, health guide lines |
 | Faz 2: OBDex `tr` key with EN+DE context | 🟡 partial | `obdex.rs` parses optional `tr` title/description and the resolver prefers it; 1217 builtin TR codes translated so far |
-| Faz 2: Automotive-9/dtc-codes or kierandrewett/obd data | ❌ blocked (license) | checked 2026-12-24: `Automotive-9/dtc-codes` GitHub API license `null`, no LICENSE file; README says moved to GitLab `GhostTypes/dtc-codes`, whose tree (JSONs + README + script) has no LICENSE and README has no license terms → all rights reserved, do not import. `kierandrewett/obd` still unverified |
+| Faz 2: Automotive-9/dtc-codes or kierandrewett/obd data | 🟡 user-approved use | 2026-12-24 user decision: personal/noncommercial project → kullan (repo private later). `Automotive-9` (GitLab `GhostTypes/dtc-codes`, no license, 10 marka / 31.272 kod, ~470 KB) → WP1 `data/automotive9/` + WP2 `automotive9.rs`; `kierandrewett/obd` (MIT 7.2 MB) WP4 taraması |
 | Faz 3: UDS robustness — NRC 0x78 pending, session restore after reset, hooks | ✅ done | `uds.rs`: 0x78 awaited (max 64), 0x7F/0x33 → restore remembered session + SecurityAccess → one retry; reset→write flow verified on simulator |
 | Faz 3: SAE J1979-2 (OBD on UDS) auto-detect | ❌ open | OBDb Mode-$22 importer is partial groundwork |
 | Faz 3: KWP1281 + .lbl parser | 🟡 partial | KWP1281 simulator subset + CLI done; VCDS `.lbl` parser with `REDIRECT` chains + `lbl` CLI done (`lbl.rs`, verified on real label file); real KKL serial link open |
@@ -629,3 +670,294 @@ was downloaded this session.
 | Faz 5: `.x431`/`.dzx` log import | ✅ done | checked 2026-12-24: `ucukertz/x431-to-csv` is MIT (LICENSE © 2025 ucukertz); std-only port with attribution in `x431.rs` (bounds-checked header/point-table/record decode, `to_csv()` quoting, `Error::Protocol` on corrupt input), CLI `x431 <file> [max_rows]` JSON (+ MCP whitelist), fixture tests + CI smoke (no real Launch log in repo) |
 | Faz 5: MCP HTTP/JSON-RPC endpoint on the web server | ✅ done | `POST /mcp`: initialize/ping/tools/list/tools/call (`openlaunch` args whitelist, `dtc_lookup`); forced RealReadOnly, blocked `--mode`/`--html`/`--unsafe-write`, optional `OPENLAUNCH_MCP_LOG` activity JSONL; CLI tests + curl smoke |
 | Faz 5: copyright hygiene (no closed OEM containers e.g. SMR) | ✅ policy | do not parse OEM containers; nothing embedded |
+
+---
+
+## 10. OEM içerik derinliği hedefi ve marka sıralı yürütme (2026-12-24)
+
+### 10.1 Hedef yapısı: ana hedefler ve ara hedefler
+
+**Ana hedef (kuzey yıldızı):** OpenLaunch-TR'yi Launch X-431 PAD9 LINK özellik
+setine ve kapasitesine olabildiğince yaklaştırmak — çok markalı teşhis, rehberli
+atölye fonksiyonları, canlı veri ve veri importu; proje kişisel, çevrimdışı-
+öncelikli, std-only ve güvenlik kontrollü kalarak.
+
+**Ana hedefler (H1–H5):**
+
+| ID | Ana hedef | Kapsam | Durum |
+| :---: | :--- | :--- | :--- |
+| **H1** | **OEM içerik derinliği** (aktif) | Marka → model → ECU → request → DTC/guided fonksiyon kapsamını grup grup genişletmek | 🟡 aktif — 179 ddt4all aracı; VW Grubu vb. yol haritasında |
+| **H2** | **Özellik genişliği & atölye** | Protokoller, teşhis, 21 rehberli fonksiyon, 10 aktüatör, akü testi, makrolar, simülasyon | ✅ simülatörde geniş; OEM importlarıyla büyür |
+| **H3** | **Donanım-doğrulanmış güvenilirlik** | Gerçek ELM/STN, J2534 DLL, KKL seri link, gerçek araçlar | 🔴 bloke — araç/donanım gerekli |
+| **H4** | **Kullanılabilir arayüzler & native UI** | CLI, REPL, Web GUI, MCP → native masaüstü/tablet/Android | 🟡 CLI/Web/MCP hazır; native UI ertelendi |
+| **H5** | **Güvenlik, provenance, kalite** | Salt-okunur gerçek mod, TDD çevrimdışı testler, Linux+Windows CI, kaynak/lisans ledger'ı | ✅ kurulu; yeni işler yeşil korumalı |
+
+**Ara hedefler (üç eksen):**
+- **A — Marka grupları (yürütme sırası, marka kapısı):** aşağıdaki 15 grup
+  (§10.3). Bir markanın tüm deep search + entegrasyon + eksik raporu bitmeden
+  sonraki markaya geçilmez. Eksik veri ikinci aramadan sonra hâlâ yoksa
+  kullanıcı deep-search prompt'u üretilir.
+- **B — İş paketleri (WP0–WP6):** WP0 bekleyen 13. DTC partisi, WP1 veri
+  toplama, WP2 Automotive-9 importer, WP3 ddt4all OEM motoru, WP4 marka sıralı
+  deep search, WP5 doğrulama/dokümantasyon, WP6 donanım/UI kararları
+  (§10.9).
+- **C — Kilometre taşları (M0–M5):** M0 WP0, M1 Automotive-9, M2 ddt4all OEM
+  motoru, M3 VW Grubu + VCDS `.lbl`, M4 diğer marka grupları, M5 donanım +
+  olgunluk (§10.8).
+
+**Kararlar:** Lisans/veri kararı (kullanıcı, 2026-12-24): Proje kişisel ve
+ticari olmayan bir projedir; lisansı yazılı olmayan kaynaklar dahil internetteki
+açık/kapalı araç verileri kullanılabilir. Veriler `data/` altında repoda
+durabilir (repo ileride private yapılacak). Kapalı kaynak kod kopyalanmaz; veri
+formatı/davranışı yeniden implemente edilir veya veri runtime'da lokal dosyadan
+okunur; kaynak/lisans ledger'ı §4'te güncel tutulur. **Tam araç listesi ve
+yüzdeler:** `VEHICLE_COVERAGE.md`.
+
+### 10.2 Başlangıç ölçümü (kanıtlı)
+
+| Metrik | Değer |
+| :--- | :--- |
+| Son commit / test | `d4c9b06`, **260 core + 28 CLI** yeşil; Linux+Windows CI `51566839703` ✅ |
+| Uncommitted | `dtc.rs` 13. parti kırmızı testi (`P0665–P06C7`); `/tmp/opencode/tr_batch13.py` 95/96 (eksik `P0670`) |
+| ddt4all `projects.json` | 185 anahtar = `All` + **184 proje** = **179 gerçek araç + 5 eğitim/test** |
+| ddt4all `ecu-json` | **5.674 JSON (~3,5 GB)**, 5.666 dosyada istek, **4.137.982 request**, **58.733 autoidents** |
+| Marka dağılımı (gerçek araç) | Renault Grubu 132, Dacia 17, Nissan 20, Mercedes/Daimler 6, Lada 4 |
+| ECU dosya eşleşmesi (dosya-adı token) | **112 / 179 (%62.6)** — Renault 91/132, Dacia 12/17, Nissan 7/20, Daimler 2/6, Lada 0/4 |
+| Statik marka paketi kapsamı | **155 / 179** (`renault` + `mercedes` paketleri; Nissan/Lada yok) |
+| Ağırlıklı başlangıç tamamlanması | **%44.3** (yalnız envanter+topoloji, ECU dosyası, statik paket aşamaları) |
+| Mevcut statik paketler | 10 marka × 8–9 ECU: `renault, fiat, ford, vag, hyundai, kia, toyota, opel, bmw, mercedes` |
+| Rehberli fonksiyon / actuation | 21 guided + 10 actuation + battery test; ddt4all/ODX rutinleri `--ecu-file` ile |
+| DTC | OBDex 9.533 (EN/TR builtin 1217); Automotive-9 henüz yok (31.272 kod) |
+| Diğer hazır | OBDb Leaf, ODX/PDX, `.lbl` parser, `.x431` reader, MCP, 16 seedkey, SA2 VM |
+
+### 10.3 Ara hedef A — Tüm marka grupları hedef tablosu
+
+| Öncelik | Marka grubu / markalar | Baseline | Hedef modeller ve yıllar (Türkiye öncelikli) | Ana kaynak adayları |
+| :---: | :--- | ---: | :--- | :--- |
+| 1 | Renault / Dacia / Alpine / RSM / Mobilize | 149 ddt4all | **Renault:** Clio II–V (1998–2025), Megane II–IV (2002–2024), Fluence (2009–2016), Symbol/Taliant (2008–2025), Captur I–II (2013–2025), Kadjar (2015–2022), Austral (2022–2025), Talisman (2015–2022), Kangoo II–III (2008–2025), Master II–IV (1998–2025), Trafic II–III (2001–2025), Zoe (2012–2024) · **Dacia:** Duster I–III (2010–2025), Sandero/Logan I–III (2004–2025), Lodgy (2012–2022), Dokker (2012–2021) | ddt4all, OBDb Leaf, CanZE, OBDex/TR |
+| 2 | **Volkswagen Grubu:** VW, Audi, Seat, Cupra, Skoda, Porsche, Bentley, Lamborghini | **0** | **≥25 model ailesi:** VW Polo (2001–2025), Golf IV–VIII (1997–2025), Passat B5–B9 (1996–2025), Jetta (2005–2018), Tiguan (2007–2025), T-Roc/Taigo (2017–2025), Caddy/Transporter T5–T7 (2003–2025), ID.3–ID.5 (2020–2025) · **Audi:** A3 8P/8V/8Y (2003–2025), A4 B6–B9 (2000–2025), A6 C6–C8 (2004–2025), Q2/Q3/Q5/Q7 (2006–2025) · **Skoda:** Fabia/Octavia/Superb/Kodiaq/Kamiq (2000–2025) · **Seat/Cupra:** Ibiza/Leon/Ateca/Formentor (2002–2025) | `jazdw/vag-blocks` (GPL-3.0 `.lbl`), `ugtuner05-sys/OPEN-Vag`, `baconwaifu/PyVCDS`, `SenseiIssei/Caruspex`, opendbc `volkswagen`, ODX/PDX + odxtools, public VCDS `.lbl/.clb`, Automotive-9 `Volkswagen` (9.137 DTC) |
+| 3 | Fiat / Stellantis: Fiat, Alfa Romeo, Lancia, Jeep, Chrysler, Dodge, RAM, Maserati, Peugeot, Citroën, DS, Opel, Vauxhall | 0 (+Opel ayrı) | **≥20 model ailesi:** Fiat Egea/Tipo (2015–2025), Linea (2007–2018), Punto (2005–2018), Doblo (2000–2025), Fiorino (2007–2025), 500/Panda (2007–2025) · **Peugeot:** 206/207/208 (1998–2025), 301/308 (2012–2025), 2008/3008/5008 (2013–2025), Partner/Rifter (2008–2025) · **Citroën:** C3/C4/C5/C-Elysée/Berlingo (2002–2025) · **Alfa/Jeep:** Giulietta/Giulia/Tonale, Renegade/Compass (2010–2025) | Automotive-9 (`Fiat`, `AlfaRomeo`, `Chrysler`), opendbc (`chrysler`, `psa`), PSA seedkey (mevcut), DiagBox/PSA arşivleri, OBDex |
+| 4 | Ford / Mazda | 0 | **≥12 model:** Ford Fiesta (2002–2023), Focus Mk2–Mk4 (2004–2025), Mondeo (2007–2022), Kuga (2008–2025), Puma (2019–2025), Courier/Connect/Transit/Tourneo/Ranger (2006–2025) · **Mazda:** Mazda 3/6/CX-5/CX-30 (2004–2025) | Automotive-9 (`Ford`), opendbc (`ford`, `mazda`), `HaulLogic/obd2-core`, FORScan/As-Built arşivleri |
+| 5 | GM: Opel/Vauxhall, Chevrolet, Cadillac, GMC, Buick | 0 | **≥10 model:** Opel Corsa D/E/F (2006–2025), Astra H/J/K/L (2004–2025), Insignia A/B (2008–2022), Mokka/Crossland/Grandland (2012–2025) · **Chevrolet:** Cruze/Aveo/Captiva (2006–2015) | Automotive-9 (`GM`), opendbc (`gm`, `cadillac`) |
+| 6 | Hyundai / Kia / Genesis | 0 | **≥12 model:** Hyundai i10/i20/i30 (2007–2025), Accent/Elantra (2006–2025), Bayon/Kona/Tucson/IONIQ 5-6 (2015–2025) · **Kia:** Rio/Ceed/Stonic/Sportage/Niro/EV6 (2011–2025) | opendbc (`hyundai`), Caruspex, GDS/KDS arşivleri, OBDex/TR |
+| 7 | Toyota / Lexus / Daihatsu | 0 | **≥10 model:** Toyota Yaris (2005–2025), Corolla E150–E210 (2007–2025), C-HR (2016–2025), RAV4 (2006–2025), Auris (2007–2018), Hilux/Proace (2005–2025) · **Lexus:** UX/NX/RX (2014–2025) | opendbc (`toyota`), Caruspex, Techstream arşivleri, OBDex/TR |
+| 8 | Mercedes-Benz / Smart / Maybach | 6 ddt4all | **≥10 model:** A-Class W176/W177 (2012–2025), B-Class W246/W247, C-Class W204/W205/W206 (2007–2025), E-Class W212/W213 (2009–2025), CLA/GLA/GLB/GLC (2013–2025), Vito/Sprinter/Citan (2010–2025), Smart 453 (2014–2024) | ddt4all 6, `rnd-ash/openStar`, ediabaslib, ODX/odxtools, OBDex |
+| 9 | BMW / MINI / Rolls-Royce | 0 | **≥10 model:** 1 Serisi E87/F20/F40 (2004–2025), 3 Serisi E90/F30/G20 (2005–2025), 5 Serisi E60/F10/G30 (2003–2025), X1/X3/X5 (2007–2025), i3/i4/iX (2013–2025) · **MINI:** Hatch/Countryman (2007–2025) | Automotive-9 (`BMW`), `uholeschak/ediabaslib` (GPL-3.0), `radelbro/BimmerDis`, Caruspex, opendbc `bmw_e9x_e8x.dbc`, ODX |
+| 10 | Nissan / Infiniti / Datsun | 20 ddt4all | **≥25 model:** Qashqai J10/J11/J12 (2007–2025), Juke F15/F16 (2010–2025), X-Trail T31/T32/T33 (2007–2025), Micra K12–K14 (2003–2023), Note (2006–2016), Leaf ZE0/ZE1 (2010–2024), Navara D40/D23 (2005–2023) | ddt4all 20, opendbc (`nissan`), Automotive-9 (`Nissan`), Caruspex |
+| 11 | Honda / Acura | 0 | **≥6 model:** Civic FD/FB/FC/FE (2006–2025), City (2009–2025), Jazz (2008–2025), HR-V/CR-V (2007–2025), Accord (2008–2022) | Automotive-9 (`Honda`), opendbc (`honda`) |
+| 12 | Mitsubishi | 0 | **≥5 model:** L200/Triton (2006–2025), ASX (2010–2023), Outlander (2007–2024), Eclipse Cross (2017–2025), Space Star (2013–2024) | Automotive-9 (`Mitsubishi`), OBDex, MUT-III arşivleri |
+| 13 | Lada | 4 ddt4all | **≥6 model:** Vesta (2015–2025), Granta (2011–2025), Largus (2012–2025), Niva (2006–2025), XRAY (2016–2022) | ddt4all 4, public Lada verileri |
+| 14 | EV özel: Tata Nexon EV, Renault Zoe, Nissan Leaf | Zoe/Leaf kısmi | Nexon EV (2020–2025), Renault Zoe Ph1/Ph2 (2012–2024), Nissan Leaf ZE0/ZE1 (2010–2024) batarya/SOH/PID importer | `amethyst8118/NexonEV-ECU-PIDs`, `fesch/CanZE`, OBDb Leaf, ddt4all Zoe/Leaf |
+| 15 | Diğer global: Subaru, Suzuki, Volvo/Polestar, JLR, Tesla, BYD, MG, Chery/Geely/GWM/Hongqi, Rivian | 0 | Türkiye'de yükselenler: Chery Tiggo 7/8 Pro & Omoda 5 (2022–2025), MG ZS/HS/MG4 (2020–2025), BYD Atto 3/Seal/Dolphin (2023–2025), Tesla Model Y/3 (2019–2025), Volvo XC40/XC60/XC90 (2010–2025), Suzuki Vitara/Swift (2015–2025) | opendbc (`subaru`, `tesla`, `byd`, `mg`, `rivian`), Caruspex, ODX, public data |
+
+**Doğrulanan kaynak envanteri:** `Automotive-9/dtc-codes` (GitLab `GhostTypes/dtc-codes`,
+lisanssız, 10 marka / 31.272 kod, ~470 KB); `jazdw/vag-blocks` (GPL-3.0, 473 KB);
+`ugtuner05-sys/OPEN-Vag` (lisanssız, 15 MB); `baconwaifu/PyVCDS` (NOASSERTION,
+333 KB); `kierandrewett/obd` (MIT, 7,2 MB); `SenseiIssei/Caruspex` (MIT, 260 MB —
+seçmeli); `commaai/opendbc` (MIT, 44 MB — 15 marka klasörü + 61 DBC, seçmeli);
+`uholeschak/ediabaslib` (GPL-3.0, 144 MB — seçmeli); `radelbro/BimmerDis`
+(lisanssız, 1,7 MB); `rnd-ash/openStar` (lisanssız, 213 KB); `fesch/CanZE`
+(NOASSERTION, 10 MB); `amethyst8118/NexonEV-ECU-PIDs` (lisanssız, 929 KB);
+`HaulLogic/obd2-core` (NOASSERTION, 870 KB); `maximus64/opendiag-cli` (GPL-3.0,
+373 KB); `mercedes-benz/odxtools` (MIT); `psa-diagbox/diagbox-ecu-programming`
+(404 — alternatif aranacak).
+
+### 10.4 Tamamlanma rubriği (araç başına / marka ortalaması)
+
+| Aşama | Puan | Ölçüm |
+| :--- | ---: | :--- |
+| 1. Envanter + CAN/DoIP topolojisi | 20 | `projects.json`'da proje + `snat/dnat/doip` |
+| 2. Lokal ECU tanım dosyası | 25 | Dosya adı/kod eşleşmesi (sonra içerik deep search) |
+| 3. Marka statik paketi / alias | 10 | `brands.rs` paketi veya alias (`renault`, `mercedes`…) |
+| 4. OEM katalog/arama entegrasyonu | 15 | `oem-stats`/`oem-search`/`oem-vehicle` + model kataloğu |
+| 5. OEM DTC kaynağı | 15 | Automotive-9/OBDex + TR resolver (`dtc_source`) |
+| 6. Guided/aktüatör sim testi | 10 | Çıkarılan isteklerin sınıflandırılıp simülatörde testi |
+| 7. Gerçek araç doğrulaması | 5 | Gerçek adaptör/araç koşusu (donanım) |
+
+**%100 tanımı:** 7 aşamanın tamamı. Donanım yoksa üst sınır **%95**'tir; gerçek
+araç doğrulaması `BLOCKED-HARDWARE` kalır ve içerik hedefi %95 üzerinden değerlendirilir.
+
+#### 10.4a Donanımsız test ve simülatör ortamı (araçsız doğrulama)
+
+Fiziksel araç/adaptör olmadan marka içeriklerini (özellikle Renault/Dacia ve VW Grubu)
+gerçeğe en yakın şekilde doğrulamak için şu simülasyon ve replay katmanları kullanılır:
+
+1. **Repo içi simülatörler (hazır):**
+   - `ImportedTransport` (`ddt4all_ecu.rs`): `data/ddt4all/ecu-json/` dosyalarından
+     otomatik pozitif yanıt, bit-sinyal ve rutin yanıtı üreten veri odaklı ECU simülatörü.
+   - `openlaunch-sim` (ELM327 TCP emülatörü), `openlaunch-can-sim` (`vcan0` Linux
+     SocketCAN ISO-TP ECU simülatörü), `openlaunch-doip-sim` (DoIP TCP) ve `Kwp1281Sim`.
+2. **Dış açık kaynak simülatör ve replay araçları (araçsız test ortamı):**
+   - **Linux `SocketCAN` (`vcan0`) + `can-utils` (`candump`, `cansend`, `canplayer`):**
+     Gerçek Renault/VAG/diğer araçlardan kaydedilmiş açık CAN/ISO-TP trace (`.log`)
+     dosyalarının `vcan0` üzerinden tekrar oynatılarak (`canplayer`) decoder, bit-signal
+     ve multi-frame ISO-TP reassembly testlerinin yapılması.
+   - **`Ircama/ELM327-emulator`:** Sanal seri port (`/dev/pts/*`) veya TCP üzerinden
+     AT/ST komutlarını, OBD/UDS/KWP2000 akışlarını ve çoklu ECU yanıtlarını simüle
+     ederek `openlaunch-cli --elm` ve `ddt4all` akışlarının uçtan uca doğrulanması.
+   - **`godocan`:** YAML konfigürasyonu ile `vcan0` üzerinde çalışan modern UDS ECU
+     simülatörü (DiagnosticSessionControl `0x10`, SecurityAccess `0x27`, DID `0x22`,
+     DTC `0x19` simülasyonu).
+   - **`ddt4all` Demo/Offline modu + topluluk CAN/CanZE trace'leri:** Renault/Dacia ve
+     Zoe ekranlarının, parametre dönüşümlerinin (`SentBytes` / bit offset / ölçek) ve
+     guided servis adımlarının fiziksel araba olmadan çapraz kontrolü.
+3. **Kapsam sınırı (dürüst kural):** Bu simülatör/replay katmanı protokol
+   çerçevelemeyi, ISO-TP birleştirmeyi, veri parse/decode doğruluğunu ve guided akışları
+   fiziksel araç olmadan **%95'e kadar** güvenle doğrular; yalnızca gerçek araç ECU
+   firmware'inin belgelenmemiş NRC'leri ve 2020+ SFD/SGW güvenlik kapıları fiziksel
+   araç gerektirir (`BLOCKED-HARDWARE`).
+
+### 10.5 Marka kapısı — zorunlu çalışma döngüsü (kalite öncelikli)
+
+Amaç hız değil, **bir marka bittiğinde gerçekten bitmiş olması ve geriye dönülmemesidir.**
+Her marka grubu içinde modeller iki kademeye ayrılır:
+- **Tier A (Türkiye aktif/yaygın modeller):** Marka kapanışı için **zorunlu**. ECU
+  kataloğu, DTC, canlı sinyaller, guided/aktüatör fonksiyonlar ve simülatör/replay
+  doğrulaması eksiksiz bitirilmeden marka kapatılmaz.
+- **Tier B (niş / prototip / 2024+ yeni SFD-SGW'li veya bölgesel kod adları):** 2 tur
+  deep search sonrası açık kaynakta bulunamayanlar `BLOCKED-USER-SEARCH` ile kullanıcı
+  prompt'una dökülür; Tier A'yı kilitlemez ama eksiksiz raporlanır.
+
+Çalışma döngüsü:
+1. **Baz envanter:** Mevcut model/ECU/request/data/DTC/kaynaklar, üretim yılları ve yüzde.
+2. **Tam deep search (1. tur):** Lokal `data/` + tüm internet kaynakları;
+   yalnız dosya adı değil `ecuname`/`autoidents`/`requests`/`SentBytes`/DID/
+   routine/actuator içeriği taranır.
+3. **Veri toplama:** Bulunanlar `data/<marka>/` altına; kaynak/lisans/boyut/URL ledger'a.
+   **Kanıt kuralı:** `data/` altında gerçek dosya veya doğrulanmış URL olmayan hiçbir
+   CAN ID, DID, DTC veya rutin uydurulmaz/koda eklenmez.
+4. **Entegrasyon ve simülatör doğrulaması:** Importer/parser + CLI/arama + DTC kaynağı
+   + fixture testleri + `ImportedTransport` / `ELM327-emulator` / `vcan0` replay
+   smoke'u; `VEHICLE_COVERAGE.md` yüzdeleri ve model yılları güncellenir.
+5. **Gap analizi:** Tier A ve Tier B ayrımıyla eksik modeller/ECU/istek/fonksiyon/DTC/TR listesi.
+6. **İkinci tur arama:** Eksikler için sinonim/parça kodu/arşiv/farklı dil.
+7. **Hâlâ eksikse:** Kullanıcıya **deep-search prompt'u** (§10.7) verilir; eksik
+   kalemler `BLOCKED-USER-SEARCH` işaretlenir. Kullanıcı bulursa aynı markaya dönülüp işlenir.
+8. **Kapanış:** Tier A doğrulanıp kapanış raporu, eksikler, aranan kaynaklar ve prompt
+   durumu yazılmadan sonraki markaya geçilmez.
+
+### 10.6 Aktif marka #1 — Renault / Dacia / Alpine / RSM / Mobilize
+
+- **Mevcut:** 149 ddt4all projesi (Renault Grubu 132 + Dacia 17), 103'ünde dosya-adı
+  ECU eşleşmesi (Renault 91/132, Dacia 12/17), **46 modelde eşleşme yok**;
+  `renault` statik paketi var.
+- **Türkiye ana modelleri ve üretim yılları (Tier A öncelikli):**
+  - **Renault:** Clio II (1998–2012, `X65`), Clio III (2005–2014, `X85`), Clio IV
+    (2012–2019, `X98`), Clio V (2019–2025, `XJA`), Megane II (2002–2009, `X84`),
+    Megane III (2008–2016, `X95`), Megane IV (2016–2024, `XFB`/`XFF`), Fluence
+    (2009–2016, `X38`), Symbol II/III (2008–2021, `X35`), Taliant (2021–2025, `XJF`),
+    Captur I/II (2013–2025, `X87`/`XJB`), Kadjar (2015–2022, `HFE`), Austral
+    (2022–2025, `XHN`), Talisman (2015–2022, `XFD`), Kangoo II/III (2008–2025,
+    `X61`/`XFK`), Master II–IV (1998–2025, `X70`/`X62`/`XDD`), Trafic II–III
+    (2001–2025, `X83`/`X82`), Zoe (2012–2024, `X10`).
+  - **Dacia:** Duster I (2010–2017, `X79`), Duster II (2018–2024, `X1310`), Duster III
+    (2024–2025, `XJD`), Sandero/Logan I–III (2004–2025, `X90`/`X52`/`XJI`), Lodgy
+    (2012–2022, `X92`), Dokker (2012–2021, `X67`).
+  - **Tier B (yeni EV / niş / bölgesel kod adları):** `DZ110`, `X1316` (R5 EV 2024+),
+    `X1317` (4Ever), `X1318`, `X1322`, `X1324`, `X1325`/`X1326` (Twingo IV), `RM2B1/H1/L1`,
+    `XCB` (Megane E-Tech 2022+), `XBA/XBB/XBC` (Kwid/Triber).
+- **Görevler:**
+  1. 46 eşleşmeyen model için `data/ddt4all/ecu-json` içerik araması (model kodu/adı,
+     `ecuname`, `autoidents`).
+  2. Dış kaynaklar: `fesch/CanZE` (Zoe), OBDb Leaf, NexonEV, Caruspex, public
+     Renault CLIP/PyRen/ddt4all arşivleri.
+  3. Araçsız doğrulama: `ImportedTransport` + `ELM327-emulator` + `vcan0`/`canplayer`
+     trace replay ile Renault Tier A ECU/servis/canlı veri akışlarının simülatörde
+     doğrulanması.
+  4. `VEHICLE_COVERAGE.md` içindeki 149 satırın yıllar + Tier + yüzdelerle güncellenmesi;
+     gap raporu + Tier B için gerekirse kullanıcı deep-search prompt'u.
+
+### 10.7 Kullanıcı deep-search prompt şablonu
+
+```text
+Amaç: OpenLaunch-TR (kişisel, ticari olmayan diyagnostik platform) için OEM veri
+derinliğini artırmak. Aşağıdaki marka/model/ECU/veri eksiklerini deep search ile
+internette ara ve bulduğun kaynakların URL'lerini, dosya türlerini ve içerik
+özetlerini (mümkünse indirilebilir ham dosya/bağlantı) döndür.
+
+Marka grubu: <ör. Volkswagen Grubu>
+Öncelikli modeller: <ör. VW Golf 7/MQB, Audi A3 8V, Skoda Octavia III, Seat Leon 5F>
+Elimizde olanlar: <mevcut ddt4all/ODX/lbl/DBC/DTC dosyaları ve yolları>
+Aranan eksikler: <eksik model/ECU/request/DTC listesi - VEHICLE_COVERAGE.md "Deep search" satırları>
+Aranacak kaynak türleri: GitHub/GitLab repoları, VCDS .lbl/.clb, ODX/PDX, DBC,
+ddt4all uyumlu ECU XML/JSON, OBDb/OBDex/Automotive-9, forum/arşiv linkleri,
+servis dokümanları/parça numaraları, seed-key/routine/actuator tanımları.
+Arama ipuçları: <ör. "03G-906-018" lbl, "X1310" ddt4all, "R5" UDS DID>
+Beklenen çıktı formatı: kaynak URL + lisans + dosya türü + ilgili model/ECU +
+bulunan dosyaların listesi; bulunamayanlar için "bulunamadı" notu.
+```
+
+### 10.8 Ara hedef C — Kilometre taşları (M0–M5)
+
+| MS | İçerik | Çıktı / kanıt | Hedef |
+| :--- | :--- | :--- | :--- |
+| **M0** | WP0: 13. DTC partisi | 261 core + 28 CLI yeşil, **1313 TR kod**, iki OS CI | hemen |
+| **M1** | WP1+WP2: Automotive-9 | `data/automotive9/` 10 JSON / 31.272 kod; `automotive9` CLI + DTC resolver; fixture testleri; lokal smoke | ilk OEM paketi |
+| **M2** | WP3: ddt4all OEM motoru | `oem-stats` 185 proje / 5.674 ECU / 4,1M istek; `oem-search`/`oem-vehicle`; 179 araç model kataloğu; health `oem` bölümü | araç kapsamı %44.3 → %70+ |
+| **M3** | WP4: VW Grubu + VCDS `.lbl` | `.lbl` külliyatı + VW DBC/ODX + ≥25 VW/Audi/Seat/Skoda/Cupra/Porsche model ailesi; VW Grubu kapsamı | VW Grubu 0 → ≥%60 |
+| **M4** | WP4: diğer marka grupları | Fiat/Stellantis, Ford, GM, Hyundai/Kia, Toyota, Mercedes, BMW, Nissan/Honda/Mitsubishi, NexonEV/EV; her grupta ≥5 model + DTC + ECU/istek kataloğu | tüm büyük gruplar kapsamda |
+| **M5** | WP5/olgunluk | tüm testler/CI yeşil; `VEHICLE_COVERAGE.md` marka ortalamaları; gerçek donanım doğrulaması (araç sağlanınca) | PAD9 OEM derinliğine yakın |
+
+### 10.9 Ara hedef B — İş paketleri özeti (WP0–WP6)
+
+- **WP0:** bekleyen 13. TR DTC partisi (`P0670` + script → 1313).
+- **WP1:** veri toplama/doğrulama (`data/automotive9`, `data/vag-labels`,
+  `data/nexon`, `data/opendbc`, seçmeli diğer kaynaklar; ledger).
+- **WP2:** `automotive9.rs` + CLI + DTC resolver entegrasyonu (TDD, `auto9:<marka>`).
+- **WP3:** ddt4all OEM motoru (`oem-stats`/`oem-search`/`oem-vehicle`, cache,
+  179 model kataloğu, otomatik ECU bağlama, guided OEM fonksiyonları, health OEM).
+- **WP4:** marka sırasıyla deep search + importer + test + `VEHICLE_COVERAGE.md`
+  güncellemesi; Renault/Dacia → VW Grubu → Fiat/Stellantis → Ford → GM →
+  Hyundai/Kia → Toyota → Mercedes → BMW → Nissan → Honda → Mitsubishi → Lada →
+  EV → diğerleri.
+- **WP5:** her adımda TDD red→green, `cargo test --workspace --offline --locked`,
+  release build, fixture CI smoke, README/PLAN/ledger, commit+push, iki OS CI.
+- **WP6:** donanım/UI (`--unsafe-write` politikası, Tauri indirme onayı, gerçek
+  adaptör/araç/DLL/KKL) — kullanıcı girdisi bekliyor, sim işini bloklamaz.
+
+---
+
+## 11. Paralel çalışma, git worktree ve subagent orkestrasyonu (OpenCode + DeepSeek)
+
+- **Ön koşul (temiz temel):** `WP0` (`dtc.rs` `P0670`), `WP1/WP2` (`automotive9`) ve
+  `WP3` (`ddt4all` OEM motoru) ana dalda (`main`) yeşil testlerle commitlenmeden
+  paralel marka worktree'leri açılmaz.
+- **Marka kapısı ve paralel şeritler:** Bir markanın **Tier A** doğrulaması ve
+  kapanış raporu bitmeden o marka "tamamlandı" sayılmaz. Ancak bir marka
+  `BLOCKED-USER-SEARCH` beklerken veya derin araştırma sürerken, başka bir
+  markanın (ör. Renault ile VW Grubu) ayrı bir `git worktree` içinde paralel
+  olarak araştırılması ve izole implementasyonunun hazırlanması serbesttir.
+- **Git worktree kurulum kuralları (birbirini bloklamamak için):**
+  1. Her marka şeridi ayrı dal/worktree alır (`git worktree add ../wt-<marka> -b feat/<marka>`).
+  2. **`data/` symlink zorunludur:** `/data/` gitignored (~3.5 GB `ddt4all` dahil)
+     olduğu için her worktree'de `ln -s /home/kemal/Desktop/openlaunch-tr/data data`
+     bağlantısı kurulur.
+  3. **Ayrı `target/`:** `CARGO_TARGET_DIR` paylaşılmaz; `std-only` Rust hızlı
+     derlendiği için her worktree kendi `cargo test --workspace --offline --locked`
+     koşusunu kilitlenmeden çalıştırır.
+- **Dosya sahipliği ve merge çakışması önleme:**
+  - **Worktree subagent'ları** yalnızca kendi izole dosyalarına dokunur: yeni
+    modül (`crates/openlaunch-core/src/oem_<marka>.rs`), `data/<marka>/` altı ve
+    kendi gap/kapanış raporu (`docs/gaps_<marka>.md`).
+  - **Ortak merkez dosyalar** (`lib.rs`, `main.rs`, `brands.rs`, `dtc_resolver.rs`,
+    `PLAN.md`, `VEHICLE_COVERAGE.md`), branch birleştirme (`merge`), tam test/release,
+    `commit+push` ve iki OS CI doğrulaması yalnızca **ana ajan (orkestratör)**
+    tarafından seri olarak yapılır.
+- **Anti-halüsinasyon ve kanıt kuralı:** Subagent'lar `data/` altında gerçek bir
+  dosya veya doğrulanmış URL kanıtı göstermeden hiçbir CAN ID, DID, DTC veya
+  rutin üretemez. Her iş paketinde komut çıktısı, test sonuç satırları, dosya
+  yolu/satırı, CI run ID ve sonuçları gösterilir.
+  yolu/satırı, CI run ID ve sonuçları gösterilir.
+- **Her marka kapanışında zorunlu rapor:**
+
+```text
+## <Marka> kapanış raporu
+- Başlangıç → bitiş %:
+- Eklenen modeller / ECU / request / data / DTC / guided fonksiyon:
+- Kullanılan kaynaklar (URL, lisans, boyut, `data/` yolu):
+- Testler / smoke / CI run ID:
+- Eksikler (hâlâ bulunamayanlar):
+- Yapılan ikinci tur aramalar:
+- Kullanıcı deep-search prompt'u gerekli mi? (Evet/Hayır, dosya yolu):
+- Sonraki marka:
+```
