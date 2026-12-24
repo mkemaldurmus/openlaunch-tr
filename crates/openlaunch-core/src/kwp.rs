@@ -126,6 +126,7 @@ pub struct KwpClient<'a, L: KwpLink> {
     mode: SafetyMode,
     tester: u8,
     ecu: u8,
+    iso9141: bool,
 }
 
 impl<'a, L: KwpLink> KwpClient<'a, L> {
@@ -139,7 +140,21 @@ impl<'a, L: KwpLink> KwpClient<'a, L> {
             mode,
             tester,
             ecu,
+            iso9141: false,
         }
+    }
+
+    /// ISO 9141-2 client: the ELM 5-baud init already established the
+    /// link, so `start_communication` reports the fixed 0x08/0x08
+    /// keyword bytes without wire traffic (services are identical).
+    pub fn iso9141(link: &'a mut L, mode: SafetyMode) -> Self {
+        let mut client = Self::new(link, mode);
+        client.iso9141 = true;
+        client
+    }
+
+    pub fn is_iso9141(&self) -> bool {
+        self.iso9141
     }
 
     pub fn mode(&self) -> SafetyMode {
@@ -186,6 +201,9 @@ impl<'a, L: KwpLink> KwpClient<'a, L> {
 
     /// StartCommunication (`0x10 0x81`): returns the ECU keyword bytes.
     pub fn start_communication(&mut self) -> Result<KwpSession> {
+        if self.iso9141 {
+            return Ok(KwpSession { kb1: 0x08, kb2: 0x08 });
+        }
         let response = self.request(&[0x10, 0x81])?;
         if response.len() < 3 {
             return Err(Error::Protocol(
@@ -243,6 +261,7 @@ impl<'a, L: KwpLink> KwpClient<'a, L> {
 pub struct KwpSimLink {
     brand: &'static BrandProfile,
     started: bool,
+    iso9141: bool,
     dtcs_cleared: bool,
     tick: u32,
     inbox: VecDeque<Vec<u8>>,
@@ -253,6 +272,7 @@ impl KwpSimLink {
         KwpSimLink {
             brand,
             started: false,
+            iso9141: false,
             dtcs_cleared: false,
             tick: 0,
             inbox: VecDeque::new(),
@@ -262,12 +282,24 @@ impl KwpSimLink {
     pub fn brand(&self) -> &'static BrandProfile {
         self.brand
     }
+
+    /// ISO 9141-2 mode: services answer without a StartCommunication
+    /// exchange (the ELM 5-baud init already opened the link).
+    pub fn iso9141(brand: &'static BrandProfile) -> Self {
+        let mut sim = Self::new(brand);
+        sim.iso9141 = true;
+        sim
+    }
+
+    pub fn is_iso9141(&self) -> bool {
+        self.iso9141
+    }
 }
 
 impl KwpSimLink {
     fn handle(&mut self, payload: &[u8]) -> Result<Vec<u8>> {
         let sid = payload[0];
-        if sid != 0x10 && !self.started {
+        if sid != 0x10 && !self.started && !self.iso9141 {
             return Ok(vec![0x7F, sid, 0x7F]);
         }
         Ok(match sid {
@@ -336,11 +368,32 @@ impl KwpLink for KwpSimLink {
 /// as hex; the ELM builds the header/checksum itself (`ATH0` keeps
 /// responses payload-only) and terminates output with the `>` prompt.
 /// Verified against a fake ELM in tests; no physical adapter was used.
+/// ELM327 K-line protocol selection (`ATSPn`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ElmKwpProtocol {
+    /// KWP2000 with fast initialization (ATSP6, default).
+    KwpFastInit,
+    /// KWP2000 with 5-baud initialization (ATSP5).
+    Kwp5Baud,
+    /// ISO 9141-2 with 5-baud initialization (ATSP3).
+    Iso9141,
+}
+
+impl ElmKwpProtocol {
+    fn at_command(self) -> &'static str {
+        match self {
+            ElmKwpProtocol::KwpFastInit => "ATSP6",
+            ElmKwpProtocol::Kwp5Baud => "ATSP5",
+            ElmKwpProtocol::Iso9141 => "ATSP3",
+        }
+    }
+}
+
 pub struct ElmKwpLink<S: std::io::Read + std::io::Write> {
     stream: S,
     tester: u8,
     ecu: u8,
-    fast_init: bool,
+    protocol: ElmKwpProtocol,
     rx_buf: Vec<u8>,
 }
 
@@ -358,21 +411,34 @@ impl<S: std::io::Read + std::io::Write> ElmKwpLink<S> {
     }
 
     pub fn with_addresses(stream: S, tester: u8, ecu: u8, fast_init: bool) -> Self {
+        Self::with_protocol(
+            stream,
+            tester,
+            ecu,
+            if fast_init {
+                ElmKwpProtocol::KwpFastInit
+            } else {
+                ElmKwpProtocol::Kwp5Baud
+            },
+        )
+    }
+
+    pub fn with_protocol(stream: S, tester: u8, ecu: u8, protocol: ElmKwpProtocol) -> Self {
         ElmKwpLink {
             stream,
             tester,
             ecu,
-            fast_init,
+            protocol,
             rx_buf: Vec::new(),
         }
     }
 
-    /// Initialize the adapter for KWP2000: echo off, LF off, protocol
-    /// select (fast/5-baud init), headers off, header destination = ECU.
+    /// Initialize the adapter: echo off, LF off, protocol select
+    /// (ATSP6/5/3), headers off, header destination = ECU.
     pub fn init(&mut self) -> Result<()> {
         self.at_command("ATE0")?;
         self.at_command("ATL0")?;
-        self.at_command(if self.fast_init { "ATSP6" } else { "ATSP5" })?;
+        self.at_command(self.protocol.at_command())?;
         self.at_command("ATH0")?;
         self.at_command(&format!("ATSH{:02X}", self.ecu))?;
         Ok(())
@@ -551,13 +617,30 @@ mod tests {
         brand: &'static BrandProfile,
         no_data: bool,
     ) -> std::os::unix::net::UnixStream {
+        spawn_fake_elm_captured(brand, no_data, false).0
+    }
+
+    fn spawn_fake_elm_captured(
+        brand: &'static BrandProfile,
+        no_data: bool,
+        iso9141: bool,
+    ) -> (
+        std::os::unix::net::UnixStream,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
         use std::io::Write;
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let captured_writer = captured.clone();
         let (client_end, device_end) = std::os::unix::net::UnixStream::pair().unwrap();
         std::thread::spawn(move || {
             use std::io::Read as _;
             let mut reader = device_end.try_clone().unwrap();
             let mut writer = device_end;
-            let mut sim = KwpSimLink::new(brand);
+            let mut sim = if iso9141 {
+                KwpSimLink::iso9141(brand)
+            } else {
+                KwpSimLink::new(brand)
+            };
             'outer: loop {
                 // ELM commands are CR-terminated; read byte-wise to '\r'.
                 let mut line_bytes: Vec<u8> = Vec::new();
@@ -577,6 +660,7 @@ mod tests {
                 if cmd.is_empty() {
                     continue;
                 }
+                captured_writer.lock().unwrap().push(cmd.to_string());
                 if cmd.starts_with("AT") {
                     let _ = writer.write_all(b"OK\r>");
                     let _ = writer.flush();
@@ -620,7 +704,47 @@ mod tests {
                 let _ = writer.flush();
             }
         });
-        client_end
+        (client_end, captured)
+    }
+
+    #[test]
+    fn iso9141_sim_skips_session_gate_and_client_keywords() {
+        let brand = by_id("fiat").unwrap();
+        let mut link = KwpSimLink::iso9141(brand);
+        let mut client = KwpClient::iso9141(&mut link, SafetyMode::Simulation);
+        // No wire session exchange in ISO 9141 mode: keywords are the
+        // fixed 0x08/0x08 pair and services answer immediately.
+        let session = client.start_communication().unwrap();
+        assert_eq!(session.kb1, 0x08);
+        assert_eq!(session.kb2, 0x08);
+        let dtcs = client.read_dtcs().unwrap();
+        assert_eq!(dtcs.len(), brand.dtcs.len());
+        assert!(client.read_data(0x2001).is_ok());
+
+        // Even without start_communication, the ISO 9141 simulator
+        // answers (link init already happened on the ELM side).
+        let mut link2 = KwpSimLink::iso9141(brand);
+        let mut client2 = KwpClient::iso9141(&mut link2, SafetyMode::Simulation);
+        assert_eq!(client2.read_dtcs().unwrap().len(), brand.dtcs.len());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn elm_iso9141_selects_atsp3() {
+        let brand = by_id("fiat").unwrap();
+        let (stream, captured) = spawn_fake_elm_captured(brand, false, true);
+        let mut link = ElmKwpLink::with_protocol(
+            stream,
+            TESTER_ADDRESS,
+            DEFAULT_ECU_ADDRESS,
+            ElmKwpProtocol::Iso9141,
+        );
+        link.init().unwrap();
+        let cmds = captured.lock().unwrap().clone();
+        assert!(cmds.iter().any(|c| c == "ATSP3"), "{cmds:?}");
+        assert!(!cmds.iter().any(|c| c == "ATSP5" || c == "ATSP6"), "{cmds:?}");
+        let mut client = KwpClient::iso9141(&mut link, SafetyMode::Simulation);
+        assert_eq!(client.read_dtcs().unwrap().len(), brand.dtcs.len());
     }
 
     #[cfg(unix)]

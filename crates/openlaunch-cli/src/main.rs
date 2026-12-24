@@ -96,6 +96,7 @@ flags:\n\
   --fd                   CAN FD ISO-TP framing (SocketCAN FD interfaces)\n\
   --seedkey <algo[:hex]> seed-key algorithm for guided SecurityAccess (see: seedkeys)\n\
   --html <path>          also write a printable HTML health report to path (with health)\n\
+  --iso9141              KWP commands speak ISO 9141-2 (ATSP3 / sim iso9141 mode)\n\
   --ecu-file <path>      imported ddt4all ECU file merged into functions/function catalogs\n\
   --ecu-dir <dir>        ddt4all data directory for identify auto-matching\n\
   --interval-ms <n>      delay between obd-live samples (default 200)";
@@ -110,6 +111,7 @@ struct Parsed {
     fd: bool,
     seedkey: Option<(String, Vec<u8>)>,
     html: Option<String>,
+    iso9141: bool,
     ecu_dir: Option<String>,
     ecu_file: Option<String>,
     baud: u32,
@@ -127,6 +129,7 @@ fn parse_args() -> Result<Parsed> {
     let mut fd = false;
     let mut seedkey: Option<(String, Vec<u8>)> = None;
     let mut html: Option<String> = None;
+    let mut iso9141 = false;
     let mut ecu_dir: Option<String> = None;
     let mut ecu_file = None;
     let mut baud = 115_200u32;
@@ -158,6 +161,7 @@ fn parse_args() -> Result<Parsed> {
                 doip = Some(v);
             }
             "--fd" => fd = true,
+            "--iso9141" => iso9141 = true,
             "--seedkey" => {
                 let v = it
                     .next()
@@ -246,7 +250,7 @@ fn parse_args() -> Result<Parsed> {
             "use only one transport: --elm, --can, --doip or --j2534".into(),
         ));
     }
-    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, html, ecu_dir, ecu_file, baud, bus, interval_ms, args })
+    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, html, iso9141, ecu_dir, ecu_file, baud, bus, interval_ms, args })
 }
 
 enum CliTransport {
@@ -787,17 +791,48 @@ fn run(parsed: &Parsed) -> Result<String> {
                 Some(raw) => {
                     let (addr, baud) = split_elm_addr(raw, parsed.baud)?;
                     let stream = Elm327Stream::connect(&addr, baud)?;
-                    let mut elm = openlaunch_core::kwp::ElmKwpLink::new(stream);
+                    let protocol = if parsed.iso9141 {
+                        openlaunch_core::kwp::ElmKwpProtocol::Iso9141
+                    } else {
+                        openlaunch_core::kwp::ElmKwpProtocol::KwpFastInit
+                    };
+                    let mut elm = openlaunch_core::kwp::ElmKwpLink::with_protocol(
+                        stream,
+                        openlaunch_core::kwp::TESTER_ADDRESS,
+                        openlaunch_core::kwp::DEFAULT_ECU_ADDRESS,
+                        protocol,
+                    );
                     elm.init()?;
-                    (Box::new(elm), "kwp-elm")
+                    (
+                        Box::new(elm),
+                        if parsed.iso9141 {
+                            "kwp-elm-iso9141"
+                        } else {
+                            "kwp-elm"
+                        },
+                    )
                 }
-                None => (
-                    Box::new(openlaunch_core::kwp::KwpSimLink::new(brand)),
-                    "kwp-sim",
-                ),
+                None => {
+                    if parsed.iso9141 {
+                        (
+                            Box::new(openlaunch_core::kwp::KwpSimLink::iso9141(brand))
+                                as Box<dyn openlaunch_core::kwp::KwpLink>,
+                            "kwp-sim-iso9141",
+                        )
+                    } else {
+                        (
+                            Box::new(openlaunch_core::kwp::KwpSimLink::new(brand))
+                                as Box<dyn openlaunch_core::kwp::KwpLink>,
+                            "kwp-sim",
+                        )
+                    }
+                }
             };
-            let mut client =
-                openlaunch_core::kwp::KwpClient::new(&mut link, parsed.mode);
+            let mut client = if parsed.iso9141 {
+                openlaunch_core::kwp::KwpClient::iso9141(&mut link, parsed.mode)
+            } else {
+                openlaunch_core::kwp::KwpClient::new(&mut link, parsed.mode)
+            };
             let session = client.start_communication()?;
             match cmd {
                 "kwp-start" => Ok(format!(
@@ -3431,6 +3466,7 @@ mod tests {
             fd: false,
             seedkey: None,
             html: None,
+            iso9141: false,
             ecu_dir: None,
             ecu_file: None,
             baud: 115_200,

@@ -604,6 +604,13 @@ framing) selected with `--elm host:port` or `--elm /dev/ttyUSB0`
 (`transport:"kwp-elm"`). The ELM path is verified against a fake ELM in
 tests; no physical adapter was available during development.
 
+With `--iso9141`, the same `kwp-*` commands speak ISO 9141-2 instead:
+the ELM link selects ATSP3 (5-baud init handled by the adapter), the
+client skips the StartCommunication exchange (fixed 0x08/0x08 keyword
+bytes), and the simulator answers services without a session gate —
+covering pre-2006 K-line vehicles (Megane I/Clio II, Palio/Albea,
+Astra G, Golf IV era).
+
 ```sh
 cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp-start fiat
 cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp-dtc fiat

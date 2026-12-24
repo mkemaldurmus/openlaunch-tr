@@ -98,6 +98,7 @@ jobs:
           ./target/release/openlaunch-cli kwp-start fiat
           ./target/release/openlaunch-cli kwp-dtc fiat | grep -q description_tr
           ./target/release/openlaunch-cli kwp-live fiat 2001
+          ./target/release/openlaunch-cli kwp-dtc fiat --iso9141 | grep -q 'kwp-sim-iso9141'
           ./target/release/openlaunch-cli kwp-clear renault
           ! ./target/release/openlaunch-cli kwp-clear renault --mode real
           ! ./target/release/openlaunch-cli kwp-dtc fiat --elm 127.0.0.1:9
