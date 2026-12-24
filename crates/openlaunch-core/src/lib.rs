@@ -38,6 +38,7 @@ pub mod oem_nissan;
 pub mod oem_lada;
 pub mod oem_global;
 pub mod oem_rising;
+pub mod oem_ev;
 pub mod oem_ford;
 pub mod oem_vag;
 pub mod odx;
