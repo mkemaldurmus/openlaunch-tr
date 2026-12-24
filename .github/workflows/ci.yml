@@ -129,6 +129,8 @@ jobs:
           ./target/release/openlaunch-cli dtc-code P058A | grep -q '"description_tr":"Akü İzleme Modülü Performansı"'
           ./target/release/openlaunch-cli dtc-code P05BC | grep -q '"description_tr":"Start-Stop Modu Şalteri Devresi/Açık Devre"'
           ./target/release/openlaunch-cli dtc-code P05EB | grep -q 'Soğuk Başlatma SCR NOx Katalizör Giriş Sıcaklığı Çok Düşük'
+          ./target/release/openlaunch-cli dtc-code P06AF | grep -q '"description_tr":"Tork Yönetim Sistemi Zorunlu Motor Kapatma"'
+          ./target/release/openlaunch-cli dtc-code P06C7 | grep -q '"description_tr":"Silindir 3 Kızdırma Bujisi Hatalı"'
           ./target/release/openlaunch-cli dtc-code P0614 | grep -q '"description_tr":"Motor Kontrol Modülü/Şanzıman Kontrol Modülü Uyumsuz"'
           ./target/release/openlaunch-cli dtc-code P064F | grep -q '"description_tr":"Yetkisiz Yazılım/Kalibrasyon Algılandı"'
           ./target/release/openlaunch-cli dtc-code P9999 | grep -q '"known":false'

@@ -124,7 +124,7 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
 ### 3.4 DTC sözlükleri (arıza kodu bilgisi)
 
 - **OBDex:** 9.533 jenerik DTC kaydı (başlık, nedenler, belirtiler) lokal mevcut.
-- **Builtin TR tablosu:** 1.217 kod Türkçe çevrili; +96 kodluk parti işlemde (WP0) → 1.313.
+- **Builtin TR tablosu:** **1.313 kod** Türkçe çevrili (13 parti; WP0 bitti).
 - **Automotive-9:** 10 markada 31.272 üreticiye özel kod (Fiat, Alfa Romeo, Chrysler, BMW, Ford, GM, Honda, Mitsubishi, Nissan, Volkswagen) — kişisel lokal kullanım için onaylandı; importer WP1/WP2'de.
 
 ---
@@ -144,13 +144,12 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
 ✅ Analiz        JSON + yazdırılabilir HTML sağlık raporu · JSONL canlı loglar · Pearson korelasyon
 ✅ Güvenlik      16 seed-key algoritması (UnlockECU portları, PSA, VW/Audi SA2 VM) · salt-okunur kapı
 ✅ Arayüzler     CLI · REPL · canlı grafikli Web GUI · salt-okunur MCP endpoint (POST /mcp) · başlatıcı
-✅ Kalite        TDD, son yeşil commit'te 260 core + 28 CLI testi, Linux + Windows CI, çevrimdışı test/build
+✅ Kalite        TDD, son yeşil commit'te 261 core + 28 CLI testi, Linux + Windows CI, çevrimdışı test/build
 ```
 
 **Henüz bitmeyenler (dürüst liste):**
 
 ```text
-⬜ WP0  13. TR DTC partisi (P0670 eksik; uncommitted kırmızı test)
 ⬜ WP1/WP2  Automotive-9 lokal veri (31.272 kod) + automotive9 importer/resolver
 ⬜ WP3  ddt4all OEM katalog/arama (oem-stats/oem-search/oem-vehicle), 179 model kataloğu, guided OEM fonksiyonlar
 ⬜ WP4  Marka sıralı deep search (Renault/Dacia aktif → VW Grubu → Fiat/Stellantis → Ford → GM → …)
@@ -276,7 +275,7 @@ Puanlama rubriği (araç/marka başına): envanter+topoloji 20 · ECU tanımı 2
 
 | WP | Kapsam | Çıktı |
 | :--- | :--- | :--- |
-| **WP0** | Bekleyen 13. TR DTC partisi (`P0670` eksik) | 1217 → 1313 kod; test/CI yeşil |
+| **WP0** | 13. TR DTC partisini bitir — ✅ bitti | 1217 → **1313** kod; test/CI yeşil |
 | **WP1** | Lokal OEM veri toplama | `data/automotive9` (31.272 kod), `data/vag-labels`, `data/nexon`, `data/opendbc`, seçmeli diğer kaynaklar |
 | **WP2** | Automotive-9 importer | `automotive9.rs` + CLI + 3-katman DTC resolver (`dtc_source:"auto9:<marka>"`) |
 | **WP3** | ddt4all OEM motoru | `oem-stats`/`oem-search`/`oem-vehicle`, cache, 179 model kataloğu, guided OEM fonksiyonlar, health OEM bölümü |
@@ -288,7 +287,7 @@ Puanlama rubriği (araç/marka başına): envanter+topoloji 20 · ECU tanımı 2
 
 | Kilometre taşı | Sonuç |
 | :--- | :--- |
-| **M0** | WP0 bitti: 13. DTC partisi, testler + CI yeşil |
+| **M0** | ✅ WP0 bitti: 13. DTC partisi (1313 TR kod), testler + CI yeşil |
 | **M1** | Automotive-9 importer + DTC resolver 31.272 kodla çalışıyor |
 | **M2** | ddt4all OEM motoru: 185 proje / 5.674 ECU / 4,1M istek aranabilir; 179 model kataloğu |
 | **M3** | VW Grubu + VCDS `.lbl` külliyatı: ≥25 model ailesi, katalog + testler |

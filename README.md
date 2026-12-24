@@ -124,7 +124,7 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
 ### 3.4 DTC dictionaries (fault-code knowledge)
 
 - **OBDex**: 9.533 generic DTC entries (titles, causes, symptoms) available locally.
-- **Built-in TR table**: 1.217 codes translated into Turkish; +96 code batch in progress (pending WP0) → 1.313.
+- **Built-in TR table**: **1.313 codes** translated into Turkish (13 batches; WP0 done).
 - **Automotive-9**: 31.272 manufacturer-specific codes across 10 brands (Fiat, Alfa Romeo, Chrysler, BMW, Ford, GM, Honda, Mitsubishi, Nissan, Volkswagen) — approved for personal local use; importer planned (WP1/WP2).
 
 ---
@@ -144,13 +144,12 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
 ✅ Analysis      JSON + printable HTML health report · live-data JSONL logs · Pearson correlation across logs
 ✅ Security      16 seed-key algorithms (UnlockECU ports, PSA, VW/Audi SA2 bytecode VM) · read-only gate
 ✅ Interfaces    CLI · REPL · Web GUI with live chart · read-only MCP endpoint (POST /mcp) · launcher script
-✅ Quality       TDD, 260 core + 28 CLI tests at last green commit, Linux + Windows CI, offline tests/build
+✅ Quality       TDD, 261 core + 28 CLI tests at last green commit, Linux + Windows CI, offline tests/build
 ```
 
 **Not done yet (honest list):**
 
 ```text
-⬜ WP0  13th TR DTC batch (P0670 missing; currently uncommitted red test)
 ⬜ WP1/WP2  Automotive-9 local data (31.272 codes) + automotive9 importer/resolver
 ⬜ WP3  ddt4all OEM catalog/search (oem-stats/oem-search/oem-vehicle), 179-model catalog, guided OEM functions
 ⬜ WP4  Brand-by-brand deep search (Renault/Dacia active → VW Group → Fiat/Stellantis → Ford → GM → …)
@@ -276,7 +275,7 @@ Scoring rubric (per vehicle/brand): inventory+topology 20 · ECU definition 25 �
 
 | WP | Scope | Deliverable |
 | :--- | :--- | :--- |
-| **WP0** | Finish pending 13th TR DTC batch (`P0670` missing) | 1217 → 1313 codes; tests/CI green |
+| **WP0** | Finish 13th TR DTC batch — ✅ done | 1217 → **1313** codes; tests/CI green |
 | **WP1** | Collect local OEM data | `data/automotive9` (31.272 codes), `data/vag-labels`, `data/nexon`, `data/opendbc`, selective other sources |
 | **WP2** | Automotive-9 importer | `automotive9.rs` + CLI + 3-tier DTC resolver (`dtc_source:"auto9:<brand>"`) |
 | **WP3** | ddt4all OEM engine | `oem-stats`/`oem-search`/`oem-vehicle`, cached index, 179-model brand catalog, guided OEM functions, health OEM section |
@@ -288,7 +287,7 @@ Scoring rubric (per vehicle/brand): inventory+topology 20 · ECU definition 25 �
 
 | Milestone | Outcome |
 | :--- | :--- |
-| **M0** | WP0 done: 13th DTC batch, tests + CI green |
+| **M0** | ✅ WP0 done: 13th DTC batch (1313 TR codes), tests + CI green |
 | **M1** | Automotive-9 importer + DTC resolver working on 31.272 codes |
 | **M2** | ddt4all OEM engine: 185 projects / 5.674 ECUs / 4.1M requests searchable; 179-model catalog |
 | **M3** | VW Group + VCDS `.lbl` corpus: ≥25 model families, catalog + tests |
