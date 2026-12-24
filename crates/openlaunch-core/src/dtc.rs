@@ -1076,6 +1076,21 @@ const DTC_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P05EE", "Reductant Pump Supply Voltage Circuit/Open"),
     ("P05EF", "Reductant Pump Supply Voltage Circuit Low"),
     ("P05F0", "Reductant Pump Supply Voltage Circuit High"),
+    ("P05F1", "Reductant Pump Supply Voltage Circuit Stuck On"),
+    ("P05F2", "Reductant Pump Supply Voltage Circuit Stuck Off"),
+    ("P05F3", "Exhaust Aftertreatment Power Relay Control Circuit/Open"),
+    ("P05F4", "Exhaust Aftertreatment Power Relay Control Circuit Low"),
+    ("P05F5", "Exhaust Aftertreatment Power Relay Control Circuit High"),
+    ("P05F6", "Exhaust Aftertreatment Power Relay Control Circuit Stuck On"),
+    ("P05F7", "Exhaust Aftertreatment Power Relay Control Circuit Stuck Off"),
+    ("P05F8", "Reductant Heater Control Module Performance"),
+    ("P05F9", "Stop-Start Status Signal Circuit"),
+    ("P05FA", "Stop-Start Status Signal Circuit Low"),
+    ("P05FB", "Stop-Start Status Signal Circuit High"),
+    ("P05FC", "Cold Start Fuel Pressure Performance Bank 2"),
+    ("P05FD", "Turbocharger/Supercharger Boost Control A Temperature Too High"),
+    ("P05FE", "Active Grille Air Shutter C Performance/Stuck Off"),
+    ("P05FF", "Brake Pressure Sensor/Brake Pedal Position Sensor Correlation"),
     ("P0600", "Serial communication link malfunction"),
     ("P0601", "Internal control module memory check sum error"),
     ("P0602", "Control Module Programming Error"),
@@ -1084,18 +1099,99 @@ const DTC_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P0605", "Internal Control Module Read Only Memory (ROM) Error"),
     ("P0606", "ECM/PCM processor fault"),
     ("P0607", "Control Module Performance"),
+    ("P0608", "Control Module VSS Output A"),
+    ("P0609", "Control Module VSS Output B"),
+    ("P060A", "Internal Control Module Monitoring Processor Performance"),
+    ("P060B", "Internal Control Module A/D Processing Performance"),
+    ("P060C", "Internal Control Module Main Processor Performance"),
+    ("P060D", "Internal Control Module Accelerator Pedal Position Performance"),
+    ("P060E", "Internal Control Module Throttle Position Performance"),
+    ("P060F", "Internal Control Module Coolant Temperature Performance"),
+    ("P0610", "Control Module Vehicle Options Error"),
+    ("P0611", "Fuel Injector Control Module Performance"),
+    ("P0612", "Fuel Injector Control Module Relay Control"),
+    ("P0613", "TCM Processor"),
+    ("P0614", "ECM/TCM Incompatible"),
     ("P0615", "Starter Relay A Circuit"),
+    ("P0616", "Starter Relay A Circuit Low"),
+    ("P0617", "Starter Relay A Circuit High"),
+    ("P0618", "Alternative Fuel Control Module KAM Error"),
+    ("P0619", "Alternative Fuel Control Module RAM/ROM Error"),
+    ("P061A", "Internal Control Module Torque Performance"),
+    ("P061B", "Internal Control Module Torque Calculation Performance"),
+    ("P061C", "Internal Control Module Engine RPM Performance"),
+    ("P061D", "Internal Control Module Engine Air Mass Performance"),
+    ("P061E", "Internal Control Module Brake Signal Performance"),
+    ("P061F", "Internal Control Module Throttle Actuator Controller Performance"),
     ("P0620", "Generator control circuit malfunction"),
     ("P0621", "Generator Lamp/L Terminal Circuit"),
+    ("P0622", "Generator Field/F Terminal Circuit"),
+    ("P0623", "Generator Lamp Control Circuit"),
+    ("P0624", "Fuel Cap Lamp Control Circuit"),
     ("P0625", "Generator field terminal circuit low"),
+    ("P0626", "Generator Field/F Terminal Circuit High"),
     ("P0627", "Fuel Pump A Control Circuit/Open"),
     ("P0628", "Fuel Pump A Control Circuit Low"),
     ("P0629", "Fuel Pump A Control Circuit High"),
+    ("P062A", "Fuel Pump A Control Circuit Range/Performance"),
+    ("P062B", "Internal Control Module Fuel Injector Control Performance"),
+    ("P062C", "Internal Control Module Vehicle Speed Performance"),
+    ("P062D", "Fuel Injector Driver Circuit Performance Bank 1"),
+    ("P062E", "Fuel Injector Driver Circuit Performance Bank 2"),
+    ("P062F", "Internal Control Module EEPROM Error"),
     ("P0630", "VIN Not Programmed or Incompatible ECM/PCM"),
+    ("P0631", "VIN Not Programmed or Incompatible TCM"),
+    ("P0632", "Odometer Not Programmed ECM/PCM"),
+    ("P0633", "Immobilizer Key Not Programmed ECM/PCM"),
+    ("P0634", "Control Module Internal Temperature A Too High"),
+    ("P0635", "Power Steering Control Circuit"),
+    ("P0636", "Power Steering Control Circuit Low"),
+    ("P0637", "Power Steering Control Circuit High"),
+    ("P0638", "Throttle Actuator Control Range/Performance Bank 1"),
+    ("P0639", "Throttle Actuator Control Range/Performance Bank 2"),
+    ("P063A", "Generator Voltage Sense Circuit A"),
+    ("P063B", "Generator Voltage Sense Circuit A Range/Performance"),
+    ("P063C", "Generator Voltage Sense Circuit A Low"),
+    ("P063D", "Generator Voltage Sense Circuit A High"),
+    ("P063E", "Auto Configuration Throttle Input Not Present Bank 1"),
+    ("P063F", "Auto Configuration Engine Coolant Temperature Input Not Present"),
+    ("P0640", "Intake Air Heater Control Circuit"),
     ("P0641", "Sensor Reference Voltage A Circuit/Open"),
     ("P0642", "Sensor Reference Voltage A Circuit Low"),
     ("P0643", "Sensor Reference Voltage A Circuit High"),
+    ("P0644", "Driver Display Serial Communication Circuit"),
+    ("P0645", "A/C Clutch Relay Control Circuit"),
+    ("P0646", "A/C Clutch Relay Control Circuit Low"),
+    ("P0647", "A/C Clutch Relay Control Circuit High"),
+    ("P0648", "Immobilizer Lamp Control Circuit"),
+    ("P0649", "Speed Control Lamp Control Circuit"),
+    ("P064A", "Fuel Pump Control Module A"),
+    ("P064B", "PTO Control Module"),
+    ("P064C", "Glow Plug Control Module 1"),
+    ("P064D", "Internal Control Module O2 Sensor Processor Performance Bank 1"),
+    ("P064E", "Internal Control Module O2 Sensor Processor Performance Bank 2"),
+    ("P064F", "Unauthorized Software/Calibration Detected"),
     ("P0650", "MIL Control Circuit/Open"),
+    ("P0651", "Sensor Reference Voltage B Circuit/Open"),
+    ("P0652", "Sensor Reference Voltage B Circuit Low"),
+    ("P0653", "Sensor Reference Voltage B Circuit High"),
+    ("P0654", "Engine RPM Output Circuit/Open"),
+    ("P0655", "Engine Hot Lamp Output Control Circuit"),
+    ("P0656", "Fuel Level Output Circuit"),
+    ("P0657", "Actuator Supply Voltage A Circuit/Open"),
+    ("P0658", "Actuator Supply Voltage A Circuit Low"),
+    ("P0659", "Actuator Supply Voltage A Circuit High"),
+    ("P065A", "Generator System Performance"),
+    ("P065B", "Generator A Control Circuit Range/Performance"),
+    ("P065C", "Generator A Mechanical Performance"),
+    ("P065D", "Reductant System Malfunction Lamp Control Circuit"),
+    ("P065E", "Intake Manifold Tuning Valve Performance Bank 1"),
+    ("P065F", "Intake Manifold Tuning Valve Performance Bank 2"),
+    ("P0660", "Intake Manifold Tuning Valve Control Circuit/Open Bank 1"),
+    ("P0661", "Intake Manifold Tuning Valve Control Circuit Low Bank 1"),
+    ("P0662", "Intake Manifold Tuning Valve Control Circuit High Bank 1"),
+    ("P0663", "Intake Manifold Tuning Valve Control Circuit/Open Bank 2"),
+    ("P0664", "Intake Manifold Tuning Valve Control Circuit Low Bank 2"),
     ("P0685", "ECM/PCM Power Relay Control Circuit/Open"),
     ("P0686", "ECM/PCM Power Relay Control Circuit Low"),
     ("P0687", "ECM/PCM Power Relay Control Circuit High"),
@@ -2242,6 +2338,21 @@ const DTC_TR_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P05EE", "Redüktan Pompa Besleme Gerilimi Devresi/Açık Devre"),
     ("P05EF", "Redüktan Pompa Besleme Gerilimi Devresi Düşük"),
     ("P05F0", "Redüktan Pompa Besleme Gerilimi Devresi Yüksek"),
+    ("P05F1", "Redüktan Pompa Besleme Gerilimi Devresi Açık Takılı Kaldı"),
+    ("P05F2", "Redüktan Pompa Besleme Gerilimi Devresi Kapalı Takılı Kaldı"),
+    ("P05F3", "Egzoz Son İşlem Güç Rölesi Kontrol Devresi/Açık Devre"),
+    ("P05F4", "Egzoz Son İşlem Güç Rölesi Kontrol Devresi Düşük"),
+    ("P05F5", "Egzoz Son İşlem Güç Rölesi Kontrol Devresi Yüksek"),
+    ("P05F6", "Egzoz Son İşlem Güç Rölesi Kontrol Devresi Açık Takılı Kaldı"),
+    ("P05F7", "Egzoz Son İşlem Güç Rölesi Kontrol Devresi Kapalı Takılı Kaldı"),
+    ("P05F8", "Redüktan Isıtıcı Kontrol Modülü Performansı"),
+    ("P05F9", "Start-Stop Durum Sinyali Devresi"),
+    ("P05FA", "Start-Stop Durum Sinyali Devresi Düşük"),
+    ("P05FB", "Start-Stop Durum Sinyali Devresi Yüksek"),
+    ("P05FC", "Soğuk Başlatma Yakıt Basıncı Performansı Bank 2"),
+    ("P05FD", "Turbo/Süperşarj Basınç Kontrolü A Sıcaklığı Çok Yüksek"),
+    ("P05FE", "Aktif Izgara Hava Panjuru C Performansı/Kapalı Takılı Kaldı"),
+    ("P05FF", "Fren Basıncı Sensörü/Fren Pedalı Konum Sensörü Korelasyonu"),
     ("P0600", "Seri iletişim hattı arızası"),
     ("P0601", "İç kontrol modülü bellek sağlama toplamı hatası"),
     ("P0602", "Kontrol Modülü Programlama Hatası"),
@@ -2250,18 +2361,99 @@ const DTC_TR_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P0605", "Kontrol Modülü Dahili Salt Okunur Bellek (ROM) Hatası"),
     ("P0606", "ECM/PCM işlemci arızası"),
     ("P0607", "Kontrol Modülü Performansı"),
+    ("P0608", "Kontrol Modülü Hız Sinyali Çıkışı A"),
+    ("P0609", "Kontrol Modülü Hız Sinyali Çıkışı B"),
+    ("P060A", "Kontrol Modülü Dahili İzleme İşlemcisi Performansı"),
+    ("P060B", "Kontrol Modülü Dahili A/D Dönüştürme Performansı"),
+    ("P060C", "Kontrol Modülü Dahili Ana İşlemci Performansı"),
+    ("P060D", "Kontrol Modülü Dahili Gaz Pedalı Konumu Performansı"),
+    ("P060E", "Kontrol Modülü Dahili Gaz Kelebeği Konumu Performansı"),
+    ("P060F", "Kontrol Modülü Dahili Soğutma Sıvısı Sıcaklığı Performansı"),
+    ("P0610", "Kontrol Modülü Araç Donanım Seçenekleri Hatası"),
+    ("P0611", "Yakıt Enjektörü Kontrol Modülü Performansı"),
+    ("P0612", "Yakıt Enjektörü Kontrol Modülü Röle Kontrolü"),
+    ("P0613", "Şanzıman Kontrol Modülü (TCM) İşlemcisi"),
+    ("P0614", "Motor Kontrol Modülü/Şanzıman Kontrol Modülü Uyumsuz"),
     ("P0615", "Marş Rölesi A Devresi"),
+    ("P0616", "Marş Rölesi A Devresi Düşük"),
+    ("P0617", "Marş Rölesi A Devresi Yüksek"),
+    ("P0618", "Alternatif Yakıt Kontrol Modülü KAM Hatası"),
+    ("P0619", "Alternatif Yakıt Kontrol Modülü RAM/ROM Hatası"),
+    ("P061A", "Kontrol Modülü Dahili Tork Performansı"),
+    ("P061B", "Kontrol Modülü Dahili Tork Hesaplama Performansı"),
+    ("P061C", "Kontrol Modülü Dahili Motor Devri Performansı"),
+    ("P061D", "Kontrol Modülü Dahili Motor Hava Kütlesi Performansı"),
+    ("P061E", "Kontrol Modülü Dahili Fren Sinyali Performansı"),
+    ("P061F", "Kontrol Modülü Dahili Gaz Kelebeği Aktüatör Kontrolcüsü Performansı"),
     ("P0620", "Şarj alternatörü kontrol devresi arızası"),
     ("P0621", "Şarj Lambası/L Terminali Devresi"),
+    ("P0622", "Alternatör Alan/Klemens F Devresi"),
+    ("P0623", "Alternatör Şarj Gösterge Lambası Kontrol Devresi"),
+    ("P0624", "Yakıt Deposu Kapağı Uyarı Lambası Kontrol Devresi"),
     ("P0625", "Şarj alternatörü alan terminali devre düşük"),
+    ("P0626", "Alternatör Alan/Klemens F Devresi Yüksek"),
     ("P0627", "Yakıt Pompası A Kontrol Devresi/Açık Devre"),
     ("P0628", "Yakıt Pompası A Kontrol Devresi Düşük"),
     ("P0629", "Yakıt Pompası A Kontrol Devresi Yüksek"),
+    ("P062A", "Yakıt Pompası A Kontrol Devresi Aralık/Performans"),
+    ("P062B", "Kontrol Modülü Dahili Yakıt Enjektörü Kontrol Performansı"),
+    ("P062C", "Kontrol Modülü Dahili Araç Hızı Performansı"),
+    ("P062D", "Yakıt Enjektörü Sürücü Devresi Performansı Bank 1"),
+    ("P062E", "Yakıt Enjektörü Sürücü Devresi Performansı Bank 2"),
+    ("P062F", "Kontrol Modülü Dahili EEPROM Hatası"),
     ("P0630", "VIN Programlanmamış veya ECM/PCM ile Uyumsuz"),
+    ("P0631", "VIN Programlanmamış veya Şanzıman Kontrol Modülü Uyumsuz"),
+    ("P0632", "Kilometre Sayacı Programlanmamış Motor/Şanzıman Kontrol Modülü"),
+    ("P0633", "İmmobilizer Anahtarı Programlanmamış Motor/Şanzıman Kontrol Modülü"),
+    ("P0634", "Kontrol Modülü Dahili Sıcaklığı A Çok Yüksek"),
+    ("P0635", "Hidrolik Direksiyon Kontrol Devresi"),
+    ("P0636", "Hidrolik Direksiyon Kontrol Devresi Düşük"),
+    ("P0637", "Hidrolik Direksiyon Kontrol Devresi Yüksek"),
+    ("P0638", "Gaz Kelebeği Aktüatörü Kontrol Aralığı/Performansı Bank 1"),
+    ("P0639", "Gaz Kelebeği Aktüatörü Kontrol Aralığı/Performansı Bank 2"),
+    ("P063A", "Alternatör Gerilim Algılama Devresi A"),
+    ("P063B", "Alternatör Gerilim Algılama Devresi A Aralık/Performans"),
+    ("P063C", "Alternatör Gerilim Algılama Devresi A Düşük"),
+    ("P063D", "Alternatör Gerilim Algılama Devresi A Yüksek"),
+    ("P063E", "Otomatik Yapılandırma Gaz Kelebeği Girişi Yok Bank 1"),
+    ("P063F", "Otomatik Yapılandırma Motor Soğutma Sıvısı Sıcaklığı Girişi Yok"),
+    ("P0640", "Emme Havası Isıtıcı Kontrol Devresi"),
     ("P0641", "Sensör Referans Gerilimi A Devresi/Açık Devre"),
     ("P0642", "Sensör Referans Gerilimi A Devresi Düşük"),
     ("P0643", "Sensör Referans Gerilimi A Devresi Yüksek"),
+    ("P0644", "Sürücü Ekranı Seri İletişim Devresi"),
+    ("P0645", "A/C Kompresör Debriyajı Röle Kontrol Devresi"),
+    ("P0646", "A/C Kompresör Debriyajı Röle Kontrol Devresi Düşük"),
+    ("P0647", "A/C Kompresör Debriyajı Röle Kontrol Devresi Yüksek"),
+    ("P0648", "İmmobilizer Lambası Kontrol Devresi"),
+    ("P0649", "Hız Kontrolü (Tempomat) Lambası Kontrol Devresi"),
+    ("P064A", "Yakıt Pompası Kontrol Modülü A"),
+    ("P064B", "Güç Çıkışı (PTO) Kontrol Modülü"),
+    ("P064C", "Kızdırma Bujisi Kontrol Modülü 1"),
+    ("P064D", "Kontrol Modülü Dahili O2 Sensörü İşlemcisi Performansı Bank 1"),
+    ("P064E", "Kontrol Modülü Dahili O2 Sensörü İşlemcisi Performansı Bank 2"),
+    ("P064F", "Yetkisiz Yazılım/Kalibrasyon Algılandı"),
     ("P0650", "MIL (Arıza Lambası) Kontrol Devresi/Açık Devre"),
+    ("P0651", "Sensör Referans Gerilimi B Devresi/Açık Devre"),
+    ("P0652", "Sensör Referans Gerilimi B Devresi Düşük"),
+    ("P0653", "Sensör Referans Gerilimi B Devresi Yüksek"),
+    ("P0654", "Motor Devri Çıkış Devresi/Açık Devre"),
+    ("P0655", "Motor Aşırı Sıcaklık Lambası Çıkış Kontrol Devresi"),
+    ("P0656", "Yakıt Seviyesi Çıkış Devresi"),
+    ("P0657", "Aktüatör Besleme Gerilimi A Devresi/Açık Devre"),
+    ("P0658", "Aktüatör Besleme Gerilimi A Devresi Düşük"),
+    ("P0659", "Aktüatör Besleme Gerilimi A Devresi Yüksek"),
+    ("P065A", "Alternatör Sistemi Performansı"),
+    ("P065B", "Alternatör A Kontrol Devresi Aralık/Performans"),
+    ("P065C", "Alternatör A Mekanik Performansı"),
+    ("P065D", "Redüktan Sistemi Arıza Lambası Kontrol Devresi"),
+    ("P065E", "Emme Manifoldu Ayar Valfi Performansı Bank 1"),
+    ("P065F", "Emme Manifoldu Ayar Valfi Performansı Bank 2"),
+    ("P0660", "Emme Manifoldu Ayar Valfi Kontrol Devresi/Açık Devre Bank 1"),
+    ("P0661", "Emme Manifoldu Ayar Valfi Kontrol Devresi Düşük Bank 1"),
+    ("P0662", "Emme Manifoldu Ayar Valfi Kontrol Devresi Yüksek Bank 1"),
+    ("P0663", "Emme Manifoldu Ayar Valfi Kontrol Devresi/Açık Devre Bank 2"),
+    ("P0664", "Emme Manifoldu Ayar Valfi Kontrol Devresi Düşük Bank 2"),
     ("P0685", "ECM/PCM Güç Rölesi Kontrol Devresi/Açık Devre"),
     ("P0686", "ECM/PCM Güç Rölesi Kontrol Devresi Düşük"),
     ("P0687", "ECM/PCM Güç Rölesi Kontrol Devresi Yüksek"),
@@ -3149,17 +3341,105 @@ mod tests {
     }
 
     #[test]
+    fn turkish_covers_twelfth_batch_from_obdex() {
+        // Twelfth batch translated from OBDex (CC0) EN+DE titles.
+        assert!(describe("P05F1")
+            .unwrap()
+            .contains("Reductant Pump Supply Voltage Circuit Stuck On"));
+        assert!(describe_tr("P05F1")
+            .unwrap()
+            .contains("Redüktan Pompa Besleme Gerilimi Devresi Açık Takılı Kaldı"));
+        assert!(describe_tr("P05F2")
+            .unwrap()
+            .contains("Redüktan Pompa Besleme Gerilimi Devresi Kapalı Takılı Kaldı"));
+        assert!(describe("P05F3")
+            .unwrap()
+            .contains("Exhaust Aftertreatment Power Relay Control Circuit/Open"));
+        assert!(describe_tr("P05F3")
+            .unwrap()
+            .contains("Egzoz Son İşlem Güç Rölesi Kontrol Devresi/Açık Devre"));
+        assert!(describe_tr("P05F8")
+            .unwrap()
+            .contains("Redüktan Isıtıcı Kontrol Modülü Performansı"));
+        assert!(describe_tr("P05F9")
+            .unwrap()
+            .contains("Start-Stop Durum Sinyali Devresi"));
+        assert!(describe_tr("P05FC")
+            .unwrap()
+            .contains("Soğuk Başlatma Yakıt Basıncı Performansı Bank 2"));
+        assert!(describe("P05FD")
+            .unwrap()
+            .contains("Turbocharger/Supercharger Boost Control A Temperature Too High"));
+        assert!(describe_tr("P05FD")
+            .unwrap()
+            .contains("Turbo/Süperşarj Basınç Kontrolü A Sıcaklığı Çok Yüksek"));
+        assert!(describe_tr("P05FE")
+            .unwrap()
+            .contains("Aktif Izgara Hava Panjuru C Performansı/Kapalı Takılı Kaldı"));
+        assert!(describe_tr("P05FF")
+            .unwrap()
+            .contains("Fren Basıncı Sensörü/Fren Pedalı Konum Sensörü Korelasyonu"));
+        assert!(describe_tr("P0608")
+            .unwrap()
+            .contains("Kontrol Modülü Hız Sinyali Çıkışı A"));
+        assert!(describe_tr("P060A")
+            .unwrap()
+            .contains("Kontrol Modülü Dahili İzleme İşlemcisi Performansı"));
+        assert!(describe_tr("P0611")
+            .unwrap()
+            .contains("Yakıt Enjektörü Kontrol Modülü Performansı"));
+        assert!(describe("P0613").unwrap().contains("TCM Processor"));
+        assert!(describe_tr("P0614")
+            .unwrap()
+            .contains("Motor Kontrol Modülü/Şanzıman Kontrol Modülü Uyumsuz"));
+        assert!(describe_tr("P0622")
+            .unwrap()
+            .contains("Alternatör Alan/Klemens F Devresi"));
+        assert!(describe_tr("P0632")
+            .unwrap()
+            .contains("Kilometre Sayacı Programlanmamış"));
+        assert!(describe("P064F")
+            .unwrap()
+            .contains("Unauthorized Software/Calibration Detected"));
+        assert!(describe_tr("P064F")
+            .unwrap()
+            .contains("Yetkisiz Yazılım/Kalibrasyon Algılandı"));
+        assert!(describe_tr("P0651")
+            .unwrap()
+            .contains("Sensör Referans Gerilimi B Devresi/Açık Devre"));
+        assert!(describe("P065D")
+            .unwrap()
+            .contains("Reductant System Malfunction Lamp Control Circuit"));
+        assert!(describe_tr("P065D")
+            .unwrap()
+            .contains("Redüktan Sistemi Arıza Lambası Kontrol Devresi"));
+        assert!(describe_tr("P0660")
+            .unwrap()
+            .contains("Emme Manifoldu Ayar Valfi Kontrol Devresi/Açık Devre Bank 1"));
+        assert!(describe_tr("P0664")
+            .unwrap()
+            .contains("Emme Manifoldu Ayar Valfi Kontrol Devresi Düşük Bank 2"));
+        for code in [
+            "P05F5", "P05FB", "P0609", "P0610", "P0619", "P062A", "P0637", "P0644",
+            "P0654", "P065A", "P0662",
+        ] {
+            assert!(describe(code).is_some(), "EN missing {code}");
+            assert!(describe_tr(code).is_some(), "TR missing {code}");
+        }
+    }
+
+    #[test]
     fn describe_tr_enriched_falls_back_to_obdex_title() {
         let db = crate::obdex::ObdexDb::parse_yaml(
-            "- code: P05F1\n  title:\n    en: Reductant Pump Supply Voltage Circuit Stuck On\n",
+            "- code: P0665\n  title:\n    en: Intake Manifold Tuning Valve Control Circuit High Bank 2\n",
         )
         .unwrap();
         // Built-in TR wins when present.
         assert!(describe_tr_enriched("P0301", Some(&db)).contains("Silindir"));
         // OBDex title used when no built-in TR translation exists.
         assert_eq!(
-            describe_tr_enriched("P05F1", Some(&db)),
-            "Reductant Pump Supply Voltage Circuit Stuck On"
+            describe_tr_enriched("P0665", Some(&db)),
+            "Intake Manifold Tuning Valve Control Circuit High Bank 2"
         );
         // Generic TR fallback without a database.
         assert!(describe_tr_enriched("P9999", None).contains("Güç"));
