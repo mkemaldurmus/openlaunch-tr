@@ -521,6 +521,298 @@ pub fn model_by_id(id: &str) -> Option<&'static StellantisModel> {
         .find(|model| model.id.eq_ignore_ascii_case(wanted))
 }
 
+/// Summary of one PyPSADiag PSA ECU JSON configuration file
+/// (`data/stellantis/psa-ecu/pypsadiag/json/**/*.json`).
+///
+/// Metadata only: `tx_id`/`rx_id` are preserved as strings from the file;
+/// no CAN requests are synthesized or sent. `zones` counts object-valued
+/// entries under `"zones"`; `fields` counts direct field objects inside each
+/// zone (dict entries that look like field definitions: `name`/`byte`/`mask`/
+/// `type`/`bit`/`bits`, excluding zone metadata keys) plus `params` array
+/// items; `keys` keeps valid 4-hex-digit application keys (placeholder values
+/// such as `****` are ignored).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PsaEcuSummary {
+    pub file: String,
+    pub name: String,
+    pub protocol: String,
+    pub tx_id: String,
+    pub rx_id: String,
+    pub key_type: String,
+    pub keys: Vec<String>,
+    pub tabs: usize,
+    pub zones: usize,
+    pub fields: usize,
+    pub coding: bool,
+    pub errors: bool,
+    pub has_dtc_lookup: bool,
+}
+
+impl PsaEcuSummary {
+    /// Deterministic JSON object for this summary.
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("file".to_string(), Json::String(self.file.clone())),
+            ("name".to_string(), Json::String(self.name.clone())),
+            ("protocol".to_string(), Json::String(self.protocol.clone())),
+            ("tx_id".to_string(), Json::String(self.tx_id.clone())),
+            ("rx_id".to_string(), Json::String(self.rx_id.clone())),
+            ("key_type".to_string(), Json::String(self.key_type.clone())),
+            (
+                "keys".to_string(),
+                Json::Array(
+                    self.keys
+                        .iter()
+                        .map(|key| Json::String(key.clone()))
+                        .collect(),
+                ),
+            ),
+            ("tabs".to_string(), Json::Number(self.tabs as f64)),
+            ("zones".to_string(), Json::Number(self.zones as f64)),
+            ("fields".to_string(), Json::Number(self.fields as f64)),
+            ("coding".to_string(), Json::Bool(self.coding)),
+            ("errors".to_string(), Json::Bool(self.errors)),
+            (
+                "has_dtc_lookup".to_string(),
+                Json::Bool(self.has_dtc_lookup),
+            ),
+        ])
+    }
+}
+
+fn psa_json_text(value: Option<&Json>) -> String {
+    match value {
+        Some(Json::String(s)) => s.clone(),
+        Some(Json::Number(n)) => {
+            if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 {
+                format!("{}", *n as i64)
+            } else {
+                format!("{n}")
+            }
+        }
+        Some(Json::Bool(b)) => b.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn psa_json_flag(value: Option<&Json>) -> bool {
+    match value {
+        Some(Json::Bool(b)) => *b,
+        Some(Json::String(s)) => matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "true" | "1" | "yes"
+        ),
+        Some(Json::Number(n)) => *n != 0.0,
+        _ => false,
+    }
+}
+
+fn psa_hex_key(raw: &str) -> Option<String> {
+    let key = raw.trim().to_ascii_uppercase();
+    if key.len() == 4 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(key)
+    } else {
+        None
+    }
+}
+
+fn psa_json_len(value: Option<&Json>) -> usize {
+    match value {
+        Some(Json::Object(entries)) => entries.len(),
+        Some(Json::Array(items)) => items.len(),
+        _ => 0,
+    }
+}
+
+const PSA_ZONE_META_KEYS: &[&str] = &[
+    "id",
+    "name",
+    "tab",
+    "type",
+    "form_type",
+    "tooltip",
+    "read_only",
+    "byte",
+    "bit",
+    "mask",
+    "available_logic",
+    "length",
+    "offset",
+    "bytes",
+    "encoding",
+    "unit",
+    "comment",
+    "description",
+    "min",
+    "max",
+    "scale",
+    "factor",
+    "choices",
+    "values",
+];
+
+/// Parse one PyPSADiag PSA ECU JSON document into a [`PsaEcuSummary`].
+///
+/// Requires a JSON object root with a `"zones"` object; malformed JSON or a
+/// missing `"zones"` object returns `Error::Protocol`. Tolerant of missing
+/// optional metadata (`name`, `protocol`, `tx_id`, `rx_id`, `key_type`,
+/// `keys`, `tabs`, `coding`, `errors`, `dtc_lookup`).
+pub fn parse_psa_ecu_json(text: &str) -> Result<PsaEcuSummary> {
+    let root = crate::json::parse(text)?;
+    let object = root
+        .as_object()
+        .ok_or_else(|| Error::Protocol("psa ecu json: root must be an object".into()))?;
+    let _ = object;
+    let zones_entries = root
+        .get("zones")
+        .and_then(Json::as_object)
+        .ok_or_else(|| Error::Protocol("psa ecu json: missing zones object".into()))?;
+
+    let mut zones = 0usize;
+    let mut fields = 0usize;
+    for (_, zone) in zones_entries {
+        let Some(zone_object) = zone.as_object() else {
+            continue;
+        };
+        zones += 1;
+        for (key, value) in zone_object {
+            if key == "params" {
+                if let Some(items) = value.as_array() {
+                    fields += items.len();
+                }
+                continue;
+            }
+            if PSA_ZONE_META_KEYS.contains(&key.as_str()) {
+                continue;
+            }
+            if let Some(field_object) = value.as_object() {
+                if field_object.iter().any(|(k, _)| {
+                    matches!(k.as_str(), "name" | "byte" | "mask" | "type" | "bit" | "bits")
+                }) {
+                    fields += 1;
+                }
+            }
+        }
+    }
+
+    let keys_value = root.get("keys");
+    let mut keys = Vec::new();
+    match keys_value {
+        Some(Json::Object(entries)) => {
+            for (_, value) in entries {
+                if let Some(raw) = value.as_str() {
+                    if let Some(key) = psa_hex_key(raw) {
+                        keys.push(key);
+                    }
+                }
+            }
+        }
+        Some(Json::String(raw)) => {
+            if let Some(key) = psa_hex_key(raw) {
+                keys.push(key);
+            }
+        }
+        Some(Json::Array(items)) => {
+            for value in items {
+                if let Some(raw) = value.as_str() {
+                    if let Some(key) = psa_hex_key(raw) {
+                        keys.push(key);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    let has_dtc_lookup = root
+        .get("dtc_lookup")
+        .and_then(Json::as_str)
+        .is_some_and(|value| !value.trim().is_empty());
+
+    Ok(PsaEcuSummary {
+        file: String::new(),
+        name: psa_json_text(root.get("name")),
+        protocol: psa_json_text(root.get("protocol")),
+        tx_id: psa_json_text(root.get("tx_id")),
+        rx_id: psa_json_text(root.get("rx_id")),
+        key_type: psa_json_text(root.get("key_type")),
+        keys,
+        tabs: psa_json_len(root.get("tabs")),
+        zones,
+        fields,
+        coding: psa_json_flag(root.get("coding")),
+        errors: psa_json_flag(root.get("errors")),
+        has_dtc_lookup,
+    })
+}
+
+/// Recursively collect and parse every `.json` file under a directory
+/// component named `psa-ecu`, sorted by relative path. Malformed files are
+/// skipped (use [`scan_stellantis_dir`] for counts). A missing/non-directory
+/// `dir` returns `Error::Io`.
+pub fn psa_ecu_summaries(dir: &str) -> Result<Vec<PsaEcuSummary>> {
+    let root = Path::new(dir);
+    let mut paths = Vec::new();
+    collect_psa_ecu_json(root, &mut paths)?;
+    paths.sort();
+    let mut out = Vec::new();
+    for path in paths {
+        let Some(text) = read_text_lossy(&path) else {
+            continue;
+        };
+        if let Ok(mut summary) = parse_psa_ecu_json(&text) {
+            summary.file = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push(summary);
+        }
+    }
+    Ok(out)
+}
+
+fn collect_psa_ecu_json(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| Error::Io(format!("read_dir {}: {e}", dir.display())))?;
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| Error::Io(format!("read_dir {}: {e}", dir.display())))?;
+        paths.push(entry.path());
+    }
+    paths.sort();
+    for path in paths {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let file_type = meta.file_type();
+        if file_type.is_dir() {
+            collect_psa_ecu_json(&path, out)?;
+        } else if file_type.is_file() {
+            let is_json = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+            if is_json && under_component(&path, "psa-ecu") {
+                out.push(path);
+            }
+        } else if file_type.is_symlink() {
+            if let Ok(target) = std::fs::metadata(&path) {
+                if target.is_file() {
+                    let is_json = path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+                    if is_json && under_component(&path, "psa-ecu") {
+                        out.push(path);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Aggregated counts for a local Stellantis source directory tree.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StellantisSources {
@@ -541,7 +833,18 @@ pub struct StellantisSources {
     pub obdb_signals: usize,
     /// `.json` files located under a directory component named `dtc`.
     pub dtc_files: usize,
-    /// All remaining files (licenses, READMEs, YAML, other JSON, ECU data, …).
+    /// `.json` files located under a directory component named `psa-ecu`
+    /// (PyPSADiag PSA ECU configs plus supporting JSON tables).
+    pub psa_ecu_files: usize,
+    /// PyPSADiag PSA ECU JSON files parsed successfully.
+    pub psa_ecu_parsed: usize,
+    /// Valid 4-hex application keys across parsed PSA ECU JSON files.
+    pub psa_ecu_keys: usize,
+    /// Zone definitions across parsed PSA ECU JSON files.
+    pub psa_ecu_zones: usize,
+    /// Field/parameter definitions across parsed PSA ECU JSON files.
+    pub psa_ecu_fields: usize,
+    /// All remaining files (licenses, READMEs, YAML, non-PSA other JSON, …).
     pub other_files: usize,
 }
 
@@ -558,6 +861,11 @@ impl StellantisSources {
             ("obdb_commands".to_string(), Json::Number(self.obdb_commands as f64)),
             ("obdb_signals".to_string(), Json::Number(self.obdb_signals as f64)),
             ("dtc_files".to_string(), Json::Number(self.dtc_files as f64)),
+            ("psa_ecu_files".to_string(), Json::Number(self.psa_ecu_files as f64)),
+            ("psa_ecu_parsed".to_string(), Json::Number(self.psa_ecu_parsed as f64)),
+            ("psa_ecu_keys".to_string(), Json::Number(self.psa_ecu_keys as f64)),
+            ("psa_ecu_zones".to_string(), Json::Number(self.psa_ecu_zones as f64)),
+            ("psa_ecu_fields".to_string(), Json::Number(self.psa_ecu_fields as f64)),
             ("other_files".to_string(), Json::Number(self.other_files as f64)),
         ])
     }
@@ -576,6 +884,11 @@ impl StellantisSources {
 ///   `obdb_repos`, parsed with [`ObdbFile::parse`] for `obdb_commands` and
 ///   `obdb_signals`; malformed or unreadable files still count as one repo
 ///   but add no commands/signals.
+/// * `.json` files (case-insensitive) under a `psa-ecu` component →
+///   `psa_ecu_files`; each is tried with [`parse_psa_ecu_json`] and valid
+///   PyPSADiag ECU configs add to `psa_ecu_parsed`, `psa_ecu_keys`,
+///   `psa_ecu_zones` and `psa_ecu_fields` (supporting tables such as
+///   `data/DTCFailureType.json` count as files but do not parse as ECU configs).
 /// * `.json` files (case-insensitive) under a `dtc` component → `dtc_files`.
 /// * Every other file → `other_files`.
 ///
@@ -593,6 +906,11 @@ pub fn scan_stellantis_dir(dir: &str) -> Result<StellantisSources> {
         obdb_commands: 0,
         obdb_signals: 0,
         dtc_files: 0,
+        psa_ecu_files: 0,
+        psa_ecu_parsed: 0,
+        psa_ecu_keys: 0,
+        psa_ecu_zones: 0,
+        psa_ecu_fields: 0,
         other_files: 0,
     };
     scan_dir_recursive(root, &mut out)?;
@@ -692,6 +1010,20 @@ fn scan_file(path: &Path, out: &mut StellantisSources) {
                 .iter()
                 .map(|command| command.signals.len())
                 .sum::<usize>();
+        }
+        return;
+    }
+
+    if under_component(path, "psa-ecu") && extension.as_deref() == Some("json") {
+        out.psa_ecu_files += 1;
+        let Some(text) = read_text_lossy(path) else {
+            return;
+        };
+        if let Ok(summary) = parse_psa_ecu_json(&text) {
+            out.psa_ecu_parsed += 1;
+            out.psa_ecu_keys += summary.keys.len();
+            out.psa_ecu_zones += summary.zones;
+            out.psa_ecu_fields += summary.fields;
         }
         return;
     }
@@ -907,6 +1239,30 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
   ]
 }"#;
 
+    const PSA_ECU_FIXTURE: &str = r#"{
+  "name": "Fixture UDS G5",
+  "tx_id": "75D",
+  "rx_id": "65D",
+  "protocol": "uds",
+  "dtc_lookup": "data/dtc/fixture.json",
+  "key_type": "multi",
+  "keys": {"key 1": "D1F5", "key 2": "****", "key 3": " b6f0 "},
+  "coding": "true",
+  "errors": false,
+  "tabs": {"ident": "Identification", "tele": "Telecoding"},
+  "zones": {
+    "2102": {
+      "id": "zone_a", "name": "Zone A", "tab": "tele", "type": "raw", "form_type": "multi",
+      "CFG_FIELD_1": {"name": "Field 1", "byte": 0, "type": "bool", "mask": "00000001"},
+      "CFG_FIELD_2": {"name": "Field 2", "byte": 0, "type": "bool", "mask": "00000010"}
+    },
+    "2103": {
+      "id": "zone_b", "name": "Zone B", "tab": "ident", "type": "raw",
+      "params": [{"name": "P1"}, {"name": "P2"}, {"name": "P3"}]
+    }
+  }
+}"#;
+
     #[test]
     fn catalog_has_unique_ids_valid_brands_and_tiers() {
         assert!(STELLANTIS_MODELS.len() >= 28, "expected at least 28 model families");
@@ -1084,7 +1440,9 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
         tree.write("dtc/LICENSE", b"MIT");
         // Remaining files.
         tree.write("README.md", b"notes");
+        // PyPSADiag PSA ECU JSON: one valid config, one supporting/malformed.
         tree.write("psa-ecu/ecu.json", b"{}");
+        tree.write("psa-ecu/good.json", PSA_ECU_FIXTURE.as_bytes());
 
         let root = tree.str_path();
         let sources = scan_stellantis_dir(&root).unwrap();
@@ -1100,13 +1458,18 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
                 obdb_commands: 3,
                 obdb_signals: 4,
                 dtc_files: 2,
-                other_files: 8,
+                psa_ecu_files: 2,
+                psa_ecu_parsed: 1,
+                psa_ecu_keys: 2,
+                psa_ecu_zones: 2,
+                psa_ecu_fields: 5,
+                other_files: 7,
             }
         );
 
         let json_value = sources.to_json();
         let object = json_value.as_object().expect("to_json returns an object");
-        assert_eq!(object.len(), 10);
+        assert_eq!(object.len(), 15);
         assert_eq!(json_value.get("root").and_then(Json::as_str), Some(root.as_str()));
         assert_eq!(json_value.get("dbc_files").and_then(Json::as_u32), Some(3));
         assert_eq!(json_value.get("dbc_messages").and_then(Json::as_u32), Some(4));
@@ -1116,7 +1479,12 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
         assert_eq!(json_value.get("obdb_commands").and_then(Json::as_u32), Some(3));
         assert_eq!(json_value.get("obdb_signals").and_then(Json::as_u32), Some(4));
         assert_eq!(json_value.get("dtc_files").and_then(Json::as_u32), Some(2));
-        assert_eq!(json_value.get("other_files").and_then(Json::as_u32), Some(8));
+        assert_eq!(json_value.get("psa_ecu_files").and_then(Json::as_u32), Some(2));
+        assert_eq!(json_value.get("psa_ecu_parsed").and_then(Json::as_u32), Some(1));
+        assert_eq!(json_value.get("psa_ecu_keys").and_then(Json::as_u32), Some(2));
+        assert_eq!(json_value.get("psa_ecu_zones").and_then(Json::as_u32), Some(2));
+        assert_eq!(json_value.get("psa_ecu_fields").and_then(Json::as_u32), Some(5));
+        assert_eq!(json_value.get("other_files").and_then(Json::as_u32), Some(7));
 
         // Empty directory is a valid all-zero scan.
         let empty = TempTree::new("empty");
@@ -1130,6 +1498,11 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
         assert_eq!(empty_sources.obdb_commands, 0);
         assert_eq!(empty_sources.obdb_signals, 0);
         assert_eq!(empty_sources.dtc_files, 0);
+        assert_eq!(empty_sources.psa_ecu_files, 0);
+        assert_eq!(empty_sources.psa_ecu_parsed, 0);
+        assert_eq!(empty_sources.psa_ecu_keys, 0);
+        assert_eq!(empty_sources.psa_ecu_zones, 0);
+        assert_eq!(empty_sources.psa_ecu_fields, 0);
         assert_eq!(empty_sources.other_files, 0);
 
         // Missing path and regular-file path are Io errors.
@@ -1142,6 +1515,81 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
         match scan_stellantis_dir(&file_path.to_string_lossy()) {
             Err(Error::Io(message)) => assert!(!message.is_empty()),
             other => panic!("expected Error::Io for file path, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn psa_ecu_json_parser_and_summaries() {
+        let summary = parse_psa_ecu_json(PSA_ECU_FIXTURE).unwrap();
+        assert_eq!(summary.name, "Fixture UDS G5");
+        assert_eq!(summary.protocol, "uds");
+        assert_eq!(summary.tx_id, "75D");
+        assert_eq!(summary.rx_id, "65D");
+        assert_eq!(summary.key_type, "multi");
+        assert_eq!(summary.keys, vec!["D1F5".to_string(), "B6F0".to_string()]);
+        assert_eq!(summary.tabs, 2);
+        assert_eq!(summary.zones, 2);
+        assert_eq!(summary.fields, 5);
+        assert!(summary.coding);
+        assert!(!summary.errors);
+        assert!(summary.has_dtc_lookup);
+        let json = summary.to_json();
+        assert_eq!(json.get("zones").and_then(Json::as_u32), Some(2));
+        assert_eq!(json.get("fields").and_then(Json::as_u32), Some(5));
+        assert_eq!(json.get("coding"), Some(&Json::Bool(true)));
+        assert_eq!(json.get("errors"), Some(&Json::Bool(false)));
+
+        // Tolerant defaults: missing optional metadata, scalar tx/rx, bad keys.
+        let minimal = parse_psa_ecu_json(
+            r#"{"tx_id":7,"keys":["abcd","zzzz","123456"],"zones":{"1":{}}}"#,
+        )
+        .unwrap();
+        assert_eq!(minimal.tx_id, "7");
+        assert_eq!(minimal.rx_id, "");
+        assert_eq!(minimal.keys, vec!["ABCD".to_string()]);
+        assert_eq!(minimal.zones, 1);
+        assert_eq!(minimal.fields, 0);
+        assert!(!minimal.coding);
+        assert!(!minimal.errors);
+        assert!(!minimal.has_dtc_lookup);
+
+        // Hard errors: invalid JSON, non-object root, missing zones object.
+        assert!(parse_psa_ecu_json("{not json").is_err());
+        assert!(parse_psa_ecu_json("[]").is_err());
+        assert!(parse_psa_ecu_json("{}").is_err());
+        assert!(parse_psa_ecu_json(r#"{"zones":[]}"#).is_err());
+
+        // Directory summaries: valid config kept, supporting/malformed skipped.
+        let tree = TempTree::new("psa-ecu");
+        tree.write(
+            "psa-ecu/pypsadiag/json/AAS/aas.json",
+            PSA_ECU_FIXTURE.as_bytes(),
+        );
+        tree.write(
+            "psa-ecu/pypsadiag/data/DTCFailureType.json",
+            br#"{"0":"unknown"}"#,
+        );
+        tree.write("psa-ecu/bad.json", b"{not json");
+        let root = tree.str_path();
+        let summaries = psa_ecu_summaries(&root).unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(
+            summaries[0].file,
+            "psa-ecu/pypsadiag/json/AAS/aas.json"
+        );
+        assert_eq!(summaries[0].name, "Fixture UDS G5");
+
+        let scanned = scan_stellantis_dir(&root).unwrap();
+        assert_eq!(scanned.psa_ecu_files, 3);
+        assert_eq!(scanned.psa_ecu_parsed, 1);
+        assert_eq!(scanned.psa_ecu_keys, 2);
+        assert_eq!(scanned.psa_ecu_zones, 2);
+        assert_eq!(scanned.psa_ecu_fields, 5);
+        assert_eq!(scanned.other_files, 0);
+
+        match psa_ecu_summaries("/nonexistent-psa-ecu-dir") {
+            Err(Error::Io(message)) => assert!(!message.is_empty()),
+            other => panic!("expected Error::Io, got {other:?}"),
         }
     }
 
@@ -1234,6 +1682,11 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
             obdb_commands: 11,
             obdb_signals: 29,
             dtc_files: 5,
+            psa_ecu_files: 0,
+            psa_ecu_parsed: 0,
+            psa_ecu_keys: 0,
+            psa_ecu_zones: 0,
+            psa_ecu_fields: 0,
             other_files: 1,
         };
         let with_sources = stellantis_report_json(Some(&sources));
@@ -1247,7 +1700,7 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
             Some(STELLANTIS_MODELS.len() as u32)
         );
         assert!(json::stringify(&with_sources).contains(
-            "\"sources\":{\"root\":\"data/stellantis\",\"dbc_files\":2,\"dbc_messages\":7,\"dbc_signals\":21,\"caruspex_files\":3,\"obdb_repos\":4,\"obdb_commands\":11,\"obdb_signals\":29,\"dtc_files\":5,\"other_files\":1}"
+            "\"sources\":{\"root\":\"data/stellantis\",\"dbc_files\":2,\"dbc_messages\":7,\"dbc_signals\":21,\"caruspex_files\":3,\"obdb_repos\":4,\"obdb_commands\":11,\"obdb_signals\":29,\"dtc_files\":5,\"psa_ecu_files\":0,\"psa_ecu_parsed\":0,\"psa_ecu_keys\":0,\"psa_ecu_zones\":0,\"psa_ecu_fields\":0,\"other_files\":1}"
         ));
     }
 
@@ -1309,7 +1762,7 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
         };
         let sources = scan_stellantis_dir(stellantis_dir).expect("scan data/stellantis");
         println!(
-            "oem_stellantis smoke: root={} dbc_files={} dbc_messages={} dbc_signals={} caruspex_files={} obdb_repos={} obdb_commands={} obdb_signals={} dtc_files={} other_files={}",
+            "oem_stellantis smoke: root={} dbc_files={} dbc_messages={} dbc_signals={} caruspex_files={} obdb_repos={} obdb_commands={} obdb_signals={} dtc_files={} psa_ecu_files={} psa_ecu_parsed={} psa_ecu_keys={} psa_ecu_zones={} psa_ecu_fields={} other_files={}",
             sources.root,
             sources.dbc_files,
             sources.dbc_messages,
@@ -1319,6 +1772,11 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
             sources.obdb_commands,
             sources.obdb_signals,
             sources.dtc_files,
+            sources.psa_ecu_files,
+            sources.psa_ecu_parsed,
+            sources.psa_ecu_keys,
+            sources.psa_ecu_zones,
+            sources.psa_ecu_fields,
             sources.other_files
         );
         assert!(sources.dbc_files > 0);
@@ -1329,6 +1787,21 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
         assert!(sources.obdb_commands > 0);
         assert!(sources.obdb_signals > 0);
         assert!(sources.dtc_files > 0);
+        assert!(sources.psa_ecu_files > 0);
+        assert!(sources.psa_ecu_parsed > 0);
+        assert!(sources.psa_ecu_zones > 0);
+        assert!(sources.psa_ecu_fields > 0);
+        assert!(sources.psa_ecu_keys > 0);
+        let psa_summaries = psa_ecu_summaries(stellantis_dir).expect("psa ecu summaries");
+        assert_eq!(psa_summaries.len(), sources.psa_ecu_parsed);
+        assert!(psa_summaries.iter().any(|s| s.protocol == "uds"));
+        println!(
+            "oem_stellantis psa-ecu summaries: parsed={} protocols(uds={}, kwp_hab={}, kwp_is={})",
+            psa_summaries.len(),
+            psa_summaries.iter().filter(|s| s.protocol == "uds").count(),
+            psa_summaries.iter().filter(|s| s.protocol == "kwp_hab").count(),
+            psa_summaries.iter().filter(|s| s.protocol == "kwp_is").count(),
+        );
 
         let mut entries: Vec<PathBuf> = std::fs::read_dir(stellantis_dir)
             .expect("read data/stellantis")

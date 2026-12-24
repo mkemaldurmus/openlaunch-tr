@@ -122,7 +122,7 @@ flags:\n\
   oem-renault <oem_dir> dtc <code> [canze_dir]       CanZE EV DTC lookup (Renault Zoe/Twingo/Twizy)\n\
   oem-vag <vag_dir> [dtc <code> [auto9_dir]]         VW Group catalog + VCDS .lbl/DBC/Caruspex scan (+ Automotive-9 VW DTC lookup)\n\
   oem-ford <ford_dir> [dtc <code> [auto9_dir]]       Ford/Mazda catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 Ford DTC lookup)\n\
-  oem-stellantis <dir> [dtc <code> [auto9_dir]]     Fiat/Stellantis catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 Fiat/Alfa/Chrysler/GM DTC lookup)\n\
+  oem-stellantis <dir> [dtc <code> [auto9_dir] | psa-ecu]  Fiat/Stellantis catalog + DBC/OBDb/Caruspex/DTC/PSA-ECU scan (+ Automotive-9 Fiat/Alfa/Chrysler/GM DTC lookup or PyPSADiag PSA ECU summaries)\n\
   oem-gm <gm_dir> [dtc <code> [auto9_dir]]          GM/Opel catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 GM DTC lookup)\n\
   oem-hyundai <dir> [dtc <code> [auto9_dir]]        Hyundai/Kia/Genesis catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 lookup when dictionary exists)\n\
   oem-toyota <dir> [dtc <code> [auto9_dir]]         Toyota/Lexus/Daihatsu catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 lookup when dictionary exists)\n\
@@ -1741,6 +1741,53 @@ fn run(parsed: &Parsed) -> Result<String> {
                     ("auto9_dir".into(), Json::String(auto9_dir.to_string())),
                     ("count".into(), Json::Number(list.len() as f64)),
                     ("matches".into(), Json::Array(list)),
+                ])));
+            }
+            if args
+                .get(2)
+                .map(String::as_str)
+                .is_some_and(|a| a.eq_ignore_ascii_case("psa-ecu"))
+            {
+                let summaries = openlaunch_core::oem_stellantis::psa_ecu_summaries(dir)?;
+                let mut keys = 0usize;
+                let mut zones = 0usize;
+                let mut fields = 0usize;
+                let mut protocols: Vec<(String, usize)> = Vec::new();
+                let mut files: Vec<Json> = Vec::with_capacity(summaries.len());
+                for summary in &summaries {
+                    keys += summary.keys.len();
+                    zones += summary.zones;
+                    fields += summary.fields;
+                    if let Some(entry) = protocols
+                        .iter_mut()
+                        .find(|(protocol, _)| protocol == &summary.protocol)
+                    {
+                        entry.1 += 1;
+                    } else {
+                        protocols.push((summary.protocol.clone(), 1));
+                    }
+                    files.push(summary.to_json());
+                }
+                protocols.sort_by(|a, b| a.0.cmp(&b.0));
+                let protocol_list: Vec<Json> = protocols
+                    .into_iter()
+                    .map(|(protocol, count)| {
+                        Json::Object(vec![
+                            ("protocol".into(), Json::String(protocol)),
+                            ("files".into(), Json::Number(count as f64)),
+                        ])
+                    })
+                    .collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-stellantis".into())),
+                    ("mode".into(), Json::String("psa-ecu".into())),
+                    ("root".into(), Json::String(dir.to_string())),
+                    ("count".into(), Json::Number(summaries.len() as f64)),
+                    ("keys".into(), Json::Number(keys as f64)),
+                    ("zones".into(), Json::Number(zones as f64)),
+                    ("fields".into(), Json::Number(fields as f64)),
+                    ("protocols".into(), Json::Array(protocol_list)),
+                    ("files".into(), Json::Array(files)),
                 ])));
             }
             let sources =
@@ -8519,6 +8566,7 @@ mod tests {
         std::fs::create_dir_all(st.join("caruspex")).unwrap();
         std::fs::create_dir_all(st.join("dtc")).unwrap();
         std::fs::create_dir_all(st.join("obdb").join("Fiat-500")).unwrap();
+        std::fs::create_dir_all(st.join("psa-ecu").join("json")).unwrap();
         std::fs::create_dir_all(&auto9).unwrap();
         std::fs::write(
             st.join("sample.dbc"),
@@ -8530,6 +8578,11 @@ mod tests {
         std::fs::write(
             st.join("obdb").join("Fiat-500").join("default.json"),
             r#"{"commands":[{"hdr":"7E0","cmd":{"22":"2001"},"signals":[{"id":"RPM","name":"Engine speed","fmt":{"len":16,"div":4,"unit":"rpm"}}]}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            st.join("psa-ecu").join("json").join("fixture.json"),
+            r#"{"name":"CLI PSA","tx_id":"75D","rx_id":"65D","protocol":"uds","dtc_lookup":"data/dtc/a.json","key_type":"multi","keys":{"k":"D1F5"},"tabs":{"ident":"Identification"},"coding":true,"errors":false,"zones":{"1":{"id":"z","name":"Z","F1":{"name":"F1","byte":0,"mask":"01"}}}}"#,
         )
         .unwrap();
         for (mfr, text) in [
@@ -8554,9 +8607,27 @@ mod tests {
         assert!(out.contains("\"models_total\":50"), "{out}");
         assert!(out.contains("\"tier_a_total\":30"), "{out}");
         assert!(
-            out.contains("\"dbc_files\":1,\"dbc_messages\":1,\"dbc_signals\":1,\"caruspex_files\":1,\"obdb_repos\":1,\"obdb_commands\":1,\"obdb_signals\":1,\"dtc_files\":1,\"other_files\":0"),
+            out.contains("\"dbc_files\":1,\"dbc_messages\":1,\"dbc_signals\":1,\"caruspex_files\":1,\"obdb_repos\":1,\"obdb_commands\":1,\"obdb_signals\":1,\"dtc_files\":1,\"psa_ecu_files\":1,\"psa_ecu_parsed\":1,\"psa_ecu_keys\":1,\"psa_ecu_zones\":1,\"psa_ecu_fields\":1,\"other_files\":0"),
             "{out}"
         );
+
+        parsed.args = vec![
+            "oem-stellantis".into(),
+            s.clone(),
+            "psa-ecu".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"psa-ecu\""), "{out}");
+        assert!(out.contains("\"count\":1"), "{out}");
+        assert!(out.contains("\"keys\":1"), "{out}");
+        assert!(out.contains("\"zones\":1"), "{out}");
+        assert!(out.contains("\"fields\":1"), "{out}");
+        assert!(
+            out.contains("\"protocols\":[{\"protocol\":\"uds\",\"files\":1}]"),
+            "{out}"
+        );
+        assert!(out.contains("\"name\":\"CLI PSA\""), "{out}");
+        assert!(out.contains("\"has_dtc_lookup\":true"), "{out}");
 
         parsed.args = vec![
             "oem-stellantis".into(),

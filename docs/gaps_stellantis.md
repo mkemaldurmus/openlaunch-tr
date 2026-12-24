@@ -29,17 +29,17 @@ Lokal veri: `data/stellantis/` (gitignored, toplam **555 dosya / 15.103.645 bayt
 ### 1.2 Bu iş paketiyle gelenler
 
 - `oem_stellantis.rs` içinde **50 model ailesi** (hedef ≥20 Tier A; toplam ≥28): **30 Tier A + 20 Tier B**, **13 marka** (`fiat, alfa-romeo, lancia, jeep, chrysler, dodge, ram, maserati, peugeot, citroen, ds, opel, vauxhall`). Girdiler yalnız açıklayıcı metadata (id, marka, model, yıllar, platform, tier); hiçbir CAN ID/DID/DTC/rutin uydurulmadı.
-- `scan_stellantis_dir`: `data/stellantis/` altında **9 `.dbc` (tamamı parse → 273 mesaj / 1.200 sinyal)**, **12 Caruspex dosyası**, **111 OBDb repo (16.774 komut / 28.581 sinyal)**, **37 DTC JSON**, **386 diğer dosya** (toplam 555 dosya).
-- Kaynaklar: `commaai/opendbc` (9 DBC + LICENSE), `SenseiIssei/Caruspex` (10 CSV + ATTRIBUTION + LICENSE), OBDb org (**954 repo tarandı → 111 Stellantis repo**; 432 dosya: `default.json` + `generations.yaml` + `README.md` + `LICENSE`), `kierandrewett/obd` (8 DTC JSON + LICENSE) ve ikinci turda `Barracuda09/PyPSADiag` (29 DTC JSON + 53 PSA ECU JSON + lisans/README), `yorch/pacifica-obd` (2021 Chrysler Pacifica UDS veri seti), `EsaHub/EscoEvObdScanner` (Stellantis e-CMP EV veri seti).
+- `scan_stellantis_dir`: `data/stellantis/` altında **9 `.dbc` (tamamı parse → 273 mesaj / 1.200 sinyal)**, **12 Caruspex dosyası**, **111 OBDb repo (16.774 komut / 28.581 sinyal)**, **37 DTC JSON**, **54 psa-ecu JSON (53 PyPSADiag ECU parse → 1.073 zone / 3.687 alan / 81 geçerli 4-hex anahtar; `DTCFailureType.json` destek tablosu parse dışı)**, **332 diğer dosya** (toplam 555 dosya).
+- Kaynaklar: `commaai/opendbc` (9 DBC + LICENSE), `SenseiIssei/Caruspex` (10 CSV + ATTRIBUTION + LICENSE), OBDb org (**954 repo tarandı → 111 Stellantis repo**; 432 dosya: `default.json` + `generations.yaml` + `README.md` + `LICENSE`), `kierandrewett/obd` (8 DTC JSON + LICENSE) ve ikinci turda `Barracuda09/PyPSADiag` (29 DTC JSON + 53 PSA ECU JSON + lisans/README), `yorch/pacifica-obd` (2021 Chrysler Pacifica UDS veri seti), `EsaHub/EscoEvObdScanner` (Stellantis e-CMP EV veri seti); `parse_psa_ecu_json`/`psa_ecu_summaries` PyPSADiag ECU JSON'larını meta veri olarak parse eder.
 - `stellantis_report_json`: katalog + marka/tier sayıları + opsiyonel kaynak sayıları (deterministik JSON).
 - `stellantis_dtc_lookup`: Stellantis marka grubunun tamamı için `automotive9::brand_manufacturers` üzerinden `Fiat/AlfaRomeo/Chrysler/GM` sözlüklerinden tekil `(üretici, açıklama)` çiftleri.
-- İkinci tur kaynakları (aday formatlar; `oem_stellantis` bunları sayar/raporlar, henüz parser'a bağlamaz) §2.2 ve §4'te.
+- İkinci tur kaynakları: PyPSADiag PSA ECU JSON'ları `parse_psa_ecu_json`/`psa_ecu_summaries` ile bağlandı (53/53; 1.073 zone / 3.687 alan / 81 anahtar; meta veri özeti — CAN isteği/guided sim değil); Pacifica/Esco JSON'ları hâlâ yalnız sayılır/raporlanır (§2.2 ve §4).
 
 ### 1.3 Mevcut repo yetenekleri (Stellantis ile ilişkili)
 
 | Yetenek | Dosya | Durum / sınır |
 | :--- | :--- | :--- |
-| PSA seed-key dönüşümü + 139 entry tablo | `seedkey.rs`, `psa_keys.inc` | Mevcut; PSA/Stellantis ECU application key tablosu (2 bayt big-endian, multi-key satırlar). Yeni indirilen PyPSADiag JSON'larındaki `keys` alanları bu tabloya bağlanmadı. |
+| PSA seed-key dönüşümü + 139 entry tablo | `seedkey.rs`, `psa_keys.inc` | Mevcut; PSA/Stellantis ECU application key tablosu (2 bayt big-endian, multi-key satırlar). PyPSADiag JSON'larındaki `keys` alanları `parse_psa_ecu_json` ile çıkarılır (81 geçerli 4-hex anahtar; `****` atlanır) ama `psa_keys.inc` tablosuna/seed-key çözümüne bağlanmadı. |
 | OBDex generic DTC | `obdex.rs` + `data/obdex/` | **9.533** DTC başlık/neden/belirti (EN/TR builtin 1.313 dahil). |
 | Automotive-9 sözlükleri | `automotive9.rs` + `data/automotive9/` | 10 üretici / 31.268 normalize kod. Stellantis: `Fiat` 246, `AlfaRomeo` 29, `Chrysler` 665, `GM` 5.323; `Peugeot/Citroen/DS` dosyası yok. `brand_manufacturers`: `fiat` → `Fiat/AlfaRomeo/Chrysler`; `alfa-romeo` → `AlfaRomeo`; `chrysler/jeep/dodge/ram/stellantis` → `Chrysler`; `opel/vauxhall/gm` → `GM`. |
 | OBDb signalset parser | `obdb.rs` | `ObdbFile::parse` (komut/sinyal, Mode-$22 DID, EV SOH/batarya sinyalleri). `scan_stellantis_dir` bu parser'ı kullanır. |
@@ -156,18 +156,18 @@ analiz notları; indirilmedi).
 
 ### 2.1 `scan_stellantis_dir("data/stellantis")` çıktısı (gerçek)
 
-| Kaynak dizini | `dbc_files` | `dbc_messages` | `dbc_signals` | `caruspex_files` | `obdb_repos` | `obdb_commands` | `obdb_signals` | `dtc_files` | `other_files` |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `caruspex` | 0 | 0 | 0 | 12 | 0 | 0 | 0 | 0 | 0 |
-| `dtc` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 37 | 1 |
-| `ev-ecu` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
-| `fca-ecu` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 |
-| `obdb` | 0 | 0 | 0 | 0 | 111 | 16.774 | 28.581 | 0 | 321 |
-| `opendbc` | 9 | 273 | 1.200 | 0 | 0 | 0 | 0 | 0 | 1 |
-| `psa-ecu` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 56 |
-| **TOPLAM** | **9** | **273** | **1.200** | **12** | **111** | **16.774** | **28.581** | **37** | **386** |
+| Kaynak dizini | `dbc_files` | `dbc_messages` | `dbc_signals` | `caruspex_files` | `obdb_repos` | `obdb_commands` | `obdb_signals` | `dtc_files` | `psa_ecu_files` | `psa_ecu_parsed` | `psa_ecu_keys` | `psa_ecu_zones` | `psa_ecu_fields` | `other_files` |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `caruspex` | 0 | 0 | 0 | 12 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `dtc` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 37 | 0 | 0 | 0 | 0 | 0 | 1 |
+| `ev-ecu` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
+| `fca-ecu` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 |
+| `obdb` | 0 | 0 | 0 | 0 | 111 | 16.774 | 28.581 | 0 | 0 | 0 | 0 | 0 | 0 | 321 |
+| `opendbc` | 9 | 273 | 1.200 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+| `psa-ecu` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 54 | 53 | 81 | 1.073 | 3.687 | 2 |
+| **TOPLAM** | **9** | **273** | **1.200** | **12** | **111** | **16.774** | **28.581** | **37** | **54** | **53** | **81** | **1.073** | **3.687** | **332** |
 
-Toplam dosya: 9 + 12 + 111 + 37 + 386 = **555**.
+Toplam dosya: 9 + 12 + 111 + 37 + 54 + 332 = **555**.
 
 #### 2.1.1 DBC başına parse sonucu (9/9 başarılı)
 
@@ -587,10 +587,11 @@ Davranış notları:
    Citroën, DS, Opel, Vauxhall için ddt4all uyumlu ECU JSON/XML, coding/adaptation,
    DID/routine/actuator tanımı **0**; `data/ddt4all/` içinde bu grup için proje yok.
    İkinci turda bulunan üçüncü taraf adaylar (henüz OpenLaunch formatına dönüştürülmedi):
-   - `data/stellantis/psa-ecu/pypsadiag/json/**` — 53 PSA ECU JSON'u (1.073 zone, tx/rx
-     ID, `keys` alanı; GPL-2.0; PyPSADiag formatı; `oem_stellantis` yalnız `other_files`
-     olarak sayar, içeriğini parse etmez). Bu, "PSA ECU verisi hiç yok" durumunu
-     "ham aday var, entegrasyon yok" seviyesine indirir; ddt4all/ODX değildir.
+   - `data/stellantis/psa-ecu/pypsadiag/json/**` — 53 PSA ECU JSON'u (1.073 zone, 3.687
+     alan/parametre, tx/rx ID, `keys` alanı; GPL-2.0; PyPSADiag formatı). `oem_stellantis`
+     bunları `parse_psa_ecu_json`/`psa_ecu_summaries` ile parse eder (meta veri özeti:
+     protokol, tx/rx, anahtarlar, zone/alan sayısı; CAN isteği/DID/rutin üretmez, guided
+     sim'e bağlamaz); ddt4all/ODX değildir.
    - `data/stellantis/fca-ecu/pacifica-obd/pacifica.json` — 2021 Chrysler Pacifica (RU)
      için 48 modül, 35 DID grubu (rutin/DID listeleri), 1 adaptation, 4.000 `dtc_text`,
      3 `seed_key` notu; ABD modeli, Türkiye öncelikli değil, MIT.
@@ -611,8 +612,10 @@ Davranış notları:
    entry tablo (`seedkey.rs`/`psa_keys.inc`) dışında Stellantis'e özel DID/routine/
    actuator kataloğu, ECU seviyesinde seed-key/level tablosu ve simülatör akışı yok.
    21 guided + 10 actuation rayı generic; Stellantis `ImportedTransport` ECU dosyası
-   olmadığı için Stellantis guided sim testi 0/30 Tier A. PyPSADiag `keys`/zone verisi ve
-   Pacifica DID/seed_key notları entegre edilmedi.
+   olmadığı için Stellantis guided sim testi 0/30 Tier A. PyPSADiag `keys`/zone verisi
+   meta veri olarak parse edilir (53 dosya/1.073 zone/3.687 alan/81 anahtar; CAN ID,
+   DID, rutin veya simülasyon akışı üretilmez); Pacifica DID/seed_key notları entegre
+   edilmedi.
 5. **Model/veri kapsamı boşlukları (Tier A):** OBDb 111 reposu birçok modeli kapsıyor ama
    Türkiye öncelikli bazı ailelerin model-seviyesi signalset'i yok (ör. Fiat Egea/Tipo,
    Linea, Fiorino; Peugeot 301; Citroën C-Elysée/C5; Opel Corsa ICE; Lancia hiç yok; DS 3
@@ -622,7 +625,7 @@ Davranış notları:
    indirilen hiçbir veri gerçek araçta OpenLaunch ile doğrulanmadı. Ayrıca `vcan0`
    replay için Stellantis CAN/ISO-TP trace/log dosyası indirilmedi (Pacifica repo'sunda
    yakalanmış log yok; yalnız doküman/test fixture'ları var).
-7. **Gelecek importer işleri (bu paketin dışında):** PyPSADiag ECU/DTC JSON → iç şema,
+7. **Gelecek importer işleri (bu paketin dışında):** PyPSADiag ECU JSON (metadata parser tamam; zone→DID/telecoding/rutin dönüşümü ve DTC JSON → iç şema açık),
    Pacifica `pacifica.json` → UDS DID/rutin kataloğu, Esco e-CMP → batarya/health, OBDb
    boş olmayan 68 reposun `live-obdb`/`obdb` akışına bağlanması, DTC JSON'larının
    Auto9Db'ye normalize edilmesi (lisans uyumu: GPL-2.0 veri, CC-BY-SA-4.0 atıf, MIT).
@@ -773,3 +776,15 @@ oluşturulmadı (paralel `wt-ford` çalışmasına bırakıldı).
   - `oem-stellantis data/stellantis` -> `models_total=50` (30 Tier A + 20 Tier B; 13 marka); `sources`: 9 DBC → 273 mesaj / 1.200 sinyal, 12 Caruspex, 111 OBDb repo → 16.774 komut / 28.581 sinyal, 37 DTC JSON, 386 diğer (555 dosya / 14,40 MiB).
   - `oem-stellantis data/stellantis dtc P1172 data/automotive9` -> 4 kayıt (`Fiat`, `AlfaRomeo`, `Chrysler`, `GM`).
 - Toplam ana dal testleri: **296 core + 34 CLI** yeşil (Renault 6 + VAG 5 + Ford 5 + Stellantis 5 modül testi + 2 parser + 4 CLI komut testi + mevcut testler).
+
+
+## Ana ajan derinleştirmesi — PyPSADiag / PSA ECU JSON parser (2026-12-24)
+
+- `oem_stellantis.rs`: `PsaEcuSummary` + `parse_psa_ecu_json(text)` + `psa_ecu_summaries(dir)`. Parse edilen alanlar: `name`, `protocol`, `tx_id`, `rx_id`, `key_type`, geçerli 4-hex `keys` (`****` gibi yer tutucular atlanır), `tabs`, `zones` (obje değerli zone girdileri), `fields` (zone içi alan objeleri [`name`/`byte`/`mask`/`type`/`bit`/`bits`] + `params` dizi elemanları), `coding`/`errors` (bool veya "true" metni), `has_dtc_lookup`.
+- `StellantisSources` yeni sayaçlar: `psa_ecu_files`, `psa_ecu_parsed`, `psa_ecu_keys`, `psa_ecu_zones`, `psa_ecu_fields`; `to_json()` 15 alan.
+- CLI: `oem-stellantis <dir> psa-ecu` → `{mode:"psa-ecu", count, keys, zones, fields, protocols:[{protocol, files}], files:[PsaEcuSummary...]}` (protokoller alfabetik). `oem-stellantis <dir>` tarama modu yeni sayaçları `sources` içinde döndürür.
+- Testler: `psa_ecu_json_parser_and_summaries` (özet alanları, eksik/bozuk alan toleransı, `[]`/`{}`/zones eksik hataları, `psa_ecu_summaries` sıralı dosya yolu + bozuk/destek dosyalarını atlama, tarama sayaçları); güncellenen tarama/rapor testleri; CLI testi `psa-ecu` modu + CI fixture smoke. `cargo test -p openlaunch-core oem_stellantis -- --nocapture` → 6 passed.
+- Gerçek smoke:
+  - `oem-stellantis data/stellantis` → `sources`: 9 DBC/273 mesaj/1.200 sinyal, 12 Caruspex, 111 OBDb repo/16.774 komut/28.581 sinyal, 37 DTC JSON, **54 psa_ecu_files → 53 parsed**, **81 keys**, **1.073 zones**, **3.687 fields**, 332 other (555 dosya).
+  - `oem-stellantis data/stellantis psa-ecu` → `count=53`, `keys=81`, `zones=1073`, `fields=3687`, `protocols=[kwp_hab 9, kwp_is 1, uds 43]`; ilk kayıt `psa-ecu/pypsadiag/json/AAS/AAS_UDS_G5.json` (`AAS UDS G5`, uds, tx `75D`, rx `65D`, keys `D1F5`,`B6F0`, zones 1, fields 8).
+- Sınır: bu bir metadata parser'ıdır; zone→DID/telecoding/rutin dönüşümü, CAN çerçevesi üretimi veya guided simülasyon entegrasyonu yapılmaz (`BLOCKED-USER-SEARCH`/iç şema işi olarak açık).

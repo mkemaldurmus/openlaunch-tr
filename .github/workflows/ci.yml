@@ -171,6 +171,8 @@ jobs:
           ./target/release/openlaunch-cli oem-stellantis /tmp/stellantis-fixture | grep -q '"models_total":50'
           ./target/release/openlaunch-cli oem-stellantis /tmp/stellantis-fixture | grep -q '"dbc_messages":1,"dbc_signals":1'
           ./target/release/openlaunch-cli oem-stellantis /tmp/stellantis-fixture dtc P1172 /tmp/stellantis-auto9 | grep -q 'Fiat trim'
+          mkdir -p /tmp/stellantis-fixture/psa-ecu/json && printf '%s\n' '{"name":"CLI PSA","tx_id":"75D","rx_id":"65D","protocol":"uds","dtc_lookup":"data/dtc/a.json","key_type":"multi","keys":{"k":"D1F5"},"tabs":{"ident":"Identification"},"coding":true,"errors":false,"zones":{"1":{"id":"z","name":"Z","F1":{"name":"F1","byte":0,"mask":"01"}}}}' > /tmp/stellantis-fixture/psa-ecu/json/fixture.json
+          ./target/release/openlaunch-cli oem-stellantis /tmp/stellantis-fixture psa-ecu | grep -q '"protocols":\[{"protocol":"uds","files":1}\]'
           mkdir -p /tmp/gm-fixture/caruspex /tmp/gm-fixture/dtc /tmp/gm-fixture/obdb/Opel-Corsa /tmp/gm-auto9 && printf '%s\n' 'BO_ 256 ECU: 8 ECU' ' SG_ Rpm : 0|16@1+ (0.25,0) [0|16383.75] "rpm" ECU' > /tmp/gm-fixture/sample.dbc && printf '%s\n' '# header' > /tmp/gm-fixture/caruspex/opel.csv && printf '%s\n' '{}' > /tmp/gm-fixture/dtc/gm.json && printf '%s\n' '{"commands":[{"hdr":"7E0","cmd":{"22":"2001"},"signals":[{"id":"RPM","name":"Engine speed","fmt":{"len":16,"div":4,"unit":"rpm"}}]}]}' > /tmp/gm-fixture/obdb/Opel-Corsa/default.json && printf '%s\n' '{"P1172":"GM trim"}' > /tmp/gm-auto9/GM.json
           ./target/release/openlaunch-cli oem-gm /tmp/gm-fixture | grep -q '"models_total":30'
           ./target/release/openlaunch-cli oem-gm /tmp/gm-fixture | grep -q '"dbc_messages":1,"dbc_signals":1'
