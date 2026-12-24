@@ -148,6 +148,14 @@ pub static SEEDKEY_ALGOS: &[SeedKeyAlgo] = &[
         param_desc: "app key 2 bytes BE (default 0000; see psa_app_key table)",
         description: "PSA transform pair over seed halves with per-ECU app key",
     },
+    SeedKeyAlgo {
+        id: "vw-sa2",
+        name: "VW/Audi SA2 bytecode VM (bri3d/sa2_seed_key)",
+        seed_len: 4,
+        key_len: 4,
+        param_desc: "SA2 bytecode tape from the FRF/ODX flash container",
+        description: "VW/Audi SA2 seed-key VM: runs the bytecode script on the 32-bit seed",
+    },
 ];
 
 // Per-ECU PSA application keys (see `psa_keys.inc` for provenance).
@@ -365,6 +373,12 @@ pub fn unlock(algo: &str, seed: &[u8], params: &[u8]) -> Option<Vec<u8>> {
             let key = (res_msb << 16) | res_lsb;
             Some(key.to_be_bytes().to_vec())
         }
+        "vw-sa2" => {
+            if params.is_empty() {
+                return None;
+            }
+            crate::sa2::execute(params, be32(seed)).map(|key| key.to_be_bytes().to_vec())
+        }
         _ => None,
     }
 }
@@ -390,6 +404,21 @@ mod tests {
         assert!(by_id("ESP9212").is_some());
         assert!(by_id("nope").is_none());
         assert_eq!(by_id("sim").unwrap().name, "SimulatorKey (crate-internal)");
+    }
+
+    #[test]
+    fn vw_sa2_unlock_uses_upstream_vector() {
+        let tape = [
+            0x68u8, 0x02, 0x81, 0x49, 0x93, 0xa5, 0x5a, 0x55, 0xaa, 0x4a, 0x05, 0x87, 0x81,
+            0x05, 0x95, 0x26, 0x68, 0x05, 0x82, 0x49, 0x84, 0x5a, 0xa5, 0xaa, 0x55, 0x87,
+            0x03, 0xf7, 0x80, 0x6a, 0x4c,
+        ];
+        assert!(by_id("vw-sa2").is_some());
+        let key = unlock("vw-sa2", &0x1a1b1c1du32.to_be_bytes(), &tape).unwrap();
+        assert_eq!(key, 0x6a37f02eu32.to_be_bytes().to_vec());
+        // Wrong seed length / empty tape are rejected.
+        assert!(unlock("vw-sa2", &[0x01, 0x02], &tape).is_none());
+        assert!(unlock("vw-sa2", &[0x01, 0x02, 0x03, 0x04], &[]).is_none());
     }
 
     #[test]

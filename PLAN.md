@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 183 core + 18 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 187 core + 18 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 
@@ -74,7 +74,8 @@ milestone and keep the numbers honest.
 | `j2534.rs` | Classic J2534-1 v04.04: `PASSTHRU_MSG`, `RawJ2534` trait, `J2534Client`/`J2534Transport`; CAN baud validation; `install_flow_control_filter`; optional `PassThruStartMsgFilter`; cfg(windows) `WinJ2534` DLL loader |
 | `kwp.rs` | KWP2000 (ISO 14230) + ISO 9141-2 client, `KwpSimLink`, ELM K-line `ElmKwpLink` (ATSP6/5/3) |
 | `kwp1281.rs` | KWP1281 (legacy VAG KKL) subset: block codec `[len][counter][title][body][03]`, complement handshake, 5-baud init/keyword, `Kwp1281Client` (ident/faults/clear/group-read/end, safety-gated), `Kwp1281Sim`, VAG sensor-type 1..56 decode table (MIT kw1281test port); simulator-tested only |
-| `seedkey.rs` + `psa_keys.inc` | 15 seed-key algos (13 UnlockECU MIT ports, PSA transform GPL-3.0, internal `sim`); 139-entry PSA per-ECU app-key table |
+| `seedkey.rs` + `psa_keys.inc` | 16 seed-key algos (13 UnlockECU MIT ports, PSA transform GPL-3.0, `vw-sa2`, internal `sim`); 139-entry PSA per-ECU app-key table |
+| `sa2.rs` | VW/Audi SA2 seed-key bytecode VM (bri3d/sa2_seed_key MIT port): RSL/RSR/ADD/SUB/EOR/FOR/NEXT/BCC/BRA/FINISH, carry semantics, runaway guard; upstream vectors 0x1a1b1c1d→0x6a37f02e, 0xa04eb1ed→0x3c7876d8 |
 | `ddt4all.rs` | ddt4all `projects.json` importer |
 | `ddt4all_ecu.rs` | ddt4all XML/JSON ECU importer, `ImportedTransport` simulator, `EcuIndex` auto-ident (5,674 files in ~39 s), guided `run_service_request` |
 | `obdb.rs` | OBDb signalset importer (Mode $22 + any-mode `request_payload`/`read_live_command`, bit signals, `battery_signals`, `live_command_matching`) |
@@ -215,7 +216,9 @@ milestone and keep the numbers honest.
       `routine_services`; unified `--ecu-file` integration in
       `functions`/`function`/`health`/`live`/`service-catalog`; web buttons.
 - [x] Seed-key: 13 UnlockECU ports (MIT) + PSA GPL-3.0 transform with 139
-      per-ECU keys; vectors cross-checked against upstream.
+      per-ECU keys + VW/Audi `vw-sa2` bytecode VM (bri3d/sa2_seed_key MIT
+      port, verified against both upstream vectors and via
+      `seedkey vw-sa2`); vectors cross-checked against upstream.
 
 ### CI
 - [x] Linux job: tests + CLI/web/DoIP/ELM/vcan smokes + artifacts.
@@ -353,9 +356,50 @@ next backlog item.
 OBDb Mode `0x21` live support, the 4-step battery/alternator test, the
 Caruspex patterns (unconfirmed marks, pending-DTC monitor), the web live
 chart, the second TR DTC batch (257 codes), ODX-D depth (TEXTTABLE + `.pdx`
-dir/archive), the health imported OBDb any-mode support and the KWP1281
-simulator subset are done. Next: **ODX variant inheritance / truncation**
-(P0 #2) and further **TR batches** (P0 #1), then a real KKL serial backend
-for KWP1281 when an adapter is available; each with TDD red → green,
-simulator/fixture smoke, README + CI updates, commit+push, and both-OS CI
-verification. Everything P1 waits on physical hardware.
+dir/archive), the health imported OBDb any-mode support, the KWP1281
+simulator subset and the VW/Audi SA2 seed-key VM are done. Next:
+**ODX variant inheritance / truncation** (P0 #2), **TR batches** (P0 #1),
+then the reconciled items from the 2026-12 report in §9 (3-tier DTC family
+resolver, UDS robustness/NRC 0x78, DBC reader, torque equation evaluator);
+each with TDD red → green, simulator/fixture smoke, README + CI updates,
+commit+push, and both-OS CI verification. Everything P1 waits on physical
+hardware.
+
+---
+
+## 9. Phase plan from the 2026-12 report (reconciled with actual state)
+
+Source claims verified with the GitHub API (2026-12-24): `bri3d/sa2_seed_key`
+MIT 3 KB (ported); `jglim/UnlockECU` MIT ~1.9 MB; `ludwig-v/psa-seedkey-algorithm`
+GPL-3.0; `maximus64/opendiag-cli` GPL-3.0 373 KB; `commaai/opendbc` MIT ~44 MB;
+`oxibus/automotive_diag` Apache-2.0 520 KB; `dspl1236/KWPBridge` → 404 (cannot
+verify). OBDb stays CC BY-SA 4.0 with attribution and the upstream request to
+contact obdb@clutch.engineering before shipping a product; no further OBDb data
+was downloaded this session.
+
+| Report item | Status here | Note |
+| :--- | :--- | :--- |
+| Faz 1: vehicle/ECU TOML catalog + build.rs static index | ❌ open | brand packs are static Rust; importers dynamic (ddt4all/OBDb/ODX) |
+| Faz 1: trust/provenance field on every profile | 🟡 partial | `provenance.rs` + unconfirmed marks in health/imported outputs; no trust field in packs |
+| Faz 1: profile evidence rule (calibration ID/VIN/live signature before custom offsets) | ❌ open | `identify` matches WMI/part number but does not gate offsets |
+| Faz 1: Offline identify order Mode 09 VIN → UDS F190 → cache | 🟡 partial | `identify` sweeps UDS F190; OBD Mode 09 VIN used in `obd-info`/health; no unified order/cache |
+| Faz 1: OBDb CC BY-SA attribution + contact notice | ✅ done | README + PLAN data ledger; OBDb notice preserved in `obdb` output |
+| Faz 2: 3-tier corporate-family DTC resolver (brand → family → OBDex) with source label | ❌ open | current: builtin 257 EN/TR → OBDex EN title → generic |
+| Faz 2: OBDex causes/symptoms/flags in CLI/web | ✅ done | `obdex` JSON object in `read-dtc`/`dtc-info`, health guide lines |
+| Faz 2: OBDex `tr` key with EN+DE context | 🟡 partial | 257 builtin TR codes; OBDex YAMLs local (EN/DE) not modified |
+| Faz 2: Automotive-9/dtc-codes or kierandrewett/obd data | ❌ open | licenses unverified → do not import until checked |
+| Faz 3: UDS robustness — NRC 0x78 pending, session restore after reset, hooks | ❌ open | `UdsClient` returns NRC 0x78 as error today |
+| Faz 3: SAE J1979-2 (OBD on UDS) auto-detect | ❌ open | OBDb Mode-$22 importer is partial groundwork |
+| Faz 3: KWP1281 + .lbl parser | 🟡 partial | KWP1281 simulator subset + CLI done; real KKL serial link and `.lbl` parser open |
+| Faz 3: Ford MS-CAN module scan | 🟡 partial | MS-CAN range sweep (`--bus auto`, 0x700–0x77F) + STP53; no named BCM/IPC/APIM/HVAC/DSM/PAM profiles |
+| Faz 3: multi-ECU response separation | ❌ open | single-responder reads only (never merges frames, but no multi-ECU collector API) |
+| Faz 4: VW/Audi SA2 bytecode VM | ✅ done | `sa2.rs` + `seedkey vw-sa2`, upstream vectors verified |
+| Faz 4: UnlockECU new HyundaiSIMKAlgo + db.json alias logic | 🟡 partial | `hyundai-simk` ported; alias resolution not implemented |
+| Faz 4: PSA ECU_KEYS sync | 🟡 partial | 139-entry table from earlier sync; re-sync check open |
+| Faz 4: Safe service template engine (preconditions, `--allow-write` double confirm, no auto-retry) | ❌ open | conflicts with locked real-mode read-only; needs explicit user policy decision |
+| Faz 5: Deterministic hidden-signal byte correlation tool | ❌ open | planned (no ML) |
+| Faz 5: Torque equation evaluator | ❌ open | planned |
+| Faz 5: Minimal DBC reader (read-only, no TX) | ❌ open | planned |
+| Faz 5: `.x431`/`.dzx` log import | ❌ open | reference `ucukertz/x431-to-csv` unverified license |
+| Faz 5: MCP HTTP/JSON-RPC endpoint on the web server | ❌ open | optional, read-only + activity log planned |
+| Faz 5: copyright hygiene (no closed OEM containers e.g. SMR) | ✅ policy | do not parse OEM containers; nothing embedded |

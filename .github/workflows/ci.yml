@@ -118,6 +118,8 @@ jobs:
           python3 -c "import zipfile; z=zipfile.ZipFile('/tmp/odx-fixture.pdx','w'); z.write('/tmp/odx-fixture.odx-d','f.odx-d'); z.close()"
           ./target/release/openlaunch-cli odx /tmp/odx-fixture.pdx | grep -q 'EMS_TEST'
           ./target/release/openlaunch-cli seedkeys | grep -q '"id":"powertrain"'
+          ./target/release/openlaunch-cli seedkey vw-sa2 1a1b1c1d 6802814993a55a55aa4a05878105952668058249845aa5aa558703f7806a4c | grep -q '6A 37 F0 2E'
+          ./target/release/openlaunch-cli seedkey vw-sa2 a04eb1ed 6802814A10680493080820094A05872212195482499307122011824A058703112010824A0181494C | grep -q '3C 78 76 D8'
           ./target/release/openlaunch-cli seedkey sim 12345678 | grep -q 'B7 6E F3 22'
           ./target/release/openlaunch-cli seedkey esp9212 BEEF | grep -q '34 4F'
           ./target/release/openlaunch-cli seedkey psa 11111111 D91C | grep -q '55 E3 3B 97'

@@ -592,14 +592,21 @@ Hyundai SIMK, Marquardt, Bosch/Continental powertrain, the VW matrix
 powertrain algorithm and generic XOR/reverse/identity — plus the
 PSA/Stellantis transform with its published per-ECU app-key table
 ([ludwig-v/psa-seedkey-algorithm](https://github.com/ludwig-v/psa-seedkey-algorithm),
-GPL-3.0; `psa_app_key("MED17_4")` etc.) and this crate's `sim` key. They plug straight into the existing flow:
+GPL-3.0; `psa_app_key("MED17_4")` etc.), the VW/Audi SA2 bytecode VM
+(`vw-sa2`; port of [bri3d/sa2_seed_key](https://github.com/bri3d/sa2_seed_key),
+MIT — the tape from the FRF/ODX flash container is passed as the hex
+parameter, e.g. `seedkey vw-sa2 1a1b1c1d 6802…`) and this crate's `sim`
+key. They plug straight into the existing flow:
 `UdsClient::security_access(id, level, |seed| unlock(algo, seed, params))`.
-Test vectors were cross-checked against the upstream C# logic.
+Test vectors were cross-checked against the upstream C# logic and the
+two upstream SA2 vectors (`0x1a1b1c1d → 0x6a37f02e`,
+`0xa04eb1ed → 0x3c7876d8`).
 
 ```sh
 cargo run -p openlaunch-cli --bin openlaunch-cli -- seedkeys
 cargo run -p openlaunch-cli --bin openlaunch-cli -- seedkey esp9212 BEEF
 cargo run -p openlaunch-cli --bin openlaunch-cli -- seedkey vgs DEADBEEF 11223344
+cargo run -p openlaunch-cli --bin openlaunch-cli -- seedkey vw-sa2 1a1b1c1d 6802814993a55a55aa4a05878105952668058249845aa5aa558703f7806a4c
 cargo run -p openlaunch-cli --bin openlaunch-cli -- seedkey sim 12345678   # B7 6E F3 22, matches the simulator
 ```
 
