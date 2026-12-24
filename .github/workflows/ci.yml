@@ -208,6 +208,19 @@ jobs:
           ./target/release/openlaunch-cli oem-mitsubishi /tmp/mitsubishi-fixture | grep -q '"models_total":18'
           ./target/release/openlaunch-cli oem-mitsubishi /tmp/mitsubishi-fixture | grep -q '"dbc_messages":1,"dbc_signals":1'
           ./target/release/openlaunch-cli oem-mitsubishi /tmp/mitsubishi-fixture dtc B1000 /tmp/mitsubishi-auto9 | grep -q 'Inside temp.sensor performance'
+          mkdir -p /tmp/nissan-oem/ecu-json /tmp/nissan-fixture/opendbc /tmp/nissan-fixture/caruspex /tmp/nissan-fixture/obdb/Nissan-Qashqai /tmp/nissan-fixture/dtc /tmp/nissan-auto9
+          printf '%s\n' '{"projects":{"All":{"code":"ALL","addressing":{},"snat":{},"dnat":{},"snat_ext":{},"dnat_ext":{},"DoIP":{}},"[X13A] - Nissan Juke":{"code":"X13A","addressing":{"02":["Injection","Engine"]},"snat":{"02":"7E0"},"dnat":{"02":"7E8"},"snat_ext":{},"dnat_ext":{},"DoIP":{}}}}' > /tmp/nissan-oem/projects.json
+          printf '%s\n' '{"endian":"Big","ecuname":"EMS_X13A","obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8","baudrate":500000},"autoidents":[],"devices":[],"requests":[{"name":"ReadEngineSpeed","sentbytes":"22 20 01","receivebyte_dataitems":{"EngineSpeed":{"firstbyte":4}}},{"name":"DpfRegeneration","sentbytes":"31 01 02 01","receivebyte_dataitems":{"RegenStatus":{"firstbyte":5}}}],"data":{"EngineSpeed":{"bitscount":16,"bytescount":2,"scaled":true,"step":1,"offset":0,"divideby":4,"unit":"rpm"},"RegenStatus":{"bitscount":8,"bytescount":1,"lists":{"0":"idle","1":"active"}}}}' > /tmp/nissan-oem/ecu-json/X13A_EMS.json
+          printf '%s\n' '{"X13A_EMS.json":{"projects":["x13a"]}}' > /tmp/nissan-oem/ecu-json/db.json
+          printf '%s\n' 'BO_ 256 ECU: 8 ECU' ' SG_ Rpm : 0|16@1+ (0.25,0) [0|16383.75] "rpm" ECU' > /tmp/nissan-fixture/opendbc/sample.dbc
+          printf '%s\n' '# header' > /tmp/nissan-fixture/caruspex/nissan.csv
+          printf '%s\n' '{"commands":[{"hdr":"7E0","cmd":{"22":"2001"},"signals":[{"id":"RPM","name":"Engine speed","fmt":{"len":16,"div":4,"unit":"rpm"}}]}]}' > /tmp/nissan-fixture/obdb/Nissan-Qashqai/default.json
+          printf '%s\n' '{}' > /tmp/nissan-fixture/dtc/nissan.json
+          printf '%s\n' '{"P0300":"Random/Multiple Cylinder Misfire Detected"}' > /tmp/nissan-auto9/Nissan.json
+          ./target/release/openlaunch-cli oem-nissan /tmp/nissan-oem | grep -q '"models_total":47'
+          ./target/release/openlaunch-cli oem-nissan /tmp/nissan-oem | grep -q '"verified_models":1'
+          ./target/release/openlaunch-cli oem-nissan /tmp/nissan-oem all /tmp/nissan-fixture | grep -q '"dbc_messages":1,"dbc_signals":1'
+          ./target/release/openlaunch-cli oem-nissan /tmp/nissan-oem dtc P0300 /tmp/nissan-auto9 | grep -q 'Random/Multiple Cylinder Misfire Detected'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":1,"dtc_source":"brand:renault"'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":2,"dtc_source":"family:dacia"'
           ./target/release/openlaunch-cli dtc-info renault 0 | grep -q '"dtc_tier":3,"dtc_source":"builtin"'

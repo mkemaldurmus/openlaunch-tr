@@ -651,3 +651,12 @@ PLAN §10.3 sırasına göre sıradaki marka **#11 Honda / Acura**:
   (`kierandrewett/obd`, `parhipov/OBDScanner`, `Libre-Diagnosctic`), Honda/Acura ODX/ECU JSON deep search.
 - Bu worktree'de Honda/Acura dosyalarına dokunulmadı; sıradaki oturum `oem_honda.rs` + `docs/gaps_honda.md`
   + `data/honda/` üretmelidir.
+
+## Ana ajan entegrasyonu (2026-12-24, main)
+
+- Worktree branch `feat/nissan` -> `main` merge (`lib.rs` çakışması `oem_bmw` + `oem_honda` + `oem_mitsubishi` + `oem_nissan` birlikte çözüldü); ana ajan CLI/MCP entegrasyonu: `oem-nissan <oem_dir> [all|model_id|code] [nissan_dir]` (+ `dtc <code> [auto9_dir]`) (`main.rs`), MCP whitelist'e `oem-nissan` eklendi; CI fixture smoke satırları (`.github/workflows/ci.yml`).
+- Ana dal gerçek smoke:
+  - `oem-nissan data/ddt4all all data/nissan` -> `models_total=47` (15 Tier A + 32 Tier B; nissan 37 [15 A + 22 B], infiniti 7 B, datsun 3 B), `linked_models=20`, `verified_models=18`; 22 ddt4all kodu (20 Nissan grubu + U60/X1322) 20 kodu olan 20 modele bağlı; 18/20 model simülatörde doğrulandı (Primera 3-byte `0x31` + pz1c routinesiz nedeniyle başarısız); `oem-nissan data/ddt4all X13A` -> Juke F15/F16, linked_files=166, ok=true, live `0x6133`, routine `0x0220`.
+  - `sources`: 4 DBC -> 45 mesaj / 210 sinyal, 5 Caruspex, 45 OBDb repo -> 4.896 komut / 7.571 sinyal, 7 DTC JSON, 139 diğer (200 dosya / 3,22 MiB).
+  - `oem-nissan data/ddt4all dtc B1200 data/automotive9` -> `count=1`, `manufacturer=Nissan`, `description="Climate Control Pushbutton Circuit Failure"` (Automotive-9 Nissan 3.409 kod).
+- Toplam ana dal testleri: **342 core + 42 CLI** yeşil.

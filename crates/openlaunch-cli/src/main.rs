@@ -130,6 +130,7 @@ flags:\n\
   oem-bmw <dir> [dtc <code> [auto9_dir]]              BMW/MINI/Rolls-Royce catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 BMW DTC lookup)\n\
   oem-honda <dir> [dtc <code> [auto9_dir]]            Honda/Acura catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 Honda DTC lookup)\n\
   oem-mitsubishi <dir> [dtc <code> [auto9_dir]]       Mitsubishi catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 Mitsubishi DTC lookup)\n\
+  oem-nissan <oem_dir> [all|model_id|code] [nissan_dir]  Nissan/Infiniti/Datsun catalog + 22 ddt4all coverage/sim verification + external scan (dtc <code> [auto9_dir] too)\n\
   obdex <path> [code]    look up one OBDex entry, or summarize the database\n\
   odx <file|dir|pdx> [variant]                       summarize an ODX-D database or a flattened variant (inheritance/exclusions)\n\
   lbl <labels_dir> <part_number> [address]           resolve a VCDS .lbl label file (REDIRECT chains, blocks/fields)\n\
@@ -2085,6 +2086,93 @@ fn run(parsed: &Parsed) -> Result<String> {
                 entries.extend(fields);
             }
             Ok(json::stringify(&Json::Object(entries)))
+        }
+        "oem-nissan" => {
+            let dir = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing ddt4all OEM dir\n{USAGE}")))?;
+            let query = args.get(2).map(String::as_str).unwrap_or("all");
+            let cat = load_oem(parsed, dir)?;
+            if query.eq_ignore_ascii_case("dtc") {
+                let code = args
+                    .get(3)
+                    .map(String::as_str)
+                    .ok_or_else(|| Error::Protocol(format!("missing DTC code\n{USAGE}")))?;
+                let auto9_dir = args
+                    .get(4)
+                    .map(String::as_str)
+                    .unwrap_or("data/automotive9");
+                let db = openlaunch_core::automotive9::Auto9Db::load(auto9_dir)?;
+                let matches =
+                    openlaunch_core::oem_nissan::nissan_dtc_lookup(&db, code);
+                let list: Vec<Json> = matches
+                    .iter()
+                    .map(|(mfr, description)| {
+                        Json::Object(vec![
+                            ("manufacturer".into(), Json::String(mfr.clone())),
+                            (
+                                "description".into(),
+                                Json::String(description.clone()),
+                            ),
+                        ])
+                    })
+                    .collect();
+                Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-nissan".into())),
+                    ("mode".into(), Json::String("dtc".into())),
+                    (
+                        "code".into(),
+                        Json::String(code.trim().to_ascii_uppercase()),
+                    ),
+                    ("auto9_dir".into(), Json::String(auto9_dir.to_string())),
+                    ("count".into(), Json::Number(list.len() as f64)),
+                    ("matches".into(), Json::Array(list)),
+                ])))
+            } else if query.eq_ignore_ascii_case("all") {
+                let sources = match args.get(3) {
+                    Some(ext) => Some(
+                        openlaunch_core::oem_nissan::scan_nissan_dir(ext.as_str())?,
+                    ),
+                    None => None,
+                };
+                let report = openlaunch_core::oem_nissan::nissan_report_json(
+                    &cat,
+                    48,
+                    sources.as_ref(),
+                );
+                let mut entries = vec![
+                    ("command".into(), Json::String("oem-nissan".into())),
+                    ("root".into(), Json::String(cat.root.clone())),
+                    ("probe_cap".into(), Json::Number(48.0)),
+                ];
+                if let Json::Object(fields) = report {
+                    entries.extend(fields);
+                }
+                Ok(json::stringify(&Json::Object(entries)))
+            } else {
+                let model = openlaunch_core::oem_nissan::model_for_query(query)
+                    .ok_or_else(|| {
+                        Error::Protocol(format!(
+                            "unknown Nissan/Infiniti/Datsun model or project code '{query}' (try: oem-nissan <dir> all)"
+                        ))
+                    })?;
+                let coverage =
+                    openlaunch_core::oem_nissan::model_coverage(&cat, model);
+                let verification =
+                    openlaunch_core::oem_nissan::verify_model(&cat, model, 48);
+                let mut model_entries = match coverage.to_json() {
+                    Json::Object(e) => e,
+                    _ => Vec::new(),
+                };
+                model_entries.push(("verification".into(), verification.to_json()));
+                Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-nissan".into())),
+                    ("root".into(), Json::String(cat.root.clone())),
+                    ("query".into(), Json::String(query.to_string())),
+                    ("model".into(), Json::Object(model_entries)),
+                ])))
+            }
         }
         "oem-mercedes" => {
             let dir = args
@@ -6177,6 +6265,7 @@ const MCP_READ_ONLY_COMMANDS: &[&str] = &[
     "oem-bmw",
     "oem-honda",
     "oem-mitsubishi",
+    "oem-nissan",
 ];
 
 /// Flags that could escape read-only mode or write files; rejected in
@@ -8618,6 +8707,137 @@ mod tests {
         assert!(run(&parsed).is_err());
         parsed.args = vec!["oem-bmw".into(), "/nonexistent-bmw-dir".into()];
         assert!(run(&parsed).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn oem_nissan_cli_scan_and_dtc() {
+        let tmp = std::env::temp_dir().join(format!(
+            "openlaunch-oem-nissan-cli-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let root = tmp.join("oem");
+        let ecu_dir = root.join("ecu-json");
+        let ext = tmp.join("nissan");
+        let auto9 = tmp.join("auto9");
+        std::fs::create_dir_all(&ecu_dir).unwrap();
+        std::fs::create_dir_all(ext.join("opendbc")).unwrap();
+        std::fs::create_dir_all(ext.join("caruspex")).unwrap();
+        std::fs::create_dir_all(ext.join("obdb").join("Nissan-Qashqai")).unwrap();
+        std::fs::create_dir_all(ext.join("dtc")).unwrap();
+        std::fs::create_dir_all(&auto9).unwrap();
+        std::fs::write(
+            root.join("projects.json"),
+            r#"{"projects":{
+              "All":{"code":"ALL","addressing":{},"snat":{},"dnat":{},"snat_ext":{},"dnat_ext":{},"DoIP":{}},
+              "[X13A] - Nissan Juke":{"code":"X13A","addressing":{"02":["Injection","Engine"]},"snat":{"02":"7E0"},"dnat":{"02":"7E8"},"snat_ext":{},"dnat_ext":{},"DoIP":{}}
+            }}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ecu_dir.join("X13A_EMS.json"),
+            r#"{
+              "endian":"Big","ecuname":"EMS_X13A",
+              "obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8","baudrate":500000},
+              "autoidents":[],"devices":[],
+              "requests":[
+                {"name":"ReadEngineSpeed","sentbytes":"22 20 01","receivebyte_dataitems":{"EngineSpeed":{"firstbyte":4}}},
+                {"name":"DpfRegeneration","sentbytes":"31 01 02 01","receivebyte_dataitems":{"RegenStatus":{"firstbyte":5}}}
+              ],
+              "data":{
+                "EngineSpeed":{"bitscount":16,"bytescount":2,"scaled":true,"step":1,"offset":0,"divideby":4,"unit":"rpm"},
+                "RegenStatus":{"bitscount":8,"bytescount":1,"lists":{"0":"idle","1":"active"}}
+              }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ecu_dir.join("db.json"),
+            r#"{"X13A_EMS.json":{"projects":["x13a"]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ext.join("opendbc").join("nissan.dbc"),
+            "BO_ 256 ECU: 8 ECU\n SG_ Rpm : 0|16@1+ (0.25,0) [0|16383.75] \"rpm\" ECU\n",
+        )
+        .unwrap();
+        std::fs::write(ext.join("caruspex").join("nissan.csv"), "# header\n").unwrap();
+        std::fs::write(
+            ext.join("obdb").join("Nissan-Qashqai").join("default.json"),
+            r#"{"commands":[{"hdr":"7E0","cmd":{"22":"2001"},"signals":[{"id":"RPM","name":"Engine speed","fmt":{"len":16,"div":4,"unit":"rpm"}}]}]}"#,
+        )
+        .unwrap();
+        std::fs::write(ext.join("dtc").join("nissan.json"), "{}").unwrap();
+        std::fs::write(
+            auto9.join("Nissan.json"),
+            r#"{"P0300":"Random/Multiple Cylinder Misfire Detected"}"#,
+        )
+        .unwrap();
+        let d = root.to_string_lossy().to_string();
+        let e = ext.to_string_lossy().to_string();
+        let a = auto9.to_string_lossy().to_string();
+
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec!["oem-nissan".into(), d.clone()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"command\":\"oem-nissan\""), "{out}");
+        assert!(out.contains("\"models_total\":47"), "{out}");
+        assert!(out.contains("\"tier_a_total\":15"), "{out}");
+        assert!(out.contains("\"linked_models\":1"), "{out}");
+        assert!(out.contains("\"verified_models\":1"), "{out}");
+        assert!(out.contains("\"model_id\":\"nissan-juke-f15-f16\""), "{out}");
+        assert!(out.contains("\"did\":\"0x2001\""), "{out}");
+        assert!(out.contains("\"routine_id\":\"0x0201\""), "{out}");
+
+        parsed.args = vec!["oem-nissan".into(), d.clone(), "X13A".into()];
+        let out = run(&parsed).unwrap();
+        assert!(
+            out.contains("\"model\":{\"model_id\":\"nissan-juke-f15-f16\""),
+            "{out}"
+        );
+        assert!(out.contains("\"linked_files\":1"), "{out}");
+        assert!(out.contains("\"ok\":true"), "{out}");
+
+        parsed.args = vec![
+            "oem-nissan".into(),
+            d.clone(),
+            "nissan-leaf-ze0-ze1".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"model_id\":\"nissan-leaf-ze0-ze1\""), "{out}");
+        assert!(out.contains("\"ok\":false"), "{out}");
+        assert!(out.contains("no linked ECU files for model"), "{out}");
+
+        parsed.args = vec!["oem-nissan".into(), d.clone(), "nope".into()];
+        assert!(run(&parsed).is_err());
+        parsed.args = vec!["oem-nissan".into()];
+        assert!(run(&parsed).is_err());
+
+        parsed.args = vec![
+            "oem-nissan".into(),
+            d.clone(),
+            "all".into(),
+            e.clone(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(
+            out.contains("\"dbc_files\":1,\"dbc_messages\":1,\"dbc_signals\":1,\"caruspex_files\":1,\"obdb_repos\":1,\"obdb_commands\":1,\"obdb_signals\":1,\"dtc_files\":1,\"other_files\":0"),
+            "{out}"
+        );
+
+        parsed.args = vec![
+            "oem-nissan".into(),
+            d.clone(),
+            "dtc".into(),
+            "P0300".into(),
+            a.clone(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"dtc\""), "{out}");
+        assert!(out.contains("\"count\":1"), "{out}");
+        assert!(out.contains("\"manufacturer\":\"Nissan\""), "{out}");
+        assert!(out.contains("Random/Multiple Cylinder Misfire Detected"), "{out}");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
