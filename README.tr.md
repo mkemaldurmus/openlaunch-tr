@@ -43,6 +43,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 ./target/release/openlaunch-cli read-dtc renault 0
 ./target/release/openlaunch-cli obd-live renault 0C,05,42 3
 ./target/release/openlaunch-cli dtc-code P0301
+./target/release/openlaunch-cli automotive9 data/automotive9 P1172 Fiat
 ./target/release/openlaunch-cli web 127.0.0.1:8080   # tarayıcı: http://127.0.0.1:8080/
 ```
 
@@ -125,7 +126,7 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
 
 - **OBDex:** 9.533 jenerik DTC kaydı (başlık, nedenler, belirtiler) lokal mevcut.
 - **Builtin TR tablosu:** **1.313 kod** Türkçe çevrili (13 parti; WP0 bitti).
-- **Automotive-9:** 10 markada 31.272 üreticiye özel kod (Fiat, Alfa Romeo, Chrysler, BMW, Ford, GM, Honda, Mitsubishi, Nissan, Volkswagen) — kişisel lokal kullanım için onaylandı; importer WP1/WP2'de.
+- **Automotive-9:** 10 markada **31.272 ham kayıt → 31.268 normalize tekil kod** (AlfaRomeo, BMW, Chrysler, Fiat, Ford, GM, Honda, Mitsubishi, Nissan, Volkswagen), `data/automotive9/` altından lokal yükleniyor; `automotive9.rs`, CLI `automotive9` ve resolver fallback'i (`--auto9`, `dtc_source:"auto9:<Manufacturer>"`) **tamam (WP1/WP2)**.
 
 ---
 
@@ -144,13 +145,12 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
 ✅ Analiz        JSON + yazdırılabilir HTML sağlık raporu · JSONL canlı loglar · Pearson korelasyon
 ✅ Güvenlik      16 seed-key algoritması (UnlockECU portları, PSA, VW/Audi SA2 VM) · salt-okunur kapı
 ✅ Arayüzler     CLI · REPL · canlı grafikli Web GUI · salt-okunur MCP endpoint (POST /mcp) · başlatıcı
-✅ Kalite        TDD, son yeşil commit'te 261 core + 28 CLI testi, Linux + Windows CI, çevrimdışı test/build
+✅ Kalite        TDD, son yeşil commit'te 264 core + 29 CLI testi, Linux + Windows CI, çevrimdışı test/build
 ```
 
 **Henüz bitmeyenler (dürüst liste):**
 
 ```text
-⬜ WP1/WP2  Automotive-9 lokal veri (31.272 kod) + automotive9 importer/resolver
 ⬜ WP3  ddt4all OEM katalog/arama (oem-stats/oem-search/oem-vehicle), 179 model kataloğu, guided OEM fonksiyonlar
 ⬜ WP4  Marka sıralı deep search (Renault/Dacia aktif → VW Grubu → Fiat/Stellantis → Ford → GM → …)
 ⬜ Gerçek donanım doğrulaması: ELM/STN adaptör, J2534 DLL, KKL seri link, gerçek araçlar
@@ -276,8 +276,8 @@ Puanlama rubriği (araç/marka başına): envanter+topoloji 20 · ECU tanımı 2
 | WP | Kapsam | Çıktı |
 | :--- | :--- | :--- |
 | **WP0** | 13. TR DTC partisini bitir — ✅ bitti | 1217 → **1313** kod; test/CI yeşil |
-| **WP1** | Lokal OEM veri toplama | `data/automotive9` (31.272 kod), `data/vag-labels`, `data/nexon`, `data/opendbc`, seçmeli diğer kaynaklar |
-| **WP2** | Automotive-9 importer | `automotive9.rs` + CLI + 3-katman DTC resolver (`dtc_source:"auto9:<marka>"`) |
+| **WP1** | Lokal OEM veri toplama — ✅ Automotive-9 bitti | `data/automotive9/` (10 marka, 31.272 ham / 31.268 tekil); VCDS etiketleri/Nexon/opendbc sırada |
+| **WP2** | Automotive-9 importer — ✅ bitti | `automotive9.rs` + CLI `automotive9` + DTC resolver (`--auto9`, `dtc_source:"auto9:<Manufacturer>"`) |
 | **WP3** | ddt4all OEM motoru | `oem-stats`/`oem-search`/`oem-vehicle`, cache, 179 model kataloğu, guided OEM fonksiyonlar, health OEM bölümü |
 | **WP4** | Marka sıralı deep search & import | Önce Renault/Dacia, sonra VW Grubu, Fiat/Stellantis, Ford, GM, … her biri gap raporuyla |
 | **WP5** | Doğrulama & dokümantasyon | TDD, çevrimdışı testler, release build, fixture CI smoke, README/PLAN/ledger, iki OS CI |
@@ -288,7 +288,7 @@ Puanlama rubriği (araç/marka başına): envanter+topoloji 20 · ECU tanımı 2
 | Kilometre taşı | Sonuç |
 | :--- | :--- |
 | **M0** | ✅ WP0 bitti: 13. DTC partisi (1313 TR kod), testler + CI yeşil |
-| **M1** | Automotive-9 importer + DTC resolver 31.272 kodla çalışıyor |
+| **M1** | ✅ Automotive-9 importer + DTC resolver 31.268 tekil kodla (31.272 ham) çalışıyor |
 | **M2** | ddt4all OEM motoru: 185 proje / 5.674 ECU / 4,1M istek aranabilir; 179 model kataloğu |
 | **M3** | VW Grubu + VCDS `.lbl` külliyatı: ≥25 model ailesi, katalog + testler |
 | **M4** | Diğer marka grupları: Fiat/Stellantis, Ford, GM, Hyundai/Kia, Toyota, Mercedes, BMW, Nissan/Honda/Mitsubishi, EV |
@@ -353,7 +353,7 @@ Ayrıntılı plan ve araç takibi: **[PLAN.md](PLAN.md) §10–§11** · **[VEHI
 ```text
 crates/openlaunch-core/   std-only kütüphane: protokoller, istemciler, importer'lar, simülatör, sağlık, güvenlik
 crates/openlaunch-cli/    openlaunch-cli + openlaunch-sim + openlaunch-can-sim + openlaunch-doip-sim
-data/                     lokal veriler (ddt4all, OBDb, OBDex, …; repoda durabilir; repo sonra private)
+data/                     lokal veriler (ddt4all, OBDb, OBDex, Automotive-9, …; gitignored — asla pushlanmaz)
 docs/                     ayrıntılı dokümantasyon (docs/README_DETAILED.md)
 macros/                   örnek JSON servis rutinleri
 openlaunch.sh             terminali açık tutan başlatıcı

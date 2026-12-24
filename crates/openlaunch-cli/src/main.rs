@@ -3,8 +3,8 @@ use openlaunch_core::brands::{by_id, BrandProfile, EcuProfile, BRANDS};
 use openlaunch_core::ddt4all::{Ddt4allDb, Ddt4allProject};
 use openlaunch_core::doip::DoipTransport;
 use openlaunch_core::dtc::{
-    describe, describe_or_generic, describe_or_generic_tr, describe_tr, failure_type_name,
-    failure_type_name_tr,
+    describe, describe_or_generic, describe_or_generic_tr, describe_tr, describe_tr_enriched,
+    failure_type_name, failure_type_name_tr,
 };
 use openlaunch_core::elm327::{CanBus, Elm327Stream, Elm327Transport};
 use openlaunch_core::functions::{self as functions, FunctionAction};
@@ -106,6 +106,8 @@ flags:\n\
   --html <path>          also write a printable HTML health report to path (with health)\n\
   --obdex <path|dir>     OBDex enriched DTC database (file or directory) for read-dtc/obdex\n\
   --dtc-table <file>     brand/family DTC table JSON for the 3-tier resolver (read-dtc/dtc-info/kwp-dtc)\n\
+  --auto9 <path|dir>     Automotive-9 manufacturer DTC dictionaries for the resolver / dtc-code\n\
+  automotive9 <dir|file> [code [manufacturer]]       summarize or look up Automotive-9 DTC dictionaries\n\
   obdex <path> [code]    look up one OBDex entry, or summarize the database\n\
   odx <file|dir|pdx> [variant]                       summarize an ODX-D database or a flattened variant (inheritance/exclusions)\n\
   lbl <labels_dir> <part_number> [address]           resolve a VCDS .lbl label file (REDIRECT chains, blocks/fields)\n\
@@ -130,6 +132,7 @@ struct Parsed {
     html: Option<String>,
     obdex: Option<String>,
     dtc_table: Option<String>,
+    auto9: Option<String>,
     iso9141: bool,
     ecu_dir: Option<String>,
     ecu_file: Option<String>,
@@ -152,6 +155,7 @@ fn parse_args() -> Result<Parsed> {
     let mut html: Option<String> = None;
     let mut obdex: Option<String> = None;
     let mut dtc_table: Option<String> = None;
+    let mut auto9: Option<String> = None;
     let mut iso9141 = false;
     let mut ecu_dir: Option<String> = None;
     let mut ecu_file = None;
@@ -197,6 +201,12 @@ fn parse_args() -> Result<Parsed> {
                     .next()
                     .ok_or_else(|| Error::Protocol("missing value for --dtc-table".into()))?;
                 dtc_table = Some(v);
+            }
+            "--auto9" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --auto9".into()))?;
+                auto9 = Some(v);
             }
             "--seedkey" => {
                 let v = it
@@ -290,7 +300,7 @@ fn parse_args() -> Result<Parsed> {
             "use only one transport: --elm, --can, --doip or --j2534".into(),
         ));
     }
-    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, html, obdex, dtc_table, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, args })
+    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, html, obdex, dtc_table, auto9, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, args })
 }
 
 enum CliTransport {
@@ -384,6 +394,16 @@ fn load_dtc_tables(
             openlaunch_core::dtc_resolver::DtcTables::parse_json(&input)
                 .map_err(|e| Error::Protocol(format!("{path}: {e}")))
         }
+    }
+}
+
+/// Load the Automotive-9 manufacturer dictionaries when `--auto9` is set.
+fn load_auto9(parsed: &Parsed) -> Result<Option<openlaunch_core::automotive9::Auto9Db>> {
+    match &parsed.auto9 {
+        None => Ok(None),
+        Some(path) => openlaunch_core::automotive9::Auto9Db::load(path)
+            .map(Some)
+            .map_err(|e| Error::Protocol(format!("{path}: {e}"))),
     }
 }
 
@@ -919,6 +939,72 @@ fn run(parsed: &Parsed) -> Result<String> {
                 }
             }
         }
+        "automotive9" => {
+            let path = args.get(1).ok_or_else(|| {
+                Error::Protocol(format!("missing Automotive-9 path\n{USAGE}"))
+            })?;
+            let db = openlaunch_core::automotive9::Auto9Db::load(path)?;
+            if let Some(raw_code) = args.get(2) {
+                let code = raw_code.trim().to_ascii_uppercase();
+                if let Some(manufacturer) = args.get(3) {
+                    match db.lookup_named(manufacturer, &code) {
+                        Some((mfr, desc)) => Ok(format!(
+                            "{{\"command\":\"automotive9\",\"path\":\"{}\",\"code\":\"{}\",\"manufacturer\":\"{}\",\"found\":true,\"description\":\"{}\"}}",
+                            esc(path),
+                            esc(&code),
+                            esc(mfr),
+                            esc(desc)
+                        )),
+                        None => Ok(format!(
+                            "{{\"command\":\"automotive9\",\"path\":\"{}\",\"code\":\"{}\",\"manufacturer\":\"{}\",\"found\":false,\"description\":null}}",
+                            esc(path),
+                            esc(&code),
+                            esc(manufacturer)
+                        )),
+                    }
+                } else {
+                    let matches = db.find_code(&code);
+                    let items: Vec<String> = matches
+                        .iter()
+                        .map(|(mfr, desc)| {
+                            format!(
+                                "{{\"manufacturer\":\"{}\",\"description\":\"{}\"}}",
+                                esc(mfr),
+                                esc(desc)
+                            )
+                        })
+                        .collect();
+                    Ok(format!(
+                        "{{\"command\":\"automotive9\",\"path\":\"{}\",\"code\":\"{}\",\"count\":{},\"matches\":[{}]}}",
+                        esc(path),
+                        esc(&code),
+                        items.len(),
+                        items.join(",")
+                    ))
+                }
+            } else {
+                let manufacturers: Vec<String> = db
+                    .manufacturer_names()
+                    .iter()
+                    .map(|name| {
+                        format!(
+                            "{{\"name\":\"{}\",\"codes\":{}}}",
+                            esc(name),
+                            db.manufacturer_codes(name).unwrap_or(0)
+                        )
+                    })
+                    .collect();
+                Ok(format!(
+                    "{{\"command\":\"automotive9\",\"path\":\"{}\",\"manufacturer_count\":{},\"code_count\":{},\"raw_entries\":{},\"skipped_entries\":{},\"manufacturers\":[{}]}}",
+                    esc(path),
+                    manufacturers.len(),
+                    db.len(),
+                    db.raw_entries(),
+                    db.skipped_entries(),
+                    manufacturers.join(",")
+                ))
+            }
+        }
         "seedkeys" => {
             let list: Vec<String> = openlaunch_core::seedkey::SEEDKEY_ALGOS
                 .iter()
@@ -1129,15 +1215,17 @@ fn run(parsed: &Parsed) -> Result<String> {
                         None => None,
                     };
                     let tables = load_dtc_tables(parsed)?;
+                    let auto9_db = load_auto9(parsed)?;
                     let dtcs = client.read_dtcs()?;
                     let list: Vec<String> = dtcs
                         .iter()
                         .map(|d| {
-                            let res = openlaunch_core::dtc_resolver::resolve(
+                            let res = openlaunch_core::dtc_resolver::resolve_with_auto9(
                                 brand.id,
                                 &d.code,
                                 &tables,
                                 obdex_db.as_ref(),
+                                auto9_db.as_ref(),
                             );
                             format!(
                                 "{{\"code\":\"{}\",\"description\":\"{}\",\"description_tr\":\"{}\",\"dtc_tier\":{},\"dtc_source\":\"{}\",\"status\":\"0x{:02X}\"}}",
@@ -1974,14 +2062,51 @@ fn run(parsed: &Parsed) -> Result<String> {
             let raw = args
                 .get(1)
                 .ok_or_else(|| Error::Protocol(format!("missing DTC code\n{USAGE}")))?;
-            let code = raw.to_ascii_uppercase();
-            let known = describe(&code).is_some() || describe_tr(&code).is_some();
+            let code = raw.trim().to_ascii_uppercase();
+            let auto9_db = load_auto9(parsed)?;
+            let auto9_matches: Vec<(&str, &str)> = auto9_db
+                .as_ref()
+                .map(|db| db.find_code(&code))
+                .unwrap_or_default();
+            let builtin_known = describe(&code).is_some() || describe_tr(&code).is_some();
+            let known = builtin_known || !auto9_matches.is_empty();
+            let (source, description, description_tr) = if builtin_known {
+                (
+                    "builtin".to_string(),
+                    describe_or_generic(&code).to_string(),
+                    describe_or_generic_tr(&code).to_string(),
+                )
+            } else if let Some((mfr, desc)) = auto9_matches.first() {
+                (
+                    format!("auto9:{mfr}"),
+                    desc.to_string(),
+                    describe_tr_enriched(&code, None),
+                )
+            } else {
+                (
+                    "generic".to_string(),
+                    describe_or_generic(&code).to_string(),
+                    describe_or_generic_tr(&code).to_string(),
+                )
+            };
+            let matches_json: Vec<String> = auto9_matches
+                .iter()
+                .map(|(mfr, desc)| {
+                    format!(
+                        "{{\"manufacturer\":\"{}\",\"description\":\"{}\"}}",
+                        esc(mfr),
+                        esc(desc)
+                    )
+                })
+                .collect();
             Ok(format!(
-                "{{\"command\":\"dtc-code\",\"code\":\"{}\",\"known\":{},\"description\":\"{}\",\"description_tr\":\"{}\"}}",
+                "{{\"command\":\"dtc-code\",\"code\":\"{}\",\"known\":{},\"description\":\"{}\",\"description_tr\":\"{}\",\"dtc_source\":\"{}\",\"auto9_matches\":[{}]}}",
                 esc(&code),
                 known,
-                esc(describe_or_generic(&code)),
-                esc(describe_or_generic_tr(&code))
+                esc(&description),
+                esc(&description_tr),
+                esc(&source),
+                matches_json.join(",")
             ))
         }
         "dtc-info" => {
@@ -2002,14 +2127,16 @@ fn run(parsed: &Parsed) -> Result<String> {
                 None => None,
             };
             let tables = load_dtc_tables(parsed)?;
+            let auto9_db = load_auto9(parsed)?;
             let list: Vec<String> = supported
                 .iter()
                 .map(|d| {
-                    let res = openlaunch_core::dtc_resolver::resolve(
+                    let res = openlaunch_core::dtc_resolver::resolve_with_auto9(
                         brand.id,
                         &d.code,
                         &tables,
                         obdex_db.as_ref(),
+                        auto9_db.as_ref(),
                     );
                     format!(
                         "{{\"code\":\"{}\",\"description\":\"{}\",\"description_tr\":\"{}\",\"dtc_tier\":{},\"dtc_source\":\"{}\",\"status\":\"0x{:02X}\",\"failure_type\":\"0x{:02X}\",\"failure_type_name\":\"{}\",\"failure_type_name_tr\":\"{}\"}}",
@@ -2288,14 +2415,16 @@ fn run(parsed: &Parsed) -> Result<String> {
                 None => None,
             };
             let tables = load_dtc_tables(parsed)?;
+            let auto9_db = load_auto9(parsed)?;
             let details: Vec<String> = records
                 .iter()
                 .map(|d| {
-                    let res = openlaunch_core::dtc_resolver::resolve(
+                    let res = openlaunch_core::dtc_resolver::resolve_with_auto9(
                         brand.id,
                         &d.code,
                         &tables,
                         obdex_db.as_ref(),
+                        auto9_db.as_ref(),
                     );
                     let mut s = format!(
                         "{{\"code\":\"{}\",\"description\":\"{}\",\"description_tr\":\"{}\",\"dtc_tier\":{},\"dtc_source\":\"{}\",\"failure_type\":\"0x{:02X}\",\"failure_type_name\":\"{}\",\"failure_type_name_tr\":\"{}\",\"status\":\"0x{:02X}\"}}",
@@ -4783,6 +4912,7 @@ const MCP_READ_ONLY_COMMANDS: &[&str] = &[
     "kwp-live",
     "seedkeys",
     "seedkey",
+    "automotive9",
 ];
 
 /// Flags that could escape read-only mode or write files; rejected in
@@ -5190,6 +5320,7 @@ mod tests {
             html: None,
             obdex: None,
             dtc_table: None,
+            auto9: None,
             iso9141: false,
             ecu_dir: None,
             ecu_file: None,
@@ -6189,6 +6320,92 @@ mod tests {
 
         parsed.args = vec!["dtc-code".into()];
         assert!(run(&parsed).is_err());
+    }
+
+    #[test]
+    fn automotive9_cli_and_resolver() {
+        let dir = std::env::temp_dir().join(format!(
+            "openlaunch-auto9-cli-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("Fiat.json"),
+            r#"{"P1172":"Fiat long trem fuel trim","P0234":"Fiat turbo overboost"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("AlfaRomeo.json"),
+            r#"{"P1172":"Alfa long trem fuel trim"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("Volkswagen.json"),
+            r#"{"00003":"Brake control unit","P0301":"VW misfire"}"#,
+        )
+        .unwrap();
+        let d = dir.to_string_lossy().to_string();
+
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec!["automotive9".into(), d.clone()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"command\":\"automotive9\""), "{out}");
+        assert!(out.contains("\"manufacturer_count\":3"), "{out}");
+        assert!(out.contains("\"code_count\":5"), "{out}");
+        assert!(out.contains("\"raw_entries\":5"), "{out}");
+        assert!(out.contains("{\"name\":\"Fiat\",\"codes\":2}"), "{out}");
+
+        parsed.args = vec!["automotive9".into(), d.clone(), "p1172".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"count\":2"), "{out}");
+        assert!(
+            out.contains("{\"manufacturer\":\"AlfaRomeo\",\"description\":\"Alfa long trem fuel trim\"}"),
+            "{out}"
+        );
+        assert!(
+            out.contains("{\"manufacturer\":\"Fiat\",\"description\":\"Fiat long trem fuel trim\"}"),
+            "{out}"
+        );
+
+        parsed.args = vec!["automotive9".into(), d.clone(), "P1172".into(), "fiat".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"found\":true"), "{out}");
+        assert!(out.contains("\"manufacturer\":\"Fiat\""), "{out}");
+        assert!(out.contains("\"description\":\"Fiat long trem fuel trim\""), "{out}");
+
+        parsed.args = vec!["automotive9".into(), d.clone(), "P9999".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"count\":0"), "{out}");
+
+        parsed.args = vec!["automotive9".into(), d.clone(), "P1172".into(), "BMW".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"found\":false"), "{out}");
+
+        parsed.args = vec!["automotive9".into()];
+        assert!(run(&parsed).is_err());
+
+        // --auto9 flag: dtc-code cross-manufacturer lookup and resolver (dtc-info/read-dtc).
+        parsed.auto9 = Some(d.clone());
+        parsed.args = vec!["dtc-code".into(), "P1172".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"known\":true"), "{out}");
+        assert!(out.contains("\"dtc_source\":\"auto9:AlfaRomeo\""), "{out}");
+        assert!(out.contains("\"manufacturer\":\"Fiat\""), "{out}");
+
+        parsed.args = vec!["dtc-info".into(), "fiat".into(), "0".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"code\":\"P0234\""), "{out}");
+        assert!(out.contains("\"description\":\"Fiat turbo overboost\""), "{out}");
+        assert!(out.contains("\"dtc_source\":\"auto9:Fiat\""), "{out}");
+        assert!(out.contains("\"dtc_tier\":3"), "{out}");
+        assert!(out.contains("\"code\":\"P0401\""), "{out}");
+
+        parsed.args = vec!["read-dtc".into(), "fiat".into(), "0".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"dtc_source\":\"auto9:Fiat\""), "{out}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

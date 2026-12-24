@@ -5,10 +5,13 @@
 //! `oldsmobile`, `saturn`; `vag` → `vw`, `volkswagen`, `audi`, `seat`,
 //! `skoda`; `fiat` → `stellantis`, `psa`, `peugeot`, `citroen`; Hyundai/Kia
 //! share `hyundai-kia`; Renault/Dacia share `renault`/`dacia`); tier 3
-//! falls back to the generic OBDex title (with optional `tr` localisation)
-//! or the builtin EN/TR tables. Every result carries its `tier` and
-//! `source` so callers can show where the description came from.
+//! checks Automotive-9 manufacturer dictionaries when supplied
+//! (`auto9:<Manufacturer>`), then falls back to the generic OBDex title
+//! (with optional `tr` localisation) or the builtin EN/TR tables. Every
+//! result carries its `tier` and `source` so callers can show where the
+//! description came from.
 
+use crate::automotive9::Auto9Db;
 use crate::dtc;
 use crate::json::{self, Json};
 use crate::obdex::ObdexDb;
@@ -154,9 +157,11 @@ impl DtcTables {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DtcResolution {
     pub code: String,
-    /// 1 = brand table, 2 = corporate family chain, 3 = generic.
+    /// 1 = brand table, 2 = corporate family chain, 3 = OEM/generic fallback
+    /// (Automotive-9 → OBDex → builtin).
     pub tier: u8,
-    /// `brand:<scope>`, `family:<scope>`, `obdex`, `builtin` or `generic`.
+    /// `brand:<scope>`, `family:<scope>`, `auto9:<Manufacturer>`, `obdex`,
+    /// `builtin` or `generic`.
     pub source: String,
     pub description: String,
     pub description_tr: String,
@@ -168,6 +173,19 @@ pub fn resolve(
     code: &str,
     tables: &DtcTables,
     obdex: Option<&ObdexDb>,
+) -> DtcResolution {
+    resolve_with_auto9(brand, code, tables, obdex, None)
+}
+
+/// Like [`resolve`], with Automotive-9 manufacturer dictionaries used as an
+/// extra brand-specific fallback after explicit brand/family tables and
+/// before generic OBDex/builtin (source `auto9:<Manufacturer>`).
+pub fn resolve_with_auto9(
+    brand: &str,
+    code: &str,
+    tables: &DtcTables,
+    obdex: Option<&ObdexDb>,
+    auto9: Option<&Auto9Db>,
 ) -> DtcResolution {
     let code_u = norm_code(code);
     let brand_l = norm_scope(brand);
@@ -194,6 +212,18 @@ pub fn resolve(
                     .description_tr
                     .clone()
                     .unwrap_or_else(|| dtc::describe_tr_enriched(&code_u, obdex)),
+            };
+        }
+    }
+    // OEM manufacturer dictionaries (Automotive-9) before generic OBDex/builtin.
+    if let Some(db) = auto9 {
+        if let Some((manufacturer, description)) = db.lookup_for_brand(&brand_l, &code_u) {
+            return DtcResolution {
+                code: code_u.clone(),
+                tier: 3,
+                source: format!("auto9:{manufacturer}"),
+                description: description.to_string(),
+                description_tr: dtc::describe_tr_enriched(&code_u, obdex),
             };
         }
     }
@@ -388,5 +418,68 @@ mod tests {
         assert!(DtcTables::parse_json(r#"{"tables":[]}"#).is_err());
         assert!(DtcTables::parse_json(r#"{"other":{}}"#).is_err());
         assert_eq!(DtcTables::parse_json(r#"{"tables":{}}"#).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn auto9_used_after_tables_and_before_generic_fallback() {
+        use crate::automotive9::Auto9Db;
+        let mut auto9 = Auto9Db::parse_json(
+            "Fiat",
+            r#"{"P1172":"Fiat long trem fuel trim","P0301":"Fiat misfire"}"#,
+        )
+        .unwrap();
+        auto9.merge(
+            &Auto9Db::parse_json("AlfaRomeo", r#"{"P1172":"Alfa long trem fuel trim"}"#)
+                .unwrap(),
+        );
+        auto9.merge(
+            &Auto9Db::parse_json(
+                "Volkswagen",
+                r#"{"00003":"Brake control unit","P0301":"VW misfire"}"#,
+            )
+            .unwrap(),
+        );
+        auto9.merge(
+            &Auto9Db::parse_json("GM", r#"{"P2453":"GM DPF differential pressure sensor"}"#)
+                .unwrap(),
+        );
+
+        // Explicit brand/family tables still win over Automotive-9.
+        let t = tables();
+        let r = resolve_with_auto9("opel", "P1234", &t, None, Some(&auto9));
+        assert_eq!(r.tier, 1);
+        assert_eq!(r.source, "brand:opel");
+        let r = resolve_with_auto9("opel", "P2222", &t, None, Some(&auto9));
+        assert_eq!(r.tier, 2);
+        assert_eq!(r.source, "family:gm");
+
+        // Fiat mapping order: Fiat first, then AlfaRomeo/Chrysler.
+        let r = resolve_with_auto9("fiat", "p1172", &DtcTables::new(), None, Some(&auto9));
+        assert_eq!(r.tier, 3);
+        assert_eq!(r.source, "auto9:Fiat");
+        assert_eq!(r.description, "Fiat long trem fuel trim");
+
+        // VAG maps to the Volkswagen file; Opel maps to GM.
+        let r = resolve_with_auto9("vag", "00003", &DtcTables::new(), None, Some(&auto9));
+        assert_eq!(r.source, "auto9:Volkswagen");
+        assert_eq!(r.description, "Brake control unit");
+        let r = resolve_with_auto9("opel", "P2453", &DtcTables::new(), None, Some(&auto9));
+        assert_eq!(r.source, "auto9:GM");
+        assert_eq!(r.description, "GM DPF differential pressure sensor");
+
+        // description_tr uses builtin translation when available.
+        let r = resolve_with_auto9("fiat", "P0301", &DtcTables::new(), None, Some(&auto9));
+        assert_eq!(r.source, "auto9:Fiat");
+        assert_eq!(r.description, "Fiat misfire");
+        assert!(r.description_tr.contains("Silindir"), "{}", r.description_tr);
+
+        // No Auto9 match → generic/builtin fallback unchanged.
+        let r = resolve_with_auto9("fiat", "P9999", &DtcTables::new(), None, Some(&auto9));
+        assert_eq!(r.source, "generic");
+        let r = resolve_with_auto9("renault", "P0301", &t, None, Some(&auto9));
+        assert_eq!(r.source, "builtin");
+        // Without Auto9 the new function behaves like resolve().
+        let r = resolve_with_auto9("vag", "00003", &DtcTables::new(), None, None);
+        assert_eq!(r.source, "generic");
     }
 }

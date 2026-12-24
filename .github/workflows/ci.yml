@@ -134,6 +134,12 @@ jobs:
           ./target/release/openlaunch-cli dtc-code P0614 | grep -q '"description_tr":"Motor Kontrol Modülü/Şanzıman Kontrol Modülü Uyumsuz"'
           ./target/release/openlaunch-cli dtc-code P064F | grep -q '"description_tr":"Yetkisiz Yazılım/Kalibrasyon Algılandı"'
           ./target/release/openlaunch-cli dtc-code P9999 | grep -q '"known":false'
+          mkdir -p /tmp/auto9-fixture && printf '%s\n' '{"P1172":"Fiat long trem fuel trim","P0234":"Fiat turbo overboost"}' > /tmp/auto9-fixture/Fiat.json && printf '%s\n' '{"00003":"Brake control unit"}' > /tmp/auto9-fixture/Volkswagen.json
+          ./target/release/openlaunch-cli automotive9 /tmp/auto9-fixture | grep -q '"manufacturer_count":2'
+          ./target/release/openlaunch-cli automotive9 /tmp/auto9-fixture P1172 Fiat | grep -q '"description":"Fiat long trem fuel trim"'
+          ./target/release/openlaunch-cli automotive9 /tmp/auto9-fixture 00003 Volkswagen | grep -q '"description":"Brake control unit"'
+          ./target/release/openlaunch-cli dtc-code --auto9 /tmp/auto9-fixture P1172 | grep -q '"dtc_source":"auto9:Fiat"'
+          ./target/release/openlaunch-cli dtc-info fiat 0 --auto9 /tmp/auto9-fixture | grep -q '"dtc_source":"auto9:Fiat"'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":1,"dtc_source":"brand:renault"'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":2,"dtc_source":"family:dacia"'
           ./target/release/openlaunch-cli dtc-info renault 0 | grep -q '"dtc_tier":3,"dtc_source":"builtin"'

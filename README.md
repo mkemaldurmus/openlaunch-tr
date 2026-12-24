@@ -43,6 +43,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 ./target/release/openlaunch-cli read-dtc renault 0
 ./target/release/openlaunch-cli obd-live renault 0C,05,42 3
 ./target/release/openlaunch-cli dtc-code P0301
+./target/release/openlaunch-cli automotive9 data/automotive9 P1172 Fiat
 ./target/release/openlaunch-cli web 127.0.0.1:8080   # open http://127.0.0.1:8080/
 ```
 
@@ -125,7 +126,7 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
 
 - **OBDex**: 9.533 generic DTC entries (titles, causes, symptoms) available locally.
 - **Built-in TR table**: **1.313 codes** translated into Turkish (13 batches; WP0 done).
-- **Automotive-9**: 31.272 manufacturer-specific codes across 10 brands (Fiat, Alfa Romeo, Chrysler, BMW, Ford, GM, Honda, Mitsubishi, Nissan, Volkswagen) — approved for personal local use; importer planned (WP1/WP2).
+- **Automotive-9**: **31.272 raw entries → 31.268 normalized unique codes** across 10 manufacturers (AlfaRomeo, BMW, Chrysler, Fiat, Ford, GM, Honda, Mitsubishi, Nissan, Volkswagen), loaded locally from `data/automotive9/`; `automotive9.rs`, CLI `automotive9` and resolver fallback (`--auto9`, `dtc_source:"auto9:<Manufacturer>"`) are **done (WP1/WP2)**.
 
 ---
 
@@ -144,13 +145,12 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
 ✅ Analysis      JSON + printable HTML health report · live-data JSONL logs · Pearson correlation across logs
 ✅ Security      16 seed-key algorithms (UnlockECU ports, PSA, VW/Audi SA2 bytecode VM) · read-only gate
 ✅ Interfaces    CLI · REPL · Web GUI with live chart · read-only MCP endpoint (POST /mcp) · launcher script
-✅ Quality       TDD, 261 core + 28 CLI tests at last green commit, Linux + Windows CI, offline tests/build
+✅ Quality       TDD, 264 core + 29 CLI tests at last green commit, Linux + Windows CI, offline tests/build
 ```
 
 **Not done yet (honest list):**
 
 ```text
-⬜ WP1/WP2  Automotive-9 local data (31.272 codes) + automotive9 importer/resolver
 ⬜ WP3  ddt4all OEM catalog/search (oem-stats/oem-search/oem-vehicle), 179-model catalog, guided OEM functions
 ⬜ WP4  Brand-by-brand deep search (Renault/Dacia active → VW Group → Fiat/Stellantis → Ford → GM → …)
 ⬜ Real hardware validation: ELM/STN adapter, J2534 DLL, KKL serial link, real cars
@@ -276,8 +276,8 @@ Scoring rubric (per vehicle/brand): inventory+topology 20 · ECU definition 25 �
 | WP | Scope | Deliverable |
 | :--- | :--- | :--- |
 | **WP0** | Finish 13th TR DTC batch — ✅ done | 1217 → **1313** codes; tests/CI green |
-| **WP1** | Collect local OEM data | `data/automotive9` (31.272 codes), `data/vag-labels`, `data/nexon`, `data/opendbc`, selective other sources |
-| **WP2** | Automotive-9 importer | `automotive9.rs` + CLI + 3-tier DTC resolver (`dtc_source:"auto9:<brand>"`) |
+| **WP1** | Collect local OEM data — ✅ Automotive-9 done | `data/automotive9/` (10 brands, 31.272 raw / 31.268 unique); VCDS labels/Nexon/opendbc next |
+| **WP2** | Automotive-9 importer — ✅ done | `automotive9.rs` + CLI `automotive9` + DTC resolver (`--auto9`, `dtc_source:"auto9:<Manufacturer>"`) |
 | **WP3** | ddt4all OEM engine | `oem-stats`/`oem-search`/`oem-vehicle`, cached index, 179-model brand catalog, guided OEM functions, health OEM section |
 | **WP4** | Brand-by-brand deep search & import | Renault/Dacia first, then VW Group, then Fiat/Stellantis, Ford, GM, … each with gap report |
 | **WP5** | Verification & docs | TDD, offline tests, release build, fixture CI smoke, README/PLAN/ledger updates, both-OS CI |
@@ -288,7 +288,7 @@ Scoring rubric (per vehicle/brand): inventory+topology 20 · ECU definition 25 �
 | Milestone | Outcome |
 | :--- | :--- |
 | **M0** | ✅ WP0 done: 13th DTC batch (1313 TR codes), tests + CI green |
-| **M1** | Automotive-9 importer + DTC resolver working on 31.272 codes |
+| **M1** | ✅ Automotive-9 importer + DTC resolver working on 31.268 unique codes (31.272 raw) |
 | **M2** | ddt4all OEM engine: 185 projects / 5.674 ECUs / 4.1M requests searchable; 179-model catalog |
 | **M3** | VW Group + VCDS `.lbl` corpus: ≥25 model families, catalog + tests |
 | **M4** | Other brand groups: Fiat/Stellantis, Ford, GM, Hyundai/Kia, Toyota, Mercedes, BMW, Nissan/Honda/Mitsubishi, EV |
@@ -353,7 +353,7 @@ Detailed plan and vehicle tracker: **[PLAN.md](PLAN.md) §10–§11** · **[VEHI
 ```text
 crates/openlaunch-core/   std-only library: protocols, clients, importers, simulator, health, security
 crates/openlaunch-cli/    openlaunch-cli + openlaunch-sim + openlaunch-can-sim + openlaunch-doip-sim
-data/                     local data (ddt4all, OBDb, OBDex, …; may be committed; repo private later)
+data/                     local data (ddt4all, OBDb, OBDex, Automotive-9, …; gitignored — never pushed)
 docs/                     detailed documentation (docs/README_DETAILED.md)
 macros/                   example JSON service routines
 openlaunch.sh             launcher that keeps the terminal window open
