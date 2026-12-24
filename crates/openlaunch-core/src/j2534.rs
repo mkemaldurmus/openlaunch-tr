@@ -10,6 +10,16 @@
 //! [`J2534Transport`] adapts a connected channel to this crate's frame
 //! [`Transport`] trait, so every UDS/OBD command works over a J2534 VCI
 //! (CAN protocol, raw frames: 4-byte big-endian CAN id + payload).
+//!
+//! Field-hardening notes (from the J2534 literature; still to be proven
+//! against a real DLL/vehicle): CAN baud rates are validated against the
+//! standard set {125k, 250k, 500k, 1M} before `PassThruConnect` is
+//! called, because drivers reject others with opaque errors; ISO15765
+//! channels receive no messages until a FLOW_CONTROL_FILTER is installed
+//! (`ERR_NO_FLOW_CONTROL`), see
+//! [`J2534Client::install_flow_control_filter`]; and channel access is
+//! `&mut`-gated by the client API (one user thread per channel — share a
+//! client across threads only behind an external mutex).
 
 use crate::transport::{Error, Frame, Result, Transport};
 use std::collections::VecDeque;
@@ -32,6 +42,14 @@ pub const ISO15765_FRAME_PAD: u32 = 0x0000_0040;
 pub const STATUS_NOERROR: u32 = 0;
 pub const ERR_TIMEOUT: u32 = 0x09;
 pub const ERR_BUFFER_EMPTY: u32 = 0x10;
+
+/// `PassThruStartMsgFilter` type: let matching messages through.
+pub const FILTER_PASS: u32 = 1;
+/// `PassThruStartMsgFilter` type: block matching messages.
+pub const FILTER_BLOCK: u32 = 2;
+/// `PassThruStartMsgFilter` type: ISO15765 flow-control filter (required
+/// before an ISO15765 channel delivers any received messages).
+pub const FILTER_FLOW_CONTROL: u32 = 3;
 
 /// Classic J2534-1 `PASSTHRU_MSG` (04.04): 24-byte header + inline data.
 #[repr(C)]
@@ -75,6 +93,22 @@ pub trait RawJ2534 {
     fn disconnect(&mut self, channel: u32) -> Result<()>;
     fn close(&mut self, device: u32) -> Result<()>;
     fn write_msgs(&mut self, channel: u32, msgs: &[PassthruMsg]) -> Result<()>;
+    /// Install a message filter (`PassThruStartMsgFilter`), returning the
+    /// driver-assigned filter id. The default reports the driver as
+    /// unsupported; CAN/ISO15765 drivers should override it.
+    #[allow(unused_variables)]
+    fn start_filter(
+        &mut self,
+        channel: u32,
+        filter_type: u32,
+        mask: &PassthruMsg,
+        pattern: &PassthruMsg,
+        flow: Option<&PassthruMsg>,
+    ) -> Result<u32> {
+        Err(Error::Protocol(
+            "J2534 driver does not support PassThruStartMsgFilter".into(),
+        ))
+    }
     /// `Ok(None)` means timeout / no message arrived within the window.
     fn read_msgs(
         &mut self,
@@ -93,7 +127,11 @@ pub struct J2534Client<T: RawJ2534> {
     device: Option<u32>,
     channel: Option<u32>,
     protocol: u32,
+    filters: Vec<u32>,
 }
+
+/// Standard CAN baud rates accepted by Pass-Thru drivers.
+pub const CAN_STANDARD_BAUDS: [u32; 4] = [125_000, 250_000, 500_000, 1_000_000];
 
 impl<T: RawJ2534> J2534Client<T> {
     /// Open the device named `name` (empty string: driver default).
@@ -104,10 +142,30 @@ impl<T: RawJ2534> J2534Client<T> {
             device: Some(device),
             channel: None,
             protocol: PROTOCOL_CAN,
+            filters: Vec::new(),
         })
     }
 
+    /// CAN/ISO15765 channels only accept the standard baud rates; other
+    /// protocols keep their own rates and are not validated here.
+    pub fn validate_baud(protocol: u32, baud: u32) -> Result<()> {
+        if protocol == PROTOCOL_CAN || protocol == PROTOCOL_ISO15765 {
+            if !CAN_STANDARD_BAUDS.contains(&baud) {
+                return Err(Error::Protocol(format!(
+                    "unsupported CAN baud {baud} (supported: {})",
+                    CAN_STANDARD_BAUDS
+                        .iter()
+                        .map(|b| b.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub fn connect(&mut self, protocol: u32, flags: u32, baud: u32) -> Result<()> {
+        Self::validate_baud(protocol, baud)?;
         let device = self
             .device
             .ok_or_else(|| Error::Protocol("J2534 device not open".into()))?;
@@ -115,6 +173,35 @@ impl<T: RawJ2534> J2534Client<T> {
         self.channel = Some(channel);
         self.protocol = protocol;
         Ok(())
+    }
+
+    /// Install the FLOW_CONTROL_FILTER an ISO15765 channel needs before
+    /// it delivers ECU responses: pattern = `rx_id` (the ECU id we listen
+    /// to), flow-control = `tx_id` (the id flow-control frames are sent
+    /// to). Filter messages carry just the 4-byte big-endian CAN id, as
+    /// in classic J2534 examples. Returns the driver filter id.
+    pub fn install_flow_control_filter(&mut self, rx_id: u32, tx_id: u32) -> Result<u32> {
+        if self.protocol != PROTOCOL_ISO15765 {
+            return Err(Error::Protocol(format!(
+                "flow-control filters require an ISO15765 channel (connected protocol {})",
+                self.protocol
+            )));
+        }
+        let channel = self.channel_or_err()?;
+        let id_msg = |id: u32| PassthruMsg::new(self.protocol, 0, &id.to_be_bytes());
+        let mask = id_msg(0xFFFF_FFFF);
+        let pattern = id_msg(rx_id);
+        let flow = id_msg(tx_id);
+        let filter_id =
+            self.raw
+                .start_filter(channel, FILTER_FLOW_CONTROL, &mask, &pattern, Some(&flow))?;
+        self.filters.push(filter_id);
+        Ok(filter_id)
+    }
+
+    /// Filter ids installed via [`Self::install_flow_control_filter`].
+    pub fn filters(&self) -> &[u32] {
+        &self.filters
     }
 
     pub fn channel(&self) -> Option<u32> {
@@ -155,6 +242,7 @@ impl<T: RawJ2534> J2534Client<T> {
     }
 
     pub fn disconnect(&mut self) -> Result<()> {
+        self.filters.clear();
         if let Some(channel) = self.channel.take() {
             self.raw.disconnect(channel)?;
         }
@@ -256,6 +344,16 @@ struct WinFns {
     disconnect: unsafe extern "system" fn(u32) -> i32,
     read_msgs: unsafe extern "system" fn(u32, *mut PassthruMsg, *mut u32, u32) -> i32,
     write_msgs: unsafe extern "system" fn(u32, *const PassthruMsg, *mut u32) -> i32,
+    start_filter: Option<
+        unsafe extern "system" fn(
+            u32,
+            u32,
+            *const PassthruMsg,
+            *const PassthruMsg,
+            *const PassthruMsg,
+            *mut u32,
+        ) -> i32,
+    >,
     get_last_error: Option<unsafe extern "system" fn(*mut u8) -> i32>,
 }
 
@@ -322,6 +420,29 @@ impl WinJ2534 {
                 })
             }
         };
+        // PassThruStartMsgFilter is optional in some older drivers;
+        // resolve it without failing the whole load.
+        let start_filter = {
+            let mut proc_name = b"PassThruStartMsgFilter\0".to_vec();
+            let ptr = unsafe { GetProcAddress(module, proc_name.as_mut_ptr()) };
+            if ptr.is_null() {
+                None
+            } else {
+                Some(unsafe {
+                    std::mem::transmute::<
+                        *mut core::ffi::c_void,
+                        unsafe extern "system" fn(
+                            u32,
+                            u32,
+                            *const PassthruMsg,
+                            *const PassthruMsg,
+                            *const PassthruMsg,
+                            *mut u32,
+                        ) -> i32,
+                    >(ptr)
+                })
+            }
+        };
         Ok(WinJ2534 {
             module,
             fns: WinFns {
@@ -340,6 +461,7 @@ impl WinJ2534 {
                     "PassThruWriteMsgs",
                     unsafe extern "system" fn(u32, *const PassthruMsg, *mut u32) -> i32
                 ),
+                start_filter,
                 get_last_error,
             },
         })
@@ -391,6 +513,35 @@ impl RawJ2534 for WinJ2534 {
 
     fn disconnect(&mut self, channel: u32) -> Result<()> {
         self.check(unsafe { (self.fns.disconnect)(channel) } as u32)
+    }
+
+    fn start_filter(
+        &mut self,
+        channel: u32,
+        filter_type: u32,
+        mask: &PassthruMsg,
+        pattern: &PassthruMsg,
+        flow: Option<&PassthruMsg>,
+    ) -> Result<u32> {
+        let Some(start_filter) = self.fns.start_filter else {
+            return Err(Error::Protocol(
+                "J2534 driver does not export PassThruStartMsgFilter".into(),
+            ));
+        };
+        let mut filter_id: u32 = 0;
+        let status = unsafe {
+            start_filter(
+                channel,
+                filter_type,
+                mask,
+                pattern,
+                flow.map(|f| f as *const PassthruMsg)
+                    .unwrap_or(core::ptr::null()),
+                &mut filter_id,
+            )
+        };
+        self.check(status as u32)?;
+        Ok(filter_id)
     }
 
     fn close(&mut self, device: u32) -> Result<()> {
@@ -479,7 +630,10 @@ mod tests {
         bus: MockTransport,
         opened: Option<String>,
         connected_protocol: Option<u32>,
+        connect_calls: usize,
         written: Vec<Frame>,
+        // (filter_type, mask_data, pattern_data, flow_data)
+        filters: Vec<(u32, Vec<u8>, Vec<u8>, Vec<u8>)>,
     }
 
     impl FakeJ2534 {
@@ -488,7 +642,9 @@ mod tests {
                 bus: MockTransport::new(brand),
                 opened: None,
                 connected_protocol: None,
+                connect_calls: 0,
                 written: Vec::new(),
+                filters: Vec::new(),
             }
         }
     }
@@ -500,7 +656,24 @@ mod tests {
         }
         fn connect(&mut self, _device: u32, protocol: u32, _flags: u32, _baud: u32) -> Result<u32> {
             self.connected_protocol = Some(protocol);
+            self.connect_calls += 1;
             Ok(7)
+        }
+        fn start_filter(
+            &mut self,
+            _channel: u32,
+            filter_type: u32,
+            mask: &PassthruMsg,
+            pattern: &PassthruMsg,
+            flow: Option<&PassthruMsg>,
+        ) -> Result<u32> {
+            self.filters.push((
+                filter_type,
+                mask.data().to_vec(),
+                pattern.data().to_vec(),
+                flow.map(|f| f.data().to_vec()).unwrap_or_default(),
+            ));
+            Ok(42)
         }
         fn disconnect(&mut self, _channel: u32) -> Result<()> {
             Ok(())
@@ -594,6 +767,54 @@ mod tests {
             uds.read_did(req, crate::sim::WRITABLE_CODING_DID).unwrap(),
             coding
         );
+    }
+
+    #[test]
+    fn connect_rejects_nonstandard_can_baud() {
+        let brand = by_id("renault").unwrap();
+        let fake = FakeJ2534::new(brand);
+        let mut client = J2534Client::open(fake, "").unwrap();
+        for bad in [123_456u32, 9_600, 0] {
+            let err = client.connect(PROTOCOL_CAN, 0, bad).unwrap_err();
+            assert!(err.to_string().contains("baud"), "baud {bad}: {err}");
+        }
+        // Raw DLL connect must not have been attempted for invalid bauds.
+        assert_eq!(client.raw.connect_calls, 0);
+        assert!(client.channel().is_none());
+        let err = client.connect(PROTOCOL_ISO15765, 0, 33_333).unwrap_err();
+        assert!(err.to_string().contains("baud"), "{err}");
+        assert_eq!(client.raw.connect_calls, 0);
+
+        for good in [125_000u32, 250_000, 500_000, 1_000_000] {
+            client.connect(PROTOCOL_CAN, 0, good).unwrap();
+            client.disconnect().unwrap();
+        }
+        assert_eq!(client.raw.connect_calls, 4);
+    }
+
+    #[test]
+    fn flow_control_filter_installed_for_iso15765() {
+        let brand = by_id("renault").unwrap();
+        let fake = FakeJ2534::new(brand);
+        let mut client = J2534Client::open(fake, "").unwrap();
+        client.connect(PROTOCOL_ISO15765, CAN_ID_BOTH, 500_000).unwrap();
+        let id = client.install_flow_control_filter(0x7E8, 0x7E0).unwrap();
+        assert_eq!(id, 42);
+        assert_eq!(client.raw.filters.len(), 1);
+        let (ftype, mask, pattern, flow) = &client.raw.filters[0];
+        assert_eq!(*ftype, FILTER_FLOW_CONTROL);
+        assert_eq!(FILTER_PASS, 1);
+        assert_eq!(FILTER_BLOCK, 2);
+        assert_eq!(mask.as_slice(), &0xFFFF_FFFFu32.to_be_bytes());
+        assert_eq!(pattern.as_slice(), &0x7E8u32.to_be_bytes());
+        assert_eq!(flow.as_slice(), &0x7E0u32.to_be_bytes());
+
+        // Flow-control filters only make sense on ISO15765 channels.
+        let mut can_client = J2534Client::open(FakeJ2534::new(brand), "").unwrap();
+        can_client.connect(PROTOCOL_CAN, 0, 500_000).unwrap();
+        let err = can_client.install_flow_control_filter(0x7E8, 0x7E0).unwrap_err();
+        assert!(err.to_string().contains("ISO15765"), "{err}");
+        assert!(can_client.raw.filters.is_empty());
     }
 
     #[test]
