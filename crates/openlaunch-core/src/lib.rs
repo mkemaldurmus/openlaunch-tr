@@ -26,6 +26,7 @@ pub mod obdb;
 pub mod obdex;
 pub mod oem;
 pub mod oem_renault;
+pub mod oem_stellantis;
 pub mod oem_ford;
 pub mod oem_vag;
 pub mod odx;
