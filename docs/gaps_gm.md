@@ -710,3 +710,11 @@ kaynak adayları opendbc (`hyundai`), Caruspex, GDS/KDS arşivleri, OBDex/TR.
     bir iştir (bu worktree'de `dtc_resolver.rs` değiştirilmedi).
 - **Doğrulama**: `cargo test --offline --locked -p openlaunch-core oem_gm -- --nocapture`
   (5/5) ve `cargo test --workspace --offline --locked` (301 core + 34 CLI) yeşil.
+
+## Ana ajan entegrasyonu (2026-12-24, main)
+
+- Worktree branch `feat/gm` (`c6c0f42` benzeri commit) -> `main` merge; ana ajan CLI/MCP entegrasyonu: `oem-gm <gm_dir> [dtc <code> [auto9_dir]]` (`main.rs`), MCP whitelist'e `oem-gm` eklendi; CI fixture smoke satırları (`.github/workflows/ci.yml`).
+- Ana dal gerçek smoke:
+  - `oem-gm data/gm` -> `models_total=30` (11 Tier A + 19 Tier B; Opel/Vauxhall/Chevrolet/Cadillac/GMC/Buick); `sources`: 12 DBC → 855 mesaj / 6.894 sinyal, 8 Caruspex, 65 OBDb repo → 11.209 komut / 12.919 sinyal, 6 DTC JSON, 198 diğer (289 dosya / 6,09 MiB).
+  - `oem-gm data/gm dtc P1172 data/automotive9` -> `GM: Fuel Transfer Pump Flow Insufficient`.
+- Toplam ana dal testleri: **301 core + 35 CLI** yeşil.
