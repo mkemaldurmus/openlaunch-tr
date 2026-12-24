@@ -126,6 +126,15 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- identify renault
 cargo run -p openlaunch-cli --bin openlaunch-cli -- identify bmw --mode real
 ```
 
+With `--ecu-dir <dir>`, `identify` also reads part number (F187) and
+software version (F189) from the VIN ECU and auto-selects the matching
+file from a ddt4all data directory indexed by AutoIdent fields:
+
+```sh
+cargo run -p openlaunch-cli --bin openlaunch-cli -- ecu-index data/ddt4all/ecu-json idx.json
+cargo run -p openlaunch-cli --bin openlaunch-cli -- identify renault --ecu-dir data/ddt4all/ecu-json
+```
+
 ### Live data: signal catalog and batch DID reads
 
 `signals` lists the internal live-data catalog: named DID signals with byte

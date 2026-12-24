@@ -29,7 +29,8 @@ commands:\n\
   repl                                               interactive terminal (stdin lines as commands; exit/quit to leave)\n\
   web [host:port]                                    HTTP GUI server (default 127.0.0.1:8080)\n\
   decode-vin <vin>                                   decode a VIN and match its brand pack (WMI)\n\
-  identify <brand>                                   sweep ECUs, read VIN, auto-match brand profile\n\
+  identify <brand>                                   sweep ECUs, read VIN, auto-match brand profile (+ ecu file with --ecu-dir)\n\
+  ecu-index <dir> [out.json]                         scan a ddt4all data dir into a part-number index\n\
   kwp-start <brand>                                  KWP2000 StartCommunication (0x10) via kwp-sim\n\
   kwp-dtc <brand>                                    KWP2000 read DTCs (0x18) via kwp-sim\n\
   kwp-live <brand> <local_id_hex>                    KWP2000 live data (0x21) via kwp-sim\n\
@@ -93,6 +94,7 @@ flags:\n\
   --fd                   CAN FD ISO-TP framing (SocketCAN FD interfaces)\n\
   --seedkey <algo[:hex]> seed-key algorithm for guided SecurityAccess (see: seedkeys)\n\
   --ecu-file <path>      imported ddt4all ECU file merged into functions/function catalogs\n\
+  --ecu-dir <dir>        ddt4all data directory for identify auto-matching\n\
   --interval-ms <n>      delay between obd-live samples (default 200)";
 
 #[derive(Clone)]
@@ -104,6 +106,7 @@ struct Parsed {
     j2534: Option<String>,
     fd: bool,
     seedkey: Option<(String, Vec<u8>)>,
+    ecu_dir: Option<String>,
     ecu_file: Option<String>,
     baud: u32,
     bus: CanBus,
@@ -119,6 +122,7 @@ fn parse_args() -> Result<Parsed> {
     let mut j2534 = None;
     let mut fd = false;
     let mut seedkey: Option<(String, Vec<u8>)> = None;
+    let mut ecu_dir: Option<String> = None;
     let mut ecu_file = None;
     let mut baud = 115_200u32;
     let mut bus = CanBus::HighSpeed;
@@ -188,6 +192,10 @@ fn parse_args() -> Result<Parsed> {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --j2534".into()))?;
                 j2534 = Some(v);
             }
+            "--ecu-dir" => {
+                let v = it.next().ok_or_else(|| Error::Protocol("missing value for --ecu-dir".into()))?;
+                ecu_dir = Some(v);
+            }
             "--ecu-file" => {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --ecu-file".into()))?;
                 ecu_file = Some(v);
@@ -229,7 +237,7 @@ fn parse_args() -> Result<Parsed> {
             "use only one transport: --elm, --can, --doip or --j2534".into(),
         ));
     }
-    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, ecu_file, baud, bus, interval_ms, args })
+    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, ecu_dir, ecu_file, baud, bus, interval_ms, args })
 }
 
 enum CliTransport {
@@ -878,6 +886,63 @@ fn run(parsed: &Parsed) -> Result<String> {
                 brand_display
             ))
         }
+        "ecu-index" => {
+            let dir = args
+                .get(1)
+                .ok_or_else(|| Error::Protocol(format!("missing ecu dir\n{USAGE}")))?;
+            let index = openlaunch_core::ddt4all_ecu::EcuIndex::build(dir)?;
+            let entries_json: Vec<Json> = index
+                .entries
+                .iter()
+                .map(|e| {
+                    Json::Object(vec![
+                        ("file".into(), Json::String(e.file.clone())),
+                        ("ecu_name".into(), Json::String(e.ecu_name.clone())),
+                        (
+                            "send_id".into(),
+                            match e.send_id {
+                                Some(v) => Json::Number(v as f64),
+                                None => Json::Null,
+                            },
+                        ),
+                        (
+                            "keys".into(),
+                            Json::Array(
+                                e.keys
+                                    .iter()
+                                    .map(|k| Json::String(k.clone()))
+                                    .collect(),
+                            ),
+                        ),
+                    ])
+                })
+                .collect();
+            let written = match args.get(2) {
+                Some(out) => {
+                    let doc = Json::Object(vec![
+                        ("dir".into(), Json::String(dir.clone())),
+                        ("skipped".into(), Json::Number(index.skipped as f64)),
+                        ("entries".into(), Json::Array(entries_json.clone())),
+                    ]);
+                    std::fs::write(out, format!("{}\n", openlaunch_core::json::stringify(&doc)))
+                        .map_err(|e| Error::Io(format!("write {out}: {e}")))?;
+                    format!("\"{}\"", esc(out))
+                }
+                None => "null".to_string(),
+            };
+            Ok(format!(
+                "{{\"command\":\"ecu-index\",\"dir\":\"{}\",\"indexed\":{},\"skipped\":{},\"written\":{},\"entries\":[{}]}}",
+                esc(dir),
+                index.entries.len(),
+                index.skipped,
+                written,
+                entries_json
+                    .iter()
+                    .map(openlaunch_core::json::stringify)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ))
+        }
         "identify" => {
             let brand = brand(args.get(1))?;
             let mut transport = open_transport(parsed, brand)?;
@@ -888,6 +953,35 @@ fn run(parsed: &Parsed) -> Result<String> {
                 None => ("null".to_string(), "null".to_string()),
             };
             let matched = id.vin.brand.map(|b| b.id) == Some(brand.id);
+            let opt_str = |v: &Option<String>| match v {
+                Some(s) => format!("\"{}\"", esc(s)),
+                None => "null".to_string(),
+            };
+            let (ecu_file_json, ecu_dir_error_json) = match &parsed.ecu_dir {
+                Some(dir) => {
+                    match openlaunch_core::ddt4all_ecu::EcuIndex::build(dir) {
+                        Ok(index) => {
+                            let candidates: Vec<String> = [
+                                id.part_number.clone(),
+                                id.software_version.clone(),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .collect();
+                            let found = index
+                                .find(&candidates)
+                                .map(|e| format!("\"{}\"", esc(&e.file)))
+                                .unwrap_or_else(|| "null".to_string());
+                            (found, "null".to_string())
+                        }
+                        Err(e) => (
+                            "null".to_string(),
+                            format!("\"{}\"", esc(&e.to_string())),
+                        ),
+                    }
+                }
+                None => ("null".to_string(), "null".to_string()),
+            };
             let responders: Vec<String> = id
                 .responders
                 .iter()
@@ -899,7 +993,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 })
                 .collect();
             Ok(format!(
-                "{{\"command\":\"identify\",\"requested_brand\":\"{}\",\"matched\":{},\"brand\":{},\"brand_display\":{},\"vin\":\"{}\",\"wmi\":\"{}\",\"vds\":\"{}\",\"model_year\":{},\"plant\":\"{}\",\"serial\":\"{}\",\"responders\":[{}]}}",
+                "{{\"command\":\"identify\",\"requested_brand\":\"{}\",\"matched\":{},\"brand\":{},\"brand_display\":{},\"vin\":\"{}\",\"wmi\":\"{}\",\"vds\":\"{}\",\"model_year\":{},\"plant\":\"{}\",\"serial\":\"{}\",\"part_number\":{},\"software_version\":{},\"ecu_file\":{},\"ecu_dir_error\":{},\"responders\":[{}]}}",
                 esc(brand.id),
                 matched,
                 brand_id,
@@ -910,6 +1004,10 @@ fn run(parsed: &Parsed) -> Result<String> {
                 id.vin.model_year,
                 id.vin.plant,
                 esc(&id.vin.serial),
+                opt_str(&id.part_number),
+                opt_str(&id.software_version),
+                ecu_file_json,
+                ecu_dir_error_json,
                 responders.join(",")
             ))
         }
@@ -3219,6 +3317,7 @@ mod tests {
             j2534: None,
             fd: false,
             seedkey: None,
+            ecu_dir: None,
             ecu_file: None,
             baud: 115_200,
             bus: CanBus::HighSpeed,

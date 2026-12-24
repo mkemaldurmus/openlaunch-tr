@@ -1462,6 +1462,113 @@ impl Transport for ImportedTransport {
     }
 }
 
+/// One indexed ECU definition file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IndexEntry {
+    pub file: String,
+    pub ecu_name: String,
+    pub send_id: Option<u32>,
+    /// Normalized lookup keys (auto-ident fields + ECU name).
+    pub keys: Vec<String>,
+}
+
+/// Part-number → ECU file index built by scanning a ddt4all data
+/// directory. Keys come from each file's `<AutoIdent>` entries
+/// (diag version, supplier, software, version) plus the ECU name.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EcuIndex {
+    pub entries: Vec<IndexEntry>,
+    /// Files that failed to parse and were skipped.
+    pub skipped: usize,
+}
+
+/// Normalize a part-number-like key for matching: uppercase, no spaces,
+/// trailing zero padding removed.
+pub fn normalize_key(raw: &str) -> String {
+    raw.trim()
+        .trim_matches('\0')
+        .to_ascii_uppercase()
+        .replace(' ', "")
+        .trim_end_matches('0')
+        .to_string()
+}
+
+impl EcuIndex {
+    /// Scan `dir` for `*.json`/`*.xml` ECU definitions and index them.
+    pub fn build(dir: &str) -> Result<Self> {
+        let mut paths: Vec<std::path::PathBuf> = Vec::new();
+        for entry in
+            std::fs::read_dir(dir).map_err(|e| Error::Io(format!("read ecu dir {dir}: {e}")))?
+        {
+            let entry =
+                entry.map_err(|e| Error::Io(format!("read ecu dir {dir}: {e}")))?;
+            let path = entry.path();
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if path.is_file() && (ext == "json" || ext == "xml") {
+                paths.push(path);
+            }
+        }
+        paths.sort();
+        let mut entries = Vec::new();
+        let mut skipped = 0usize;
+        for path in paths {
+            let Ok(input) = std::fs::read_to_string(&path) else {
+                skipped += 1;
+                continue;
+            };
+            let parsed = if input.trim_start().starts_with('{') {
+                EcuDatabase::parse_json(&input)
+            } else {
+                EcuDatabase::parse(&input)
+            };
+            let Ok(db) = parsed else {
+                skipped += 1;
+                continue;
+            };
+            let mut keys: Vec<String> = Vec::new();
+            let push_key = |raw: &str, keys: &mut Vec<String>| {
+                let key = normalize_key(raw);
+                if !key.is_empty() && !keys.contains(&key) {
+                    keys.push(key);
+                }
+            };
+            for ai in &db.meta.autoidents {
+                push_key(&ai.diag_version, &mut keys);
+                push_key(&ai.supplier, &mut keys);
+                push_key(&ai.soft, &mut keys);
+                push_key(&ai.version, &mut keys);
+            }
+            push_key(&db.meta.name, &mut keys);
+            entries.push(IndexEntry {
+                file: path.to_string_lossy().into_owned(),
+                ecu_name: db.meta.name.clone(),
+                send_id: db.meta.send_id,
+                keys,
+            });
+        }
+        Ok(EcuIndex { entries, skipped })
+    }
+
+    /// First entry whose keys match any candidate (normalized).
+    pub fn find(&self, candidates: &[String]) -> Option<&IndexEntry> {
+        let wanted: Vec<String> = candidates
+            .iter()
+            .map(|c| normalize_key(c))
+            .filter(|c| !c.is_empty())
+            .collect();
+        if wanted.is_empty() {
+            return None;
+        }
+        self.entries
+            .iter()
+            .find(|e| e.keys.iter().any(|k| wanted.contains(k)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2052,6 +2159,33 @@ mod tests {
         assert_eq!(readings[0].raw_value, 256);
         assert_eq!(readings[0].value, 64.0);
         assert_eq!(readings[1].value, -39.0);
+    }
+
+    #[test]
+    fn ecu_index_builds_and_matches_part_numbers() {
+        let dir = std::env::temp_dir()
+            .join(format!("openlaunch-ecu-index-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("EMS_TEST.json"),
+            r#"{"endian":"Big","ecuname":"EMS_TEST","obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8"},"autoidents":[{"diagversion":"68","supplier":"001","soft":"OL-RENAULT-PN","version":"1.2"}],"devices":[],"requests":[],"data":{}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("OTHER.json"),
+            r#"{"endian":"Big","ecuname":"OTHER_ECU","obd":{"protocol":"CAN","send_id":"7E1","recv_id":"7E9"},"autoidents":[{"diagversion":"01","supplier":"002","soft":"XYZ-999","version":"9.9"}],"devices":[],"requests":[],"data":{}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("broken.json"), "{not json").unwrap();
+        let index = EcuIndex::build(dir.to_str().unwrap()).unwrap();
+        assert_eq!(index.entries.len(), 2);
+        assert_eq!(index.skipped, 1);
+        let hit = index.find(&["ol-renault-pn000".to_string()]).unwrap();
+        assert!(hit.file.ends_with("EMS_TEST.json"), "{}", hit.file);
+        assert_eq!(hit.send_id, Some(0x7E0));
+        assert!(index.find(&["NOPE".to_string()]).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

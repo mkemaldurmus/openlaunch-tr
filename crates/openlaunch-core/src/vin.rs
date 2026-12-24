@@ -136,6 +136,10 @@ pub struct VehicleId {
     pub vin: VinInfo,
     /// Every ECU that answered the TesterPresent sweep, in id order.
     pub responders: Vec<SweptEcu>,
+    /// Part number (DID 0xF187) from the VIN ECU, if readable.
+    pub part_number: Option<String>,
+    /// Software version (DID 0xF189) from the VIN ECU, if readable.
+    pub software_version: Option<String>,
 }
 
 /// Identify the connected vehicle: sweep the standard physical ranges,
@@ -150,9 +154,24 @@ pub fn identify_vehicle<T: Transport>(client: &mut UdsClient<T>) -> Result<Vehic
                 continue;
             }
             if let Ok(info) = decode_vin(&vin) {
+                let mut read_text = |did: u16| -> Option<String> {
+                    client
+                        .read_did(ecu.request_id, did)
+                        .ok()
+                        .map(|b| {
+                            String::from_utf8_lossy(&b)
+                                .trim_matches(|c| c == ' ' || c == '\0')
+                                .to_string()
+                        })
+                        .filter(|s| !s.is_empty())
+                };
+                let part_number = read_text(0xF187);
+                let software_version = read_text(0xF189);
                 return Ok(VehicleId {
                     vin: info,
                     responders,
+                    part_number,
+                    software_version,
                 });
             }
         }
@@ -221,6 +240,15 @@ mod tests {
             let id = identify_vehicle(&mut client).unwrap();
             assert_eq!(id.vin.vin, brand.vin);
             assert_eq!(id.vin.brand.map(|b| b.id), Some("renault"));
+            assert!(
+                id.part_number
+                    .as_deref()
+                    .unwrap_or("")
+                    .starts_with("OL-RENAULT-PN"),
+                "part_number: {:?}",
+                id.part_number
+            );
+            assert_eq!(id.software_version.as_deref(), Some("01.0"));
             let reqs: Vec<u32> = id.responders.iter().map(|e| e.request_id).collect();
             assert_eq!(reqs, vec![0x720, 0x760, 0x7E0, 0x7E1]);
             assert!(STANDARD_SWEEP_RANGES.len() >= 3);

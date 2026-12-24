@@ -32,6 +32,9 @@ jobs:
           ./target/release/openlaunch-cli decode-vin VF112345678901234
           ./target/release/openlaunch-cli identify renault
           ./target/release/openlaunch-cli identify bmw --mode real
+          mkdir -p /tmp/ecu-idx && printf '%s' '{"endian":"Big","ecuname":"EMS_TEST","obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8"},"autoidents":[{"diagversion":"68","supplier":"001","soft":"OL-RENAULT-PN","version":"1.2"}],"devices":[],"requests":[],"data":{}}' > /tmp/ecu-idx/EMS_TEST.json
+          ./target/release/openlaunch-cli ecu-index /tmp/ecu-idx /tmp/ecu-index-out.json | grep -q '"indexed":1'
+          ./target/release/openlaunch-cli identify renault --ecu-dir /tmp/ecu-idx | grep -q 'EMS_TEST.json'
           ./target/release/openlaunch-cli scan renault
           printf '%s' '<ECU><Target Name="EMS3125"><CAN BaudRate="500000"><SendId><CANId Value="1824"/></SendId><ReceiveId><CANId Value="1848"/></ReceiveId></CAN></Target><Requests Endian="Big"><Request Name="ReadEngineSpeed"><Sent><SentBytes>22 20 01</SentBytes></Sent><Received><DataItem Name="EngineSpeed" FirstByte="4"/></Received></Request><Data Name="EngineSpeed"><Bits count="16"><Scaled Step="1" Offset="0" DivideBy="4" Unit="rpm"/></Bits></Data></Requests></ECU>' > /tmp/ems3125.xml
           ./target/release/openlaunch-cli ddt4all-ecu /tmp/ems3125.xml
