@@ -166,7 +166,7 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
 ### 3.4 DTC sözlükleri (arıza kodu bilgisi)
 
 - **OBDex:** 9.533 jenerik DTC kaydı (başlık, nedenler, belirtiler) lokal mevcut.
-- **Builtin TR tablosu:** **7.309 kod** Türkçe çevrili (16 parti; OBDex EN+DE; kalan 2.224).
+- **Builtin TR tablosu:** **9.536 kod** Türkçe çevrili (17 parti; tüm OBDex EN+DE 9.533 kod + 3 yerel kod — OBDex TR tablosu tamam).
 - **Automotive-9:** 10 markada **31.272 ham kayıt → 31.268 normalize tekil kod** (AlfaRomeo, BMW, Chrysler, Fiat, Ford, GM, Honda, Mitsubishi, Nissan, Volkswagen), `data/automotive9/` altından lokal yükleniyor; `automotive9.rs`, CLI `automotive9` ve resolver fallback'i (`--auto9`, `dtc_source:"auto9:<Manufacturer>"`) **tamam (WP1/WP2)**.
 
 ---
