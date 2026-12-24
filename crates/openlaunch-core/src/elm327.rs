@@ -84,8 +84,10 @@ impl Write for Elm327Stream {
 pub struct Elm327Transport<S: Read + Write> {
     stream: S,
     current_header: Option<(u32, bool)>,
-    /// Current ELM327 protocol number (6 = 11-bit 500k, 7 = 29-bit 500k,
-    /// 8 = 11-bit 250k, 3 = ISO 9141 K-Line, 5 = KWP2000 5-baud K-Line).
+    /// Current ELM327 protocol number: 3 = ISO 9141-2 K-Line,
+    /// 4 = ISO 14230 KWP2000 5-baud, 5 = ISO 14230 KWP2000 fast init,
+    /// 6 = CAN 11-bit 500k, 7 = CAN 29-bit 500k, 8 = CAN 11-bit 250k,
+    /// 9 = CAN 29-bit 250k.
     protocol: u8,
     pending: VecDeque<Frame>,
 }
@@ -167,8 +169,10 @@ impl<S: Read + Write> Elm327Transport<S> {
         Ok(())
     }
 
-    /// Select an ELM327 protocol (`ATSP<hex>`): 6 = 11-bit 500k, 7 = 29-bit
-    /// 500k, 8 = 11-bit 250k, 3 = ISO 9141 K-Line, 5 = KWP2000 5-baud.
+    /// Select an ELM327 protocol (`ATSP<hex>`): 3 = ISO 9141-2 K-Line,
+    /// 4 = ISO 14230 KWP2000 5-baud, 5 = ISO 14230 KWP2000 fast init,
+    /// 6 = CAN 11-bit 500k, 7 = CAN 29-bit 500k, 8 = CAN 11-bit 250k,
+    /// 9 = CAN 29-bit 250k.
     pub fn set_elm_protocol(&mut self, protocol: u8) -> Result<()> {
         let cmd = format!("ATSP{protocol:X}");
         let resp = self.command(&cmd)?;
@@ -183,25 +187,26 @@ impl<S: Read + Write> Elm327Transport<S> {
         Ok(())
     }
 
-    /// Probe the K-Line phase used by `auto`: try ISO 9141-2 (`ATSP3`) and
-    /// KWP2000 5-baud (`ATSP5`), send OBD Mode 09 PID 02 (`0902`) with
-    /// headers off and scan the hex response for a 17-character VIN.
+    /// Probe the K-Line phase used by `auto`: try ISO 9141-2 (`ATSP3`),
+    /// KWP2000 5-baud (`ATSP4`) and KWP2000 fast init (`ATSP5`), send OBD
+    /// Mode 09 PID 02 (`0902`) with headers off and scan the hex response
+    /// for a 17-character VIN. Always restores `ATH1` + `ATSP6` afterwards.
     pub fn probe_kline_vin(&mut self) -> Result<String> {
         let mut errors: Vec<String> = Vec::new();
-        for protocol in [3u8, 5u8] {
+        let mut found: Option<String> = None;
+        for protocol in [3u8, 4u8, 5u8] {
             if let Err(e) = self.set_elm_protocol(protocol) {
                 errors.push(format!("ATSP{protocol:X}: {e}"));
                 continue;
             }
             let _ = self.command("ATH0");
             let resp = self.command("0902");
-            let _ = self.command("ATH1");
             match resp {
                 Ok(text) => {
                     if let Some(vin) = crate::vin::find_vin_in_hex_text(&text) {
                         if let Ok(valid) = crate::vin::validate_vin(&vin) {
-                            let _ = self.set_elm_protocol(6);
-                            return Ok(valid);
+                            found = Some(valid);
+                            break;
                         }
                     }
                     errors.push(format!(
@@ -212,7 +217,13 @@ impl<S: Read + Write> Elm327Transport<S> {
                 Err(e) => errors.push(format!("ATSP{protocol:X}: {e}")),
             }
         }
+        // Restore the adapter to CAN 11-bit 500k with headers on, whether
+        // the probe succeeded or every K-Line protocol failed.
+        let _ = self.command("ATH1");
         let _ = self.set_elm_protocol(6);
+        if let Some(vin) = found {
+            return Ok(vin);
+        }
         Err(Error::Protocol(format!(
             "K-Line VIN probe failed: {}",
             errors.join("; ")
@@ -663,7 +674,7 @@ impl<S: Read + Write> crate::auto_detect::AutoTransport for Elm327Transport<S> {
             crate::auto_detect::AutoPhase::Can11Bit500k => 6,
             crate::auto_detect::AutoPhase::Can29Bit500k => 7,
             crate::auto_detect::AutoPhase::Can11Bit250k => 8,
-            crate::auto_detect::AutoPhase::KLine => 5,
+            crate::auto_detect::AutoPhase::KLine => 4,
         };
         self.set_elm_protocol(protocol)
     }
@@ -854,5 +865,211 @@ mod tests {
         }
         drop(elm);
         handle.join().unwrap();
+    }
+
+    /// Minimal scripted ELM327 TCP server: accepts one client, records every
+    /// CR-terminated command and replies with `respond(cmd) + "\r>"`.
+    struct FakeElmServer {
+        addr: std::net::SocketAddr,
+        commands: Arc<Mutex<Vec<String>>>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl FakeElmServer {
+        fn start<F>(mut respond: F) -> Self
+        where
+            F: FnMut(&str) -> String + Send + 'static,
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let commands = Arc::new(Mutex::new(Vec::new()));
+            let captured = Arc::clone(&commands);
+            let handle = std::thread::spawn(move || {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let _ = stream.set_nodelay(true);
+                let Ok(mut reader) = stream.try_clone() else {
+                    return;
+                };
+                let mut line = Vec::new();
+                let mut byte = [0u8; 1];
+                loop {
+                    match reader.read(&mut byte) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    if byte[0] == b'\r' || byte[0] == b'\n' {
+                        if line.is_empty() {
+                            continue;
+                        }
+                        let cmd = String::from_utf8_lossy(&line).into_owned();
+                        line.clear();
+                        captured.lock().unwrap().push(cmd.clone());
+                        let response = respond(&cmd);
+                        let mut out = String::new();
+                        if !response.is_empty() {
+                            out.push_str(&response);
+                            out.push('\r');
+                        }
+                        out.push('>');
+                        if stream.write_all(out.as_bytes()).is_err() {
+                            break;
+                        }
+                        let _ = stream.flush();
+                    } else {
+                        line.push(byte[0]);
+                    }
+                }
+            });
+            FakeElmServer {
+                addr,
+                commands,
+                handle: Some(handle),
+            }
+        }
+
+        fn addr(&self) -> String {
+            self.addr.to_string()
+        }
+
+        fn commands(&self) -> Vec<String> {
+            self.commands.lock().unwrap().clone()
+        }
+
+        fn join(mut self) {
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    #[test]
+    fn prepare_auto_phase_kline_selects_atsp4() {
+        use crate::auto_detect::{AutoPhase, AutoTransport};
+        let server = FakeElmServer::start(|cmd| match cmd {
+            "ATZ" => "ELM327 v1.5".into(),
+            cmd if cmd.starts_with("AT") => "OK".into(),
+            _ => "NO DATA".into(),
+        });
+        let mut elm = Elm327Transport::connect_tcp(&server.addr()).unwrap();
+        elm.prepare_auto_phase(AutoPhase::KLine).unwrap();
+        let cmds = server.commands();
+        assert_eq!(cmds.last().map(String::as_str), Some("ATSP4"), "{cmds:?}");
+        drop(elm);
+        server.join();
+    }
+
+    #[test]
+    fn probe_kline_vin_uses_atsp4_and_restores_adapter() {
+        let server = FakeElmServer::start(|cmd| match cmd {
+            "ATZ" => "ELM327 v1.5".into(),
+            "ATSP3" | "ATSP5" => "?".into(),
+            "0902" => {
+                "49 02 01 5A 46 41 33 35 36 30 30 30 30 36 31 32 33 34 35 36".into()
+            }
+            cmd if cmd.starts_with("AT") => "OK".into(),
+            _ => "NO DATA".into(),
+        });
+        let mut elm = Elm327Transport::connect_tcp(&server.addr()).unwrap();
+        let vin = elm.probe_kline_vin().unwrap();
+        assert_eq!(vin, "ZFA35600006123456");
+        let cmds = server.commands();
+        let atsp3 = cmds
+            .iter()
+            .position(|c| c == "ATSP3")
+            .expect("ATSP3 was tried");
+        let atsp4 = cmds
+            .iter()
+            .position(|c| c == "ATSP4")
+            .expect("ATSP4 was tried");
+        assert!(atsp3 < atsp4, "{cmds:?}");
+        assert_eq!(
+            cmds.iter().filter(|c| *c == "ATSP4").count(),
+            1,
+            "{cmds:?}"
+        );
+        assert!(!cmds.iter().any(|c| c == "ATSP5"), "{cmds:?}");
+        let tail: Vec<&str> = cmds[cmds.len() - 2..].iter().map(String::as_str).collect();
+        assert_eq!(tail, vec!["ATH1", "ATSP6"], "{cmds:?}");
+        drop(elm);
+        server.join();
+    }
+
+    #[test]
+    fn probe_kline_vin_restores_adapter_when_all_protocols_fail() {
+        let server = FakeElmServer::start(|cmd| match cmd {
+            "ATZ" => "ELM327 v1.5".into(),
+            "ATSP3" | "ATSP4" | "ATSP5" => "?".into(),
+            cmd if cmd.starts_with("AT") => "OK".into(),
+            _ => "NO DATA".into(),
+        });
+        let mut elm = Elm327Transport::connect_tcp(&server.addr()).unwrap();
+        let err = elm.probe_kline_vin().unwrap_err();
+        assert!(
+            matches!(err, Error::Protocol(ref m) if m.contains("K-Line VIN probe failed")),
+            "{err:?}"
+        );
+        let cmds = server.commands();
+        let p3 = cmds.iter().position(|c| c == "ATSP3").unwrap();
+        let p4 = cmds.iter().position(|c| c == "ATSP4").unwrap();
+        let p5 = cmds.iter().position(|c| c == "ATSP5").unwrap();
+        assert!(p3 < p4 && p4 < p5, "{cmds:?}");
+        let tail: Vec<&str> = cmds[cmds.len() - 2..].iter().map(String::as_str).collect();
+        assert_eq!(tail, vec!["ATH1", "ATSP6"], "{cmds:?}");
+        drop(elm);
+        server.join();
+    }
+
+    #[test]
+    fn fake_elm_awaits_nrc_0x78_then_returns_positive_response() {
+        let server = FakeElmServer::start(|cmd| match cmd {
+            "ATZ" => "ELM327 v1.5".into(),
+            "0322F190" => "7E8 03 7F 22 78\r7E8 04 62 F1 90 41".into(),
+            cmd if cmd.starts_with("AT") => "OK".into(),
+            _ => "NO DATA".into(),
+        });
+        let mut elm = Elm327Transport::connect_tcp(&server.addr()).unwrap();
+        {
+            let mut client = UdsClient::new(&mut elm, SafetyMode::RealReadOnly);
+            let data = client.read_did(0x7E0, 0xF190).unwrap();
+            assert_eq!(data, vec![0x41]);
+        }
+        let cmds = server.commands();
+        assert!(cmds.iter().any(|c| c == "0322F190"), "{cmds:?}");
+        drop(elm);
+        server.join();
+    }
+
+    #[test]
+    fn fake_elm_multi_frame_vin_response_over_one_reply() {
+        let server = FakeElmServer::start(|cmd| match cmd {
+            "ATZ" => "ELM327 v1.5".into(),
+            "0322F190" => concat!(
+                "7E8 10 14 62 F1 90 56 46 31\r",
+                "7E8 21 31 32 33 34 35 36 37\r",
+                "7E8 22 38 39 30 31 32 33 34"
+            )
+            .into(),
+            cmd if cmd.starts_with("AT") => "OK".into(),
+            _ => "NO DATA".into(),
+        });
+        let mut elm = Elm327Transport::connect_tcp(&server.addr()).unwrap();
+        {
+            let mut client = UdsClient::new(&mut elm, SafetyMode::RealReadOnly);
+            let vin = client.read_did(0x7E0, 0xF190).unwrap();
+            assert_eq!(vin, b"VF112345678901234".to_vec());
+        }
+        let cmds = server.commands();
+        assert!(cmds.iter().any(|c| c == "0322F190"), "{cmds:?}");
+        assert_eq!(
+            cmds.iter().filter(|c| *c == "0322F190").count(),
+            1,
+            "{cmds:?}"
+        );
+        // Any Flow Control / later command is answered "NO DATA" without
+        // crashing; the remaining CFs from the original reply stay queued.
+        drop(elm);
+        server.join();
     }
 }

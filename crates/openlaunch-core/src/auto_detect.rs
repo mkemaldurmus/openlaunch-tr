@@ -8,7 +8,8 @@
 //!    then UDS physical `0x18DA10F1` (Fiat Egea/Doblo and other 29-bit
 //!    Stellantis ECUs);
 //! 3. 11-bit CAN 250 kbps (`0x7DF` / `0x7E0`);
-//! 4. K-Line (ISO 9141-2 / KWP2000 5-baud via ELM327 Mode 09 PID 02).
+//! 4. K-Line: ISO 9141-2 (`ATSP3`), KWP2000 5-baud (`ATSP4`) and KWP2000
+//!    fast-init (`ATSP5`) via ELM327 Mode 09 PID 02.
 //!
 //! The transport adapter (`Elm327Transport`, SocketCAN, ...) reconfigures the
 //! physical link in [`AutoTransport::prepare_auto_phase`]. The returned VIN
@@ -80,8 +81,10 @@ pub trait AutoTransport: Transport {
         Ok(())
     }
 
-    /// Attempt the K-Line phase (e.g. ELM `ATSP3`/`ATSP5` + `0902`). The
-    /// default reports that the transport has no K-Line support.
+    /// Attempt the K-Line phase: try ISO 9141-2 (`ATSP3`), KWP2000 5-baud
+    /// (`ATSP4`) and KWP2000 fast-init (`ATSP5`) with `0902`, restoring
+    /// `ATH1` + `ATSP6` afterwards. The default reports that the transport
+    /// has no K-Line support.
     fn probe_kline_vin(&mut self) -> Result<String> {
         Err(Error::Protocol(
             "K-Line VIN probe is not supported by this transport".into(),
