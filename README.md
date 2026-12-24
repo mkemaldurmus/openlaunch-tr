@@ -349,6 +349,13 @@ Peak PCAN-USB with `can0`, or `slcan` for CANable) and `--mode real` is
 required for read-only enforcement (default CLI mode is `sim`). SocketCAN is
 Linux-only; on Windows use `--elm host:port` or the in-process simulator.
 
+CAN FD: the SocketCAN transport enables `CAN_RAW_FD_FRAMES` when the
+kernel/interface accepts it, and `--fd` switches UDS ISO-TP to 64-byte
+FD framing (escape single frames, 62/63-byte segmentation, 32-bit
+length escape) end-to-end through client and simulator. FD interfaces
+need MTU 72 (`ip link set dev vcan0 mtu 72` for the virtual bus);
+classical peers on the same bus keep working.
+
 ### DoIP over TCP (ISO 13400, Ethernet diagnostics)
 
 `--doip host:port` speaks ISO 13400-2 diagnostics over IP (std TCP, no

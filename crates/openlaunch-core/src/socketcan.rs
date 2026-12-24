@@ -6,8 +6,9 @@
 //! `if_nametoindex`, `close`) are declared here and linked from the system C
 //! library.
 //!
-//! Frame layout is the kernel's `struct can_frame` (classical CAN, 8 data
-//! bytes). CAN FD frames arriving on the socket are skipped for now.
+//! Frame layout is the kernel's `struct canfd_frame` when the socket
+//! accepts CAN FD frames (`CAN_RAW_FD_FRAMES`, 64 data bytes), falling
+//! back to the classical `struct can_frame` (8 data bytes) otherwise.
 
 use crate::transport::{Error, Frame, Result, Transport};
 use std::ffi::CString;
@@ -22,6 +23,8 @@ const SOCK_RAW: c_int = 3;
 const SOCK_CLOEXEC: c_int = 0x80000;
 const CAN_RAW: c_int = 1;
 const SOL_SOCKET: c_int = 1;
+const SOL_CAN_RAW: c_int = 101;
+const CAN_RAW_FD_FRAMES: c_int = 5;
 const SO_RCVTIMEO: c_int = 20;
 
 const CAN_EFF_FLAG: u32 = 0x8000_0000;
@@ -74,8 +77,101 @@ struct Timeval {
     tv_usec: c_long,
 }
 
+/// Kernel `struct canfd_frame` (72 bytes, CAN FD).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CanFdFrameRaw {
+    can_id: u32,
+    len: u8,
+    flags: u8,
+    res0: u8,
+    res1: u8,
+    data: [u8; 64],
+}
+
 const _: () = assert!(std::mem::size_of::<CanFrameRaw>() == 16);
+const _: () = assert!(std::mem::size_of::<CanFdFrameRaw>() == 72);
 const _: () = assert!(std::mem::size_of::<SockaddrCan>() == 24);
+
+impl CanFdFrameRaw {
+    fn to_frame(&self) -> Option<Frame> {
+        if self.can_id & (CAN_ERR_FLAG | CAN_RTR_FLAG) != 0 {
+            return None;
+        }
+        let len = self.len as usize;
+        if len == 0 || len > 64 {
+            return None;
+        }
+        let extended = self.can_id & CAN_EFF_FLAG != 0;
+        let id = self.can_id & CAN_EFF_MASK;
+        if !extended && id > CAN_SFF_MASK {
+            return None;
+        }
+        Some(Frame {
+            id,
+            extended,
+            data: self.data[..len].to_vec(),
+        })
+    }
+
+    fn from_frame(frame: &Frame) -> Result<Self> {
+        if frame.extended {
+            if frame.id > CAN_EFF_MASK {
+                return Err(Error::Protocol(format!(
+                    "29-bit CAN id 0x{:X} out of range",
+                    frame.id
+                )));
+            }
+        } else if frame.id > CAN_SFF_MASK {
+            return Err(Error::Protocol(format!(
+                "11-bit CAN id 0x{:X} out of range",
+                frame.id
+            )));
+        }
+        if frame.data.len() > 64 {
+            return Err(Error::Protocol(format!(
+                "CAN FD frame payload {} bytes exceeds 64 bytes",
+                frame.data.len()
+            )));
+        }
+        let mut data = [0u8; 64];
+        data[..frame.data.len()].copy_from_slice(&frame.data);
+        let mut can_id = frame.id;
+        if frame.extended {
+            can_id |= CAN_EFF_FLAG;
+        }
+        Ok(CanFdFrameRaw {
+            can_id,
+            len: frame.data.len() as u8,
+            flags: 0,
+            res0: 0,
+            res1: 0,
+            data,
+        })
+    }
+
+    fn as_bytes(&self) -> [u8; 72] {
+        let mut out = [0u8; 72];
+        out[..4].copy_from_slice(&self.can_id.to_ne_bytes());
+        out[4] = self.len;
+        out[5] = self.flags;
+        out[8..72].copy_from_slice(&self.data);
+        out
+    }
+
+    fn from_bytes(bytes: &[u8; 72]) -> Self {
+        let mut data = [0u8; 64];
+        data.copy_from_slice(&bytes[8..72]);
+        CanFdFrameRaw {
+            can_id: u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+            len: bytes[4],
+            flags: bytes[5],
+            res0: bytes[6],
+            res1: bytes[7],
+            data,
+        }
+    }
+}
 
 impl CanFrameRaw {
     fn to_frame(&self) -> Option<Frame> {
@@ -163,6 +259,7 @@ impl CanFrameRaw {
 pub struct SocketCanTransport {
     file: File,
     interface: String,
+    fd_enabled: bool,
 }
 
 impl SocketCanTransport {
@@ -230,10 +327,24 @@ impl SocketCanTransport {
             return Err(Error::Io(format!("set CAN receive timeout: {err}")));
         }
 
+        // Best-effort CAN FD enable; classical framing still works when
+        // the kernel/interface does not accept it.
+        let fd_enabled = unsafe {
+            let one: c_int = 1;
+            setsockopt(
+                fd,
+                SOL_CAN_RAW,
+                CAN_RAW_FD_FRAMES,
+                &one as *const c_int as *const c_void,
+                std::mem::size_of::<c_int>() as u32,
+            ) == 0
+        };
+
         let file = unsafe { File::from_raw_fd(fd as RawFd) };
         Ok(SocketCanTransport {
             file,
             interface: iface.to_string(),
+            fd_enabled,
         })
     }
 
@@ -241,8 +352,12 @@ impl SocketCanTransport {
         &self.interface
     }
 
-    fn write_raw(&mut self, raw: &CanFrameRaw) -> Result<()> {
-        let bytes = raw.as_bytes();
+    /// Whether CAN FD frames were enabled on this socket.
+    pub fn fd_enabled(&self) -> bool {
+        self.fd_enabled
+    }
+
+    fn write_raw(&mut self, bytes: &[u8]) -> Result<()> {
         let mut written = 0;
         while written < bytes.len() {
             match self.file.write(&bytes[written..]) {
@@ -258,22 +373,35 @@ impl SocketCanTransport {
 
 impl Transport for SocketCanTransport {
     fn send(&mut self, frame: &Frame) -> Result<()> {
-        let raw = CanFrameRaw::from_frame(frame)?;
-        self.write_raw(&raw)
+        if self.fd_enabled {
+            let raw = CanFdFrameRaw::from_frame(frame)?;
+            self.write_raw(&raw.as_bytes())
+        } else {
+            let raw = CanFrameRaw::from_frame(frame)?;
+            self.write_raw(&raw.as_bytes())
+        }
     }
 
     fn recv(&mut self) -> Result<Option<Frame>> {
-        let mut buf = [0u8; 16];
+        let mut buf = [0u8; 72];
         loop {
             match self.file.read(&mut buf) {
                 Ok(0) => return Ok(None),
-                Ok(16) => {
-                    if let Some(frame) = CanFrameRaw::from_bytes(&buf).to_frame() {
-                        return Ok(Some(frame));
+                Ok(72) => {
+                    if self.fd_enabled {
+                        if let Some(frame) = CanFdFrameRaw::from_bytes(&buf).to_frame() {
+                            return Ok(Some(frame));
+                        }
                     }
                     // Error/RTR/empty frame: ignore and keep waiting.
                 }
-                // CAN FD frame (72 bytes) or short read: unsupported, skip.
+                Ok(16) => {
+                    let mut classic = [0u8; 16];
+                    classic.copy_from_slice(&buf[..16]);
+                    if let Some(frame) = CanFrameRaw::from_bytes(&classic).to_frame() {
+                        return Ok(Some(frame));
+                    }
+                }
                 Ok(_) => continue,
                 Err(e)
                     if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut =>
@@ -393,6 +521,21 @@ mod tests {
             data: [0; 8],
         };
         assert!(empty.to_frame().is_none());
+    }
+
+    #[test]
+    fn fd_layout_and_conversion() {
+        assert_eq!(std::mem::size_of::<CanFdFrameRaw>(), 72);
+        let data: Vec<u8> = (0..64u8).collect();
+        let frame = Frame::standard(0x7E0, data.clone());
+        let raw = CanFdFrameRaw::from_frame(&frame).unwrap();
+        assert_eq!(raw.len, 64);
+        assert_eq!(raw.to_frame().unwrap(), frame);
+        assert!(CanFdFrameRaw::from_frame(&Frame::standard(0x7E0, vec![0; 65])).is_err());
+        let ext = Frame::extended(0x18DA10F1, vec![0xAA; 62]);
+        let raw = CanFdFrameRaw::from_frame(&ext).unwrap();
+        assert_eq!(raw.can_id, 0x98DA10F1);
+        assert_eq!(raw.to_frame().unwrap(), ext);
     }
 
     #[test]

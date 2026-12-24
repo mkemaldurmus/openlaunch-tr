@@ -986,6 +986,8 @@ pub struct MockTransport {
     inbox: VecDeque<Frame>,
     /// In-progress multi-frame request: (ECU index, reassembler).
     rx_request: Option<(usize, Reassembler)>,
+    /// Current request arrived in CAN FD ISO-TP framing; answer in kind.
+    rx_fd: bool,
     /// Counter that makes repeated Mode 01 reads return slightly changing
     /// live values (RPM, coolant, MAF, ...).
     obd_tick: u32,
@@ -1000,6 +1002,7 @@ impl MockTransport {
             ecus: brand.ecus.iter().map(SimEcu::new).collect(),
             inbox: VecDeque::new(),
             rx_request: None,
+            rx_fd: false,
             obd_tick: 0,
             uds_tick: 0,
         }
@@ -1022,7 +1025,13 @@ impl MockTransport {
             let ecu = &mut self.ecus[idx];
             handle_uds(ecu, self.brand, payload, tick)?
         };
-        Ok(encode_frames(&response)?
+        let encoded = if self.rx_fd {
+            crate::isotp::encode_frames_fd(&response)?
+        } else {
+            encode_frames(&response)?
+        };
+        self.rx_fd = false;
+        Ok(encoded
             .into_iter()
             .map(|data| Frame::standard(response_id, data))
             .collect())
@@ -1045,6 +1054,13 @@ impl MockTransport {
         let Some(first) = frame.data.first().copied() else {
             return Ok(Vec::new());
         };
+        // CAN FD indicators: oversize frame, SF escape, or FF length escape.
+        if frame.data.len() > 8
+            || first == 0x00
+            || (first >> 4 == 1 && frame.data.get(1) == Some(&0))
+        {
+            self.rx_fd = true;
+        }
         match first >> 4 {
             // Single frame request.
             0 => {

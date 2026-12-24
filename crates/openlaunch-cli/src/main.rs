@@ -90,6 +90,7 @@ flags:\n\
   --can <iface>          Linux SocketCAN raw transport (e.g. can0 or virtual vcan0)\n\
   --doip host:port       ISO 13400 DoIP over TCP (e.g. openlaunch-doip-sim)\n\
   --j2534 <dll>          SAE J2534 Pass-Thru DLL over CAN (Windows only)\n\
+  --fd                   CAN FD ISO-TP framing (SocketCAN FD interfaces)\n\
   --ecu-file <path>      imported ddt4all ECU file merged into functions/function catalogs\n\
   --interval-ms <n>      delay between obd-live samples (default 200)";
 
@@ -100,6 +101,7 @@ struct Parsed {
     can: Option<String>,
     doip: Option<String>,
     j2534: Option<String>,
+    fd: bool,
     ecu_file: Option<String>,
     baud: u32,
     bus: CanBus,
@@ -113,6 +115,7 @@ fn parse_args() -> Result<Parsed> {
     let mut can = None;
     let mut doip = None;
     let mut j2534 = None;
+    let mut fd = false;
     let mut ecu_file = None;
     let mut baud = 115_200u32;
     let mut bus = CanBus::HighSpeed;
@@ -142,6 +145,7 @@ fn parse_args() -> Result<Parsed> {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --doip".into()))?;
                 doip = Some(v);
             }
+            "--fd" => fd = true,
             "--j2534" => {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --j2534".into()))?;
                 j2534 = Some(v);
@@ -187,7 +191,7 @@ fn parse_args() -> Result<Parsed> {
             "use only one transport: --elm, --can, --doip or --j2534".into(),
         ));
     }
-    Ok(Parsed { mode, elm, can, doip, j2534, ecu_file, baud, bus, interval_ms, args })
+    Ok(Parsed { mode, elm, can, doip, j2534, fd, ecu_file, baud, bus, interval_ms, args })
 }
 
 enum CliTransport {
@@ -274,6 +278,15 @@ fn load_ecu_db(input: &str) -> Result<openlaunch_core::ddt4all_ecu::EcuDatabase>
     } else {
         openlaunch_core::ddt4all_ecu::EcuDatabase::parse(input)
     }
+}
+
+/// Build a UDS client from launch flags (`--fd` enables CAN FD framing).
+fn make_client<'a, T: Transport>(transport: &'a mut T, parsed: &Parsed) -> UdsClient<'a, T> {
+    let mut client = UdsClient::new(transport, parsed.mode);
+    if parsed.fd {
+        client.set_fd_mode(true);
+    }
+    client
 }
 
 fn open_transport(parsed: &Parsed, brand: &'static BrandProfile) -> Result<CliTransport> {
@@ -804,7 +817,7 @@ fn run(parsed: &Parsed) -> Result<String> {
         "identify" => {
             let brand = brand(args.get(1))?;
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             let id = identify_vehicle(&mut client)?;
             let (brand_id, brand_display) = match id.vin.brand {
                 Some(b) => (format!("\"{}\"", esc(b.id)), format!("\"{}\"", esc(b.display))),
@@ -873,7 +886,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             let ecu = ecu_at(brand, args)?;
             let payload = parse_hex_bytes(args, 3, "payload")?;
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             let (response_id, data) = client.request_with_id(ecu.request_id, &payload)?;
             Ok(format!(
                 "{{\"command\":\"raw\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"request_id\":\"0x{:03X}\",\"tx\":\"{}\",\"response_id\":\"0x{:03X}\",\"response\":\"{}\"}}",
@@ -1006,7 +1019,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                             .map(|s| s.category)
                             .unwrap_or("request");
                         let mut transport = open_transport(parsed, brand)?;
-                        let mut client = UdsClient::new(&mut transport, parsed.mode);
+                        let mut client = make_client(&mut transport, parsed);
                         let run = openlaunch_core::ddt4all_ecu::run_service_request(
                             &mut client,
                             &db,
@@ -1076,7 +1089,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 None => None,
             };
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             let run =
                 functions::run_function(&mut client, brand, f, action, ecu_override)?;
             let stages: Vec<String> = run
@@ -1171,7 +1184,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 None => None,
             };
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             let run = run_actuation(&mut client, brand, a, command, ecu_override)?;
             Ok(format!(
                 "{{\"command\":\"actuate\",\"brand\":\"{}\",\"mode\":\"{}\",\"id\":\"{}\",\"name\":\"{}\",\"did\":\"0x{:04X}\",\"ecu_index\":{},\"ecu_name\":\"{}\",\"requested\":\"{}\",\"control\":\"0x{:02X}\",\"state\":\"{}\",\"record\":\"{}\",\"notes\":\"{}\"}}",
@@ -1218,7 +1231,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 Vec::new()
             };
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             if parsed.mode == SafetyMode::Simulation {
                 client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
                 client.security_access(ecu.request_id, 0x01, sim_key_for_seed)?;
@@ -1256,7 +1269,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 },
             };
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             client.ecu_reset(ecu.request_id, code)?;
             Ok(format!(
                 "{{\"command\":\"ecu-reset\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"reset_type\":\"{}\",\"reset_code\":\"0x{:02X}\",\"reset\":true}}",
@@ -1283,7 +1296,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 }
             };
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             if parsed.mode == SafetyMode::Simulation {
                 client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
             }
@@ -1307,7 +1320,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 None => 0xFF,
             };
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             let count = client.dtc_count(ecu.request_id, mask)?;
             let supported = client.read_supported_dtcs(ecu.request_id)?;
             let list: Vec<String> = supported
@@ -1345,7 +1358,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .ok_or_else(|| Error::Protocol(format!("missing DTC code\n{USAGE}")))?;
             let code = raw_code.to_ascii_uppercase();
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             let snapshot = client.read_dtc_snapshot(ecu.request_id, &code, 0x01)?;
             let ext = client.read_dtc_extended_data(ecu.request_id, &code, 0x01)?;
             let entries_json = match snapshot_entries(&snapshot.data) {
@@ -1427,7 +1440,7 @@ fn run(parsed: &Parsed) -> Result<String> {
         "scan" => {
             let brand = brand(args.get(1))?;
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             let found = autoscan(&mut client, brand)?;
             let ecus: Vec<String> = found
                 .iter()
@@ -1451,7 +1464,7 @@ fn run(parsed: &Parsed) -> Result<String> {
         "sweep" => {
             let brand = brand(args.get(1))?;
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             let found = sweep(&mut client, STANDARD_SWEEP_RANGES)?;
             let ecus: Vec<String> = found
                 .iter()
@@ -1482,7 +1495,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             let ecu = ecu_at(brand, args)?;
             let session = parse_hex_u8(args, 3, "session")?;
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             client.diagnostic_session_control(ecu.request_id, session)?;
             Ok(format!(
                 "{{\"command\":\"session\",\"brand\":\"{}\",\"ecu\":\"{}\",\"session\":\"0x{:02X}\",\"ok\":true}}",
@@ -1495,7 +1508,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             let brand = brand(args.get(1))?;
             let ecu = ecu_at(brand, args)?;
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             let vin = client.read_vin(ecu.request_id)?;
             Ok(format!(
                 "{{\"command\":\"read-vin\",\"brand\":\"{}\",\"ecu\":\"{}\",\"vin\":\"{}\"}}",
@@ -1509,7 +1522,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             let ecu = ecu_at(brand, args)?;
             let did = parse_hex_u16(args, 3, "did")?;
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             let data = client.read_did(ecu.request_id, did)?;
             Ok(format!(
                 "{{\"command\":\"read-did\",\"brand\":\"{}\",\"ecu\":\"{}\",\"did\":\"0x{:04X}\",\"data\":\"{}\"}}",
@@ -1525,7 +1538,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             let did = parse_hex_u16(args, 3, "did")?;
             let data = parse_hex_bytes(args, 4, "data")?;
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
             client.security_access(ecu.request_id, 0x01, sim_key_for_seed)?;
             client.write_did(ecu.request_id, did, &data)?;
@@ -1547,7 +1560,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .ok_or_else(|| Error::Protocol(format!("missing routine action\n{USAGE}")))?;
             let rid = parse_hex_u16(args, 4, "routine_id")?;
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             if parsed.mode == SafetyMode::Simulation {
                 client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
                 client.security_access(ecu.request_id, 0x01, sim_key_for_seed)?;
@@ -1577,7 +1590,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             let brand = brand(args.get(1))?;
             let ecu = ecu_at(brand, args)?;
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             let records = client.read_dtc_records(ecu.request_id)?;
             let list: Vec<String> = records
                 .iter()
@@ -1610,7 +1623,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             let brand = brand(args.get(1))?;
             let ecu = ecu_at(brand, args)?;
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             client.clear_dtcs(ecu.request_id)?;
             Ok(format!(
                 "{{\"command\":\"clear-dtc\",\"brand\":\"{}\",\"ecu\":\"{}\",\"cleared\":true}}",
@@ -1629,7 +1642,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 )));
             }
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             let found = scan_dids(&mut client, ecu.request_id, start, end)?;
             let dids: Vec<String> = found
                 .iter()
@@ -1770,7 +1783,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             };
             let samples = parse_samples(samples_raw)?;
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             let mut rows: Vec<String> = Vec::new();
             for i in 0..samples {
                 sample_delay(parsed, i)?;
@@ -2131,7 +2144,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 Error::Protocol(format!("ecu_index {ecu_idx} out of range"))
             })?;
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             let run = run_macro(&mut client, &m, ecu.request_id);
             let json = macro_run_json(&run, brand, path, parsed.mode, ecu.name);
             if run.passed {
@@ -2187,7 +2200,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             let samples = parse_samples(samples_raw)?;
             let def_refs: Vec<&SignalDef> = defs.iter().collect();
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             let mut rows: Vec<String> = Vec::new();
             for i in 0..samples {
                 sample_delay(parsed, i)?;
@@ -2273,7 +2286,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 )));
             }
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             if parsed.mode == SafetyMode::Simulation {
                 client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
                 client.security_access(ecu.request_id, 0x01, sim_key_for_seed)?;
@@ -2346,7 +2359,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 None => openlaunch_core::ddt4all_ecu::ServiceAction::Template,
             };
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             let run = openlaunch_core::ddt4all_ecu::run_service_request(
                 &mut client,
                 &db,
@@ -2505,7 +2518,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             let samples = parse_samples(samples_raw)?;
             let def_refs: Vec<&SignalDef> = defs.iter().collect();
             let mut transport = open_transport(parsed, brand)?;
-            let mut client = UdsClient::new(&mut transport, parsed.mode);
+            let mut client = make_client(&mut transport, parsed);
             let mut rows: Vec<String> = Vec::new();
             for i in 0..samples {
                 sample_delay(parsed, i)?;
@@ -3140,6 +3153,7 @@ mod tests {
             can: None,
             doip: None,
             j2534: None,
+            fd: false,
             ecu_file: None,
             baud: 115_200,
             bus: CanBus::HighSpeed,

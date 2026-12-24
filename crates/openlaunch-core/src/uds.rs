@@ -11,6 +11,7 @@ use crate::transport::{Error, Frame, Result, SafetyMode, Transport};
 pub struct UdsClient<'a, T: Transport> {
     transport: &'a mut T,
     mode: SafetyMode,
+    fd_mode: bool,
 }
 
 pub struct FoundEcu {
@@ -37,11 +38,24 @@ pub const STANDARD_SWEEP_RANGES: &[(u32, u32)] = &[
 
 impl<'a, T: Transport> UdsClient<'a, T> {
     pub fn new(transport: &'a mut T, mode: SafetyMode) -> Self {
-        UdsClient { transport, mode }
+        UdsClient {
+            transport,
+            mode,
+            fd_mode: false,
+        }
     }
 
     pub fn mode(&self) -> SafetyMode {
         self.mode
+    }
+
+    /// Enable CAN FD ISO-TP framing (64-byte frames) for requests.
+    pub fn set_fd_mode(&mut self, fd: bool) {
+        self.fd_mode = fd;
+    }
+
+    pub fn fd_mode(&self) -> bool {
+        self.fd_mode
     }
 
     /// Send one UDS request (single-frame ISO-TP) and return the response payload.
@@ -71,7 +85,11 @@ impl<'a, T: Transport> UdsClient<'a, T> {
                 self.mode
             )));
         }
-        let frames = encode_frames(payload)?;
+        let frames = if self.fd_mode {
+            crate::isotp::encode_frames_fd(payload)?
+        } else {
+            encode_frames(payload)?
+        };
         if frames.len() == 1 {
             self.transport.send(&Frame::for_id(request_id, frames[0].clone()))?;
         } else {
@@ -1012,6 +1030,28 @@ mod tests {
             Error::Nrc { service: 0x22, code: 0x31 }
         );
         assert!(client.read_dids(req, &[]).is_err());
+    }
+
+    #[test]
+    fn sim_fd_mode_multiframe_write_and_read() {
+        let brand = by_id("renault").unwrap();
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
+        let req = brand.ecus[0].request_id;
+        client.set_fd_mode(true);
+        assert!(client.fd_mode());
+        unlock(&mut client, req);
+
+        // 40-byte coding value: FD multi-frame on the wire.
+        let coding: Vec<u8> = (0..40u8).map(|i| 0xC0u8.wrapping_add(i)).collect();
+        client.write_did(req, WRITABLE_CODING_DID, &coding).unwrap();
+        assert_eq!(client.read_did(req, WRITABLE_CODING_DID).unwrap(), coding);
+
+        // Same simulator still serves a classical-mode client afterwards.
+        client.set_fd_mode(false);
+        assert!(!client.fd_mode());
+        assert_eq!(client.read_did(req, WRITABLE_CODING_DID).unwrap(), coding);
+        assert_eq!(client.read_vin(req).unwrap(), brand.vin);
     }
 
     #[test]
