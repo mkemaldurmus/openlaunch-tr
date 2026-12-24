@@ -202,7 +202,7 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
                  oem-rising (46 model, 7 DBC / 163 mesaj / 1.064 sinyal, 34 OBDb repo),
                  oem-ev (11 model, 6 DBC / 181 mesaj / 1.147 sinyal, 3 OBDb signalset, 428 batarya sinyali), gap raporları
 ✅ Analiz        JSON + yazdırılabilir HTML sağlık raporu · JSONL canlı loglar · Pearson korelasyon
-✅ Güvenlik      16 seed-key algoritması (UnlockECU portları, PSA, VW/Audi SA2 VM) · salt-okunur kapı
+✅ Güvenlik      18 seed-key algoritması (IC204 dahil UnlockECU portları, vag-kw1281test EDC15 Lvl41, PSA, VW/Audi SA2 VM) · salt-okunur kapı
 ✅ Arayüzler     CLI · REPL · canlı grafikli Web GUI · salt-okunur MCP endpoint (POST /mcp) · başlatıcı
 ✅ WP11 testbed  3 ISO hatası düzeltildi (DTC count byte, DoIP Table 24, TCP announcement yok), fault_sim 45 test, Zephyr 18/18, IC204 16/16,
                  HyundaiSIMK 6/6, SA2 4/4, EDC15 Lvl41 40/40, EDC15 checksum 12/12, KWP2000 addressing/stale + SensorValue vektörleri,

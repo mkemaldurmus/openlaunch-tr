@@ -225,7 +225,7 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
                  Beemuu 235 signals+213 DTCs, manuals (110 EDC16 DTC/39 PQ25/49 reports/56 codes/61 SSP), MQB MDF 528 defs/773 J533
                  DTC/121 kw1281test files; Python stdlib unified SQLite+FTS5 (177,963 rows, all vehicle_verified=0, 277 checks)
 ✅ Analysis      JSON + printable HTML health report · live-data JSONL logs · Pearson correlation across logs
-✅ Security      16 seed-key algorithms (UnlockECU ports, PSA, VW/Audi SA2 bytecode VM) · read-only gate
+✅ Security      18 seed-key algorithms (UnlockECU ports incl. IC204, vag-kw1281test EDC15 Lvl41, PSA, VW/Audi SA2 bytecode VM) · read-only gate
 ✅ Interfaces    CLI · REPL · Web GUI with live chart · read-only MCP endpoint (POST /mcp) · launcher script
 ✅ WP11 testbed   3 ISO bugs fixed (DTC count byte, DoIP Table 24, no TCP announcement), fault_sim 45 tests, Zephyr 18/18, IC204 16/16,
                  HyundaiSIMK 6/6, SA2 4/4, EDC15 Lvl41 40/40, EDC15 checksum 12/12, KWP2000 addressing/stale + SensorValue vectors,

@@ -89,7 +89,7 @@ milestone and keep the numbers honest.
 | `j2534.rs` | Classic J2534-1 v04.04: `PASSTHRU_MSG`, `RawJ2534` trait, `J2534Client`/`J2534Transport`; CAN baud validation; `install_flow_control_filter`; optional `PassThruStartMsgFilter`; cfg(windows) `WinJ2534` DLL loader |
 | `kwp.rs` | KWP2000 (ISO 14230) + ISO 9141-2 client, `KwpSimLink`, ELM K-line `ElmKwpLink` (ATSP6/5/3) |
 | `kwp1281.rs` | KWP1281 (legacy VAG KKL) subset: block codec `[len][counter][title][body][03]`, complement handshake, 5-baud init/keyword, `Kwp1281Client` (ident/faults/clear/group-read/end, safety-gated), `Kwp1281Sim`, VAG sensor-type 1..56 decode table (MIT kw1281test port); simulator-tested only |
-| `seedkey.rs` + `psa_keys.inc` | 16 seed-key algos (13 UnlockECU MIT ports, PSA transform GPL-3.0, `vw-sa2`, internal `sim`); 139-entry PSA per-ECU app-key table |
+| `seedkey.rs` + `psa_keys.inc` | 18 seed-key algos (14 UnlockECU MIT ports incl. IC204, vag-kw1281test EDC15 Lvl41, PSA transform GPL-3.0, `vw-sa2`, internal `sim`); 139-entry PSA per-ECU app-key table |
 | `sa2.rs` | VW/Audi SA2 seed-key bytecode VM (bri3d/sa2_seed_key MIT port): RSL/RSR/ADD/SUB/EOR/FOR/NEXT/BCC/BRA/FINISH, carry semantics, runaway guard; upstream vectors 0x1a1b1c1d→0x6a37f02e, 0xa04eb1ed→0x3c7876d8 |
 | `equation.rs` | Torque-style OBD equation evaluator (A–D, decimal/hex, unary/binary precedence, f64 arithmetic + i64 bitwise/shift, depth/length guards, div-by-zero errors) |
 | `dbc.rs` | Minimal read-only DBC parser/decoder (BO_/SG_, skips `BO_TX_BU_`/`SG_MUL_VAL_`/NS_ statements, extended id bit, mux tokens skipped, scale/offset/unit, Intel/Motorola bit extraction, sign extension); no TX path |
@@ -1199,7 +1199,7 @@ yüzdeler:** `VEHICLE_COVERAGE.md`.
 | Mevcut statik paketler | 10 marka × 8–9 ECU: `renault, fiat, ford, vag, hyundai, kia, toyota, opel, bmw, mercedes` |
 | Rehberli fonksiyon / actuation | 21 guided + 10 actuation + battery test; ddt4all/ODX rutinleri `--ecu-file` ile |
 | DTC | OBDex 9.533 (EN/TR builtin 3349); Automotive-9 10 marka: 31.272 ham → 31.268 normalize tekil kod; `automotive9` CLI + resolver `--auto9` |
-| Diğer hazır | OBDb Leaf, ODX/PDX, `.lbl` parser, `.x431` reader, MCP, 16 seedkey, SA2 VM |
+| Diğer hazır | OBDb Leaf, ODX/PDX, `.lbl` parser, `.x431` reader, MCP, 18 seedkey, SA2 VM |
 
 ### 10.3 Ara hedef A — Tüm marka grupları hedef tablosu
 
