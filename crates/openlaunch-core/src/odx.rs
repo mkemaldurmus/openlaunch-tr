@@ -15,9 +15,11 @@
 //!
 //! Deliberately a skeleton: heuristics for SID/DID/routine-id extraction
 //! (constant parameter sequences) are documented at each helper and
-//! cover the common 0x22/0x31 shapes; full ODX semantics (variant
-//! inheritance, DTC-DOP, non-linear compu methods beyond LINEAR/TEXTTABLE)
-//! are future work.
+//! cover the common 0x22/0x31 shapes; full ODX semantics (non-linear
+//! compu methods beyond LINEAR/TEXTTABLE) are future work. DTC-DOP
+//! parsing covers inline/`DTC-REF` DTCs, `TROUBLE-CODE`/`DISPLAY-TROUBLE-CODE`/
+//! `TEXT`/`LEVEL`/`IS-TEMPORARY` fields and `LINKED-DTC-DOPS` inheritance
+//! with `NOT-INHERITED-DTC-SNREFS`.
 
 use crate::ddt4all_ecu::ServiceAction;
 use crate::signals::{BitSignalDef, Endian, SignalDef};
@@ -25,7 +27,7 @@ use crate::sim::SESSION_EXTENDED;
 use crate::transport::{Error, Result, SafetyMode, Transport};
 use crate::uds::UdsClient;
 use crate::xml::{self, Element};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One `<DATA-OBJECT-PROP>` definition.
 #[derive(Clone, Debug, PartialEq)]
@@ -105,6 +107,82 @@ pub struct OdxVariant {
     pub excluded_dops: Vec<String>,
 }
 
+/// One `<DTC>` definition (`DTC-DOP/DTCS/DTC`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OdxDtc {
+    pub id: String,
+    pub short_name: String,
+    /// Numeric `TROUBLE-CODE` (e.g. `0x0301` for P0301).
+    pub trouble_code: u32,
+    /// `DISPLAY-TROUBLE-CODE` when the document provides one.
+    pub display_code: Option<String>,
+    /// `TEXT` description (fallback `DESC`), trimmed.
+    pub text: String,
+    pub level: Option<i32>,
+    pub is_temporary: bool,
+}
+
+impl OdxDtc {
+    /// 5-character DTC code: the explicit `DISPLAY-TROUBLE-CODE` when
+    /// present, otherwise the 2-byte SAE J2012 decoding of `TROUBLE-CODE`
+    /// (e.g. `0x0301` → `P0301`); larger values fall back to `0xNNNNNN`.
+    pub fn code(&self) -> String {
+        if let Some(display) = self.display_code.as_deref() {
+            if !display.is_empty() {
+                return display.to_string();
+            }
+        }
+        if let Ok(tc) = u16::try_from(self.trouble_code) {
+            crate::dtc::decode_sae((tc >> 8) as u8, tc as u8)
+        } else {
+            format!("0x{:06X}", self.trouble_code)
+        }
+    }
+
+    fn matches(&self, code_or_name: &str) -> bool {
+        self.short_name.eq_ignore_ascii_case(code_or_name)
+            || self.code().eq_ignore_ascii_case(code_or_name)
+            || self
+                .display_code
+                .as_deref()
+                .is_some_and(|d| d.eq_ignore_ascii_case(code_or_name))
+    }
+}
+
+/// One `<DTC-DOP>` with its effective (resolved) DTC list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OdxDtcDop {
+    pub id: String,
+    pub short_name: String,
+    /// Local DTCs, resolved `DTC-REF` targets, then DTCs inherited from
+    /// `LINKED-DTC-DOPS` (local/short-name duplicates win first).
+    pub dtcs: Vec<OdxDtc>,
+}
+
+impl OdxDtcDop {
+    pub fn dtc_by_code(&self, code: &str) -> Option<&OdxDtc> {
+        self.dtcs.iter().find(|d| d.matches(code))
+    }
+
+    pub fn dtc_by_short_name(&self, name: &str) -> Option<&OdxDtc> {
+        self.dtcs
+            .iter()
+            .find(|d| d.short_name.eq_ignore_ascii_case(name))
+    }
+}
+
+/// Raw per-document DTC-DOP before `DTC-REF` / linked-DOP resolution
+/// (references may point at definitions in another `.odx-d` file).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct RawDtcDop {
+    id: String,
+    short_name: String,
+    local_dtcs: Vec<OdxDtc>,
+    dtc_refs: Vec<String>,
+    /// `(target DTC-DOP ID, NOT-INHERITED-DTC-SNREF short names)`.
+    linked_dops: Vec<(String, Vec<String>)>,
+}
+
 /// Own (non-inherited) definitions of one variant.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct VariantOwn {
@@ -112,6 +190,7 @@ struct VariantOwn {
     requests: Vec<OdxMessage>,
     responses: Vec<OdxMessage>,
     services: Vec<OdxService>,
+    dtc_raw: Vec<RawDtcDop>,
 }
 
 /// Parsed ODX-D database (single diag-layer container).
@@ -122,11 +201,16 @@ pub struct OdxDatabase {
     pub requests: Vec<OdxMessage>,
     pub responses: Vec<OdxMessage>,
     pub services: Vec<OdxService>,
+    /// `<DTC-DOP>` definitions with resolved inheritance (document order).
+    pub dtc_dops: Vec<OdxDtcDop>,
     units: BTreeMap<String, String>,
     /// Variant metadata (base + ECU variants) in document order.
     variants: Vec<OdxVariant>,
     /// Per-variant own elements, keyed by variant ODX ID.
     variant_own: BTreeMap<String, VariantOwn>,
+    /// Unresolved DTC-DOP definitions (kept so cross-file references can
+    /// resolve once all `.odx-d` files are merged).
+    dtc_raw: Vec<RawDtcDop>,
 }
 
 fn child_text(el: &Element, name: &str) -> String {
@@ -315,6 +399,179 @@ fn parse_service(el: &Element) -> OdxService {
     }
 }
 
+fn parse_odx_u32(raw: &str) -> Option<u32> {
+    let t = raw.trim();
+    if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        u32::from_str_radix(hex, 16).ok()
+    } else {
+        t.parse::<u32>().ok()
+    }
+}
+
+fn parse_dtc(el: &Element) -> Option<OdxDtc> {
+    let trouble_code = el
+        .child("TROUBLE-CODE")
+        .and_then(|c| parse_odx_u32(c.text_trimmed()))?;
+    let display_code = el
+        .child("DISPLAY-TROUBLE-CODE")
+        .map(|d| d.text_trimmed().to_string())
+        .filter(|s| !s.is_empty());
+    let mut text = child_text(el, "TEXT");
+    if text.is_empty() {
+        text = child_text(el, "DESC");
+    }
+    let level = el
+        .child("LEVEL")
+        .and_then(|c| c.text_trimmed().parse::<i32>().ok());
+    let truthy = |v: &str| v.eq_ignore_ascii_case("true") || v == "1";
+    let is_temporary = el
+        .attr("IS-TEMPORARY")
+        .map(truthy)
+        .or_else(|| el.child("IS-TEMPORARY").map(|c| truthy(c.text_trimmed())))
+        .unwrap_or(false);
+    Some(OdxDtc {
+        id: el.attr("ID").unwrap_or("").to_string(),
+        short_name: child_text(el, "SHORT-NAME"),
+        trouble_code,
+        display_code,
+        text,
+        level,
+        is_temporary,
+    })
+}
+
+fn parse_raw_dtc_dop(el: &Element) -> RawDtcDop {
+    let mut local_dtcs = Vec::new();
+    let mut dtc_refs = Vec::new();
+    if let Some(dtcs) = el.child("DTCS") {
+        for child in &dtcs.children {
+            match child.name.as_str() {
+                "DTC" => {
+                    if let Some(dtc) = parse_dtc(child) {
+                        local_dtcs.push(dtc);
+                    }
+                }
+                "DTC-REF" => {
+                    if let Some(id) = child.attr("ID-REF") {
+                        dtc_refs.push(id.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut linked_dops = Vec::new();
+    if let Some(links) = el.child("LINKED-DTC-DOPS") {
+        for linked in links.children_named("LINKED-DTC-DOP") {
+            let Some(target) = linked
+                .child("DTC-DOP-REF")
+                .and_then(|r| r.attr("ID-REF"))
+            else {
+                continue;
+            };
+            let not_inherited: Vec<String> = linked
+                .find_all("NOT-INHERITED-DTC-SNREF")
+                .iter()
+                .filter_map(|s| s.attr("SHORT-NAME").map(|n| n.to_string()))
+                .collect();
+            linked_dops.push((target.to_string(), not_inherited));
+        }
+    }
+    RawDtcDop {
+        id: el.attr("ID").unwrap_or("").to_string(),
+        short_name: child_text(el, "SHORT-NAME"),
+        local_dtcs,
+        dtc_refs,
+        linked_dops,
+    }
+}
+
+/// Resolve `DTC-REF` targets and `LINKED-DTC-DOPS` inheritance into
+/// effective DTC lists. Local DTCs come first; a short name already
+/// present wins over `DTC-REF`/inherited entries; names listed under
+/// `NOT-INHERITED-DTC-SNREFS` are skipped; linked-DOP cycles error.
+fn resolve_dtc_raws(raws: &[RawDtcDop]) -> Result<Vec<OdxDtcDop>> {
+    fn resolve_one<'a>(
+        idx: usize,
+        raws: &'a [RawDtcDop],
+        index: &BTreeMap<&'a str, usize>,
+        all_dtcs: &BTreeMap<&'a str, &'a OdxDtc>,
+        done: &mut [Option<Vec<OdxDtc>>],
+        visiting: &mut Vec<usize>,
+    ) -> Result<Vec<OdxDtc>> {
+        if let Some(cached) = &done[idx] {
+            return Ok(cached.clone());
+        }
+        if visiting.contains(&idx) {
+            return Err(Error::Protocol(format!(
+                "cyclic ODX DTC-DOP inheritance involving '{}'",
+                raws[idx].id
+            )));
+        }
+        visiting.push(idx);
+        let raw = &raws[idx];
+        let mut effective: Vec<OdxDtc> = raw.local_dtcs.clone();
+        let mut seen: BTreeSet<String> =
+            effective.iter().map(|d| d.short_name.clone()).collect();
+        for r in &raw.dtc_refs {
+            if let Some(dtc) = all_dtcs.get(r.as_str()) {
+                if seen.insert(dtc.short_name.clone()) {
+                    effective.push((*dtc).clone());
+                }
+            }
+        }
+        for (target, not_inherited) in &raw.linked_dops {
+            let Some(&target_idx) = index.get(target.as_str()) else {
+                continue;
+            };
+            let inherited = resolve_one(target_idx, raws, index, all_dtcs, done, visiting)?;
+            for dtc in inherited {
+                if not_inherited
+                    .iter()
+                    .any(|n| n.eq_ignore_ascii_case(&dtc.short_name))
+                {
+                    continue;
+                }
+                if seen.insert(dtc.short_name.clone()) {
+                    effective.push(dtc);
+                }
+            }
+        }
+        visiting.pop();
+        done[idx] = Some(effective.clone());
+        Ok(effective)
+    }
+
+    let index: BTreeMap<&str, usize> = raws
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| !r.id.is_empty())
+        .map(|(i, r)| (r.id.as_str(), i))
+        .collect();
+    let mut all_dtcs: BTreeMap<&str, &OdxDtc> = BTreeMap::new();
+    for raw in raws {
+        for dtc in &raw.local_dtcs {
+            if !dtc.id.is_empty() {
+                all_dtcs.entry(dtc.id.as_str()).or_insert(dtc);
+            }
+        }
+    }
+    let mut done: Vec<Option<Vec<OdxDtc>>> = vec![None; raws.len()];
+    for i in 0..raws.len() {
+        let mut visiting = Vec::new();
+        resolve_one(i, raws, &index, &all_dtcs, &mut done, &mut visiting)?;
+    }
+    Ok(raws
+        .iter()
+        .enumerate()
+        .map(|(i, raw)| OdxDtcDop {
+            id: raw.id.clone(),
+            short_name: raw.short_name.clone(),
+            dtcs: done[i].clone().unwrap_or_default(),
+        })
+        .collect())
+}
+
 /// Merge one variant's own items into a flattened accumulator (entries
 /// are `(depth, order, id, short_name, item)`). `excluded` short names
 /// drop inherited entries; same-ID entries are replaced by the child.
@@ -391,6 +648,20 @@ impl OdxDatabase {
         for el in root.find_all("DIAG-SERVICE") {
             self.services.push(parse_service(el));
         }
+        for el in root.find_all("DTC-DOP") {
+            let raw = parse_raw_dtc_dop(el);
+            if raw.id.is_empty() {
+                continue;
+            }
+            if let Some(pos) = self.dtc_raw.iter().position(|r| r.id == raw.id) {
+                self.dtc_raw[pos] = raw;
+            } else {
+                self.dtc_raw.push(raw);
+            }
+        }
+        // Re-resolve after every file so cross-file DTC-REF/linked-DOP
+        // references settle once all parts are merged.
+        self.dtc_dops = resolve_dtc_raws(&self.dtc_raw)?;
         // Variant metadata and per-variant own definitions (base variants
         // first, then ECU variants that may inherit from them).
         for el in root.find_all("BASE-VARIANT") {
@@ -453,6 +724,11 @@ impl OdxDatabase {
                 .find_all("DIAG-SERVICE")
                 .iter()
                 .map(|e| parse_service(e))
+                .collect(),
+            dtc_raw: el
+                .find_all("DTC-DOP")
+                .iter()
+                .map(|e| parse_raw_dtc_dop(e))
                 .collect(),
         };
         self.variants.retain(|v| v.id != id);
@@ -531,6 +807,7 @@ impl OdxDatabase {
         let mut requests: Vec<(usize, usize, String, String, OdxMessage)> = Vec::new();
         let mut responses: Vec<(usize, usize, String, String, OdxMessage)> = Vec::new();
         let mut services: Vec<(usize, usize, String, String, OdxService)> = Vec::new();
+        let mut dtc_raws: Vec<(usize, usize, String, String, RawDtcDop)> = Vec::new();
         let mut order = 0usize;
         for (depth, variant) in chain.iter().enumerate() {
             let own = self.variant_own.get(&variant.id).unwrap_or(&empty);
@@ -566,16 +843,28 @@ impl OdxDatabase {
                 &variant.excluded_services,
                 |s| (s.id.clone(), s.short_name.clone()),
             );
+            merge_items(
+                &mut dtc_raws,
+                &own.dtc_raw,
+                depth,
+                &mut order,
+                &variant.excluded_dops,
+                |d| (d.id.clone(), d.short_name.clone()),
+            );
         }
+        let raw_dtc_dops: Vec<RawDtcDop> = finish_items(dtc_raws);
+        let dtc_dops = resolve_dtc_raws(&raw_dtc_dops)?;
         Ok(OdxDatabase {
             ecu_name: target.short_name.clone(),
             data_objects: finish_items(dops),
             requests: finish_items(requests),
             responses: finish_items(responses),
             services: finish_items(services),
+            dtc_dops,
             units: self.units.clone(),
             variants: Vec::new(),
             variant_own: BTreeMap::new(),
+            dtc_raw: Vec::new(),
         })
     }
 
@@ -671,6 +960,24 @@ impl OdxDatabase {
 
     pub fn response_by_id(&self, id: &str) -> Option<&OdxMessage> {
         self.responses.iter().find(|r| r.id == id)
+    }
+
+    /// Find a DTC-DOP by ODX ID or (case-insensitive) short name.
+    pub fn dtc_dop(&self, name_or_id: &str) -> Option<&OdxDtcDop> {
+        self.dtc_dops
+            .iter()
+            .find(|d| d.id == name_or_id)
+            .or_else(|| {
+                self.dtc_dops
+                    .iter()
+                    .find(|d| d.short_name.eq_ignore_ascii_case(name_or_id))
+            })
+    }
+
+    /// First DTC matching a 5-character code (or DTC short name) across
+    /// all DTC-DOPs in order.
+    pub fn dtc_by_code(&self, code: &str) -> Option<&OdxDtc> {
+        self.dtc_dops.iter().find_map(|dop| dop.dtc_by_code(code))
     }
 
     /// Service id byte from the request's constant at byte position 0.
@@ -1641,6 +1948,206 @@ mod tests {
         assert!(flat
             .decode_service_response(svc, &[0x62, 0x20, 0x01])
             .is_empty());
+    }
+
+    const DTC_DOP_FIXTURE: &str = r#"<ODX>
+ <DIAG-LAYER-CONTAINER>
+  <BASE-VARIANTS>
+   <BASE-VARIANT ID="base">
+    <SHORT-NAME>EMS</SHORT-NAME>
+    <DIAG-DATA-DICTIONARY-SPEC>
+     <DTC-DOPS>
+      <DTC-DOP ID="dop.base">
+       <SHORT-NAME>EngineDTCs</SHORT-NAME>
+       <DTCS>
+        <DTC ID="dtc.p0300">
+         <SHORT-NAME>P0300</SHORT-NAME>
+         <TROUBLE-CODE>768</TROUBLE-CODE>
+         <DISPLAY-TROUBLE-CODE>P0300</DISPLAY-TROUBLE-CODE>
+         <TEXT>Random/multiple cylinder misfire detected</TEXT>
+        </DTC>
+        <DTC ID="dtc.p0301">
+         <SHORT-NAME>P0301</SHORT-NAME>
+         <TROUBLE-CODE>769</TROUBLE-CODE>
+         <DISPLAY-TROUBLE-CODE>P0301</DISPLAY-TROUBLE-CODE>
+         <TEXT>Cylinder 1 misfire detected</TEXT>
+         <LEVEL>2</LEVEL>
+        </DTC>
+        <DTC ID="dtc.p0420" IS-TEMPORARY="true">
+         <SHORT-NAME>P0420</SHORT-NAME>
+         <TROUBLE-CODE>0x0420</TROUBLE-CODE>
+         <TEXT>Catalyst system efficiency below threshold (bank 1)</TEXT>
+        </DTC>
+        <DTC ID="dtc.u0100">
+         <SHORT-NAME>U0100</SHORT-NAME>
+         <TROUBLE-CODE>49408</TROUBLE-CODE>
+         <DISPLAY-TROUBLE-CODE>U0100</DISPLAY-TROUBLE-CODE>
+         <TEXT>Lost communication with ECM/PCM</TEXT>
+        </DTC>
+       </DTCS>
+      </DTC-DOP>
+     </DTC-DOPS>
+    </DIAG-DATA-DICTIONARY-SPEC>
+   </BASE-VARIANT>
+  </BASE-VARIANTS>
+  <ECU-VARIANTS>
+   <ECU-VARIANT ID="child_keep">
+    <SHORT-NAME>CHILD_KEEP</SHORT-NAME>
+    <PARENT-REFS><PARENT-REF ID-REF="base" /></PARENT-REFS>
+    <DIAG-DATA-DICTIONARY-SPEC>
+     <DTC-DOPS>
+      <DTC-DOP ID="dop.child">
+       <SHORT-NAME>ChildDTCs</SHORT-NAME>
+       <DTCS>
+        <DTC ID="dtc.child.302">
+         <SHORT-NAME>P0302</SHORT-NAME>
+         <TROUBLE-CODE>770</TROUBLE-CODE>
+         <DISPLAY-TROUBLE-CODE>P0302</DISPLAY-TROUBLE-CODE>
+         <TEXT>Cylinder 2 misfire detected</TEXT>
+        </DTC>
+        <DTC-REF ID-REF="dtc.p0301" />
+       </DTCS>
+       <LINKED-DTC-DOPS>
+        <LINKED-DTC-DOP>
+         <DTC-DOP-REF ID-REF="dop.base" />
+         <NOT-INHERITED-DTC-SNREFS>
+          <NOT-INHERITED-DTC-SNREF SHORT-NAME="P0300" />
+         </NOT-INHERITED-DTC-SNREFS>
+        </LINKED-DTC-DOP>
+       </LINKED-DTC-DOPS>
+      </DTC-DOP>
+     </DTC-DOPS>
+    </DIAG-DATA-DICTIONARY-SPEC>
+   </ECU-VARIANT>
+   <ECU-VARIANT ID="child_drop">
+    <SHORT-NAME>CHILD_DROP</SHORT-NAME>
+    <PARENT-REFS>
+     <PARENT-REF ID-REF="base">
+      <NOT-INHERITED-DOPS>
+       <NOT-INHERITED-DOP><DOP-BASE-SNREF SHORT-NAME="EngineDTCs" /></NOT-INHERITED-DOP>
+      </NOT-INHERITED-DOPS>
+     </PARENT-REF>
+    </PARENT-REFS>
+    <DIAG-DATA-DICTIONARY-SPEC>
+     <DTC-DOPS>
+      <DTC-DOP ID="dop.child_only">
+       <SHORT-NAME>OwnDTCs</SHORT-NAME>
+       <DTCS>
+        <DTC ID="dtc.child.303">
+         <SHORT-NAME>P0303</SHORT-NAME>
+         <TROUBLE-CODE>771</TROUBLE-CODE>
+         <TEXT>Cylinder 3 misfire detected</TEXT>
+        </DTC>
+       </DTCS>
+      </DTC-DOP>
+     </DTC-DOPS>
+    </DIAG-DATA-DICTIONARY-SPEC>
+   </ECU-VARIANT>
+  </ECU-VARIANTS>
+ </DIAG-LAYER-CONTAINER>
+</ODX>"#;
+
+    #[test]
+    fn dtc_dops_parse_codes_texts_and_lookup() {
+        let db = OdxDatabase::parse(DTC_DOP_FIXTURE).unwrap();
+        // The unflattened database holds every DTC-DOP in document order.
+        assert_eq!(db.dtc_dops.len(), 3);
+        let dop = db.dtc_dop("EngineDTCs").unwrap();
+        assert_eq!(dop.id, "dop.base");
+        assert_eq!(dop.short_name, "EngineDTCs");
+        assert_eq!(dop.dtcs.len(), 4);
+
+        let p0301 = dop.dtc_by_code("p0301").unwrap();
+        assert_eq!(p0301.id, "dtc.p0301");
+        assert_eq!(p0301.short_name, "P0301");
+        assert_eq!(p0301.trouble_code, 769);
+        assert_eq!(p0301.display_code.as_deref(), Some("P0301"));
+        assert_eq!(p0301.code(), "P0301");
+        assert_eq!(p0301.text, "Cylinder 1 misfire detected");
+        assert_eq!(p0301.level, Some(2));
+        assert!(!p0301.is_temporary);
+
+        // No DISPLAY-TROUBLE-CODE: derive the SAE code from TROUBLE-CODE
+        // (hex literal accepted too), IS-TEMPORARY attribute kept.
+        let p0420 = dop.dtc_by_code("P0420").unwrap();
+        assert_eq!(p0420.display_code, None);
+        assert_eq!(p0420.trouble_code, 0x0420);
+        assert_eq!(p0420.code(), "P0420");
+        assert!(p0420.is_temporary);
+        assert_eq!(p0420.level, None);
+
+        let u0100 = dop.dtc_by_short_name("U0100").unwrap();
+        assert_eq!(u0100.trouble_code, 0xC100);
+        assert_eq!(u0100.code(), "U0100");
+        assert_eq!(u0100.text, "Lost communication with ECM/PCM");
+
+        // Database-level lookup by ODX ID or short name, and by code.
+        assert_eq!(db.dtc_dop("dop.base").unwrap().short_name, "EngineDTCs");
+        assert_eq!(db.dtc_by_code("P0300").unwrap().text, "Random/multiple cylinder misfire detected");
+        assert!(db.dtc_by_code("P9999").is_none());
+        assert!(db.dtc_dop("nope").is_none());
+    }
+
+    #[test]
+    fn dtc_dops_resolve_refs_linked_inheritance_and_cycles() {
+        let db = OdxDatabase::parse(DTC_DOP_FIXTURE).unwrap();
+        let child = db.dtc_dop("ChildDTCs").unwrap();
+        // Effective DTCs: own P0302, DTC-REF P0301, then linked base DTCs
+        // minus NOT-INHERITED P0300 and duplicate short name P0301.
+        let codes: Vec<String> = child.dtcs.iter().map(|d| d.code()).collect();
+        assert_eq!(codes, vec!["P0302", "P0301", "P0420", "U0100"]);
+        assert_eq!(
+            child.dtc_by_code("P0301").unwrap().text,
+            "Cylinder 1 misfire detected"
+        );
+        assert!(child.dtc_by_code("P0300").is_none());
+
+        // Missing DTC-REF / linked targets are tolerated (no panic).
+        let tolerant = OdxDatabase::parse(
+            r#"<ODX><DIAG-LAYER-CONTAINER><BASE-VARIANTS><BASE-VARIANT ID="b"><SHORT-NAME>B</SHORT-NAME>
+            <DTC-DOPS><DTC-DOP ID="d"><SHORT-NAME>D</SHORT-NAME><DTCS>
+            <DTC-REF ID-REF="missing" />
+            </DTCS><LINKED-DTC-DOPS><LINKED-DTC-DOP><DTC-DOP-REF ID-REF="missing.dop" /></LINKED-DTC-DOP></LINKED-DTC-DOPS></DTC-DOP></DTC-DOPS>
+            </BASE-VARIANT></BASE-VARIANTS></DIAG-LAYER-CONTAINER></ODX>"#,
+        )
+        .unwrap();
+        assert_eq!(tolerant.dtc_dops.len(), 1);
+        assert!(tolerant.dtc_dops[0].dtcs.is_empty());
+
+        // Linked DTC-DOP cycle A -> B -> A is an error.
+        let cyclic = r#"<ODX><DIAG-LAYER-CONTAINER><BASE-VARIANTS><BASE-VARIANT ID="b"><SHORT-NAME>B</SHORT-NAME>
+        <DTC-DOPS>
+         <DTC-DOP ID="a"><SHORT-NAME>A</SHORT-NAME><DTCS><DTC ID="da"><SHORT-NAME>X</SHORT-NAME><TROUBLE-CODE>1</TROUBLE-CODE><TEXT>a</TEXT></DTC></DTCS>
+          <LINKED-DTC-DOPS><LINKED-DTC-DOP><DTC-DOP-REF ID-REF="b" /></LINKED-DTC-DOP></LINKED-DTC-DOPS></DTC-DOP>
+         <DTC-DOP ID="b"><SHORT-NAME>B</SHORT-NAME><DTCS><DTC ID="db"><SHORT-NAME>Y</SHORT-NAME><TROUBLE-CODE>2</TROUBLE-CODE><TEXT>b</TEXT></DTC></DTCS>
+          <LINKED-DTC-DOPS><LINKED-DTC-DOP><DTC-DOP-REF ID-REF="a" /></LINKED-DTC-DOP></LINKED-DTC-DOPS></DTC-DOP>
+        </DTC-DOPS>
+        </BASE-VARIANT></BASE-VARIANTS></DIAG-LAYER-CONTAINER></ODX>"#;
+        let err = OdxDatabase::parse(cyclic).unwrap_err().to_string();
+        assert!(err.contains("cyclic ODX DTC-DOP inheritance"), "{err}");
+    }
+
+    #[test]
+    fn dtc_dops_flatten_variant_inherits_and_respects_exclusions() {
+        let db = OdxDatabase::parse(DTC_DOP_FIXTURE).unwrap();
+        // Keep: inherits the base DTC-DOP, child DOP first (most-derived).
+        let keep = db.flatten_variant("CHILD_KEEP").unwrap();
+        assert_eq!(keep.dtc_dops.len(), 2);
+        assert_eq!(keep.dtc_dops[0].id, "dop.child");
+        let codes: Vec<String> = keep.dtc_dops[0].dtcs.iter().map(|d| d.code()).collect();
+        assert_eq!(codes, vec!["P0302", "P0301", "P0420", "U0100"]);
+        assert_eq!(
+            keep.dtc_by_code("P0420").unwrap().text,
+            "Catalyst system efficiency below threshold (bank 1)"
+        );
+        assert_eq!(keep.dtc_dops[1].id, "dop.base");
+
+        // Drop: NOT-INHERITED-DOPS excludes EngineDTCs; only own DTC-DOP.
+        let drop = db.flatten_variant("CHILD_DROP").unwrap();
+        assert_eq!(drop.dtc_dops.len(), 1);
+        assert_eq!(drop.dtc_dops[0].id, "dop.child_only");
+        assert_eq!(drop.dtc_dops[0].dtcs[0].code(), "P0303");
+        assert!(drop.dtc_by_code("P0301").is_none());
     }
 
     #[test]

@@ -3879,8 +3879,43 @@ fn run(parsed: &Parsed) -> Result<String> {
                     )
                 })
                 .collect();
+            let dtc_dops: Vec<String> = db
+                .dtc_dops
+                .iter()
+                .map(|dop| {
+                    let dtcs: Vec<String> = dop
+                        .dtcs
+                        .iter()
+                        .map(|d| {
+                            format!(
+                                "{{\"id\":\"{}\",\"short_name\":\"{}\",\"code\":\"{}\",\"trouble_code\":{},\"display_code\":{},\"text\":\"{}\",\"level\":{},\"is_temporary\":{}}}",
+                                esc(&d.id),
+                                esc(&d.short_name),
+                                esc(&d.code()),
+                                d.trouble_code,
+                                match &d.display_code {
+                                    Some(c) => format!("\"{}\"", esc(c)),
+                                    None => "null".to_string(),
+                                },
+                                esc(&d.text),
+                                match d.level {
+                                    Some(l) => l.to_string(),
+                                    None => "null".to_string(),
+                                },
+                                d.is_temporary
+                            )
+                        })
+                        .collect();
+                    format!(
+                        "{{\"id\":\"{}\",\"name\":\"{}\",\"dtcs\":[{}]}}",
+                        esc(&dop.id),
+                        esc(&dop.short_name),
+                        dtcs.join(",")
+                    )
+                })
+                .collect();
             Ok(format!(
-                "{{\"command\":\"odx\",\"file\":\"{}\",\"variant\":{},\"ecu_name\":\"{}\",\"variants\":[{}],\"data_objects\":{},\"requests\":{},\"responses\":{},\"services\":[{}],\"routines\":[{}]}}",
+                "{{\"command\":\"odx\",\"file\":\"{}\",\"variant\":{},\"ecu_name\":\"{}\",\"variants\":[{}],\"data_objects\":{},\"requests\":{},\"responses\":{},\"services\":[{}],\"routines\":[{}],\"dtc_dops\":[{}]}}",
                 esc(path),
                 match variant_arg {
                     Some(name) => format!("\"{}\"", esc(name)),
@@ -3892,7 +3927,8 @@ fn run(parsed: &Parsed) -> Result<String> {
                 db.requests.len(),
                 db.responses.len(),
                 services.join(","),
-                routines.join(",")
+                routines.join(","),
+                dtc_dops.join(",")
             ))
         }
         "lbl" => {
@@ -5357,6 +5393,56 @@ mod tests {
         parsed.args = vec!["lbl".into(), d.clone(), "999 999 999 ZZ".into()];
         assert!(run(&parsed).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn odx_dtc_dops_cli() {
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("openlaunch-cli-odx-dtc-{}.odx-d", std::process::id()));
+        let xml = r#"<ODX><DIAG-LAYER-CONTAINER><BASE-VARIANTS><BASE-VARIANT ID="b"><SHORT-NAME>EMS</SHORT-NAME>
+<DIAG-DATA-DICTIONARY-SPEC><DTC-DOPS><DTC-DOP ID="dop.base"><SHORT-NAME>EngineDTCs</SHORT-NAME><DTCS>
+<DTC ID="dtc.p0301"><SHORT-NAME>P0301</SHORT-NAME><TROUBLE-CODE>769</TROUBLE-CODE><DISPLAY-TROUBLE-CODE>P0301</DISPLAY-TROUBLE-CODE><TEXT>Cylinder 1 misfire detected</TEXT><LEVEL>2</LEVEL></DTC>
+<DTC ID="dtc.p0420" IS-TEMPORARY="true"><SHORT-NAME>P0420</SHORT-NAME><TROUBLE-CODE>1056</TROUBLE-CODE><TEXT>Catalyst efficiency low</TEXT></DTC>
+</DTCS></DTC-DOP></DTC-DOPS></DIAG-DATA-DICTIONARY-SPEC>
+</BASE-VARIANT></BASE-VARIANTS><ECU-VARIANTS><ECU-VARIANT ID="c"><SHORT-NAME>CHILD</SHORT-NAME><PARENT-REFS><PARENT-REF ID-REF="b"/></PARENT-REFS>
+<DIAG-DATA-DICTIONARY-SPEC><DTC-DOPS><DTC-DOP ID="dop.child"><SHORT-NAME>ChildDTCs</SHORT-NAME><DTCS>
+<DTC ID="dtc.p0302"><SHORT-NAME>P0302</SHORT-NAME><TROUBLE-CODE>770</TROUBLE-CODE><TEXT>Cylinder 2 misfire detected</TEXT></DTC>
+</DTCS><LINKED-DTC-DOPS><LINKED-DTC-DOP><DTC-DOP-REF ID-REF="dop.base"/><NOT-INHERITED-DTC-SNREFS><NOT-INHERITED-DTC-SNREF SHORT-NAME="P0420"/></NOT-INHERITED-DTC-SNREFS></LINKED-DTC-DOP></LINKED-DTC-DOPS></DTC-DOP></DTC-DOPS></DIAG-DATA-DICTIONARY-SPEC>
+</ECU-VARIANT></ECU-VARIANTS></DIAG-LAYER-CONTAINER></ODX>"#;
+        std::fs::write(&path, xml).unwrap();
+        let p = path.to_string_lossy().to_string();
+
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec!["odx".into(), p.clone()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"dtc_dops\":["), "{out}");
+        assert!(
+            out.contains("\"code\":\"P0301\",\"trouble_code\":769,\"display_code\":\"P0301\",\"text\":\"Cylinder 1 misfire detected\",\"level\":2,\"is_temporary\":false"),
+            "{out}"
+        );
+        assert!(out.contains("\"code\":\"P0420\",\"trouble_code\":1056,\"display_code\":null"), "{out}");
+        assert!(out.contains("\"is_temporary\":true"), "{out}");
+
+        // Flattened child: own P0302 then inherited P0301, excluded P0420.
+        parsed.args = vec!["odx".into(), p.clone(), "CHILD".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"name\":\"ChildDTCs\""), "{out}");
+        assert!(out.contains("\"name\":\"EngineDTCs\""), "{out}");
+        assert!(out.contains("Cylinder 2 misfire detected"), "{out}");
+        assert!(out.contains("Cylinder 1 misfire detected"), "{out}");
+        // Child's effective DTC list excludes P0420 (the inherited base
+        // DTC-DOP still lists it in its own dtcs array).
+        let child_seg = out
+            .split("\"name\":\"ChildDTCs\"")
+            .nth(1)
+            .expect("ChildDTCs segment");
+        let child_seg = child_seg
+            .split("{\"id\":\"dop.base\"")
+            .next()
+            .expect("base DOP after child");
+        assert!(!child_seg.contains("Catalyst efficiency low"), "{child_seg}");
+        assert!(!child_seg.contains("\"P0420\""), "{child_seg}");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

@@ -918,6 +918,25 @@ decoding follows a truncation rule: trailing parameters that do not
 fully fit the received record stop the scan (the decodable prefix is
 kept).
 
+DTC-DOP descriptions: `<DTC-DOP>` elements are parsed into
+`OdxDatabase::dtc_dops` (`OdxDtcDop { id, short_name, dtcs }`). Each
+`<DTC>` inside `<DTCS>` yields an `OdxDtc` (`id`, `short_name`,
+`trouble_code` decimal or `0x…` hex, optional `display_code`, `text`
+from `<TEXT>`/`<DESC>`, optional `level`, `is_temporary` from
+`IS-TEMPORARY`); `OdxDtc::code()` uses the explicit
+`DISPLAY-TROUBLE-CODE` when present, else decodes the 2-byte SAE J2012
+`TROUBLE-CODE` (`0x0301` → `P0301`). `<DTC-REF>` resolves against DTC
+definitions in the same DB (including across merged `.odx-d` files) and
+`<LINKED-DTC-DOPS>` inherits a referenced DTC-DOP's list: local DTCs
+win by short name, `NOT-INHERITED-DTC-SNREFS` drop names, missing refs
+are tolerated and cycles error. DTC-DOPs participate in variant
+`flatten_variant` (inherited from parents, `NOT-INHERITED-DOPS` filters
+them, most-derived first); the `odx` CLI JSON now includes `dtc_dops`
+with resolved codes/texts. Shape follows odxtools'
+`DtcDop`/`DiagnosticTroubleCode` XML (MIT); currently fixture-verified —
+the local `somersault` sample has no DTC-DOP elements. Lookups:
+`dtc_dop(name_or_id)`, `dtc_by_code(code)`, `OdxDtcDop::dtc_by_code`.
+
 ```sh
 cargo run -p openlaunch-cli --bin openlaunch-cli -- odx path/to/database.odx-d
 cargo run -p openlaunch-cli --bin openlaunch-cli -- odx path/to/database.odx-d my_ecu_variant

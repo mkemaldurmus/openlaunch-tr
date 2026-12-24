@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 244 core + 23 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 247 core + 24 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 
@@ -84,7 +84,7 @@ milestone and keep the numbers honest.
 | `ddt4all_ecu.rs` | ddt4all XML/JSON ECU importer, `ImportedTransport` simulator, `EcuIndex` auto-ident (5,674 files in ~39 s), guided `run_service_request` |
 | `obdb.rs` | OBDb signalset importer (Mode $22 + any-mode `request_payload`/`read_live_command`, bit signals, `battery_signals`, `live_command_matching`) |
 | `obdex.rs` | OBDex enriched YAML importer + lookup (9,533 entries) |
-| `odx.rs` | ODX-D importer: base/ECU variants (parent refs, NOT-INHERITED lists, `flatten_variant`), DATA-OBJECT-PROP (LINEAR + TEXTTABLE compu, units), requests/responses/services, payload builder, `decode_service_response` (TEXTTABLE labels, truncated-response prefix rule), `run_service` guided execution, routine extraction, `parse_dir` (unpacked `.pdx`) + `parse_pdx` (system `unzip`) |
+| `odx.rs` | ODX-D importer: base/ECU variants (parent refs, NOT-INHERITED lists, `flatten_variant`), DATA-OBJECT-PROP (LINEAR + TEXTTABLE compu, units), requests/responses/services, payload builder, `decode_service_response` (TEXTTABLE labels, truncated-response prefix rule), `run_service` guided execution, routine extraction, DTC-DOP descriptions (`dtc_dops`, DTC-REF, linked DOP inheritance with NOT-INHERITED-DTC-SNREFS, cycles error), `parse_dir` (unpacked `.pdx`) + `parse_pdx` (system `unzip`) |
 | `lbl.rs` | VCDS `.lbl` parser (blocks/fields/extra columns, adaptation `A`-blocks, `REDIRECT` lines), `normalize_part_number`, `pattern_matches` (`?`/`*`, suffix vs full PN), `resolve_in_dir` (specific → generic → `XX-addr` fallback, chains ≤10 hops, cycle/missing-target errors) |
 
 ### CLI surface (see `USAGE` in `crates/openlaunch-cli/src/main.rs`)
@@ -271,6 +271,18 @@ milestone and keep the numbers honest.
       VCDS label (`jazdw/vag-blocks` `03G-906-018-DT.lbl`, local-only):
       85 blocks (69 measuring, 16 adaptation) and redirect from generic
       `03G-906-018.LBL` via `BMN` → real DT file.
+- [x] ODX DTC-DOP descriptions (`odx.rs`, TDD): parse `<DTC-DOP>` /
+      `<DTCS>` (`DTC` with `TROUBLE-CODE` decimal or `0x…` hex,
+      `DISPLAY-TROUBLE-CODE`, `TEXT`/`DESC`, `LEVEL`, `IS-TEMPORARY`,
+      `DTC-REF`) into `OdxDtcDop`/`OdxDtc`; `OdxDtc::code()` uses display
+      code or decodes 2-byte SAE J2012 (`0x0301` → P0301); linked
+      `LINKED-DTC-DOPS` inherit DTCs with local/short-name precedence and
+      `NOT-INHERITED-DTC-SNREFS` exclusions; missing refs tolerated,
+      linked-DOP cycles error; DTC-DOPs merge in `flatten_variant`
+      (inherited + `NOT-INHERITED-DOPS` filtering, cross-file refs settle
+      when `.pdx`/dir files merge). Lookups `dtc_dop`/`dtc_by_code`;
+      `odx` CLI JSON gains `dtc_dops`; fixture-verified (odxtools MIT XML
+      shape; real `somersault` sample has no DTC-DOPs).
 - [x] ODX-D depth: TEXTTABLE compu-methods (raw ranges → labels, applied as
       `text` in `run-odx`/`live-odx` via `decode_service_response`, verified
       on the `park/reverse/drive` fixture and the simulator 0x2002 raw 129 →
@@ -364,14 +376,11 @@ v04.04 headers, filter format cross-checked against MIT-licensed
      set-equality + sorted tests. Next batches: P01xx/P02xx/P03xx injector &
      ignition, P2xxx powertrain, B/C/U body/chassis/network codes. Optional
      `tr` field in OBDex importer when local YAML has one.
-2. **ODX-D depth — remaining** (small)
-   - DTC-DOP descriptions (fault codes from ODX DTC-DOP elements).
-     (done: TEXTTABLE compu-methods; variant inheritance + exclusions via
-     `flatten_variant`; response truncation prefix rule; `parse_dir` for
-     unpacked `.pdx`; `parse_pdx` via system `unzip`; `decode_service_response`)
-3. **KWP1281 real KKL serial link** (medium; hardware-dependent)
+2. **KWP1281 real KKL serial link** (medium; hardware-dependent)
    - A bit-bang 5-baud init + 10.4k serial KKL backend behind `Kwp1281Line`
      (needs a real FTDI KKL 409.1 adapter to validate; simulator is done).
+   - ODX-D depth is complete: TEXTTABLE compu, variant inheritance +
+     truncation, `.pdx`/dir reading and DTC-DOP descriptions are done.
 
 ### P1 — hardware validation (blocked until adapter/DLL/vehicle exists)
 - Run `--elm /dev/ttyUSB0@115200` against a real vLinker FS/OBDLink adapter;
@@ -433,12 +442,13 @@ simulator subset, the VW/Audi SA2 seed-key VM, the Torque equation
 evaluator, the read-only DBC decoder, the UDS robustness work (NRC 0x78
 pending, session/SecurityAccess restore after reset), the 3-tier DTC
 resolver, the hidden-signal correlation tool, ODX variant inheritance /
-truncation, the third TR DTC batch (353 builtin codes) and the VCDS `.lbl`
-parser with `REDIRECT` chains are done. Next from §9/P0: **another TR DTC
-batch**, then remaining items (ODX DTC-DOP, Automotive-9 data after license
-check, `.x431` import, optional MCP endpoint); each with TDD red → green,
-simulator/fixture smoke, README + CI updates, commit+push, and both-OS CI
-verification. Everything P1 waits on physical hardware.
+truncation, the third TR DTC batch (353 builtin codes), the VCDS `.lbl`
+parser with `REDIRECT` chains and ODX DTC-DOP descriptions are done. Next
+from §9/P0: **another TR DTC batch**, then remaining items (Automotive-9
+data after license check, `.x431` import after license check, optional MCP
+endpoint); each with TDD red → green, simulator/fixture smoke, README + CI
+updates, commit+push, and both-OS CI verification. Everything P1 waits on
+physical hardware.
 
 ---
 
