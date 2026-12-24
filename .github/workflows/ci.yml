@@ -163,6 +163,10 @@ jobs:
           mkdir -p /tmp/vag-fixture/caruspex && printf '%s\n' '001,0,Title' '001,1,Field' > /tmp/vag-fixture/000-000-001-AA.lbl && printf '%s\n' 'BO_ 256 Engine: 8 ECU' ' SG_ Rpm : 0|16@1+ (0.25,0) [0|16383.75] "rpm" ECU' > /tmp/vag-fixture/sample.dbc && printf '%s\n' '# header' > /tmp/vag-fixture/caruspex/x.csv
           ./target/release/openlaunch-cli oem-vag /tmp/vag-fixture | grep -q '"models_total":36'
           ./target/release/openlaunch-cli oem-vag /tmp/vag-fixture | grep -q '"dbc_messages":1,"dbc_signals":1'
+          mkdir -p /tmp/ford-fixture/caruspex /tmp/ford-fixture/dtc /tmp/ford-fixture/obdb/Ford-Focus /tmp/ford-auto9 && printf '%s\n' 'BO_ 256 PCM: 8 PCM' ' SG_ Rpm : 0|16@1+ (0.25,0) [0|16383.75] "rpm" PCM' > /tmp/ford-fixture/sample.dbc && printf '%s\n' '# header' > /tmp/ford-fixture/caruspex/ford.csv && printf '%s\n' '{}' > /tmp/ford-fixture/dtc/ford.json && printf '%s\n' '{"commands":[{"hdr":"7E0","cmd":{"22":"2001"},"signals":[{"id":"RPM","name":"Engine speed","fmt":{"len":16,"div":4,"unit":"rpm"}}]}]}' > /tmp/ford-fixture/obdb/Ford-Focus/default.json && printf '%s\n' '{"P0301":"Ford misfire"}' > /tmp/ford-auto9/Ford.json
+          ./target/release/openlaunch-cli oem-ford /tmp/ford-fixture | grep -q '"models_total":22'
+          ./target/release/openlaunch-cli oem-ford /tmp/ford-fixture | grep -q '"dbc_messages":1,"dbc_signals":1'
+          ./target/release/openlaunch-cli oem-ford /tmp/ford-fixture dtc P0301 /tmp/ford-auto9 | grep -q 'Ford misfire'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":1,"dtc_source":"brand:renault"'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":2,"dtc_source":"family:dacia"'
           ./target/release/openlaunch-cli dtc-info renault 0 | grep -q '"dtc_tier":3,"dtc_source":"builtin"'

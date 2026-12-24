@@ -582,3 +582,11 @@ Dokunulan dosyalar:
 - `brands.rs`'de `mazda` statik marka paketi yok; istenirse ayrı iş olarak
   eklenebilir (bu iş paketi kapsamı dışı).
 - Sonraki marka: **#5 GM / Opel**.
+
+## 8. Ana ajan entegrasyonu (2026-12-24, main)
+
+- Worktree branch `feat/ford` (`439100e`) -> `main` merge; ana ajan CLI/MCP entegrasyonu: `oem-ford <ford_dir> [dtc <code> [auto9_dir]]` (`main.rs`), MCP whitelist'e `oem-ford` eklendi; CI fixture smoke satırları (`.github/workflows/ci.yml`) eklendi.
+- Ana dal gerçek smoke:
+  - `oem-ford data/ford` -> 22 model (12 Tier A + 10 Tier B; Ford 13, Mazda 9); sources: 11 DBC → 993 mesaj / 7.954 sinyal, 9 Caruspex, 22 OBDb repo → 5.016 komut / 5.477 sinyal, 7 DTC JSON, 75 diğer (124 dosya / 4,03 MiB).
+  - `oem-ford data/ford dtc P0301 data/automotive9` -> `Ford: Cylinder #1 Misfire Detected` (Mazda sözlüğü yok; Automotive-9'a Mazda eklenince otomatik).
+- Toplam ana dal testleri (Stellantis entegrasyonu öncesi): **291 core + 33 CLI** yeşil.
