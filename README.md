@@ -232,6 +232,7 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-status renault      # MI
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-read renault 0C    # RPM
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-live renault 0C,05,42 5 --interval-ms 200
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-dtc renault all    # stored + pending + permanent
+cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-mode06 renault     # Mode $06 monitor test results
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-freeze renault
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-info renault       # VIN, CalID, CVN, ECU name
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-clear-dtc renault  # sim: works

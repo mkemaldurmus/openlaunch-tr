@@ -61,6 +61,57 @@ impl MonitorStatus {
     }
 }
 
+/// One Mode $06 on-board monitor test result.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mode06Result {
+    pub test_id: u8,
+    pub component_id: u8,
+    /// Minimum permitted test value (limit bytes are sign-magnitude /256).
+    pub min: f64,
+    /// Maximum permitted test value.
+    pub max: f64,
+    /// Measured test value (sign-magnitude word /256).
+    pub value: f64,
+}
+
+/// Decode a Mode $06 limit byte (sign-magnitude, scaled by 1/256).
+pub fn decode_mode06_limit(byte: u8) -> f64 {
+    let mag = (byte & 0x7F) as f64 / 256.0;
+    if byte & 0x80 != 0 {
+        -mag
+    } else {
+        mag
+    }
+}
+
+/// Encode a Mode $06 limit byte (clamped to ±127/256).
+pub fn encode_mode06_limit(value: f64) -> u8 {
+    let mag = (value.abs() * 256.0).round().min(127.0) as u8;
+    if value < 0.0 && mag > 0 {
+        mag | 0x80
+    } else {
+        mag
+    }
+}
+
+/// Decode a Mode $06 test-value word (sign-magnitude, scaled by 1/256).
+pub fn decode_mode06_value(bytes: &[u8; 2]) -> f64 {
+    let mag = (((bytes[0] & 0x7F) as u16) << 8 | bytes[1] as u16) as f64 / 256.0;
+    if bytes[0] & 0x80 != 0 {
+        -mag
+    } else {
+        mag
+    }
+}
+
+/// Encode a Mode $06 test-value word (clamped to ±32767/256).
+pub fn encode_mode06_value(value: f64) -> [u8; 2] {
+    let mag = (value.abs() * 256.0).round().min(32767.0) as u16;
+    let hi = ((mag >> 8) as u8) & 0x7F;
+    let sign = if value < 0.0 && mag > 0 { 0x80 } else { 0 };
+    [sign | hi, (mag & 0xFF) as u8]
+}
+
 /// Freeze-frame snapshot (Mode 02) with the triggering DTC and available PIDs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FreezeFrame {
@@ -753,6 +804,56 @@ impl<'a, T: Transport> ObdClient<'a, T> {
     }
 
     /// Mode 07: pending DTCs.
+    /// Mode $06: supported monitor test ids (`06 00`).
+    pub fn supported_tests(&mut self) -> Result<Vec<u8>> {
+        let (_, data) = self.raw_request(&[0x06, 0x00])?;
+        if data.len() < 2 || data[1] != 0x00 {
+            return Err(Error::Protocol(
+                "unexpected Mode $06 supported-tests response".into(),
+            ));
+        }
+        Ok(data[2..].to_vec())
+    }
+
+    /// Mode $06: supported component ids for one test (`06 <tid> 00`).
+    pub fn supported_components(&mut self, test_id: u8) -> Result<Vec<u8>> {
+        let (_, data) = self.raw_request(&[0x06, test_id, 0x00])?;
+        if data.len() < 3 || data[1] != test_id || data[2] != 0x00 {
+            return Err(Error::Protocol(
+                "unexpected Mode $06 supported-components response".into(),
+            ));
+        }
+        Ok(data[3..].to_vec())
+    }
+
+    /// Mode $06: one test result (`06 <tid> <cid>`) with min/max/value.
+    pub fn read_test(&mut self, test_id: u8, component_id: u8) -> Result<Mode06Result> {
+        let (_, data) = self.raw_request(&[0x06, test_id, component_id])?;
+        if data.len() < 7 || data[1] != test_id || data[2] != component_id {
+            return Err(Error::Protocol(format!(
+                "unexpected Mode $06 result for test 0x{test_id:02X} component 0x{component_id:02X}"
+            )));
+        }
+        Ok(Mode06Result {
+            test_id,
+            component_id,
+            min: decode_mode06_limit(data[3]),
+            max: decode_mode06_limit(data[4]),
+            value: decode_mode06_value(&[data[5], data[6]]),
+        })
+    }
+
+    /// Mode $06: walk every supported test/component and read results.
+    pub fn all_test_results(&mut self) -> Result<Vec<Mode06Result>> {
+        let mut out = Vec::new();
+        for test_id in self.supported_tests()? {
+            for component_id in self.supported_components(test_id)? {
+                out.push(self.read_test(test_id, component_id)?);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn pending_dtcs(&mut self) -> Result<Vec<String>> {
         let data = self.obd_request(&[0x07])?;
         decode_dtc_list(&data[1..])
@@ -1165,5 +1266,57 @@ mod tests {
         let mut obd = ObdClient::with_request_id(&mut mock, SafetyMode::RealReadOnly, req);
         assert_eq!(obd.read_pid(0x0D).unwrap().value, Some(0.0));
         assert_eq!(obd.read_vin().unwrap(), brand.vin);
+    }
+
+    #[test]
+    fn mode06_fixed_point_codec_roundtrips() {
+        // Limits: sign-magnitude byte scaled by 1/256.
+        assert_eq!(decode_mode06_limit(0x60), 0.375);
+        assert_eq!(decode_mode06_limit(0xE0), -0.375);
+        assert_eq!(decode_mode06_limit(0x00), 0.0);
+        assert_eq!(encode_mode06_limit(0.375), 0x60);
+        assert_eq!(encode_mode06_limit(-0.375), 0xE0);
+        assert_eq!(encode_mode06_limit(0.0), 0x00);
+        // Values: sign-magnitude word scaled by 1/256.
+        assert_eq!(decode_mode06_value(&[0x00, 0x80]), 0.5);
+        assert_eq!(decode_mode06_value(&[0x80, 0x10]), -0.0625);
+        assert_eq!(encode_mode06_value(0.5), [0x00, 0x80]);
+        assert_eq!(encode_mode06_value(-0.0625), [0x80, 0x10]);
+        assert_eq!(encode_mode06_value(0.0), [0x00, 0x00]);
+        for v in [0.125, -0.25, 0.24609375, -0.375] {
+            assert_eq!(decode_mode06_value(&encode_mode06_value(v)), v);
+        }
+    }
+
+    #[test]
+    fn sim_mode06_walk_supported_and_results() {
+        let brand = by_id("renault").unwrap();
+        for mode in [SafetyMode::Simulation, SafetyMode::RealReadOnly] {
+            let mut mock = MockTransport::new(brand);
+            let mut obd = ObdClient::new(&mut mock, mode);
+            assert_eq!(obd.supported_tests().unwrap(), vec![0x01, 0x02, 0x04]);
+            assert_eq!(obd.supported_components(0x01).unwrap(), vec![0x01, 0x02]);
+            assert_eq!(obd.supported_components(0x04).unwrap(), vec![0x01, 0x02, 0x03]);
+
+            let one = obd.read_test(0x01, 0x01).unwrap();
+            assert_eq!(one.test_id, 0x01);
+            assert_eq!(one.component_id, 0x01);
+            // Limits are sign-magnitude bytes scaled by 1/256 (max ±127/256).
+            assert_eq!(one.min, -0.49609375);
+            assert_eq!(one.max, 0.49609375);
+            assert_eq!(one.value, 0.125);
+
+            let all = obd.all_test_results().unwrap();
+            assert_eq!(all.len(), 6);
+            let neg = all.iter().find(|r| r.test_id == 0x04 && r.component_id == 0x02).unwrap();
+            assert_eq!(neg.value, -0.0625);
+            assert_eq!(neg.min, -0.125);
+            assert_eq!(neg.max, 0.25);
+
+            match obd.read_test(0x7F, 0x01) {
+                Err(Error::Nrc { service: 0x06, code: 0x31 }) => {}
+                other => panic!("expected NRC 0x31, got {other:?}"),
+            }
+        }
     }
 }

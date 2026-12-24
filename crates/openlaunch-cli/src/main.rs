@@ -66,6 +66,7 @@ commands:\n\
   obd-live <brand> <pid_hex,pid_hex,...> [samples]   sample PIDs (default 1; --interval-ms)\n\
   obd-log <brand> <pid_hex,...> <samples> <out.jsonl> log live PID samples as JSON Lines\n\
   obd-dtc <brand> [stored|pending|permanent|all]     generic OBD-II DTCs + descriptions\n\
+  obd-mode06 <brand>                                 Mode $06 monitor test results (all supported tests)\n\
   obd-clear-dtc <brand>                              OBD Mode 04 (blocked in --mode real)\n\
   obd-freeze <brand>                                 Mode 02 freeze-frame DTC + PIDs\n\
   obd-info <brand>                                   Mode 09 VIN, calibration IDs, CVN, ECU name\n\
@@ -1981,6 +1982,33 @@ fn run(parsed: &Parsed) -> Result<String> {
                 esc(brand.id),
                 parsed.mode.as_str(),
                 sections.join(",")
+            ))
+        }
+        "obd-mode06" => {
+            let brand = brand(args.get(1))?;
+            let mut transport = open_transport(parsed, brand)?;
+            let mut obd = ObdClient::new(&mut transport, parsed.mode);
+            let results = obd.all_test_results()?;
+            let list: Vec<String> = results
+                .iter()
+                .map(|r| {
+                    format!(
+                        "{{\"test_id\":\"0x{:02X}\",\"component_id\":\"0x{:02X}\",\"min\":{},\"max\":{},\"value\":{},\"pass\":{}}}",
+                        r.test_id,
+                        r.component_id,
+                        r.min,
+                        r.max,
+                        r.value,
+                        r.value >= r.min && r.value <= r.max
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"obd-mode06\",\"brand\":\"{}\",\"mode\":\"{}\",\"count\":{},\"tests\":[{}]}}",
+                esc(brand.id),
+                parsed.mode.as_str(),
+                list.len(),
+                list.join(",")
             ))
         }
         "obd-clear-dtc" => {

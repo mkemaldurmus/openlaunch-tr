@@ -816,6 +816,27 @@ fn obd_dtc_pairs(brand: &BrandProfile) -> Result<Vec<u8>> {
 
 /// SAE J1979 handler (Modes 01, 02, 03, 04, 07, 09, 0A) for the simulator's
 /// engine ECU.
+/// Simulated Mode $06 monitor tests:
+/// `(test_id, [(component_id, (min, max, value))])`.
+pub const SIM_MODE06_TESTS: &[(u8, &[(u8, (f64, f64, f64))])] = &[
+    (
+        0x01,
+        &[
+            (0x01, (-0.49609375, 0.49609375, 0.125)),
+            (0x02, (-0.25, 0.375, 0.25)),
+        ],
+    ),
+    (0x02, &[(0x01, (0.0, 0.25, 0.125))]),
+    (
+        0x04,
+        &[
+            (0x01, (-0.375, 0.375, 0.0)),
+            (0x02, (-0.125, 0.25, -0.0625)),
+            (0x03, (-0.25, 0.25, 0.24609375)),
+        ],
+    ),
+];
+
 fn handle_obd(ecu: &mut SimEcu, brand: &BrandProfile, payload: &[u8], tick: u32) -> Result<Vec<u8>> {
     let sid = payload[0];
     let cleared = ecu.dtcs_cleared;
@@ -871,6 +892,43 @@ fn handle_obd(ecu: &mut SimEcu, brand: &BrandProfile, payload: &[u8], tick: u32)
         0x04 => {
             ecu.dtcs_cleared = true;
             vec![0x44]
+        }
+        0x06 => {
+            if payload.len() < 2 {
+                nrc(0x06, 0x13)
+            } else if payload[1] == 0x00 {
+                let mut r = vec![0x46, 0x00];
+                r.extend(SIM_MODE06_TESTS.iter().map(|(tid, _)| *tid));
+                r
+            } else if payload.len() < 3 {
+                nrc(0x06, 0x13)
+            } else {
+                let tid = payload[1];
+                let cid = payload[2];
+                match SIM_MODE06_TESTS.iter().find(|(t, _)| *t == tid) {
+                    None => nrc(0x06, 0x31),
+                    Some((_, comps)) => {
+                        if cid == 0x00 {
+                            let mut r = vec![0x46, tid, 0x00];
+                            r.extend(comps.iter().map(|(c, _)| *c));
+                            r
+                        } else {
+                            match comps.iter().find(|(c, _)| *c == cid) {
+                                Some((_, (min, max, value))) => {
+                                    let mut r = vec![0x46, tid, cid];
+                                    r.push(crate::obd::encode_mode06_limit(*min));
+                                    r.push(crate::obd::encode_mode06_limit(*max));
+                                    r.extend_from_slice(
+                                        &crate::obd::encode_mode06_value(*value),
+                                    );
+                                    r
+                                }
+                                None => nrc(0x06, 0x31),
+                            }
+                        }
+                    }
+                }
+            }
         }
         0x07 => {
             let mut r = vec![0x47];
