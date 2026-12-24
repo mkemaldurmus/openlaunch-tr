@@ -765,3 +765,11 @@ repo listesinde mevcut, bu iş paketinde indirilmedi), `SenseiIssei/Caruspex`
 (mevcut `data/automotive9/Ford.json`), `kierandrewett/obd` (`ford.json`, `mazda.json`),
 `HaulLogic/obd2-core`, FORScan/As-Built arşivleri. `data/ford/` bu iş paketinde
 oluşturulmadı (paralel `wt-ford` çalışmasına bırakıldı).
+
+## Ana ajan entegrasyonu (2026-12-24, main)
+
+- Worktree branch `feat/stellantis` (`d5c9cc4`) -> `main` merge (`54e6b92`; `lib.rs` çakışması `oem_renault` + `oem_stellantis` + `oem_ford` + `oem_vag` birlikte çözüldü). Ana ajan CLI/MCP entegrasyonu: `oem-stellantis <stellantis_dir> [dtc <code> [auto9_dir]]` (`main.rs`), MCP whitelist'e `oem-stellantis` eklendi; CI fixture smoke satırları (`.github/workflows/ci.yml`).
+- Ana dal gerçek smoke:
+  - `oem-stellantis data/stellantis` -> `models_total=50` (30 Tier A + 20 Tier B; 13 marka); `sources`: 9 DBC → 273 mesaj / 1.200 sinyal, 12 Caruspex, 111 OBDb repo → 16.774 komut / 28.581 sinyal, 37 DTC JSON, 386 diğer (555 dosya / 14,40 MiB).
+  - `oem-stellantis data/stellantis dtc P1172 data/automotive9` -> 4 kayıt (`Fiat`, `AlfaRomeo`, `Chrysler`, `GM`).
+- Toplam ana dal testleri: **296 core + 34 CLI** yeşil (Renault 6 + VAG 5 + Ford 5 + Stellantis 5 modül testi + 2 parser + 4 CLI komut testi + mevcut testler).
