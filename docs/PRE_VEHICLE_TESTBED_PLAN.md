@@ -117,14 +117,11 @@
 ## 7. OpenCode için Hazır WP11 `/goal` Prompt'u
 
 ```text
-/goal WP10'dan açık kalan son SQLite şeridini (wt-wp10-unified-sqlite) tamamlayıp merge et, ardından WP11 araç-öncesi doğrulama, 3 gerçek ISO bug düzeltmesi ve çapraz test pipeline'ını docs/PRE_VEHICLE_TESTBED_PLAN.md ve AGENTS.md kurallarına göre tamamla.
+/goal WP11 araç-öncesi doğrulama, 3 gerçek ISO bug düzeltmesi ve çapraz test pipeline'ını docs/PRE_VEHICLE_TESTBED_PLAN.md ve AGENTS.md kurallarına göre tamamla.
 
-ADIM 0 — Açık kalan WP10 SQLite şeridini kaybetmeden kapat (`/home/kemal/Desktop/wt-wp10-unified-sqlite`):
-- `/home/kemal/Desktop/wt-wp10-unified-sqlite/tools/build_unified_sqlite.py` (157 KB) zaten yazılmış ve `/home/kemal/Desktop/openlaunch-tr/data/openlaunch_unified.sqlite` (146 MB: 86.989 DTC, 64.948 DID/PID, 4.014 rutin, 3.729 ECU, 3.627 PROXI/coding, 2.828 seed-key ref) üretilmiş durumda — SAKIN silme!
-- O worktree içinde `tools/test_unified_sqlite.py` dosyasını yaz (stdlib `sqlite3`; şemayı, tablo sayılarını, FTS5 `<10 ms` sorgu hızını ve tüm satırlarda `vehicle_verified == 0` kuralını doğrulasın), çalıştır, `tools/build_unified_sqlite.py` + `tools/test_unified_sqlite.py` dosyalarını commit et (`__pycache__` ve `data` symlink hariç), `main`'e merge et ve `wt-wp10-unified-sqlite` worktree'sini temizce kaldır.
-- `git status` temiz ve `cargo test --workspace --offline --locked` yeşil olduğunu doğrula.
+Ön koşul: WP10 main üzerinde tamamlanmış (`7690a9d`+, 492 core + 57 CLI + `tools/test_unified_sqlite.py` yeşil), `git status` temiz ve `cargo test --workspace --offline --locked` yeşil olmalı; değilse dur ve bildir.
 
-ADIM 1 — WP11 paralel çalıştırma kuralları:
+Paralel çalıştırma kuralları:
 - `docs/PRE_VEHICLE_TESTBED_PLAN.md` §6'daki 4 izole şeridi (wp11-proto-fixes, wp11-fault-sim, wp11-vectors, wp11-cross-pipeline) ayrı `git worktree` ve ayrı dallarda subagent'lara paralel ver.
 - Her worktree'de `ln -s /home/kemal/Desktop/openlaunch-tr/data data` oluştur; `CARGO_TARGET_DIR` paylaşma.
 - `openlaunch-core` `std-only` kalır; yeni crate ekleme, ağ indirmesi yapma, `git push` yapma.
