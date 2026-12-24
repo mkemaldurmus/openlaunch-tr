@@ -1,0 +1,307 @@
+# OpenLaunch-TR — Living Plan & Status
+
+**Last updated:** 2026-12-24 · **HEAD:** `b5282ce` · **Tests:** 161 core + 12 CLI (all green, Linux + Windows CI)
+**Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
+**Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
+
+This file is the living plan. It supersedes the status parts of
+`OpenLaunch_TR_Implementation_Guide.md` (the original blueprint, kept for the
+hardware kit and brand-by-brand reference tables). Update this file at every
+milestone and keep the numbers honest.
+
+---
+
+## 1. Goal & hard constraints
+
+- Personal, multi-brand automotive diagnostic platform, simulator-first, Linux
+  first (Windows build kept working).
+- **std-only Rust**: zero external crates. All tests run offline with
+  `cargo test --workspace --offline --locked`; release builds with
+  `cargo build --workspace --release --offline --locked`.
+- **No download > 50 MB without asking.** Current Linux path needs 0 MB of new
+  downloads. Large data (`ddt4all` `ecu.zip`, OBDex YAMLs) stays local under
+  `data/` (gitignored) and is never redistributed.
+- **Safety:** `--mode sim` allows write tests (DTC clear, write DID, routines).
+  `--mode real` is read-only, enforced in core: UDS `0x19/0x22/0x3E` and OBD
+  modes `01/02/03/06/07/09/0A` allowed; everything else blocked (including OBD
+  Mode 04 clear and all UDS write/control services). Unsafe-write stays an open
+  user decision, not implemented.
+- **Working loop:** verify previous step (tests + CI + smoke) → TDD red →
+  implement → green → simulator smoke → README/CI → commit+push → verify CI on
+  both Linux and Windows.
+- `rustfmt`/`clippy` components are NOT installed and must not be downloaded.
+
+---
+
+## 2. Current architecture (what exists today)
+
+### Crates & binaries
+
+| Crate / bin | Contents |
+| :--- | :--- |
+| `crates/openlaunch-core` | All protocol, importer and diagnostic logic (std only) |
+| `crates/openlaunch-cli` → `openlaunch-cli` | One-shot CLI, REPL, web GUI server |
+| `openlaunch-sim` | ELM327/STN ASCII emulator over TCP |
+| `openlaunch-can-sim` | Raw SocketCAN (ISO-TP) ECU simulator for `vcan0` |
+| `openlaunch-doip-sim` | DoIP (ISO 13400) TCP ECU simulator |
+
+### Core modules (all std-only)
+
+| Module | Role |
+| :--- | :--- |
+| `brands.rs` | 10 brand packs, 8–9 ECUs each (Renault/Dacia, Fiat/Stellantis, Ford, VAG, Hyundai, Kia, Toyota, Opel, BMW, Mercedes); indices 0–2 stable |
+| `transport.rs` | `Transport` trait, `Frame`, `SafetyMode`, `Error` |
+| `isotp.rs` | ISO 15765-2 classic + CAN FD (escape SF, 62/63-byte FF/CF, >4095 escape); `Reassembler` |
+| `uds.rs` | `UdsClient` (used by every command/scanner), sessions, SecurityAccess + custom key deriver, DID read/write, DTC records, routines; `DtcRecord` with snapshot/extended + OBDex fields |
+| `sim.rs` | `MockTransport`: 10 brands × 8–9 ECUs, session/security gating (seed `12 34 56 78`, key `B7 6E F3 22`), writable DID `F199`, 21 routines, 12 signal DIDs with tick drift, OBD handler (39 Mode 01 PIDs, Mode 06 table) |
+| `obd.rs` | SAE J1979 client: Modes 01/02/03/04/07/09/0A, PID table/decoders, supported-PID bitmap walk, readiness, freeze frame, VIN/CalID/CVN; Mode $06 fixed-point codec |
+| `dtc.rs` | SAE J2012 + UDS 3-byte DTC codecs; EN table (151 codes) + TR table (151 codes, set-equality tested); `describe_tr_enriched` (builtin TR → OBDex EN title → generic TR); FTB names EN/TR |
+| `actuation.rs` | 10 actuators via UDS `0x2F` IO control |
+| `functions.rs` | 21 built-in guided service functions (oil reset, DPF regen, EPB, battery registration, …) |
+| `signals.rs` | 12-DID live signal catalog + `BitSignalDef` bit-aligned decoding; batch readers |
+| `vin.rs` | ISO 3779 VIN decode, 40+ WMI table (incl. `NM0` Ford Otosan, `SB1` Toyota Sakarya), model-year, `identify_vehicle` |
+| `health.rs` | Full health report (`build_health_report_full`), HTML render, dual-bus MS-CAN sweep, imported-source sections (ddt4all / OBDb / ODX), OBDex enrichment |
+| `macro_runner.rs` | JSON TX/RX macros: `expect*` checks, `delay_ms`, `allow_failure`, `save` + `${name[index]}` / `${name[start..end]}` substitution, safety-gated per step |
+| `json.rs`, `xml.rs` | std-only JSON and XML parsers (+ JSON stringifier) |
+| `elm327.rs` | ELM327/STN ASCII transport over TCP and serial (AT/ST commands, `STP53`/`STP33` bus switch, CAN FD aware framing on the wire) |
+| `serial.rs` | Serial HAL: Unix `stty` path, Windows Win32 COM FFI path |
+| `socketcan.rs` | Linux SocketCAN raw + CAN FD socket (direct libc FFI); `serve_socketcan_ecu` |
+| `doip.rs` | ISO 13400 DoIP (routing activation, alive check, entity status, diagnostic ACK/NACK) over ISO-TP bridge |
+| `j2534.rs` | Classic J2534-1 v04.04: `PASSTHRU_MSG`, `RawJ2534` trait, `J2534Client`/`J2534Transport`; CAN baud validation; `install_flow_control_filter`; optional `PassThruStartMsgFilter`; cfg(windows) `WinJ2534` DLL loader |
+| `kwp.rs` | KWP2000 (ISO 14230) + ISO 9141-2 client, `KwpSimLink`, ELM K-line `ElmKwpLink` (ATSP6/5/3) |
+| `seedkey.rs` + `psa_keys.inc` | 15 seed-key algos (13 UnlockECU MIT ports, PSA transform GPL-3.0, internal `sim`); 139-entry PSA per-ECU app-key table |
+| `ddt4all.rs` | ddt4all `projects.json` importer |
+| `ddt4all_ecu.rs` | ddt4all XML/JSON ECU importer, `ImportedTransport` simulator, `EcuIndex` auto-ident (5,674 files in ~39 s), guided `run_service_request` |
+| `obdb.rs` | OBDb signalset importer (Mode $22, bit signals, `battery_signals`) |
+| `obdex.rs` | OBDex enriched YAML importer + lookup (9,533 entries) |
+| `odx.rs` | ODX-D importer skeleton: base-variant, DATA-OBJECT-PROP (LINEAR compu, units), requests/responses/services, payload builder, `run_service` guided execution, routine extraction |
+
+### CLI surface (see `USAGE` in `crates/openlaunch-cli/src/main.rs`)
+
+- Diagnostics: `brands`, `scan`, `sweep`, `identify`, `decode-vin`, `health`
+  (JSON / `--html`), `session`, `read-vin`, `read-did`, `write-did`, `routine`,
+  `read-dtc`, `clear-dtc`, `dtc-info`, `dtc-detail`, `did-scan`, `raw`,
+  `ecu-reset`, `control-dtc`, `io-control`, `actuators`, `actuate`, `functions`,
+  `function`, `signals`, `live`.
+- OBD-II: `obd-pids`, `obd-status`, `obd-read`, `obd-live`, `obd-log`,
+  `obd-dtc`, `obd-mode06`, `obd-clear-dtc`, `obd-freeze`, `obd-info`, `obd-raw`.
+- KWP: `kwp-start`, `kwp-dtc`, `kwp-live`, `kwp-clear`.
+- Imported data: `service-catalog`, `run-file`, `function-file`, `live-file`,
+  `obdb`, `live-obdb`, `obdex`, `ddt4all-list`, `ddt4all-ecus`, `ddt4all-ecu`,
+  `ecu-index`, `odx`, `live-odx`, `run-odx`.
+- Macros: `macro` (`macros/{oil_reset,coding_write,obd_read,routine_echo}.json`).
+- DoIP: `doip-info`.
+- Security: `seedkeys`, `seedkey`.
+- Front-ends: `repl`, `web [host:port]` (POST `/api/run` with `args`, `mode?`,
+  `ecu_file?`, `html_file?`, `obdex_file?`; ODX/OBDb/ddt4all buttons, macro
+  selector, actuate, HTML report).
+- Transports: `--elm host:port|/dev/ttyUSB0[@baud]`, `--baud`, `--bus hs|ms|auto`,
+  `--can iface`, `--doip host:port`, `--j2534 dll` (Windows only), `--fd`.
+- Other flags: `--mode sim|real`, `--seedkey algo[:hex]`, `--html path`,
+  `--obdex path|dir`, `--ecu-dir dir`, `--ecu-file path` (ddt4all/OBDb/ODX
+  auto-detect), `--interval-ms`.
+
+---
+
+## 3. Done (checklist)
+
+### Transport & protocols
+- [x] ISO-TP classic (SF/FF/CF/FC) + multi-frame, CAN FD ISO-TP (escape SF,
+      62/63-byte frames, >4095 escape), reassembly.
+- [x] ELM327/STN over TCP + serial Unix/Windows, fast init, AT/ST commands,
+      HS/MS bus switch, `--bus auto` dual-bus health scan.
+- [x] Linux SocketCAN raw + CAN FD frame support; `vcan0` CI smoke done in the
+      test suite (vcan setup is manual).
+- [x] DoIP ISO 13400 (routing activation, alive check, entity status, diag
+      messages) + simulator binary + `--doip`.
+- [x] J2534 classic v04.04 client + transport, cfg(windows) DLL loader, fake
+      DLL full-UDS test, CAN baud validation, FLOW_CONTROL_FILTER install,
+      optional `PassThruStartMsgFilter` resolution.
+- [x] KWP2000 (ISO 14230) client + simulator, ELM K-line link (fake-ELM
+      tested), ISO 9141-2 mode on both simulator and ELM link.
+- [x] UDS: sessions, SecurityAccess (+ `--seedkey` deriver, 15 algorithms),
+      DID read/write, RoutineControl (start/stop/results), ECU reset, IO
+      control, CommunicationControl, ControlDTCSetting, DTC read with
+      subfunctions 01/02/04/06/0A + snapshots/extended, standard ID DIDs
+      F186–F197.
+- [x] OBD-II SAE J1979: Modes 01/02/03/06/07/09/0A, 39 Mode 01 PIDs with live
+      samples, freeze frame, readiness, Mode $06 tests (3 TIDs / 6 results),
+      VIN/CVN/CalID/ECU name.
+
+### Vehicle workflows
+- [x] Brand packs 10 brands × 8–9 ECUs; VIN autoscan; ECU sweep; DID-range
+      scan; auto-VIN WMI/model-year decode + `identify`.
+- [x] Health report JSON + printable HTML; DTC snapshot/extended; TR/EN DTC
+      descriptions (151 builtin, OBDex fallback); OBD section with Mode $06.
+- [x] 21 guided service functions + 10 actuation tests.
+- [x] Live signals catalog (12 DIDs), multi-DID batch reads, JSONL logging.
+- [x] Macro runner with variable substitution and per-step safety gate.
+- [x] REPL and web GUI covering the main flows.
+
+### Importers / data
+- [x] ddt4all `projects.json` importer.
+- [x] ddt4all XML + JSON ECU importer (verified against local `ecu.zip`:
+      5,674/5,674 JSON files parse), bit-signal conversion, imported
+      simulator transport, guided run, service catalog, auto-ident index.
+- [x] OBDb importer (verified on real Chevrolet Bolt file: 317 commands,
+      318 signals) + `battery_signals` (verified on OBDb/Nissan-Leaf:
+      130 commands, 309 signals, 111 converted, `LEAF_HVBAT_SOH` found).
+- [x] OBDex YAML importer (9,533 codes) + DTC enrichment + health/HTML guide
+      lines.
+- [x] ODX-D importer skeleton (grounded in `mercedes-benz/odxtools` somersault
+      fixture): parse, `service_signals`, `build_request_payload`,
+      `run_service` (guided session/security, response decode),
+      `routine_services`; unified `--ecu-file` integration in
+      `functions`/`function`/`health`/`live`/`service-catalog`; web buttons.
+- [x] Seed-key: 13 UnlockECU ports (MIT) + PSA GPL-3.0 transform with 139
+      per-ECU keys; vectors cross-checked against upstream.
+
+### CI
+- [x] Linux job: tests + CLI/web/DoIP/ELM/vcan smokes + artifacts.
+- [x] Windows job: tests + release build + CLI smoke (includes cfg(windows)
+      serial and J2534 FFI compile coverage).
+- [x] Latest verified run: commit `b5282ce` → run `51476300993` success
+      (Linux + Windows).
+
+---
+
+## 4. Data & licensing ledger (local-only, `data/` is gitignored)
+
+| Data | Path | Size | License | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| ddt4all `projects.json` | `data/ddt4all/projects.json` | 5.2 MB | GPL-3.0 (third-party data) | local only, importer verified |
+| ddt4all `ecu-json/` (from `ecu.zip`, 462 MiB) | `data/ddt4all/ecu-json/` | 5,674 files, ~3.5 GB | GPL-3.0 | local only; batch parse verified; full index built |
+| OBDex `*_enriched.yaml` | `data/obdex/` | ~33 MB | CC0-1.0 (data), MIT (code) | local only; 9,533 codes |
+| OBDb/Nissan-Leaf | `data/obdb/nissan-leaf.json` | 77 KB | CC BY-SA 4.0 | local only; imported, battery signals verified |
+| OBDb Chevrolet Bolt (earlier) | local (if kept) | small | CC BY-SA 4.0 | importer verified earlier |
+
+In-repo (GPL-3.0, attributed): seed-key algorithm ports in `seedkey.rs`
+(UnlockECU MIT, PSA transform GPL-3.0), ODX fixture structure mirrored from
+odxtools samples (MIT), J2534 constants/struct layout from public J2534-1
+v04.04 headers, filter format cross-checked against MIT-licensed
+`keenanlaws/Python-J2534-Interface`.
+
+### External sources checked (GitHub API, 2026-12-24)
+
+| Repo | License | Size | Last push | Verdict |
+| :--- | :--- | :--- | :--- | :--- |
+| `foerbsnavi/OBDex` | CC0-1.0 data / MIT code | 29.5 MB repo | active | used (local YAML) |
+| `OBDb/Nissan-Leaf` | CC-BY-SA-4.0 | 632 KB | 2026-12-23 | used (local JSON) |
+| `amethyst8118/NexonEV-ECU-PIDs` | **none** (`license: null`) | 929 KB | 2026-09-07 | reference only — do not copy |
+| `fesch/CanZE` | NOASSERTION | 10 MB | 2024-03-27 | reference only unless license clarified |
+| `keenanlaws/Python-J2534-Interface` | MIT | 177 KB | 2026-02-09 | constants/format reference (verified) |
+| `mercedes-benz/odxtools` | MIT | — | active | format reference + somersault fixture |
+| `SenseiIssei/Caruspex` | MIT (per report; not re-verified this session) | — | v0.29.0 Dec 2026 (per report) | concept reference only (no code taken) |
+| `TUMFTM/*` (UDS RE, EV dataset, uds-decoder) | not verified | — | — | research/ideas only |
+| `ludwig-v/arduino-psa-diag` | not verified | — | — | reference only |
+| `ludwig-v/psa-seedkey-algorithm` | GPL-3.0 (verified earlier) | — | — | ported (PSA transform + key table) |
+
+---
+
+## 5. Gap analysis vs Launch X-431 PAD9 LINK
+
+| Capability | Status | Notes |
+| :--- | :--- | :--- |
+| Multi-brand auto-scan (UDS + OBD + KWP) | ✅ have | 10 brand packs, sweep, identify, dual-bus |
+| DTC read/clear, freeze frames, snapshots, Mode $06 | ✅ have | UDS/OBD/KWP; clear sim-only in real mode |
+| DTC descriptions EN + TR + guided causes | 🟡 partial | 151 builtin TR; OBDex fallback gives EN title; 9,533 OBDex codes not translated |
+| Live data: signals, OBD PIDs, imported signals, graphing | 🟡 partial | batch reads + JSONL logs; web live table only, no chart yet |
+| Special/guided functions | 🟡 partial | 21 builtin + imported ddt4all/ODX routines; no verified OEM-brand routines beyond pack |
+| Actuator tests (bi-directional) | ✅ have | 10 actuators via `0x2F` |
+| ECU coding / write DID | ✅ sim | real mode read-only by design |
+| Imported brand data (ddt4all / OBDb / ODX) | ✅ have | ddt4all huge local DB, OBDb EV profile, ODX skeleton |
+| EV battery health (SOH) | 🟡 partial | Leaf profile imported + `battery_signals` summary; Mode `0x21` SOH not live-readable yet |
+| J2534 Pass-Thru | 🟡 code-complete, **unproven** | never run against a real DLL/vehicle; classic 04.04 only (no v05 pointer-buffer ABI) |
+| ELM/STN real adapter | 🟡 code-complete, **unproven** | serial + TCP; KWP/ISO9141 paths fake-ELM tested only |
+| DoIP | ✅ have | plain TCP ISO 13400; TLS + UDS `0x29` consciously out of std-only scope |
+| KWP1281 (legacy VAG KKL) | ❌ missing | blueprint lists it; not started |
+| Native desktop/Android app (Tauri) | ⏸ deferred by user | needs ~250–400 MB first-build download; web GUI is the current front-end |
+| Printed/exportable reports | ✅ have | HTML health report with print CSS |
+| Real-vehicle validation | ❌ blocked | no adapter/DLL/vehicle available |
+
+---
+
+## 6. Prioritized backlog (next steps)
+
+### P0 — simulator-side, no hardware, no big downloads
+1. **EV SOH reading: OBDb Mode `0x21` support** (small)
+   - Generalize `ObdbCommand` live read beyond `0x22` (Leaf `LEAF_HVBAT_SOH`
+     is `cmd {"21":"61"}`, currently catalogued only). Needs: payload builder
+     for the command's mode/bytes, response offset handling, and a fixture
+     test. Simulator response can be a scripted fake transport in tests.
+2. **Caruspex engineering patterns** (small, report priority #4)
+   - Unconfirmed/provenance marks for data not verified against a real car
+     (JSON field + HTML badge + web display).
+   - Optional pending-DTC monitor during `obd-live` (poll Mode 07 every N
+     samples, configurable; report new pending codes).
+   - 4-step guided battery/alternator test (resting, cranking dip, idle
+     charging, loaded charging) using Mode 01 PID `0x42` control-module
+     voltage, simulator-backed with deterministic voltage steps.
+3. **Web live chart** (small-medium)
+   - Canvas sparkline for `live`/`obd-live` sample arrays in the embedded web
+     UI (parity with PAD9 live-data graphs); pure JS, no deps.
+4. **OBDex Turkish expansion** (medium, incremental)
+   - Grow builtin TR table in batches (already 151 codes); use OBDex EN+DE
+     context; keep EN/TR set-equality tests. Optional `tr` field in OBDex
+     importer when local YAML has one.
+5. **ODX-D depth** (medium)
+   - TEXTTABLE compu-methods, response parameter truncation rules,
+     variant inheritance, reading an unpacked `.pdx` directory (and optionally
+     invoking system `unzip` for `.pdx` — no Rust crate).
+6. **KWP1281 (legacy VAG)** (medium-large)
+   - Blueprint Step 7 (KKL 409.1 cable). Needs research/verification before
+     coding; mark clearly as unverified protocol implementation until tested.
+
+### P1 — hardware validation (blocked until adapter/DLL/vehicle exists)
+- Run `--elm /dev/ttyUSB0@115200` against a real vLinker FS/OBDLink adapter;
+  confirm `ATSP6`/`STP33`/`STP53` HS/MS switching and K-line (`ATSP3/5/6`).
+- Run `--j2534 <real DLL>` on Windows: `PassThruOpen/Connect`, flow-control
+  filter, baud validation, `ReadMsgs` timeout loop, full UDS read flow.
+- Record baseline vehicle session: `health` JSON+HTML, `identify`, `macro`.
+- J2534 real-driver checks: per-channel single-thread rule, raw-CAN vs
+  ISO15765 simultaneous channels, `ISO15765_FRAME_PAD`/`CAN_ID_BOTH` behavior.
+- Only after hardware review: decide whether raw CAN `PASS_FILTER`/`BLOCK_FILTER`
+  API should also be exposed (current client only installs flow-control).
+
+### P2 — open questions / decisions needed from user
+- **Native UI:** Tauri v2 + React/TS (needs first-build crate download
+  ~250–400 MB) → must ask before proceeding. Android build follows that.
+- **Unsafe writes in real mode** (`--mode real --unsafe-write`): conflicts with
+  locked read-only decision; needs explicit user policy decision.
+- **DoIP over TLS / UDS 0x29 (Authentication):** requires external crypto;
+  stays out of std-only scope unless user approves a dependency or a separate
+  feature-gated module.
+- Optional data: OBDb profiles for other EVs (each small; CC BY-SA 4.0) and any
+  OBDb brand repo that is newly relevant. Never import unlicensed sets
+  (NexonEV has no license).
+
+---
+
+## 7. Verification cheat sheet
+
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"
+cd openlaunch-tr
+cargo test --workspace --offline --locked          # 161 core + 12 CLI tests
+cargo build --workspace --release --offline --locked
+./target/release/openlaunch-cli brands
+./target/release/openlaunch-cli health renault --obdex data/obdex --html /tmp/health.html
+./target/release/openlaunch-cli macro renault macros/routine_echo.json
+./target/release/openlaunch-cli obdb data/obdb/nissan-leaf.json
+./target/release/openlaunch-cli odx /tmp/opencode/odx-fixture.odx-d
+./target/release/openlaunch-cli run-odx /tmp/opencode/odx-fixture.odx-d renault 0 read_rpm
+git push origin main
+gh run list --limit 2 && gh run watch <run-id> --exit-status
+```
+
+CI must pass on both `test-linux` and `build-windows` before moving to the
+next backlog item.
+
+---
+
+## 8. Immediate next move
+
+Start at **P0 #1** (OBDb Mode `0x21` live support for Leaf SOH), then
+**P0 #2** (Caruspex patterns), **P0 #3** (web live chart), each with TDD red →
+green, simulator/fixture smoke, README + CI updates, commit+push, and both-OS
+CI verification. Everything P1 waits on physical hardware.

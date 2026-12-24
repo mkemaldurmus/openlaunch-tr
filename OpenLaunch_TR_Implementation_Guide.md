@@ -1,5 +1,7 @@
 # OpenLaunch-TR: Universal Automotive Diagnostic Platform & Reverse Engineering Blueprint
 
+> **Status note:** This is the original blueprint (hardware kit, reference tools, brand-by-brand notes). The living plan with what is already implemented, verified data sources, the PAD9 LINK gap table and the prioritized backlog is [`PLAN.md`](PLAN.md).
+
 **Target Region:** Turkey & Europe (Renault/Dacia, VAG Group, Fiat/Stellantis, Ford/Mazda, BMW, Mercedes-Benz)  
 **Target Platforms:** Windows, Linux, macOS, Android (Single Codebase via Rust + Tauri v2)  
 **Hardware Budget:** ~€50–€65 Starter Kit (Scalable to Custom ESP32-S3 VCI)
