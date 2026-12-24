@@ -98,6 +98,7 @@ flags:\n\
   obdex <path> [code]    look up one OBDex entry, or summarize the database\n\
   odx <file.odx-d>                                   summarize an ODX-D database (objects/requests/services/routines)\n\
   live-odx <file> <brand> <ecu_index> [service] [samples]  live-read ODX service signals via batch 0x22\n\
+  run-odx <file> <brand> <ecu_index> <service> [start|stop|results|template]  execute an ODX service guided\n\
   --iso9141              KWP commands speak ISO 9141-2 (ATSP3 / sim iso9141 mode)\n\
   --ecu-file <path>      imported ddt4all ECU file merged into functions/function catalogs\n\
   --ecu-dir <dir>        ddt4all data directory for identify auto-matching\n\
@@ -3047,6 +3048,86 @@ fn run(parsed: &Parsed) -> Result<String> {
                 command.did().unwrap_or(0),
                 signal_names.join(","),
                 rows.join(",")
+            ))
+        }
+        "run-odx" => {
+            let path = args
+                .get(1)
+                .ok_or_else(|| Error::Protocol(format!("missing ODX file path\n{USAGE}")))?;
+            let input = std::fs::read_to_string(path)
+                .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+            let db = openlaunch_core::odx::OdxDatabase::parse(&input)?;
+            let brand = brand(args.get(2))?;
+            let ecu_idx_raw = args
+                .get(3)
+                .ok_or_else(|| Error::Protocol(format!("missing ecu_index\n{USAGE}")))?;
+            let ecu_idx = ecu_idx_raw
+                .parse::<usize>()
+                .map_err(|_| Error::Protocol(format!("bad ecu_index '{ecu_idx_raw}'")))?;
+            let ecu = brand
+                .ecus
+                .get(ecu_idx)
+                .ok_or_else(|| Error::Protocol(format!("ecu_index {ecu_idx} out of range")))?;
+            let service_name = args
+                .get(4)
+                .ok_or_else(|| Error::Protocol(format!("missing service name\n{USAGE}")))?;
+            let service = db
+                .services
+                .iter()
+                .find(|s| {
+                    s.short_name.eq_ignore_ascii_case(service_name) || s.id == *service_name
+                })
+                .ok_or_else(|| {
+                    Error::Protocol(format!(
+                        "unknown ODX service '{service_name}' in {path} (try: odx {path})"
+                    ))
+                })?;
+            let action = match args.get(5) {
+                Some(raw) => openlaunch_core::ddt4all_ecu::ServiceAction::parse(raw)
+                    .ok_or_else(|| {
+                        Error::Protocol(format!(
+                            "unknown action '{raw}' (start|stop|results|template)"
+                        ))
+                    })?,
+                None => openlaunch_core::ddt4all_ecu::ServiceAction::Template,
+            };
+            let mut transport = open_transport(parsed, brand)?;
+            let mut client = make_client(&mut transport, parsed);
+            let run = db.run_service(&mut client, service, ecu.request_id, action)?;
+            let readings: Vec<String> = run
+                .readings
+                .iter()
+                .map(|r| {
+                    format!(
+                        "{{\"did\":\"0x{:04X}\",\"name\":\"{}\",\"value\":{},\"unit\":\"{}\",\"text\":\"{}\",\"raw_value\":{}}}",
+                        r.did,
+                        esc(&r.name),
+                        match r.value {
+                            Some(v) => format!("{v}"),
+                            None => "null".to_string(),
+                        },
+                        esc(&r.unit),
+                        esc(&r.text),
+                        r.raw_value
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"run-odx\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"service\":\"{}\",\"routine_id\":{},\"action\":\"{}\",\"status\":{},\"response\":\"{}\",\"readings\":[{}]}}",
+                esc(path),
+                esc(&db.ecu_name),
+                esc(brand.id),
+                parsed.mode.as_str(),
+                esc(ecu.name),
+                esc(&run.service_name),
+                match run.routine_id {
+                    Some(rid) => format!("\"0x{rid:04X}\""),
+                    None => "null".to_string(),
+                },
+                run.action.as_str(),
+                run.status,
+                hex_spaced(&run.response),
+                readings.join(",")
             ))
         }
         "odx" => {

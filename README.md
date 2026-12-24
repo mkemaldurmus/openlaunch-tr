@@ -671,6 +671,9 @@ module; full ODX variant inheritance is future work).
 ```sh
 cargo run -p openlaunch-cli --bin openlaunch-cli -- odx path/to/database.odx-d
 cargo run -p openlaunch-cli --bin openlaunch-cli -- live-odx path/to/database.odx-d renault 0
+# Execute a service end-to-end (guided session/security with the
+# --seedkey deriver, payload built from ODX parameters, response decoded):
+cargo run -p openlaunch-cli --bin openlaunch-cli -- run-odx path/to/database.odx-d renault 0 oil_reset start
 ```
 
 ## License

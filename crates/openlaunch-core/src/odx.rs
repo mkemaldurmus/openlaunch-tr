@@ -14,8 +14,11 @@
 //! inheriting ECUs, TEXTTABLE/linear compu variants beyond FACTOR/
 //! OFFSET/DENOMINATOR) are future work.
 
+use crate::ddt4all_ecu::ServiceAction;
 use crate::signals::{BitSignalDef, Endian, SignalDef};
-use crate::transport::Result;
+use crate::sim::SESSION_EXTENDED;
+use crate::transport::{Error, Result, SafetyMode, Transport};
+use crate::uds::UdsClient;
 use crate::xml::{self, Element};
 use std::collections::BTreeMap;
 
@@ -408,6 +411,169 @@ impl OdxDatabase {
             })
             .collect()
     }
+
+    /// Build the on-wire request payload: constant parameters written
+    /// big-endian at their byte positions, value parameters zero-filled
+    /// (v1 takes no user input values).
+    pub fn build_request_payload(&self, request: &OdxMessage) -> Vec<u8> {
+        let mut size = 0usize;
+        for p in &request.params {
+            let bits = p.bit_length.unwrap_or(8);
+            size = size.max(p.byte_position + bits.div_ceil(8).max(1));
+        }
+        let mut buf = vec![0u8; size];
+        for p in &request.params {
+            if let Some(value) = p.coded_value {
+                let nbytes = p.bit_length.unwrap_or(8).div_ceil(8).max(1);
+                let raw = value as u64;
+                for i in 0..nbytes {
+                    let shift = 8 * (nbytes - 1 - i);
+                    let pos = p.byte_position + i;
+                    if pos < buf.len() {
+                        buf[pos] = ((raw >> shift) & 0xFF) as u8;
+                    }
+                }
+            }
+        }
+        buf
+    }
+
+    fn response_header_len(&self, service: &OdxService) -> usize {
+        let Some(resp_id) = service.response_refs.first() else {
+            return 0;
+        };
+        let Some(resp) = self.response_by_id(resp_id) else {
+            return 0;
+        };
+        resp.params
+            .iter()
+            .filter(|p| p.dop_ref.is_some())
+            .map(|p| p.byte_position)
+            .min()
+            .unwrap_or(0)
+    }
+
+    /// Execute a service end-to-end through the guided flow: in
+    /// simulation mode the extended session + SecurityAccess (client
+    /// deriver, see `UdsClient::security_access_auto`) run first, then
+    /// the built payload is sent (RoutineControl subfunction rewritten
+    /// for start/stop/results actions) and the response is decoded
+    /// against the service's convertible signals.
+    pub fn run_service<T: Transport>(
+        &self,
+        client: &mut UdsClient<T>,
+        service: &OdxService,
+        request_id: u32,
+        action: ServiceAction,
+    ) -> Result<OdxRun> {
+        let request = self.request_by_id(&service.request_ref).ok_or_else(|| {
+            Error::Protocol(format!(
+                "service '{}' references unknown request '{}'",
+                service.short_name, service.request_ref
+            ))
+        })?;
+        if client.mode() == SafetyMode::Simulation {
+            client.diagnostic_session_control(request_id, SESSION_EXTENDED)?;
+            client.security_access_auto(request_id, 0x01)?;
+        }
+        let mut payload = self.build_request_payload(request);
+        if payload.is_empty() {
+            return Err(Error::Protocol(format!(
+                "request '{}' has no parameters",
+                request.short_name
+            )));
+        }
+        let sub = match action {
+            ServiceAction::Template => None,
+            ServiceAction::Start => Some(0x01),
+            ServiceAction::Stop => Some(0x02),
+            ServiceAction::Results => Some(0x03),
+        };
+        if let Some(sub) = sub {
+            if payload[0] == 0x31 && payload.len() > 1 {
+                payload[1] = sub;
+            }
+        }
+        let (_, response) = client.request_with_id(request_id, &payload)?;
+        let status = if response.len() >= 5 && response[0] == 0x71 {
+            response[4]
+        } else {
+            0
+        };
+        let routine_id = self
+            .routine_services()
+            .iter()
+            .find(|(s, _)| s.id == service.id)
+            .and_then(|(_, rid)| *rid);
+        let mut readings = Vec::new();
+        let header_len = self.response_header_len(service);
+        if response.len() > header_len {
+            let data = &response[header_len..];
+            let (byte_defs, bit_defs) = self.service_signals(service);
+            for def in &byte_defs {
+                if let Ok(r) = crate::signals::decode_signal(def, data) {
+                    readings.push(OdxReading {
+                        did: r.def.did,
+                        name: r.def.name.to_string(),
+                        value: if r.value.is_finite() {
+                            Some(r.value)
+                        } else {
+                            None
+                        },
+                        unit: r.def.unit.to_string(),
+                        text: r.text.clone(),
+                        raw_value: r.raw_value,
+                    });
+                }
+            }
+            for def in &bit_defs {
+                if let Ok(r) = crate::signals::decode_bit_signal(def, data) {
+                    readings.push(OdxReading {
+                        did: r.def.did,
+                        name: r.def.name.to_string(),
+                        value: if r.value.is_finite() {
+                            Some(r.value)
+                        } else {
+                            None
+                        },
+                        unit: r.def.unit.to_string(),
+                        text: r.text.clone(),
+                        raw_value: r.raw_value,
+                    });
+                }
+            }
+        }
+        Ok(OdxRun {
+            service_name: service.short_name.clone(),
+            routine_id,
+            action,
+            response,
+            status,
+            readings,
+        })
+    }
+}
+
+/// One decoded signal reading from an ODX service run.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OdxReading {
+    pub did: u16,
+    pub name: String,
+    pub value: Option<f64>,
+    pub unit: String,
+    pub text: String,
+    pub raw_value: i64,
+}
+
+/// Result of executing one ODX service.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OdxRun {
+    pub service_name: String,
+    pub routine_id: Option<u16>,
+    pub action: ServiceAction,
+    pub response: Vec<u8>,
+    pub status: u8,
+    pub readings: Vec<OdxReading>,
 }
 
 fn const_values(message: &OdxMessage) -> Vec<(usize, i64)> {
@@ -492,6 +658,7 @@ mod tests {
        <PARAM xsi:type="CODED-CONST"><SHORT-NAME>sub</SHORT-NAME><BYTE-POSITION>1</BYTE-POSITION><CODED-VALUE>1</CODED-VALUE></PARAM>
        <PARAM xsi:type="CODED-CONST"><SHORT-NAME>rid_hi</SHORT-NAME><BYTE-POSITION>2</BYTE-POSITION><CODED-VALUE>255</CODED-VALUE></PARAM>
        <PARAM xsi:type="CODED-CONST"><SHORT-NAME>rid_lo</SHORT-NAME><BYTE-POSITION>3</BYTE-POSITION><CODED-VALUE>0</CODED-VALUE></PARAM>
+       <PARAM xsi:type="VALUE"><SHORT-NAME>confirm</SHORT-NAME><BYTE-POSITION>4</BYTE-POSITION><DOP-REF ID-REF="ems.DOP.flag"/></PARAM>
       </PARAMS>
      </REQUEST>
     </REQUESTS>
@@ -599,6 +766,69 @@ mod tests {
             crate::signals::read_live_signals(&mut client, brand.ecus[0].request_id, &refs)
                 .unwrap();
         assert_eq!(readings[0].text, "780 rpm");
+    }
+
+    #[test]
+    fn builds_request_payloads_from_constants() {
+        let db = OdxDatabase::parse(FIXTURE).unwrap();
+        let read = db.request_by_id("ems.RQ.read_rpm").unwrap();
+        assert_eq!(db.build_request_payload(read), vec![0x22, 0x20, 0x01]);
+        let oil = db.request_by_id("ems.RQ.oil_reset").unwrap();
+        // VALUE params are zero-filled (v1 takes no user input values).
+        assert_eq!(
+            db.build_request_payload(oil),
+            vec![0x31, 0x01, 0xFF, 0x00, 0x00]
+        );
+    }
+
+    #[test]
+    fn run_service_executes_read_and_routine_on_simulator() {
+        use crate::brands::by_id;
+        use crate::ddt4all_ecu::ServiceAction;
+        use crate::sim::MockTransport;
+        use crate::transport::SafetyMode;
+        use crate::uds::UdsClient;
+
+        let db = OdxDatabase::parse(FIXTURE).unwrap();
+        let brand = by_id("renault").unwrap();
+        let req_id = brand.ecus[0].request_id;
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
+
+        let read_svc = db
+            .services
+            .iter()
+            .find(|s| s.short_name == "read_rpm")
+            .unwrap();
+        let run = db
+            .run_service(&mut client, read_svc, req_id, ServiceAction::Template)
+            .unwrap();
+        // Guided prep consumes simulator ticks 0..2; the read lands on
+        // tick 3 -> (780 + 3*15) * 4 = 3300 = 0x0CE4.
+        assert_eq!(run.response, vec![0x62, 0x20, 0x01, 0x0C, 0xE4]);
+        assert_eq!(run.readings.len(), 1);
+        assert_eq!(run.readings[0].text, "825 rpm");
+        assert_eq!(run.readings[0].did, 0x2001);
+
+        let oil_svc = db
+            .services
+            .iter()
+            .find(|s| s.short_name == "oil_reset")
+            .unwrap();
+        let run = db
+            .run_service(&mut client, oil_svc, req_id, ServiceAction::Template)
+            .unwrap();
+        assert_eq!(run.routine_id, Some(0xFF00));
+        assert_eq!(run.status, 1);
+        assert_eq!(run.response, vec![0x71, 0x01, 0xFF, 0x00, 0x01]);
+
+        // Real mode blocks the routine at the core gate.
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::RealReadOnly);
+        assert!(matches!(
+            db.run_service(&mut client, oil_svc, req_id, ServiceAction::Template),
+            Err(crate::transport::Error::Blocked(_))
+        ));
     }
 
     #[test]
