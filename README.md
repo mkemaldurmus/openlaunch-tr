@@ -873,8 +873,26 @@ resolve — verified on the real `somersault` sample directory), or a
 system `unzip` tool — std-only, no zip crate; requires `unzip` on
 PATH).
 
+Variant inheritance and truncation: `<BASE-VARIANT>` / `<ECU-VARIANT>`
+elements are parsed into `OdxVariant` metadata (`parents`,
+`excluded_services`, `excluded_dops` from `PARENT-REF` /
+`NOT-INHERITED-*`). `flatten_variant("name-or-id")` merges ancestors
+parent-first, lets a variant's own items override inherited ones by ODX
+ID, drops inherited items whose short name appears in its
+`NOT-INHERITED-*` lists, lists the most-derived item first on a
+short-name collision, ignores non-variant parent refs (e.g.
+`PROTOCOL-REF`) and errors on inheritance cycles. `odx <file>` lists
+the variants; `odx <file> <variant>` summarizes the flattened variant
+(verified on the real `somersault` sample: `somersault_lazy` drops
+`do_backward_flips`/`set_operation_params` → 6 services,
+`somersault_assiduous` adds `headstand` → 9 services). Response
+decoding follows a truncation rule: trailing parameters that do not
+fully fit the received record stop the scan (the decodable prefix is
+kept).
+
 ```sh
 cargo run -p openlaunch-cli --bin openlaunch-cli -- odx path/to/database.odx-d
+cargo run -p openlaunch-cli --bin openlaunch-cli -- odx path/to/database.odx-d my_ecu_variant
 cargo run -p openlaunch-cli --bin openlaunch-cli -- odx path/to/unpacked-pdx-dir
 cargo run -p openlaunch-cli --bin openlaunch-cli -- odx path/to/archive.pdx
 cargo run -p openlaunch-cli --bin openlaunch-cli -- live-odx path/to/database.odx-d renault 0

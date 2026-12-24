@@ -105,7 +105,7 @@ flags:\n\
   --obdex <path|dir>     OBDex enriched DTC database (file or directory) for read-dtc/obdex\n\
   --dtc-table <file>     brand/family DTC table JSON for the 3-tier resolver (read-dtc/dtc-info/kwp-dtc)\n\
   obdex <path> [code]    look up one OBDex entry, or summarize the database\n\
-  odx <file.odx-d>                                   summarize an ODX-D database (objects/requests/services/routines)\n\
+  odx <file|dir|pdx> [variant]                       summarize an ODX-D database or a flattened variant (inheritance/exclusions)\n\
   live-odx <file> <brand> <ecu_index> [service] [samples]  live-read ODX service signals via batch 0x22\n\
   run-odx <file> <brand> <ecu_index> <service> [start|stop|results|template]  execute an ODX service guided\n\
   --iso9141              KWP commands speak ISO 9141-2 (ATSP3 / sim iso9141 mode)\n\
@@ -3831,6 +3831,26 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .get(1)
                 .ok_or_else(|| Error::Protocol(format!("missing ODX file path\n{USAGE}")))?;
             let db = load_odx_path(path)?;
+            let variants: Vec<String> = db
+                .variants()
+                .iter()
+                .map(|v| {
+                    format!(
+                        "{{\"id\":\"{}\",\"name\":\"{}\",\"base\":{},\"parents\":{},\"excluded_services\":{},\"excluded_dops\":{}}}",
+                        esc(&v.id),
+                        esc(&v.short_name),
+                        v.is_base,
+                        v.parents.len(),
+                        v.excluded_services.len(),
+                        v.excluded_dops.len()
+                    )
+                })
+                .collect();
+            let variant_arg = args.get(2).map(|s| s.as_str());
+            let db = match variant_arg {
+                Some(name) => db.flatten_variant(name)?,
+                None => db,
+            };
             let services: Vec<String> = db
                 .services
                 .iter()
@@ -3859,9 +3879,14 @@ fn run(parsed: &Parsed) -> Result<String> {
                 })
                 .collect();
             Ok(format!(
-                "{{\"command\":\"odx\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"data_objects\":{},\"requests\":{},\"responses\":{},\"services\":[{}],\"routines\":[{}]}}",
+                "{{\"command\":\"odx\",\"file\":\"{}\",\"variant\":{},\"ecu_name\":\"{}\",\"variants\":[{}],\"data_objects\":{},\"requests\":{},\"responses\":{},\"services\":[{}],\"routines\":[{}]}}",
                 esc(path),
+                match variant_arg {
+                    Some(name) => format!("\"{}\"", esc(name)),
+                    None => "null".to_string(),
+                },
                 esc(&db.ecu_name),
+                variants.join(","),
                 db.data_objects.len(),
                 db.requests.len(),
                 db.responses.len(),
@@ -5207,6 +5232,36 @@ mod tests {
             assert!(out.contains("9.80"), "{out}");
             assert!(out.contains("\"voltage\":12.60"), "{out}");
         }
+    }
+
+    #[test]
+    fn odx_variant_flatten_cli() {
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("openlaunch-cli-odx-variant-{}.odx-d", std::process::id()));
+        let xml = r#"<ODX><DIAG-LAYER-CONTAINER><BASE-VARIANTS><BASE-VARIANT ID="b"><SHORT-NAME>BASE_E</SHORT-NAME><DIAG-DATA-DICTIONARY-SPEC><DATA-OBJECT-PROPS><DATA-OBJECT-PROP ID="b.d"><SHORT-NAME>rpm</SHORT-NAME><COMPU-METHOD><CATEGORY>IDENTICAL</CATEGORY></COMPU-METHOD><DIAG-CODED-TYPE BASE-DATA-TYPE="A_UINT32"><BIT-LENGTH>8</BIT-LENGTH></DIAG-CODED-TYPE><PHYSICAL-TYPE BASE-DATA-TYPE="A_UINT32" /></DATA-OBJECT-PROP><DATA-OBJECT-PROP ID="b.drop"><SHORT-NAME>drop</SHORT-NAME><COMPU-METHOD><CATEGORY>IDENTICAL</CATEGORY></COMPU-METHOD><DIAG-CODED-TYPE BASE-DATA-TYPE="A_UINT32"><BIT-LENGTH>8</BIT-LENGTH></DIAG-CODED-TYPE><PHYSICAL-TYPE BASE-DATA-TYPE="A_UINT32" /></DATA-OBJECT-PROP></DATA-OBJECT-PROPS></DIAG-DATA-DICTIONARY-SPEC><DIAG-COMMS><DIAG-SERVICE ID="b.s" SEMANTIC="READ"><SHORT-NAME>read</SHORT-NAME><REQUEST-REF ID-REF="b.rq"/><POS-RESPONSE-REFS><POS-RESPONSE-REF ID-REF="b.pr"/></POS-RESPONSE-REFS></DIAG-SERVICE><DIAG-SERVICE ID="b.s2" SEMANTIC="READ"><SHORT-NAME>drop_svc</SHORT-NAME><REQUEST-REF ID-REF="b.rq"/><POS-RESPONSE-REFS><POS-RESPONSE-REF ID-REF="b.pr"/></POS-RESPONSE-REFS></DIAG-SERVICE></DIAG-COMMS><REQUESTS><REQUEST ID="b.rq"><SHORT-NAME>read</SHORT-NAME><PARAMS><PARAM xsi:type="CODED-CONST"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>34</CODED-VALUE></PARAM></PARAMS></REQUEST></REQUESTS><POS-RESPONSES><POS-RESPONSE ID="b.pr"><SHORT-NAME>read</SHORT-NAME><PARAMS><PARAM xsi:type="CODED-CONST"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>98</CODED-VALUE></PARAM></PARAMS></POS-RESPONSE></POS-RESPONSES></BASE-VARIANT></BASE-VARIANTS><ECU-VARIANTS><ECU-VARIANT ID="c"><SHORT-NAME>CHILD</SHORT-NAME><PARENT-REFS><PARENT-REF ID-REF="b" xsi:type="BASE-VARIANT-REF"><NOT-INHERITED-DIAG-COMMS><NOT-INHERITED-DIAG-COMM><DIAG-COMM-SNREF SHORT-NAME="drop_svc"/></NOT-INHERITED-DIAG-COMM></NOT-INHERITED-DIAG-COMMS><NOT-INHERITED-DOPS><NOT-INHERITED-DOP><DOP-BASE-SNREF SHORT-NAME="drop"/></NOT-INHERITED-DOP></NOT-INHERITED-DOPS></PARENT-REF></PARENT-REFS></ECU-VARIANT></ECU-VARIANTS></DIAG-LAYER-CONTAINER></ODX>"#;
+        std::fs::write(&path, xml).unwrap();
+        let p = path.to_string_lossy().to_string();
+
+        // Plain summary lists both variants.
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec!["odx".into(), p.clone()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"name\":\"CHILD\""), "{out}");
+        assert!(out.contains("\"name\":\"BASE_E\""), "{out}");
+        assert!(out.contains("\"base\":true"), "{out}");
+
+        // Flattened child: inherits base, drops excluded DOP + service.
+        parsed.args = vec!["odx".into(), p.clone(), "CHILD".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"variant\":\"CHILD\""), "{out}");
+        assert!(out.contains("\"ecu_name\":\"CHILD\""), "{out}");
+        assert!(out.contains("\"data_objects\":1"), "{out}");
+        assert!(out.contains("\"services\":[{\"name\":\"read\""), "{out}");
+        assert!(!out.contains("drop_svc"), "{out}");
+
+        parsed.args = vec!["odx".into(), p.clone(), "NOPE".into()];
+        assert!(run(&parsed).is_err());
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

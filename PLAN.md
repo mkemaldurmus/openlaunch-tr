@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 237 core + 21 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 239 core + 22 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 
@@ -84,7 +84,7 @@ milestone and keep the numbers honest.
 | `ddt4all_ecu.rs` | ddt4all XML/JSON ECU importer, `ImportedTransport` simulator, `EcuIndex` auto-ident (5,674 files in ~39 s), guided `run_service_request` |
 | `obdb.rs` | OBDb signalset importer (Mode $22 + any-mode `request_payload`/`read_live_command`, bit signals, `battery_signals`, `live_command_matching`) |
 | `obdex.rs` | OBDex enriched YAML importer + lookup (9,533 entries) |
-| `odx.rs` | ODX-D importer: base-variant, DATA-OBJECT-PROP (LINEAR + TEXTTABLE compu, units), requests/responses/services, payload builder, `decode_service_response` (TEXTTABLE labels), `run_service` guided execution, routine extraction, `parse_dir` (unpacked `.pdx`) + `parse_pdx` (system `unzip`) |
+| `odx.rs` | ODX-D importer: base/ECU variants (parent refs, NOT-INHERITED lists, `flatten_variant`), DATA-OBJECT-PROP (LINEAR + TEXTTABLE compu, units), requests/responses/services, payload builder, `decode_service_response` (TEXTTABLE labels, truncated-response prefix rule), `run_service` guided execution, routine extraction, `parse_dir` (unpacked `.pdx`) + `parse_pdx` (system `unzip`) |
 
 ### CLI surface (see `USAGE` in `crates/openlaunch-cli/src/main.rs`)
 
@@ -244,6 +244,17 @@ milestone and keep the numbers honest.
       synthetic record); Mode `0x21` added to the real-mode read allowlist.
 - [x] OBDex YAML importer (9,533 codes) + DTC enrichment + health/HTML guide
       lines.
+- [x] ODX variant inheritance + response truncation (odx.rs, TDD): parse
+      `<BASE-VARIANT>`/`<ECU-VARIANT>` metadata (`parents`, NOT-INHERITED
+      service/DOP lists), `flatten_variant` (ancestors parent-first, own
+      items override by ODX ID, excluded short names drop inherited items,
+      most-derived first on short-name collisions, protocol parent refs
+      ignored, cycles error); truncated responses keep the decodable prefix
+      and stop at the first parameter that does not fit. CLI `odx <file>
+      [variant]` lists variants / summarizes a flattened one. Verified on
+      the real `somersault` sample (lazy: 6 services after excluding
+      `do_backward_flips`/`set_operation_params`; assiduous: 9 services
+      incl. `headstand`).
 - [x] ODX-D depth: TEXTTABLE compu-methods (raw ranges → labels, applied as
       `text` in `run-odx`/`live-odx` via `decode_service_response`, verified
       on the `park/reverse/drive` fixture and the simulator 0x2002 raw 129 →
@@ -337,11 +348,11 @@ v04.04 headers, filter format cross-checked against MIT-licensed
      set-equality + sorted tests. Next batches: P01xx/P02xx/P03xx injector &
      ignition, P2xxx powertrain, B/C/U body/chassis/network codes. Optional
      `tr` field in OBDex importer when local YAML has one.
-2. **ODX-D depth — remaining** (medium)
-   - Variant inheritance (ECU variants inheriting base-variant data),
-     response parameter truncation rules, DTC-DOP descriptions.
-     (done: TEXTTABLE compu-methods; `parse_dir` for unpacked `.pdx`;
-     `parse_pdx` via system `unzip`; `decode_service_response`)
+2. **ODX-D depth — remaining** (small)
+   - DTC-DOP descriptions (fault codes from ODX DTC-DOP elements).
+     (done: TEXTTABLE compu-methods; variant inheritance + exclusions via
+     `flatten_variant`; response truncation prefix rule; `parse_dir` for
+     unpacked `.pdx`; `parse_pdx` via system `unzip`; `decode_service_response`)
 3. **KWP1281 real KKL serial link** (medium; hardware-dependent)
    - A bit-bang 5-baud init + 10.4k serial KKL backend behind `Kwp1281Line`
      (needs a real FTDI KKL 409.1 adapter to validate; simulator is done).
@@ -404,13 +415,12 @@ dir/archive), the health imported OBDb any-mode support, the KWP1281
 simulator subset, the VW/Audi SA2 seed-key VM, the Torque equation
 evaluator, the read-only DBC decoder, the UDS robustness work (NRC 0x78
 pending, session/SecurityAccess restore after reset), the 3-tier DTC
-resolver and the hidden-signal correlation tool are done. Next from
-§9/P0: **ODX variant inheritance / truncation**, **TR batches** (257
-builtin codes), **.lbl parser**, then remaining §9 items (DTC-DOP,
-Automotive-9 data after license check, `.x431` import, optional MCP
-endpoint); each with TDD red → green, simulator/fixture smoke, README + CI
-updates, commit+push, and both-OS CI verification. Everything P1 waits on
-physical hardware.
+resolver, the hidden-signal correlation tool and ODX variant inheritance /
+truncation are done. Next from §9/P0: **TR batches** (257 builtin codes),
+**.lbl parser**, then remaining items (ODX DTC-DOP, Automotive-9 data after
+license check, `.x431` import, optional MCP endpoint); each with TDD red →
+green, simulator/fixture smoke, README + CI updates, commit+push, and
+both-OS CI verification. Everything P1 waits on physical hardware.
 
 ---
 

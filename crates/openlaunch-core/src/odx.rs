@@ -88,6 +88,32 @@ pub struct OdxService {
     pub response_refs: Vec<String>,
 }
 
+/// One `<BASE-VARIANT>` or `<ECU-VARIANT>` definition metadata.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OdxVariant {
+    pub id: String,
+    pub short_name: String,
+    /// True for `<BASE-VARIANT>`, false for `<ECU-VARIANT>`.
+    pub is_base: bool,
+    /// `PARENT-REF/@ID-REF` targets in order (other variants or
+    /// non-variant layers such as PROTOCOL-REF, which are ignored when
+    /// flattening).
+    pub parents: Vec<String>,
+    /// Service short names listed under `NOT-INHERITED-DIAG-COMMS`.
+    pub excluded_services: Vec<String>,
+    /// DOP short names listed under `NOT-INHERITED-DOPS`.
+    pub excluded_dops: Vec<String>,
+}
+
+/// Own (non-inherited) definitions of one variant.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct VariantOwn {
+    data_objects: Vec<OdxDataObject>,
+    requests: Vec<OdxMessage>,
+    responses: Vec<OdxMessage>,
+    services: Vec<OdxService>,
+}
+
 /// Parsed ODX-D database (single diag-layer container).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OdxDatabase {
@@ -97,6 +123,10 @@ pub struct OdxDatabase {
     pub responses: Vec<OdxMessage>,
     pub services: Vec<OdxService>,
     units: BTreeMap<String, String>,
+    /// Variant metadata (base + ECU variants) in document order.
+    variants: Vec<OdxVariant>,
+    /// Per-variant own elements, keyed by variant ODX ID.
+    variant_own: BTreeMap<String, VariantOwn>,
 }
 
 fn child_text(el: &Element, name: &str) -> String {
@@ -267,6 +297,57 @@ fn parse_message(el: &Element) -> OdxMessage {
     }
 }
 
+fn parse_service(el: &Element) -> OdxService {
+    OdxService {
+        id: el.attr("ID").unwrap_or("").to_string(),
+        short_name: child_text(el, "SHORT-NAME"),
+        semantic: el.attr("SEMANTIC").unwrap_or("").to_string(),
+        request_ref: el
+            .child("REQUEST-REF")
+            .and_then(|r| r.attr("ID-REF"))
+            .unwrap_or("")
+            .to_string(),
+        response_refs: el
+            .find_all("POS-RESPONSE-REF")
+            .iter()
+            .filter_map(|r| r.attr("ID-REF").map(|s| s.to_string()))
+            .collect(),
+    }
+}
+
+/// Merge one variant's own items into a flattened accumulator (entries
+/// are `(depth, order, id, short_name, item)`). `excluded` short names
+/// drop inherited entries; same-ID entries are replaced by the child.
+fn merge_items<T: Clone>(
+    acc: &mut Vec<(usize, usize, String, String, T)>,
+    own: &[T],
+    depth: usize,
+    order: &mut usize,
+    excluded: &[String],
+    keys: impl Fn(&T) -> (String, String),
+) {
+    if !excluded.is_empty() {
+        acc.retain(|(_, _, _, short_name, _)| {
+            !excluded
+                .iter()
+                .any(|e| short_name.eq_ignore_ascii_case(e))
+        });
+    }
+    for item in own {
+        let (id, short_name) = keys(item);
+        acc.retain(|(_, _, existing_id, _, _)| *existing_id != id);
+        acc.push((depth, *order, id, short_name, item.clone()));
+        *order += 1;
+    }
+}
+
+/// Most-derived (highest depth) entries first; document order within a
+/// depth is preserved.
+fn finish_items<T>(mut acc: Vec<(usize, usize, String, String, T)>) -> Vec<T> {
+    acc.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    acc.into_iter().map(|(_, _, _, _, item)| item).collect()
+}
+
 impl OdxDatabase {
     /// Parse one ODX XML document (`.odx-d` content, not a `.pdx` zip).
     pub fn parse(input: &str) -> Result<Self> {
@@ -308,23 +389,194 @@ impl OdxDatabase {
             self.responses.push(parse_message(el));
         }
         for el in root.find_all("DIAG-SERVICE") {
-            self.services.push(OdxService {
-                id: el.attr("ID").unwrap_or("").to_string(),
-                short_name: child_text(el, "SHORT-NAME"),
-                semantic: el.attr("SEMANTIC").unwrap_or("").to_string(),
-                request_ref: el
-                    .child("REQUEST-REF")
-                    .and_then(|r| r.attr("ID-REF"))
-                    .unwrap_or("")
-                    .to_string(),
-                response_refs: el
-                    .find_all("POS-RESPONSE-REF")
-                    .iter()
-                    .filter_map(|r| r.attr("ID-REF").map(|s| s.to_string()))
-                    .collect(),
-            });
+            self.services.push(parse_service(el));
+        }
+        // Variant metadata and per-variant own definitions (base variants
+        // first, then ECU variants that may inherit from them).
+        for el in root.find_all("BASE-VARIANT") {
+            self.parse_variant_into(el, true, &units);
+        }
+        for el in root.find_all("ECU-VARIANT") {
+            self.parse_variant_into(el, false, &units);
         }
         Ok(())
+    }
+
+    fn parse_variant_into(
+        &mut self,
+        el: &Element,
+        is_base: bool,
+        units: &BTreeMap<String, String>,
+    ) {
+        let id = el.attr("ID").unwrap_or("").to_string();
+        if id.is_empty() {
+            return;
+        }
+        let short_name = child_text(el, "SHORT-NAME");
+        let mut parents = Vec::new();
+        let mut excluded_services = Vec::new();
+        let mut excluded_dops = Vec::new();
+        if let Some(refs) = el.child("PARENT-REFS") {
+            for pref in refs.find_all("PARENT-REF") {
+                if let Some(parent) = pref.attr("ID-REF") {
+                    parents.push(parent.to_string());
+                }
+                for sn in pref.find_all("DIAG-COMM-SNREF") {
+                    if let Some(name) = sn.attr("SHORT-NAME") {
+                        excluded_services.push(name.to_string());
+                    }
+                }
+                for sn in pref.find_all("DOP-BASE-SNREF") {
+                    if let Some(name) = sn.attr("SHORT-NAME") {
+                        excluded_dops.push(name.to_string());
+                    }
+                }
+            }
+        }
+        let own = VariantOwn {
+            data_objects: el
+                .find_all("DATA-OBJECT-PROP")
+                .iter()
+                .map(|e| parse_data_object(e, units))
+                .collect(),
+            requests: el
+                .find_all("REQUEST")
+                .iter()
+                .map(|e| parse_message(e))
+                .collect(),
+            responses: el
+                .find_all("POS-RESPONSE")
+                .iter()
+                .map(|e| parse_message(e))
+                .collect(),
+            services: el
+                .find_all("DIAG-SERVICE")
+                .iter()
+                .map(|e| parse_service(e))
+                .collect(),
+        };
+        self.variants.retain(|v| v.id != id);
+        self.variants.push(OdxVariant {
+            id: id.clone(),
+            short_name,
+            is_base,
+            parents,
+            excluded_services,
+            excluded_dops,
+        });
+        self.variant_own.insert(id, own);
+    }
+
+    /// Declared variants (base variants first, then ECU variants).
+    pub fn variants(&self) -> &[OdxVariant] {
+        &self.variants
+    }
+
+    /// Find a variant by ODX ID or (case-insensitive) short name.
+    pub fn variant_by_name(&self, name_or_id: &str) -> Option<&OdxVariant> {
+        self.variants
+            .iter()
+            .find(|v| v.id == name_or_id)
+            .or_else(|| {
+                self.variants
+                    .iter()
+                    .find(|v| v.short_name.eq_ignore_ascii_case(name_or_id))
+            })
+    }
+
+    fn collect_variant_chain<'a>(
+        &'a self,
+        id: &str,
+        visiting: &mut Vec<String>,
+        chain: &mut Vec<&'a OdxVariant>,
+    ) -> Result<()> {
+        let Some(variant) = self.variants.iter().find(|v| v.id == id) else {
+            // PARENT-REFS may point at non-variant layers (e.g.
+            // PROTOCOL-REF): unresolved references are ignored.
+            return Ok(());
+        };
+        if chain.iter().any(|v| v.id == id) {
+            return Ok(()); // already merged via another path
+        }
+        if visiting.iter().any(|v| v == id) {
+            return Err(Error::Protocol(format!(
+                "cyclic ODX variant inheritance involving '{id}'"
+            )));
+        }
+        visiting.push(id.to_string());
+        for parent in &variant.parents {
+            self.collect_variant_chain(parent, visiting, chain)?;
+        }
+        visiting.pop();
+        chain.push(variant);
+        Ok(())
+    }
+
+    /// Effective database for one variant (ID or short name): ancestors
+    /// are merged parent-first, a variant's own items override inherited
+    /// ones by ODX ID, `NOT-INHERITED-*` short names on a variant drop
+    /// matching inherited items, and on a short-name collision (different
+    /// IDs) the most-derived item is listed first. Unresolved parent refs
+    /// (e.g. PROTOCOL-REF) are ignored; cycles are an error.
+    pub fn flatten_variant(&self, name_or_id: &str) -> Result<OdxDatabase> {
+        let target = self
+            .variant_by_name(name_or_id)
+            .ok_or_else(|| Error::Protocol(format!("unknown ODX variant '{name_or_id}'")))?;
+        let mut chain: Vec<&OdxVariant> = Vec::new();
+        let mut visiting: Vec<String> = Vec::new();
+        self.collect_variant_chain(&target.id, &mut visiting, &mut chain)?;
+
+        let empty = VariantOwn::default();
+        let mut dops: Vec<(usize, usize, String, String, OdxDataObject)> = Vec::new();
+        let mut requests: Vec<(usize, usize, String, String, OdxMessage)> = Vec::new();
+        let mut responses: Vec<(usize, usize, String, String, OdxMessage)> = Vec::new();
+        let mut services: Vec<(usize, usize, String, String, OdxService)> = Vec::new();
+        let mut order = 0usize;
+        for (depth, variant) in chain.iter().enumerate() {
+            let own = self.variant_own.get(&variant.id).unwrap_or(&empty);
+            merge_items(
+                &mut dops,
+                &own.data_objects,
+                depth,
+                &mut order,
+                &variant.excluded_dops,
+                |d| (d.id.clone(), d.short_name.clone()),
+            );
+            merge_items(
+                &mut requests,
+                &own.requests,
+                depth,
+                &mut order,
+                &[],
+                |m| (m.id.clone(), m.short_name.clone()),
+            );
+            merge_items(
+                &mut responses,
+                &own.responses,
+                depth,
+                &mut order,
+                &[],
+                |m| (m.id.clone(), m.short_name.clone()),
+            );
+            merge_items(
+                &mut services,
+                &own.services,
+                depth,
+                &mut order,
+                &variant.excluded_services,
+                |s| (s.id.clone(), s.short_name.clone()),
+            );
+        }
+        Ok(OdxDatabase {
+            ecu_name: target.short_name.clone(),
+            data_objects: finish_items(dops),
+            requests: finish_items(requests),
+            responses: finish_items(responses),
+            services: finish_items(services),
+            units: self.units.clone(),
+            variants: Vec::new(),
+            variant_own: BTreeMap::new(),
+        })
     }
 
     /// Parse every `*.odx-d` file in an unpacked `.pdx` directory and
@@ -636,6 +888,12 @@ impl OdxDatabase {
                 continue;
             }
             let data_bit = abs_bit - header_len * 8;
+            // Truncation rule: a parameter that does not fully fit in the
+            // received record stops decoding (truncated ECUs may omit
+            // trailing parameters); the prefix decoded so far is kept.
+            if data_bit + total_bits > data.len() * 8 {
+                break;
+            }
             let name = if param.short_name.is_empty() {
                 dop.short_name.clone()
             } else {
@@ -1231,6 +1489,158 @@ mod tests {
         // Nonexistent archive errors.
         assert!(OdxDatabase::parse_pdx("/nonexistent/openlaunch.pdx").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Base variant + ECU variant (inherits, excludes, overrides DOP by
+    /// short name) + a cyclic pair, mirroring the real somersault layout.
+    const VARIANT_FIXTURE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ODX MODEL-VERSION="2.2.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+ <DIAG-LAYER-CONTAINER ID="dlc">
+  <BASE-VARIANTS>
+   <BASE-VARIANT ID="base">
+    <SHORT-NAME>BASE_ECU</SHORT-NAME>
+    <DIAG-DATA-DICTIONARY-SPEC><DATA-OBJECT-PROPS>
+     <DATA-OBJECT-PROP ID="base.DOP.rpm"><SHORT-NAME>rpm</SHORT-NAME><COMPU-METHOD><CATEGORY>LINEAR</CATEGORY><COMPU-INTERNAL-TO-PHYS><COMPU-SCALES><COMPU-SCALE><FACTOR>1</FACTOR><DENOMINATOR>4</DENOMINATOR></COMPU-SCALE></COMPU-SCALES></COMPU-INTERNAL-TO-PHYS></COMPU-METHOD><DIAG-CODED-TYPE BASE-DATA-TYPE="A_UINT32" xsi:type="STANDARD-LENGTH-TYPE"><BIT-LENGTH>16</BIT-LENGTH></DIAG-CODED-TYPE><PHYSICAL-TYPE BASE-DATA-TYPE="A_UINT32" /><UNIT-REF ID-REF="base.unit.rpm" /></DATA-OBJECT-PROP>
+     <DATA-OBJECT-PROP ID="base.DOP.temp"><SHORT-NAME>temp</SHORT-NAME><COMPU-METHOD><CATEGORY>IDENTICAL</CATEGORY></COMPU-METHOD><DIAG-CODED-TYPE BASE-DATA-TYPE="A_UINT32" xsi:type="STANDARD-LENGTH-TYPE"><BIT-LENGTH>8</BIT-LENGTH></DIAG-CODED-TYPE><PHYSICAL-TYPE BASE-DATA-TYPE="A_UINT32" /></DATA-OBJECT-PROP>
+     <DATA-OBJECT-PROP ID="base.DOP.drop"><SHORT-NAME>drop_me</SHORT-NAME><COMPU-METHOD><CATEGORY>IDENTICAL</CATEGORY></COMPU-METHOD><DIAG-CODED-TYPE BASE-DATA-TYPE="A_UINT32" xsi:type="STANDARD-LENGTH-TYPE"><BIT-LENGTH>8</BIT-LENGTH></DIAG-CODED-TYPE><PHYSICAL-TYPE BASE-DATA-TYPE="A_UINT32" /></DATA-OBJECT-PROP>
+    </DATA-OBJECT-PROPS></DIAG-DATA-DICTIONARY-SPEC>
+    <DIAG-COMMS>
+     <DIAG-SERVICE ID="base.service.read_rpm" SEMANTIC="READ"><SHORT-NAME>read_rpm</SHORT-NAME><REQUEST-REF ID-REF="base.RQ.rpm"/><POS-RESPONSE-REFS><POS-RESPONSE-REF ID-REF="base.PR.rpm"/></POS-RESPONSE-REFS></DIAG-SERVICE>
+     <DIAG-SERVICE ID="base.service.drop" SEMANTIC="READ"><SHORT-NAME>drop_service</SHORT-NAME><REQUEST-REF ID-REF="base.RQ.rpm"/><POS-RESPONSE-REFS><POS-RESPONSE-REF ID-REF="base.PR.rpm"/></POS-RESPONSE-REFS></DIAG-SERVICE>
+    </DIAG-COMMS>
+    <REQUESTS>
+     <REQUEST ID="base.RQ.rpm"><SHORT-NAME>read_rpm</SHORT-NAME><PARAMS>
+      <PARAM xsi:type="CODED-CONST"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>34</CODED-VALUE></PARAM>
+      <PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_hi</SHORT-NAME><BYTE-POSITION>1</BYTE-POSITION><CODED-VALUE>32</CODED-VALUE></PARAM>
+      <PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_lo</SHORT-NAME><BYTE-POSITION>2</BYTE-POSITION><CODED-VALUE>1</CODED-VALUE></PARAM>
+     </PARAMS></REQUEST>
+    </REQUESTS>
+    <POS-RESPONSES>
+     <POS-RESPONSE ID="base.PR.rpm"><SHORT-NAME>read_rpm</SHORT-NAME><PARAMS>
+      <PARAM xsi:type="CODED-CONST"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>98</CODED-VALUE></PARAM>
+      <PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_hi</SHORT-NAME><BYTE-POSITION>1</BYTE-POSITION><CODED-VALUE>32</CODED-VALUE></PARAM>
+      <PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_lo</SHORT-NAME><BYTE-POSITION>2</BYTE-POSITION><CODED-VALUE>1</CODED-VALUE></PARAM>
+      <PARAM xsi:type="VALUE"><SHORT-NAME>rpm</SHORT-NAME><BYTE-POSITION>3</BYTE-POSITION><DOP-REF ID-REF="base.DOP.rpm"/></PARAM>
+      <PARAM xsi:type="VALUE"><SHORT-NAME>temp</SHORT-NAME><BYTE-POSITION>5</BYTE-POSITION><DOP-REF ID-REF="base.DOP.temp"/></PARAM>
+     </PARAMS></POS-RESPONSE>
+    </POS-RESPONSES>
+    <PARENT-REFS><PARENT-REF ID-REF="base.protocol" xsi:type="PROTOCOL-REF" /></PARENT-REFS>
+   </BASE-VARIANT>
+  </BASE-VARIANTS>
+  <ECU-VARIANTS>
+   <ECU-VARIANT ID="child">
+    <SHORT-NAME>CHILD_ECU</SHORT-NAME>
+    <DIAG-DATA-DICTIONARY-SPEC><DATA-OBJECT-PROPS>
+     <DATA-OBJECT-PROP ID="child.DOP.rpm"><SHORT-NAME>rpm</SHORT-NAME><COMPU-METHOD><CATEGORY>LINEAR</CATEGORY><COMPU-INTERNAL-TO-PHYS><COMPU-SCALES><COMPU-SCALE><FACTOR>1</FACTOR><DENOMINATOR>2</DENOMINATOR></COMPU-SCALE></COMPU-SCALES></COMPU-INTERNAL-TO-PHYS></COMPU-METHOD><DIAG-CODED-TYPE BASE-DATA-TYPE="A_UINT32" xsi:type="STANDARD-LENGTH-TYPE"><BIT-LENGTH>16</BIT-LENGTH></DIAG-CODED-TYPE><PHYSICAL-TYPE BASE-DATA-TYPE="A_UINT32" /><UNIT-REF ID-REF="base.unit.rpm" /></DATA-OBJECT-PROP>
+    </DATA-OBJECT-PROPS></DIAG-DATA-DICTIONARY-SPEC>
+    <PARENT-REFS><PARENT-REF ID-REF="base" xsi:type="BASE-VARIANT-REF">
+     <NOT-INHERITED-DIAG-COMMS><NOT-INHERITED-DIAG-COMM><DIAG-COMM-SNREF SHORT-NAME="drop_service" /></NOT-INHERITED-DIAG-COMM></NOT-INHERITED-DIAG-COMMS>
+     <NOT-INHERITED-DOPS><NOT-INHERITED-DOP><DOP-BASE-SNREF SHORT-NAME="drop_me" /></NOT-INHERITED-DOP></NOT-INHERITED-DOPS>
+    </PARENT-REF></PARENT-REFS>
+   </ECU-VARIANT>
+   <ECU-VARIANT ID="cyc_a"><SHORT-NAME>CYC_A</SHORT-NAME><PARENT-REFS><PARENT-REF ID-REF="cyc_b" /></PARENT-REFS></ECU-VARIANT>
+   <ECU-VARIANT ID="cyc_b"><SHORT-NAME>CYC_B</SHORT-NAME><PARENT-REFS><PARENT-REF ID-REF="cyc_a" /></PARENT-REFS></ECU-VARIANT>
+  </ECU-VARIANTS>
+  <UNITS><UNIT ID="base.unit.rpm"><SHORT-NAME>rpm</SHORT-NAME></UNIT></UNITS>
+ </DIAG-LAYER-CONTAINER>
+</ODX>"#;
+
+    #[test]
+    fn variants_parse_and_flatten_with_inheritance_and_exclusions() {
+        let db = OdxDatabase::parse(VARIANT_FIXTURE).unwrap();
+        assert_eq!(db.variants().len(), 4);
+        let base = db.variant_by_name("BASE_ECU").unwrap();
+        assert!(base.is_base);
+        assert_eq!(base.id, "base");
+        assert_eq!(base.parents, vec!["base.protocol".to_string()]);
+        let child = db.variant_by_name("child").unwrap();
+        assert!(!child.is_base);
+        assert_eq!(child.short_name, "CHILD_ECU");
+        assert_eq!(child.parents, vec!["base".to_string()]);
+        assert_eq!(child.excluded_services, vec!["drop_service".to_string()]);
+        assert_eq!(child.excluded_dops, vec!["drop_me".to_string()]);
+
+        // Base flatten: own data; unresolvable protocol parent is ignored.
+        let flat_base = db.flatten_variant("BASE_ECU").unwrap();
+        assert_eq!(flat_base.ecu_name, "BASE_ECU");
+        assert_eq!(flat_base.data_objects.len(), 3);
+        assert_eq!(flat_base.services.len(), 2);
+        let base_svc = flat_base
+            .services
+            .iter()
+            .find(|s| s.id == "base.service.read_rpm")
+            .unwrap();
+        let readings = flat_base.decode_service_response(
+            base_svc,
+            &[0x62, 0x20, 0x01, 0x0C, 0xE4, 0x2A],
+        );
+        assert_eq!(readings.len(), 2);
+        assert_eq!(readings[0].text, "825 rpm");
+        assert_eq!(readings[1].raw_value, 42);
+
+        // Child flatten: inherits base, applies exclusions, child DOP comes
+        // first on a short-name collision (most-derived wins name lookups).
+        let flat_child = db.flatten_variant("child").unwrap();
+        assert_eq!(flat_child.ecu_name, "CHILD_ECU");
+        let svc_names: Vec<&str> = flat_child
+            .services
+            .iter()
+            .map(|s| s.short_name.as_str())
+            .collect();
+        assert_eq!(svc_names, vec!["read_rpm"]);
+        let rpm_dops: Vec<&OdxDataObject> = flat_child
+            .data_objects
+            .iter()
+            .filter(|d| d.short_name == "rpm")
+            .collect();
+        assert_eq!(rpm_dops.len(), 2);
+        assert_eq!(rpm_dops[0].id, "child.DOP.rpm");
+        assert_eq!(rpm_dops[0].scale, 0.5);
+        assert!(flat_child
+            .data_objects
+            .iter()
+            .all(|d| d.short_name != "drop_me"));
+        // Base response still resolves its own base DOP reference by ID.
+        let inherited = flat_child
+            .services
+            .iter()
+            .find(|s| s.id == "base.service.read_rpm")
+            .unwrap();
+        let readings =
+            flat_child.decode_service_response(inherited, &[0x62, 0x20, 0x01, 0x0C, 0xE4, 0x2A]);
+        assert_eq!(readings.len(), 2);
+        assert_eq!(readings[0].text, "825 rpm");
+
+        // Cycles and unknown names error.
+        assert!(db.flatten_variant("cyc_a").is_err());
+        assert!(db.flatten_variant("nope").is_err());
+    }
+
+    #[test]
+    fn decode_truncated_response_keeps_prefix_and_stops() {
+        let db = OdxDatabase::parse(VARIANT_FIXTURE).unwrap();
+        let flat = db.flatten_variant("BASE_ECU").unwrap();
+        let svc = flat
+            .services
+            .iter()
+            .find(|s| s.short_name == "read_rpm")
+            .unwrap();
+        // Full 5-byte data record: rpm + temp.
+        assert_eq!(
+            flat.decode_service_response(svc, &[0x62, 0x20, 0x01, 0x0C, 0xE4, 0x2A]).len(),
+            2
+        );
+        // Temp byte missing: rpm still decodes, temp stops the scan.
+        let r = flat.decode_service_response(svc, &[0x62, 0x20, 0x01, 0x0C, 0xE4]);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].text, "825 rpm");
+        // rpm itself cut short → no readings at all.
+        assert!(flat
+            .decode_service_response(svc, &[0x62, 0x20, 0x01, 0x0C])
+            .is_empty());
+        assert!(flat
+            .decode_service_response(svc, &[0x62, 0x20, 0x01])
+            .is_empty());
     }
 
     #[test]
