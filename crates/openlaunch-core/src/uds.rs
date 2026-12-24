@@ -350,6 +350,8 @@ impl<'a, T: Transport> UdsClient<'a, T> {
                 failure_type: chunk[2],
                 snapshot: None,
                 extended: None,
+                obdex_title: None,
+                obdex_causes: Vec::new(),
             });
         }
         Ok(out)
@@ -530,6 +532,8 @@ fn parse_dtc_list(data: &[u8], sub: u8) -> Result<Vec<DtcRecord>> {
             failure_type: chunk[2],
             snapshot: None,
             extended: None,
+            obdex_title: None,
+            obdex_causes: Vec::new(),
         });
     }
     Ok(out)
@@ -545,6 +549,10 @@ pub struct DtcRecord {
     pub failure_type: u8,
     pub snapshot: Option<DtcSnapshotRecord>,
     pub extended: Option<DtcExtendedDataRecord>,
+    /// OBDex enriched title when an OBDex database was supplied.
+    pub obdex_title: Option<String>,
+    /// OBDex likely-cause labels (English), when available.
+    pub obdex_causes: Vec<String>,
 }
 
 /// Result of ReadDTCInformation 0x19 0x01 (number of DTCs by status mask).

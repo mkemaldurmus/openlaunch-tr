@@ -7,9 +7,7 @@ use openlaunch_core::dtc::{
 };
 use openlaunch_core::elm327::{CanBus, Elm327Stream, Elm327Transport};
 use openlaunch_core::functions::{self as functions, FunctionAction};
-use openlaunch_core::health::{
-    build_health_report, build_health_report_with_imported, render_html_report,
-};
+use openlaunch_core::health::{build_health_report_full, render_html_report};
 use openlaunch_core::json::Json;
 use openlaunch_core::macro_runner::{run_macro, Macro, MacroRun};
 use openlaunch_core::obd::{
@@ -1173,6 +1171,10 @@ fn run(parsed: &Parsed) -> Result<String> {
         }
         "health" => {
             let brand = brand(args.get(1))?;
+            let obdex_db = match &parsed.obdex {
+                Some(p) => Some(load_obdex(p)?),
+                None => None,
+            };
             let mut transport = open_transport(parsed, brand)?;
             let mut report = match &parsed.ecu_file {
                 Some(path) => {
@@ -1187,14 +1189,21 @@ fn run(parsed: &Parsed) -> Result<String> {
                             openlaunch_core::health::ImportedSource::Obdb(file)
                         }
                     };
-                    build_health_report_with_imported(
+                    build_health_report_full(
                         &mut transport,
                         brand,
                         parsed.mode,
                         Some(source),
+                        obdex_db.as_ref(),
                     )
                 }
-                None => build_health_report(&mut transport, brand, parsed.mode),
+                None => build_health_report_full(
+                    &mut transport,
+                    brand,
+                    parsed.mode,
+                    None,
+                    obdex_db.as_ref(),
+                ),
             };
             if parsed.bus_auto {
                 // Dual-bus scan: HS-CAN pack scan above, then switch the
@@ -1205,6 +1214,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                     parsed.mode,
                     &report.modules,
                     openlaunch_core::health::MS_CAN_SWEEP_RANGES,
+                    obdex_db.as_ref(),
                 );
                 let _ = transport.set_can_bus(CanBus::HighSpeed);
                 report.modules.extend(extra);

@@ -7,6 +7,7 @@
 
 use crate::brands::BrandProfile;
 use crate::ddt4all_ecu::EcuDatabase;
+use crate::obdex::ObdexDb;
 use crate::dtc;
 use crate::json::{self, Json};
 use crate::obd::{
@@ -351,12 +352,24 @@ pub fn read_imported_obdb_live<T: Transport>(
 }
 
 /// Build a health report, optionally with an imported ddt4all
-/// live-data section from `imported_db`.
+/// live-data section.
 pub fn build_health_report_with_imported<T: Transport>(
     transport: &mut T,
     brand: &'static BrandProfile,
     mode: SafetyMode,
     imported: Option<ImportedSource<'_>>,
+) -> HealthReport {
+    build_health_report_full(transport, brand, mode, imported, None)
+}
+
+/// Build a health report, optionally with an imported live section
+/// and/or OBDex enrichment for module DTCs.
+pub fn build_health_report_full<T: Transport>(
+    transport: &mut T,
+    brand: &'static BrandProfile,
+    mode: SafetyMode,
+    imported: Option<ImportedSource<'_>>,
+    obdex: Option<&ObdexDb>,
 ) -> HealthReport {
     let mut modules = Vec::with_capacity(brand.ecus.len());
     {
@@ -376,7 +389,7 @@ pub fn build_health_report_with_imported<T: Transport>(
                     module.online = true;
                     // Enrich each DTC with snapshot + extended data
                     // (best-effort: modules without 0x19 0x04/0x06 keep None).
-                    enrich_dtcs(&mut uds, ecu.request_id, &mut records);
+                    enrich_dtcs(&mut uds, ecu.request_id, &mut records, obdex);
                     module.dtcs = records;
                     // VIN can be unsupported on some modules; leave None.
                     if let Ok(vin) = uds.read_vin(ecu.request_id) {
@@ -581,7 +594,7 @@ fn extended_json(record: &crate::uds::DtcExtendedDataRecord) -> Json {
 }
 
 fn uds_dtc_json(record: &DtcRecord) -> Json {
-    Json::Object(vec![
+    let mut fields = vec![
         ("code".into(), Json::String(record.code.clone())),
         (
             "description".into(),
@@ -613,7 +626,24 @@ fn uds_dtc_json(record: &DtcRecord) -> Json {
                 None => Json::Null,
             },
         ),
-    ])
+    ];
+    if let Some(title) = &record.obdex_title {
+        fields.push((
+            "obdex_title".into(),
+            Json::String(title.clone()),
+        ));
+        fields.push((
+            "obdex_causes".into(),
+            Json::Array(
+                record
+                    .obdex_causes
+                    .iter()
+                    .map(|c| Json::String(c.clone()))
+                    .collect(),
+            ),
+        ));
+    }
+    Json::Object(fields)
 }
 
 fn reading_json(r: &PidReading) -> Json {
@@ -765,7 +795,17 @@ fn enrich_dtcs<T: Transport>(
     uds: &mut UdsClient<T>,
     request_id: u32,
     records: &mut [DtcRecord],
+    obdex: Option<&ObdexDb>,
 ) {
+    if let Some(db) = obdex {
+        for record in records.iter_mut() {
+            if let Some(entry) = db.lookup(&record.code) {
+                record.obdex_title = Some(entry.title_en.clone());
+                record.obdex_causes =
+                    entry.causes.iter().map(|c| c.label_en.clone()).collect();
+            }
+        }
+    }
     for record in records.iter_mut() {
         let code = record.code.clone();
         if record.snapshot.is_none() {
@@ -793,6 +833,7 @@ pub fn sweep_ms_modules<T: Transport>(
     mode: SafetyMode,
     existing: &[ModuleHealth],
     ranges: &[(u32, u32)],
+    obdex: Option<&ObdexDb>,
 ) -> Vec<ModuleHealth> {
     let mut uds = UdsClient::new(transport, mode);
     let responders = crate::uds::sweep(&mut uds, ranges).unwrap_or_default();
@@ -811,7 +852,7 @@ pub fn sweep_ms_modules<T: Transport>(
             error: None,
         };
         if let Ok(mut records) = uds.read_dtc_records(r.request_id) {
-            enrich_dtcs(&mut uds, r.request_id, &mut records);
+            enrich_dtcs(&mut uds, r.request_id, &mut records, obdex);
             module.dtcs = records;
         }
         if let Ok(vin) = uds.read_vin(r.request_id) {
@@ -986,6 +1027,14 @@ pub fn render_html_report(report: &HealthReport) -> String {
                         } else {
                             cell.push_str(&format!("raw {}", esc_html(&hex(&ext.data))));
                         }
+                    }
+                    if let Some(title) = &d.obdex_title {
+                        let causes = d.obdex_causes.join("; ");
+                        cell.push_str(&format!(
+                            "<br><b>Guide:</b> {} — causes: {}",
+                            esc_html(title),
+                            esc_html(&causes)
+                        ));
                     }
                     cell
                 })
@@ -1564,6 +1613,7 @@ mod tests {
             SafetyMode::Simulation,
             &existing,
             MS_CAN_SWEEP_RANGES,
+            None,
         );
         let ids: Vec<u32> = found.iter().map(|m| m.request_id).collect();
         assert!(ids.contains(&0x760) && ids.contains(&0x726), "{ids:?}");
@@ -1572,6 +1622,30 @@ mod tests {
             .iter()
             .all(|m| m.online && m.name == "MS-CAN" && !m.dtcs.is_empty()));
         assert!(found[0].dtcs[0].snapshot.is_some());
+    }
+
+    #[test]
+    fn health_report_enriches_dtcs_from_obdex() {
+        let brand = by_id("renault").unwrap();
+        let obdex = crate::obdex::ObdexDb::parse_yaml(
+            "- code: P0301\n  title:\n    en: Cylinder 1 Misfire Detected\n  common_causes:\n    - id: coil\n      likelihood: high\n      label:\n        en: Ignition coil faulty\n",
+        )
+        .unwrap();
+        let mut mock = MockTransport::new(brand);
+        let report = build_health_report_full(
+            &mut mock,
+            brand,
+            SafetyMode::Simulation,
+            None,
+            Some(&obdex),
+        );
+        let first = &report.modules[0].dtcs[0];
+        assert_eq!(first.obdex_title.as_deref(), Some("Cylinder 1 Misfire Detected"));
+        assert_eq!(first.obdex_causes, vec!["Ignition coil faulty".to_string()]);
+        let text = report.to_json_string();
+        assert!(text.contains("\"obdex_title\""), "json missing obdex_title");
+        let html = render_html_report(&report);
+        assert!(html.contains("Ignition coil faulty"), "html missing cause");
     }
 
     #[test]

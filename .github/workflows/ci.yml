@@ -93,6 +93,7 @@ jobs:
           printf '%s\n' '- code: P0301' '  category: powertrain' '  title:' '    en: Cylinder 1 Misfire Detected' '  common_causes:' '    - id: coil' '      likelihood: high' '      label:' '        en: Ignition coil faulty' '  symptoms:' '    - en: Check engine light on' > /tmp/obdex-fixture.yaml
           ./target/release/openlaunch-cli obdex /tmp/obdex-fixture.yaml P0301 | grep -q 'Ignition coil faulty'
           ./target/release/openlaunch-cli read-dtc renault 0 --obdex /tmp/obdex-fixture.yaml | grep -q '"obdex"'
+          ./target/release/openlaunch-cli health renault --obdex /tmp/obdex-fixture.yaml | grep -q 'obdex_title'
           ./target/release/openlaunch-cli seedkeys | grep -q '"id":"powertrain"'
           ./target/release/openlaunch-cli seedkey sim 12345678 | grep -q 'B7 6E F3 22'
           ./target/release/openlaunch-cli seedkey esp9212 BEEF | grep -q '34 4F'

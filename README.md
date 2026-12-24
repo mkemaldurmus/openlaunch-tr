@@ -642,7 +642,12 @@ still covers the common codes.
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obdex data/obdex
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obdex data/obdex P0301
 cargo run -p openlaunch-cli --bin openlaunch-cli -- read-dtc renault 0 --obdex data/obdex
+cargo run -p openlaunch-cli --bin openlaunch-cli -- health renault --obdex data/obdex --html /tmp/health.html
 ```
+
+With `--obdex`, health module DTCs also carry the enriched title and
+likely-cause labels in JSON (`obdex_title`/`obdex_causes`) and inline in
+the HTML report's Guide lines.
 
 ## License
 
