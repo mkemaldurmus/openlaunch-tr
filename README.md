@@ -94,6 +94,15 @@ freeze frame, Mode $06 monitor test results and a set of live Mode 01 PIDs. The 
 top-level rating (`faults`, `attention`, `healthy`) and summary counts; saving
 to a file writes the same JSON.
 
+Provenance marks (Caruspex pattern): the report carries
+`"provenance":"simulator"|"vehicle"` and `"unconfirmed":true|false` —
+simulator data and imported sections are always flagged unconfirmed, the
+HTML report shows a yellow "Unconfirmed" banner in sim mode and an
+"unconfirmed" badge with reason on the imported section. Imported-data
+commands (`live-file`, `run-file`, `function-file`, `live-obdb`,
+`live-odx`, `run-odx`) likewise emit `"provenance":"imported",
+"unconfirmed":true`.
+
 ```sh
 cargo run -p openlaunch-cli --bin openlaunch-cli -- health renault
 cargo run -p openlaunch-cli --bin openlaunch-cli -- health fiat /tmp/fiat-health.json
@@ -238,6 +247,12 @@ them.
 The `obd-*` commands use functional CAN id `0x7DF` (answer from `0x7E8`;
 simulator answers via its engine ECU). In `--mode real` only read modes are
 allowed; `obd-clear-dtc` is rejected by the core gate before any frame is sent.
+
+`--watch-pending` on `obd-live` / `obd-log` polls pending DTCs (Mode 07)
+after every sample: the first poll is a baseline, later polls report only
+newly appeared codes in `"pending":{"codes":[...],"new":[...]}` and the
+run's accumulated `"new_pending":[...]` (a code that disappears and returns
+counts again). The core type is `obd::PendingMonitor`.
 
 ```sh
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-pids renault

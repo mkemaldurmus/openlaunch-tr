@@ -1076,6 +1076,59 @@ fn split_info_records(raw: &[u8], record_len: usize) -> Result<Vec<&[u8]>> {
     )))
 }
 
+/// One Mode 07 poll result used by [`PendingMonitor`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingPoll {
+    pub codes: Vec<String>,
+    /// Codes that appeared since the previous poll (empty on the baseline
+    /// poll; a code that disappears and later returns counts as new).
+    pub new_codes: Vec<String>,
+    pub polls: usize,
+}
+
+/// Pending-DTC (Mode 07) monitor for live data streaming: the first poll
+/// establishes a baseline, later polls report only newly appeared
+/// pending codes while still returning the complete current list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PendingMonitor {
+    known: Vec<String>,
+    polls: usize,
+}
+
+impl PendingMonitor {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn known(&self) -> &[String] {
+        &self.known
+    }
+
+    pub fn polls(&self) -> usize {
+        self.polls
+    }
+
+    pub fn poll<T: Transport>(&mut self, obd: &mut ObdClient<T>) -> Result<PendingPoll> {
+        let codes = obd.pending_dtcs()?;
+        let new_codes: Vec<String> = if self.polls == 0 {
+            Vec::new()
+        } else {
+            codes
+                .iter()
+                .filter(|c| !self.known.contains(c))
+                .cloned()
+                .collect()
+        };
+        self.known = codes.clone();
+        self.polls += 1;
+        Ok(PendingPoll {
+            codes,
+            new_codes,
+            polls: self.polls,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1178,6 +1231,85 @@ mod tests {
         );
         assert_eq!(decode_dtc_list(&[0x04, 0x20]).unwrap(), vec!["P0420"]);
         assert!(decode_dtc_list(&[0x03, 0x01, 0x00]).is_err());
+    }
+
+    /// Scripted OBD transport: every request gets the next Mode 07
+    /// response payload queued in `responses`.
+    struct ScriptedObd {
+        responses: std::collections::VecDeque<Vec<u8>>,
+        sent: Vec<Vec<u8>>,
+        queue: std::collections::VecDeque<crate::transport::Frame>,
+    }
+
+    impl crate::transport::Transport for ScriptedObd {
+        fn send(&mut self, frame: &crate::transport::Frame) -> Result<()> {
+            let len = (frame.data[0] & 0x0F) as usize;
+            self.sent.push(frame.data[1..1 + len].to_vec());
+            let payload = self
+                .responses
+                .pop_front()
+                .unwrap_or_else(|| vec![0x7F, 0x07, 0x11]);
+            let mut data = vec![payload.len() as u8];
+            data.extend_from_slice(&payload);
+            self.queue
+                .push_back(crate::transport::Frame::for_id(0x7E8, data));
+            Ok(())
+        }
+        fn recv(&mut self) -> Result<Option<crate::transport::Frame>> {
+            Ok(self.queue.pop_front())
+        }
+    }
+
+    #[test]
+    fn pending_monitor_reports_new_codes_since_baseline() {
+        let responses = vec![
+            vec![0x47, 0x01, 0x71],             // poll 1 (baseline): P0171
+            vec![0x47, 0x01, 0x71],             // poll 2: unchanged
+            vec![0x47, 0x01, 0x71, 0x03, 0x01], // poll 3: + P0301
+            vec![0x47, 0x03, 0x01],             // poll 4: P0171 gone
+            vec![0x47, 0x01, 0x71, 0x03, 0x01], // poll 5: P0171 back
+        ];
+        let mut transport = ScriptedObd {
+            responses: responses.into(),
+            sent: Vec::new(),
+            queue: Default::default(),
+        };
+        let mut obd = ObdClient::new(&mut transport, SafetyMode::RealReadOnly);
+        let mut monitor = PendingMonitor::new();
+        let p1 = monitor.poll(&mut obd).unwrap();
+        assert_eq!(p1.codes, vec!["P0171"]);
+        assert!(p1.new_codes.is_empty(), "baseline poll must not report new codes");
+        assert_eq!(p1.polls, 1);
+        let p2 = monitor.poll(&mut obd).unwrap();
+        assert_eq!(p2.new_codes, Vec::<String>::new());
+        let p3 = monitor.poll(&mut obd).unwrap();
+        assert_eq!(p3.codes, vec!["P0171", "P0301"]);
+        assert_eq!(p3.new_codes, vec!["P0301"]);
+        let p4 = monitor.poll(&mut obd).unwrap();
+        assert_eq!(p4.codes, vec!["P0301"]);
+        assert!(p4.new_codes.is_empty());
+        let p5 = monitor.poll(&mut obd).unwrap();
+        assert_eq!(p5.new_codes, vec!["P0171"]);
+        assert_eq!(monitor.polls(), 5);
+        assert_eq!(
+            monitor.known(),
+            &["P0171".to_string(), "P0301".to_string()]
+        );
+        assert!(transport.sent.iter().all(|p| p == &vec![0x07]));
+    }
+
+    #[test]
+    fn pending_monitor_baseline_on_simulator() {
+        let brand = by_id("renault").unwrap();
+        let mut mock = MockTransport::new(brand);
+        let mut obd = ObdClient::new(&mut mock, SafetyMode::Simulation);
+        let mut monitor = PendingMonitor::new();
+        let first = monitor.poll(&mut obd).unwrap();
+        assert_eq!(first.codes, vec!["P0301", "P0171"]);
+        assert!(first.new_codes.is_empty());
+        let second = monitor.poll(&mut obd).unwrap();
+        assert!(second.new_codes.is_empty());
+        assert_eq!(second.codes, vec!["P0301", "P0171"]);
     }
 
     #[test]

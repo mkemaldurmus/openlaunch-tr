@@ -89,6 +89,9 @@ jobs:
           ./target/release/openlaunch-cli obd-mode06 renault --mode real | grep -q '"pass":true'
           ./target/release/openlaunch-cli battery-test renault --interval-ms 0 | grep -q '"overall":"pass"'
           ./target/release/openlaunch-cli battery-test renault --interval-ms 0 --mode real | grep -q '"overall":"pass"'
+          ./target/release/openlaunch-cli obd-live renault 0C,42 2 --watch-pending --interval-ms 0 | grep -qF '"pending":{"codes":["P0301","P0171"],"new":[]}'
+          ./target/release/openlaunch-cli health renault --html /tmp/health-prov.html | grep -q '"provenance":"simulator","unconfirmed":true'
+          grep -q '>Unconfirmed:</b> simulated vehicle' /tmp/health-prov.html
           ./target/release/openlaunch-cli read-dtc renault 0 | grep -q description_tr
           printf '%s' '{"commands":[{"hdr":"7E0","rax":"7E8","cmd":{"22":"2001"},"signals":[{"id":"RPM","name":"Engine speed","fmt":{"len":16,"div":4,"unit":"rpm"}}]}]}' > /tmp/obdb-fixture.json
           ./target/release/openlaunch-cli obdb /tmp/obdb-fixture.json | grep -q '"did":"0x2001"'

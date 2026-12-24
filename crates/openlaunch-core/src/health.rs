@@ -14,6 +14,7 @@ use crate::obd::{
     decode_pid, snapshot_entries, FreezeFrame, Mode06Result, MonitorStatus, ObdClient,
     PidReading, VehicleInfo,
 };
+use crate::provenance;
 use crate::transport::{SafetyMode, Transport};
 use crate::uds::{DtcRecord, UdsClient};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -843,6 +844,12 @@ fn imported_json(imported: Option<&ImportedHealth>) -> Json {
                 },
             ),
             ("error".into(), opt_string(imp.error.as_deref())),
+            ("source".into(), Json::String("imported".into())),
+            ("unconfirmed".into(), Json::Bool(true)),
+            (
+                "note".into(),
+                Json::String(provenance::Provenance::Imported.note().to_string()),
+            ),
             (
                 "readings".into(),
                 Json::Array(
@@ -1024,6 +1031,7 @@ pub fn render_html_report(report: &HealthReport) -> String {
          th{background:#eee} .en{color:#666;font-size:88%} \
          .badge{padding:2px 10px;border-radius:10px;color:#fff;font-weight:bold} \
          .faults{background:#b00} .attention{background:#d80} .healthy{background:#080} \
+         .simnote{background:#fff3cd;border:1px solid #d80;padding:6px 10px;border-radius:6px} \
          @media print{body{margin:10mm}} \
          code{font-family:monospace}",
     );
@@ -1052,6 +1060,11 @@ pub fn render_html_report(report: &HealthReport) -> String {
         esc_html(report.mode.as_str()),
         format_date_ms(report.generated_at_ms)
     ));
+    if report.mode == SafetyMode::Simulation {
+        h.push_str(
+            "<p class=\"simnote\"><b>Unconfirmed:</b> simulated vehicle — values are not read from a real vehicle.</p>",
+        );
+    }
     h.push_str(&format!(
         "<table><tr><th>VIN</th><td><code>{}</code></td></tr></table>",
         esc_html(&vin)
@@ -1231,9 +1244,13 @@ pub fn render_html_report(report: &HealthReport) -> String {
     // Imported section
     if let Some(imp) = &report.imported {
         h.push_str(&format!(
-            "<h2>Imported ({} · {})</h2>",
+            "<h2>Imported ({} · {}) <span class=\"badge attention\">unconfirmed</span></h2>",
             esc_html(&imp.ecu_name),
             esc_html(&imp.request_name)
+        ));
+        h.push_str(&format!(
+            "<p class=\"simnote\">{}</p>",
+            esc_html(provenance::Provenance::Imported.note())
         ));
         match &imp.error {
             Some(e) => {
@@ -1388,6 +1405,14 @@ impl HealthReport {
             (
                 "mode".into(),
                 Json::String(self.mode.as_str().to_string()),
+            ),
+            (
+                "provenance".into(),
+                Json::String(provenance::for_mode(self.mode).as_str().to_string()),
+            ),
+            (
+                "unconfirmed".into(),
+                Json::Bool(provenance::for_mode(self.mode).unconfirmed()),
             ),
             (
                 "generated_at_ms".into(),
@@ -1765,6 +1790,49 @@ mod tests {
         assert_eq!(imp.readings[0].name, "rpm");
         assert!(imp.readings[0].text.ends_with("rpm"));
         assert!(report.to_json_string().contains("\"imported\":{"));
+    }
+
+    #[test]
+    fn health_report_marks_unconfirmed_sources() {
+        let brand = by_id("renault").unwrap();
+        // Simulator report: flagged as simulated/unconfirmed in JSON + HTML.
+        let mut mock = MockTransport::new(brand);
+        let report = build_health_report(&mut mock, brand, SafetyMode::Simulation);
+        let text = report.to_json_string();
+        assert!(text.contains("\"provenance\":\"simulator\""), "{text}");
+        assert!(text.contains("\"unconfirmed\":true"), "{text}");
+        let html = render_html_report(&report);
+        assert!(html.contains("Unconfirmed"), "HTML missing banner");
+        assert!(html.contains("simulated vehicle"), "HTML missing reason");
+
+        // Real-mode report is a vehicle read, not flagged as simulated.
+        let mut mock = MockTransport::new(brand);
+        let report = build_health_report(&mut mock, brand, SafetyMode::RealReadOnly);
+        let text = report.to_json_string();
+        assert!(text.contains("\"provenance\":\"vehicle\""), "{text}");
+        assert!(text.contains("\"unconfirmed\":false"), "{text}");
+        let html = render_html_report(&report);
+        assert!(!html.contains("simulated vehicle"), "{html}");
+
+        // Imported sections stay unconfirmed in real mode too.
+        let obdb_file = crate::obdb::ObdbFile::parse(
+            r#"{"commands":[{"hdr":"7E0","rax":"7E8","cmd":{"22":"2001"},"signals":[
+                {"id":"RPM","name":"Engine speed","fmt":{"len":16,"div":4,"unit":"rpm"}}]}]}"#,
+        )
+        .unwrap();
+        let mut mock = MockTransport::new(brand);
+        let report = build_health_report_with_imported(
+            &mut mock,
+            brand,
+            SafetyMode::RealReadOnly,
+            Some(ImportedSource::Obdb(&obdb_file)),
+        );
+        let parsed = json::parse(&report.to_json_string()).unwrap();
+        let imported = parsed.get("imported").expect("imported section");
+        assert!(matches!(imported.get("unconfirmed"), Some(Json::Bool(true))));
+        assert_eq!(imported.get("source").and_then(Json::as_str), Some("imported"));
+        let html = render_html_report(&report);
+        assert!(html.contains("unconfirmed"), "HTML imported badge missing");
     }
 
     #[test]

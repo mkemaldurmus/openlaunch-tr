@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 166 core + 14 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 170 core + 15 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 
@@ -56,10 +56,11 @@ milestone and keep the numbers honest.
 | `isotp.rs` | ISO 15765-2 classic + CAN FD (escape SF, 62/63-byte FF/CF, >4095 escape); `Reassembler` |
 | `uds.rs` | `UdsClient` (used by every command/scanner), sessions, SecurityAccess + custom key deriver, DID read/write, DTC records, routines; `DtcRecord` with snapshot/extended + OBDex fields |
 | `sim.rs` | `MockTransport`: 10 brands × 8–9 ECUs, session/security gating (seed `12 34 56 78`, key `B7 6E F3 22`), writable DID `F199`, 21 routines, 12 signal DIDs with tick drift, OBD handler (39 Mode 01 PIDs, Mode 06 table), synthetic `0x21 61` record (79.95 %) |
-| `obd.rs` | SAE J1979 client: Modes 01/02/03/04/07/09/0A, PID table/decoders, supported-PID bitmap walk, readiness, freeze frame, VIN/CalID/CVN; Mode $06 fixed-point codec |
+| `obd.rs` | SAE J1979 client: Modes 01/02/03/04/07/09/0A, PID table/decoders, supported-PID bitmap walk, readiness, freeze frame, VIN/CalID/CVN; Mode $06 fixed-point codec; `PendingMonitor` (Mode 07 baseline + new-code diff) |
 | `dtc.rs` | SAE J2012 + UDS 3-byte DTC codecs; EN table (151 codes) + TR table (151 codes, set-equality tested); `describe_tr_enriched` (builtin TR → OBDex EN title → generic TR); FTB names EN/TR |
 | `actuation.rs` | 10 actuators via UDS `0x2F` IO control |
 | `battery.rs` | Guided 4-step battery/alternator test over OBD PID `0x42` (rest / crank min / idle charge / loaded charge; generic 12 V thresholds; verdict + notes) |
+| `provenance.rs` | Unconfirmed-data markers: `Simulator` / `Vehicle` / `Imported` with `unconfirmed()` + note; wired into health JSON/HTML and imported-data CLI outputs |
 | `functions.rs` | 21 built-in guided service functions (oil reset, DPF regen, EPB, battery registration, …) |
 | `signals.rs` | 12-DID live signal catalog + `BitSignalDef` bit-aligned decoding; batch readers |
 | `vin.rs` | ISO 3779 VIN decode, 40+ WMI table (incl. `NM0` Ford Otosan, `SB1` Toyota Sakarya), model-year, `identify_vehicle` |
@@ -86,9 +87,10 @@ milestone and keep the numbers honest.
   `read-dtc`, `clear-dtc`, `dtc-info`, `dtc-detail`, `did-scan`, `raw`,
   `ecu-reset`, `control-dtc`, `io-control`, `actuators`, `actuate`, `functions`,
   `function`, `signals`, `live`.
-- OBD-II: `obd-pids`, `obd-status`, `obd-read`, `obd-live`, `obd-log`,
-  `obd-dtc`, `obd-mode06`, `obd-clear-dtc`, `obd-freeze`, `obd-info`, `obd-raw`,
-  `battery-test` (4-stage guided battery/alternator test).
+- OBD-II: `obd-pids`, `obd-status`, `obd-read`, `obd-live`, `obd-log`
+  (`--watch-pending` polls Mode 07 per sample), `obd-dtc`, `obd-mode06`,
+  `obd-clear-dtc`, `obd-freeze`, `obd-info`, `obd-raw`, `battery-test`
+  (4-stage guided battery/alternator test).
 - KWP: `kwp-start`, `kwp-dtc`, `kwp-live`, `kwp-clear`.
 - Imported data: `service-catalog`, `run-file`, `function-file`, `live-file`,
   `obdb`, `live-obdb`, `obdex`, `ddt4all-list`, `ddt4all-ecus`, `ddt4all-ecu`,
@@ -142,6 +144,17 @@ milestone and keep the numbers honest.
       simulator's PID `0x42` cycles a 12-sample profile (12.6 / 9.8 / 14.2
       / 13.6 V) so the default 3-samples-per-stage run reports `pass`; works
       in `--mode real` (read-only).
+- [x] Pending-DTC monitor during live OBD streaming: `obd::PendingMonitor`
+      (first Mode 07 poll = baseline, later polls report newly appeared
+      codes) wired to `obd-live`/`obd-log` via `--watch-pending`
+      (`pending:{codes,new}` per sample, `new_pending` summary).
+- [x] Unconfirmed/provenance marks (Caruspex pattern): `provenance.rs`
+      (`simulator`/`vehicle`/`imported`), health JSON
+      `provenance`+`unconfirmed` fields, HTML "Unconfirmed" banner in sim
+      mode and "unconfirmed" badge + reason on the imported section;
+      imported-data commands (`live-file`, `run-file`, `function-file`,
+      `live-obdb`, `live-odx`, `run-odx`) emit
+      `"provenance":"imported","unconfirmed":true`.
 - [x] Live signals catalog (12 DIDs), multi-DID batch reads, JSONL logging.
 - [x] Macro runner with variable substitution and per-step safety gate.
 - [x] REPL and web GUI covering the main flows.
@@ -233,6 +246,7 @@ v04.04 headers, filter format cross-checked against MIT-licensed
 | KWP1281 (legacy VAG KKL) | ❌ missing | blueprint lists it; not started |
 | Native desktop/Android app (Tauri) | ⏸ deferred by user | needs ~250–400 MB first-build download; web GUI is the current front-end |
 | Printed/exportable reports | ✅ have | HTML health report with print CSS |
+| Data provenance / unconfirmed marks | ✅ have | simulator/imported flagged in JSON + HTML + imported-data commands |
 | Real-vehicle validation | ❌ blocked | no adapter/DLL/vehicle available |
 
 ---
@@ -240,14 +254,7 @@ v04.04 headers, filter format cross-checked against MIT-licensed
 ## 6. Prioritized backlog (next steps)
 
 ### P0 — simulator-side, no hardware, no big downloads
-1. **Caruspex engineering patterns — remaining pieces** (small, report priority #4)
-   - Unconfirmed/provenance marks for data not verified against a real car
-     (JSON field + HTML badge + web display).
-   - Optional pending-DTC monitor during `obd-live` (poll Mode 07 every N
-     samples, configurable; report new pending codes).
-   - (done: 4-step guided battery/alternator test — `battery-test`,
-     PID `0x42`, simulator profile 12.6 / 9.8 / 14.2 / 13.6 V)
-2. **Web live chart** (small-medium)
+1. **Web live chart** (small-medium)
    - Canvas sparkline for `live`/`obd-live` sample arrays in the embedded web
      UI (parity with PAD9 live-data graphs); pure JS, no deps.
 3. **OBDex Turkish expansion** (medium, incremental)
@@ -316,8 +323,9 @@ next backlog item.
 
 ## 8. Immediate next move
 
-OBDb Mode `0x21` live support and the 4-step battery/alternator test are
-done. Next: **remaining Caruspex patterns** (P0 #1: unconfirmed marks,
-pending-DTC monitor), then **web live chart** (P0 #2), each with TDD red →
-green, simulator/fixture smoke, README + CI updates, commit+push, and both-OS
-CI verification. Everything P1 waits on physical hardware.
+OBDb Mode `0x21` live support, the 4-step battery/alternator test and the
+Caruspex patterns (unconfirmed marks, pending-DTC monitor) are done. Next:
+**web live chart** (P0 #1), then the remaining P0 backlog (OBDex TR
+expansion, ODX depth, health imported OBDb for non-$22, KWP1281), each with
+TDD red → green, simulator/fixture smoke, README + CI updates, commit+push,
+and both-OS CI verification. Everything P1 waits on physical hardware.

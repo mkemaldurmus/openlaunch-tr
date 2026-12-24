@@ -103,6 +103,7 @@ flags:\n\
   --iso9141              KWP commands speak ISO 9141-2 (ATSP3 / sim iso9141 mode)\n\
   --ecu-file <path>      imported ddt4all ECU file merged into functions/function catalogs\n\
   --ecu-dir <dir>        ddt4all data directory for identify auto-matching\n\
+  --watch-pending        poll pending DTCs (Mode 07) during obd-live/obd-log samples\n\
   --interval-ms <n>      delay between obd-live samples (default 200)";
 
 #[derive(Clone)]
@@ -123,6 +124,7 @@ struct Parsed {
     bus: CanBus,
     bus_auto: bool,
     interval_ms: u64,
+    watch_pending: bool,
     args: Vec<String>,
 }
 
@@ -143,6 +145,7 @@ fn parse_args() -> Result<Parsed> {
     let mut bus = CanBus::HighSpeed;
     let mut bus_auto = false;
     let mut interval_ms = 200u64;
+    let mut watch_pending = false;
     let mut args = Vec::new();
     let mut it = std::env::args().skip(1).peekable();
     while let Some(a) = it.next() {
@@ -170,6 +173,7 @@ fn parse_args() -> Result<Parsed> {
             }
             "--fd" => fd = true,
             "--iso9141" => iso9141 = true,
+            "--watch-pending" => watch_pending = true,
             "--obdex" => {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --obdex".into()))?;
                 obdex = Some(v);
@@ -266,7 +270,7 @@ fn parse_args() -> Result<Parsed> {
             "use only one transport: --elm, --can, --doip or --j2534".into(),
         ));
     }
-    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, html, obdex, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, args })
+    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, html, obdex, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, args })
 }
 
 enum CliTransport {
@@ -2481,7 +2485,9 @@ fn run(parsed: &Parsed) -> Result<String> {
             };
             let mut transport = open_transport(parsed, brand)?;
             let mut obd = ObdClient::new(&mut transport, parsed.mode);
-            let mut rows: Vec<(u128, String)> = Vec::new();
+            let mut pending_monitor = openlaunch_core::obd::PendingMonitor::new();
+            let mut new_pending: Vec<String> = Vec::new();
+            let mut rows: Vec<(u128, String, Option<String>)> = Vec::new();
             for i in 0..samples {
                 sample_delay(parsed, i)?;
                 let mut readings = Vec::new();
@@ -2489,15 +2495,57 @@ fn run(parsed: &Parsed) -> Result<String> {
                     let reading = obd.read_pid(pid)?;
                     readings.push(pid_reading_json(&reading));
                 }
-                rows.push((now_ms(), readings.join(",")));
+                // Optional pending-DTC monitor (`--watch-pending`): first
+                // poll is the baseline, later polls report newly appeared
+                // Mode 07 codes.
+                let pending_json = if parsed.watch_pending {
+                    let poll = pending_monitor.poll(&mut obd)?;
+                    for code in &poll.new_codes {
+                        if !new_pending.contains(code) {
+                            new_pending.push(code.clone());
+                        }
+                    }
+                    let codes: Vec<String> = poll
+                        .codes
+                        .iter()
+                        .map(|c| format!("\"{}\"", esc(c)))
+                        .collect();
+                    let fresh: Vec<String> = poll
+                        .new_codes
+                        .iter()
+                        .map(|c| format!("\"{}\"", esc(c)))
+                        .collect();
+                    Some(format!(
+                        "{{\"codes\":[{}],\"new\":[{}]}}",
+                        codes.join(","),
+                        fresh.join(",")
+                    ))
+                } else {
+                    None
+                };
+                rows.push((now_ms(), readings.join(","), pending_json));
             }
+            let new_pending_field = if parsed.watch_pending {
+                let list: Vec<String> = new_pending
+                    .iter()
+                    .map(|c| format!("\"{}\"", esc(c)))
+                    .collect();
+                format!(",\"new_pending\":[{}]", list.join(","))
+            } else {
+                String::new()
+            };
             if let Some(path) = log_path {
                 let mut file = String::new();
-                for (ts, readings) in &rows {
+                for (ts, readings, pending) in &rows {
+                    let pending_part = match pending {
+                        Some(p) => format!(",\"pending\":{p}"),
+                        None => String::new(),
+                    };
                     file.push_str(&format!(
-                        "{{\"t_ms\":{ts},\"brand\":\"{}\",\"mode\":\"{}\",\"readings\":[{}]}}\n",
+                        "{{\"t_ms\":{ts},\"brand\":\"{}\",\"mode\":\"{}\"{},\"readings\":[{}]}}\n",
                         esc(brand.id),
                         parsed.mode.as_str(),
+                        pending_part,
                         readings
                     ));
                 }
@@ -2508,9 +2556,10 @@ fn run(parsed: &Parsed) -> Result<String> {
                     .map(|p| format!("\"0x{p:02X}\""))
                     .collect();
                 return Ok(format!(
-                    "{{\"command\":\"obd-log\",\"brand\":\"{}\",\"mode\":\"{}\",\"file\":\"{}\",\"samples\":{},\"pids\":[{}]}}",
+                    "{{\"command\":\"obd-log\",\"brand\":\"{}\",\"mode\":\"{}\"{},\"file\":\"{}\",\"samples\":{},\"pids\":[{}]}}",
                     esc(brand.id),
                     parsed.mode.as_str(),
+                    new_pending_field,
                     esc(path),
                     samples,
                     pid_labels.join(",")
@@ -2518,12 +2567,19 @@ fn run(parsed: &Parsed) -> Result<String> {
             }
             let json_rows: Vec<String> = rows
                 .iter()
-                .map(|(ts, readings)| format!("{{\"t_ms\":{ts},\"readings\":[{readings}]}}"))
+                .map(|(ts, readings, pending)| {
+                    let pending_part = match pending {
+                        Some(p) => format!(",\"pending\":{p}"),
+                        None => String::new(),
+                    };
+                    format!("{{\"t_ms\":{ts},\"readings\":[{readings}]{pending_part}}}")
+                })
                 .collect();
             Ok(format!(
-                "{{\"command\":\"obd-live\",\"brand\":\"{}\",\"mode\":\"{}\",\"samples\":[{}]}}",
+                "{{\"command\":\"obd-live\",\"brand\":\"{}\",\"mode\":\"{}\"{},\"samples\":[{}]}}",
                 esc(brand.id),
                 parsed.mode.as_str(),
+                new_pending_field,
                 json_rows.join(",")
             ))
         }
@@ -2893,7 +2949,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .map(|d| format!("\"{}\"", esc(d.name)))
                 .collect();
             Ok(format!(
-                "{{\"command\":\"live-file\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"protocol\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"request\":\"{}\",\"did\":{},\"signals\":[{}],\"samples\":[{}]}}",
+                "{{\"command\":\"live-file\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"protocol\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"provenance\":\"imported\",\"unconfirmed\":true,\"ecu\":\"{}\",\"request\":\"{}\",\"did\":{},\"signals\":[{}],\"samples\":[{}]}}",
                 esc(path),
                 esc(&db.meta.name),
                 esc(&db.meta.protocol),
@@ -2965,7 +3021,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 })
                 .collect();
             Ok(format!(
-                "{{\"command\":\"run-file\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"protocol\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"request\":\"{}\",\"tx\":\"{}\",\"response_id\":\"0x{:03X}\",\"response\":\"{}\",\"items\":[{}]}}",
+                "{{\"command\":\"run-file\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"protocol\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"provenance\":\"imported\",\"unconfirmed\":true,\"ecu\":\"{}\",\"request\":\"{}\",\"tx\":\"{}\",\"response_id\":\"0x{:03X}\",\"response\":\"{}\",\"items\":[{}]}}",
                 esc(path),
                 esc(&db.meta.name),
                 esc(&db.meta.protocol),
@@ -3040,7 +3096,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 })
                 .collect();
             Ok(format!(
-                "{{\"command\":\"function-file\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"protocol\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"request\":\"{}\",\"routine_id\":{},\"action\":\"{}\",\"status\":{},\"response\":\"{}\",\"items\":[{}]}}",
+                "{{\"command\":\"function-file\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"protocol\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"provenance\":\"imported\",\"unconfirmed\":true,\"ecu\":\"{}\",\"request\":\"{}\",\"routine_id\":{},\"action\":\"{}\",\"status\":{},\"response\":\"{}\",\"items\":[{}]}}",
                 esc(path),
                 esc(&db.meta.name),
                 esc(&db.meta.protocol),
@@ -3338,7 +3394,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 }
             }
             Ok(format!(
-                "{{\"command\":\"live-obdb\",\"file\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"request_id\":\"0x{:03X}\",\"service\":\"0x{:02X}\",\"request\":\"{}\",\"did\":{},\"signals\":[{}],\"samples\":[{}]}}",
+                "{{\"command\":\"live-obdb\",\"file\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"provenance\":\"imported\",\"unconfirmed\":true,\"ecu\":\"{}\",\"request_id\":\"0x{:03X}\",\"service\":\"0x{:02X}\",\"request\":\"{}\",\"did\":{},\"signals\":[{}],\"samples\":[{}]}}",
                 esc(path),
                 esc(brand.id),
                 parsed.mode.as_str(),
@@ -3417,7 +3473,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 })
                 .collect();
             Ok(format!(
-                "{{\"command\":\"run-odx\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"service\":\"{}\",\"routine_id\":{},\"action\":\"{}\",\"status\":{},\"response\":\"{}\",\"readings\":[{}]}}",
+                "{{\"command\":\"run-odx\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"provenance\":\"imported\",\"unconfirmed\":true,\"ecu\":\"{}\",\"service\":\"{}\",\"routine_id\":{},\"action\":\"{}\",\"status\":{},\"response\":\"{}\",\"readings\":[{}]}}",
                 esc(path),
                 esc(&db.ecu_name),
                 esc(brand.id),
@@ -3611,7 +3667,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 })
                 .unwrap_or_else(|| "null".to_string());
             Ok(format!(
-                "{{\"command\":\"live-odx\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"service\":\"{}\",\"did\":{},\"signals\":[{}],\"samples\":[{}]}}",
+                "{{\"command\":\"live-odx\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"provenance\":\"imported\",\"unconfirmed\":true,\"ecu\":\"{}\",\"service\":\"{}\",\"did\":{},\"signals\":[{}],\"samples\":[{}]}}",
                 esc(path),
                 esc(&db.ecu_name),
                 esc(brand.id),
@@ -4282,6 +4338,7 @@ mod tests {
             bus: CanBus::HighSpeed,
             bus_auto: false,
             interval_ms: 200,
+            watch_pending: false,
             args: Vec::new(),
         }
     }
@@ -4491,6 +4548,30 @@ mod tests {
         let out = run(&parsed).unwrap();
         assert!(out.contains("rpm"), "live odx missing rpm: {out}");
         let _ = std::fs::remove_file(&odx_path);
+    }
+
+    #[test]
+    fn obd_live_watch_pending_reports_baseline_codes() {
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.interval_ms = 0;
+        parsed.watch_pending = true;
+        parsed.args = vec![
+            "obd-live".into(),
+            "renault".into(),
+            "0C,42".into(),
+            "2".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(
+            out.contains("\"pending\":{\"codes\":[\"P0301\",\"P0171\"],\"new\":[]}"),
+            "{out}"
+        );
+        assert!(out.contains("\"new_pending\":[]"), "{out}");
+        // Without the flag the sample shape is unchanged (no pending object).
+        parsed.watch_pending = false;
+        let out = run(&parsed).unwrap();
+        assert!(!out.contains("\"pending\""), "{out}");
+        assert!(!out.contains("new_pending"), "{out}");
     }
 
     #[test]

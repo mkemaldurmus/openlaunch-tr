@@ -18,6 +18,7 @@ pub mod obd;
 pub mod obdb;
 pub mod obdex;
 pub mod odx;
+pub mod provenance;
 pub mod serial;
 pub mod signals;
 pub mod sim;
