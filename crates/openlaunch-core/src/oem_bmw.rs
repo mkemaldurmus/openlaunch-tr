@@ -24,9 +24,10 @@
 
 use crate::automotive9::Auto9Db;
 use crate::dbc::DbcDatabase;
-use crate::json::Json;
+use crate::json::{self, Json};
 use crate::obdb::ObdbFile;
 use crate::transport::{Error, Result};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// Priority tier: A = mainstream Turkey-market families (brand-gate
@@ -646,6 +647,328 @@ pub fn bmw_dtc_lookup(auto9: &Auto9Db, code: &str) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+fn read_text_lossy_bimmer(path: &Path) -> Result<String> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| Error::Io(format!("read {}: {e}", path.display())))?;
+    Ok(match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+    })
+}
+
+fn find_dir_bimmer(root: &Path, name: &str) -> Option<PathBuf> {
+    if root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+    {
+        return Some(root.to_path_buf());
+    }
+    let entries = std::fs::read_dir(root).ok()?;
+    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    paths.sort();
+    for path in &paths {
+        if path.is_dir() {
+            if let Some(found) = find_dir_bimmer(path, name) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn collect_json_files_bimmer(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| Error::Io(format!("read_dir {}: {e}", dir.display())))?;
+    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            collect_json_files_bimmer(&path, out)?;
+        } else if path.is_file()
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+        {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// One decoded BimmerJson job entry (a field inside a request record).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BimmerJob {
+    pub name: String,
+    pub byte: String,
+    pub data_type: String,
+    pub fact_a: String,
+    pub fact_b: String,
+    pub unit: String,
+}
+
+impl BimmerJob {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("name".into(), Json::String(self.name.clone())),
+            ("byte".into(), Json::String(self.byte.clone())),
+            ("data_type".into(), Json::String(self.data_type.clone())),
+            ("fact_a".into(), Json::String(self.fact_a.clone())),
+            ("fact_b".into(), Json::String(self.fact_b.clone())),
+            ("unit".into(), Json::String(self.unit.clone())),
+        ])
+    }
+}
+
+/// One BimmerJson request record (keyed by its hex request bytes).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BimmerRequest {
+    pub file: String,
+    pub key: String,
+    pub jobs: Vec<BimmerJob>,
+}
+
+impl BimmerRequest {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("file".into(), Json::String(self.file.clone())),
+            ("key".into(), Json::String(self.key.clone())),
+            (
+                "jobs".into(),
+                Json::Array(self.jobs.iter().map(BimmerJob::to_json).collect()),
+            ),
+        ])
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BimmerFileSummary {
+    pub file: String,
+    pub requests: usize,
+    pub jobs: usize,
+    pub unique_jobs: usize,
+    pub uds_0x22_requests: usize,
+}
+
+impl BimmerFileSummary {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("file".into(), Json::String(self.file.clone())),
+            ("requests".into(), Json::Number(self.requests as f64)),
+            ("jobs".into(), Json::Number(self.jobs as f64)),
+            ("unique_jobs".into(), Json::Number(self.unique_jobs as f64)),
+            (
+                "uds_0x22_requests".into(),
+                Json::Number(self.uds_0x22_requests as f64),
+            ),
+        ])
+    }
+}
+
+/// Parsed one BimmerJson output file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BimmerJsonFile {
+    pub summary: BimmerFileSummary,
+    pub requests: Vec<BimmerRequest>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BimmerJsonDataset {
+    pub files: Vec<BimmerFileSummary>,
+    pub requests: Vec<BimmerRequest>,
+}
+
+impl BimmerJsonDataset {
+    pub fn job_count(&self) -> usize {
+        self.requests.iter().map(|r| r.jobs.len()).sum()
+    }
+
+    pub fn unique_job_count(&self) -> usize {
+        let mut names = BTreeSet::new();
+        for request in &self.requests {
+            for job in &request.jobs {
+                if !job.name.is_empty() {
+                    names.insert(job.name.as_str());
+                }
+            }
+        }
+        names.len()
+    }
+
+    pub fn uds_request_count(&self) -> usize {
+        self.requests
+            .iter()
+            .filter(|r| r.key.to_ascii_lowercase().contains("0x22"))
+            .count()
+    }
+
+    pub fn summary_json(&self) -> Json {
+        Json::Object(vec![
+            ("files".into(), Json::Number(self.files.len() as f64)),
+            ("requests".into(), Json::Number(self.requests.len() as f64)),
+            ("jobs".into(), Json::Number(self.job_count() as f64)),
+            (
+                "unique_jobs".into(),
+                Json::Number(self.unique_job_count() as f64),
+            ),
+            (
+                "uds_0x22_requests".into(),
+                Json::Number(self.uds_request_count() as f64),
+            ),
+        ])
+    }
+
+    pub fn find_file(&self, name: &str) -> Option<&BimmerFileSummary> {
+        self.files
+            .iter()
+            .find(|f| f.file.eq_ignore_ascii_case(name.trim()))
+    }
+
+    pub fn search<'a>(
+        &'a self,
+        query: &str,
+        limit: usize,
+    ) -> Vec<(&'a BimmerRequest, &'a BimmerJob)> {
+        let q = query.trim().to_ascii_lowercase();
+        let mut out = Vec::new();
+        for request in &self.requests {
+            let req_hit = !q.is_empty()
+                && (request.file.to_ascii_lowercase().contains(&q)
+                    || request.key.to_ascii_lowercase().contains(&q));
+            for job in &request.jobs {
+                if q.is_empty()
+                    || req_hit
+                    || job.name.to_ascii_lowercase().contains(&q)
+                    || job.byte.to_ascii_lowercase().contains(&q)
+                    || job.data_type.to_ascii_lowercase().contains(&q)
+                    || job.unit.to_ascii_lowercase().contains(&q)
+                {
+                    out.push((request, job));
+                    if limit > 0 && out.len() >= limit {
+                        return out;
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+fn bimmer_scalar(value: Option<&Json>) -> String {
+    match value {
+        Some(Json::String(s)) => s.trim().to_string(),
+        Some(Json::Number(n)) => {
+            if n.fract() == 0.0 {
+                format!("{}", *n as i64)
+            } else {
+                n.to_string()
+            }
+        }
+        Some(Json::Bool(b)) => b.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn bimmer_get<'a>(object: &'a Json, names: &[&str]) -> Option<&'a Json> {
+    names.iter().find_map(|name| object.get(name))
+}
+
+/// Parse one BimmerJson output file (object keyed by request byte strings).
+pub fn parse_bimmer_json(file: &str, text: &str) -> Result<BimmerJsonFile> {
+    let root = json::parse(text)?;
+    let entries = root
+        .as_object()
+        .ok_or_else(|| Error::Protocol(format!("bimmer json {file}: expected JSON object")))?;
+    let mut requests = Vec::new();
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    let mut jobs_total = 0usize;
+    let mut uds_requests = 0usize;
+    for (key, value) in entries {
+        let trimmed_key = key.trim();
+        if !trimmed_key.starts_with("0x") && !trimmed_key.starts_with("0X") {
+            continue; // ", 0x0" pseudo key
+        }
+        let Some(items) = value.as_array() else {
+            continue;
+        };
+        let mut jobs = Vec::new();
+        for item in items {
+            if item.as_object().is_none() {
+                continue;
+            }
+            let name = bimmer_scalar(bimmer_get(item, &["NAME", "name"]));
+            if name.is_empty() {
+                continue;
+            }
+            names.insert(name.clone());
+            jobs.push(BimmerJob {
+                name,
+                byte: bimmer_scalar(bimmer_get(item, &["BYTE", "byte"])),
+                data_type: bimmer_scalar(bimmer_get(item, &["DATA_TYPE", "data_type"])),
+                fact_a: bimmer_scalar(bimmer_get(item, &["FACT_A", "fact_a"])),
+                fact_b: bimmer_scalar(bimmer_get(item, &["FACT_B", "fact_b"])),
+                unit: bimmer_scalar(bimmer_get(item, &["MEAS", "meas", "unit"])),
+            });
+        }
+        if key.to_ascii_lowercase().contains("0x22") {
+            uds_requests += 1;
+        }
+        jobs_total += jobs.len();
+        requests.push(BimmerRequest {
+            file: file.to_string(),
+            key: key.clone(),
+            jobs,
+        });
+    }
+    let summary = BimmerFileSummary {
+        file: file.to_string(),
+        requests: requests.len(),
+        jobs: jobs_total,
+        unique_jobs: names.len(),
+        uds_0x22_requests: uds_requests,
+    };
+    Ok(BimmerJsonFile { summary, requests })
+}
+
+/// Load all BimmerJson example output files under `root` (recursively finds
+/// `bimmer-json` and its `assets/example/*.json` directory).
+pub fn load_bimmer_json(root: &str) -> Result<BimmerJsonDataset> {
+    let base = Path::new(root);
+    if !base.is_dir() {
+        return Err(Error::Io(format!("stat {root}: not a directory")));
+    }
+    let dir = find_dir_bimmer(base, "bimmer-json")
+        .ok_or_else(|| Error::Io(format!("bimmer-json directory not found under {root}")))?;
+    let example = dir.join("assets").join("example");
+    let search_root = if example.is_dir() { &example } else { &dir };
+    let mut files = Vec::new();
+    collect_json_files_bimmer(search_root, &mut files)?;
+    if files.is_empty() {
+        return Err(Error::Protocol(format!(
+            "no bimmer json files found under {}",
+            search_root.display()
+        )));
+    }
+    let mut summaries = Vec::new();
+    let mut requests = Vec::new();
+    for path in files {
+        let rel = path
+            .strip_prefix(search_root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let text = read_text_lossy_bimmer(&path)?;
+        let parsed = parse_bimmer_json(&rel, &text)?;
+        summaries.push(parsed.summary);
+        requests.extend(parsed.requests);
+    }
+    Ok(BimmerJsonDataset {
+        files: summaries,
+        requests,
+    })
 }
 
 #[cfg(test)]
@@ -1358,5 +1681,89 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
             assert_eq!(found, vec![("BMW".to_string(), description.to_string())]);
         }
         assert!(bmw_dtc_lookup(&auto9, "P99999").is_empty());
+    }
+
+    #[test]
+    fn bimmer_json_parser_and_search() {
+        let parsed = parse_bimmer_json(
+            "fixture.json",
+            r#"{", 0x0":[{"NAME":"ENDE","BYTE":"1"}],
+               "0xB8, 0x12, 0xF1, 0x3, 0x22, 0x40, 0x0, 0x3A":[
+                 {"NAME":"TI_W","BYTE":"7","DATA_TYPE":"5","FACT_A":"0.016","FACT_B":"0","MEAS":"ms"},
+                 {"NAME":"TI_W2","BYTE":"9","DATA_TYPE":"5","FACT_A":"0,016","FACT_B":"0","MEAS":"ms"}
+               ],
+               "0x12, 0x5, 0x2B, 0x1, 0x3D":[{"NAME":"STATUS","BYTE":"5","DATA_TYPE":"2","MEAS":""}]}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.summary.file, "fixture.json");
+        assert_eq!(parsed.summary.requests, 2);
+        assert_eq!(parsed.summary.jobs, 3);
+        assert_eq!(parsed.summary.unique_jobs, 3);
+        assert_eq!(parsed.summary.uds_0x22_requests, 1);
+        assert_eq!(parsed.requests[0].jobs[0].name, "TI_W");
+        assert_eq!(parsed.requests[0].jobs[1].fact_a, "0,016");
+        assert!(parse_bimmer_json("bad.json", "[]").is_err());
+        let fixture_ds = BimmerJsonDataset {
+            files: vec![parsed.summary.clone()],
+            requests: parsed.requests.clone(),
+        };
+        assert_eq!(fixture_ds.search("TI_W", 0).len(), 2);
+        assert_eq!(fixture_ds.search("fixture.json", 1).len(), 1);
+        assert_eq!(fixture_ds.summary_json().get("jobs").and_then(Json::as_u32), Some(3));
+
+        let tmp = std::env::temp_dir().join(format!(
+            "openlaunch-bimmer-json-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let ex = tmp
+            .join("bimmer-json")
+            .join("assets")
+            .join("example");
+        std::fs::create_dir_all(&ex).unwrap();
+        std::fs::write(
+            ex.join("sample.json"),
+            r#"{"0xB8, 0x12, 0xF1, 0x3, 0x22, 0x40, 0x0, 0x3A":[{"NAME":"TI_W","BYTE":"7","DATA_TYPE":"5","FACT_A":"0.016","MEAS":"ms"}]}"#,
+        )
+        .unwrap();
+        let loaded = load_bimmer_json(&tmp.to_string_lossy()).unwrap();
+        assert_eq!(loaded.files.len(), 1);
+        assert_eq!(loaded.files[0].file, "sample.json");
+        assert_eq!(loaded.job_count(), 1);
+        assert!(load_bimmer_json("/no-such-bimmer-dir").is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        for base in ["data/bmw", "../../data/bmw"] {
+            let dir = Path::new(base);
+            if !dir.is_dir() {
+                continue;
+            }
+            let data = load_bimmer_json(base).unwrap();
+            assert_eq!(data.files.len(), 6);
+            assert_eq!(data.requests.len(), 174);
+            assert_eq!(data.job_count(), 858);
+            assert_eq!(data.unique_job_count(), 383);
+            assert_eq!(data.uds_request_count(), 68);
+            let mev = data.find_file("mev9n46_output_full.json").unwrap();
+            assert_eq!(mev.requests, 41);
+            assert_eq!(mev.jobs, 215);
+            let ms = data.find_file("ms430ds0_output_full.json").unwrap();
+            assert_eq!(ms.requests, 42);
+            assert_eq!(ms.jobs, 174);
+            assert_eq!(data.search("TI_W", 0).len(), 2);
+            assert!(!data
+                .search("0xB8, 0x12, 0xF1, 0x3, 0x22, 0x40, 0x0, 0x3A", 0)
+                .is_empty());
+            assert!(data.search("SAF_DIAG_MAX", 0).len() > 0);
+            eprintln!(
+                "bimmer smoke: files={} requests={} jobs={} unique_jobs={} uds_0x22={}",
+                data.files.len(),
+                data.requests.len(),
+                data.job_count(),
+                data.unique_job_count(),
+                data.uds_request_count()
+            );
+            break;
+        }
     }
 }

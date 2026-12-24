@@ -29,6 +29,7 @@ use crate::dbc::DbcDatabase;
 use crate::json::Json;
 use crate::obdb::ObdbFile;
 use crate::transport::{Error, Result};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Canonical brand ids covered by this group, in catalog / report order.
@@ -839,6 +840,542 @@ pub fn global_dtc_lookup(auto9: &Auto9Db, code: &str) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+fn read_text_lossy_opendbc(path: &Path) -> Result<String> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| Error::Io(format!("read {}: {e}", path.display())))?;
+    Ok(match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+    })
+}
+
+fn find_dir_opendbc(root: &Path, name: &str) -> Option<PathBuf> {
+    if root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+    {
+        return Some(root.to_path_buf());
+    }
+    let entries = std::fs::read_dir(root).ok()?;
+    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    paths.sort();
+    for path in &paths {
+        if path.is_dir() {
+            if let Some(found) = find_dir_opendbc(path, name) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn collect_files_opendbc(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| Error::Io(format!("read_dir {}: {e}", dir.display())))?;
+    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            collect_files_opendbc(&path, out)?;
+        } else if path.is_file() {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// One UDS Data Identifier from `opendbc/car/uds.py`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpendbcDid {
+    pub name: String,
+    pub value: String,
+}
+
+impl OpendbcDid {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("name".into(), Json::String(self.name.clone())),
+            ("value".into(), Json::String(self.value.clone())),
+        ])
+    }
+}
+
+/// One `(Ecu.<name>, 0x<addr>, <subaddr>)` tuple found in opendbc sources.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpendbcFingerprint {
+    pub brand: String,
+    pub file: String,
+    pub ecu: String,
+    pub address: String,
+    pub subaddr: String,
+}
+
+impl OpendbcFingerprint {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("brand".into(), Json::String(self.brand.clone())),
+            ("file".into(), Json::String(self.file.clone())),
+            ("ecu".into(), Json::String(self.ecu.clone())),
+            ("address".into(), Json::String(self.address.clone())),
+            ("subaddr".into(), Json::String(self.subaddr.clone())),
+        ])
+    }
+}
+
+/// Per-brand summary of the opendbc `car/` tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpendbcBrand {
+    pub brand: String,
+    pub files: usize,
+    pub py_files: usize,
+    pub fingerprint_count: usize,
+    pub unique_addresses: Vec<String>,
+    pub fw_literals: usize,
+    pub read_data_by_identifier_refs: usize,
+    pub did_refs: Vec<String>,
+    pub std_queries: Vec<String>,
+    pub request_count: usize,
+}
+
+impl OpendbcBrand {
+    pub fn summary_json(&self) -> Json {
+        Json::Object(vec![
+            ("brand".into(), Json::String(self.brand.clone())),
+            ("files".into(), Json::Number(self.files as f64)),
+            ("py_files".into(), Json::Number(self.py_files as f64)),
+            (
+                "fingerprint_count".into(),
+                Json::Number(self.fingerprint_count as f64),
+            ),
+            (
+                "unique_addresses".into(),
+                Json::Array(
+                    self.unique_addresses
+                        .iter()
+                        .map(|a| Json::String(a.clone()))
+                        .collect(),
+                ),
+            ),
+            (
+                "fw_literals".into(),
+                Json::Number(self.fw_literals as f64),
+            ),
+            (
+                "read_data_by_identifier_refs".into(),
+                Json::Number(self.read_data_by_identifier_refs as f64),
+            ),
+            (
+                "did_refs".into(),
+                Json::Array(
+                    self.did_refs
+                        .iter()
+                        .map(|d| Json::String(d.clone()))
+                        .collect(),
+                ),
+            ),
+            (
+                "std_queries".into(),
+                Json::Array(
+                    self.std_queries
+                        .iter()
+                        .map(|q| Json::String(q.clone()))
+                        .collect(),
+                ),
+            ),
+            (
+                "request_count".into(),
+                Json::Number(self.request_count as f64),
+            ),
+        ])
+    }
+}
+
+/// Parsed opendbc `car/` tree index (UDS 0x22 FW query addresses,
+/// fingerprints and DIDs).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpendbcCarIndex {
+    pub root: String,
+    pub files: usize,
+    pub py_files: usize,
+    pub did_table: Vec<OpendbcDid>,
+    pub brands: Vec<OpendbcBrand>,
+    pub fingerprints: Vec<OpendbcFingerprint>,
+    pub fw_literals: usize,
+    pub request_count: usize,
+    pub read_data_by_identifier_refs: usize,
+}
+
+impl OpendbcCarIndex {
+    pub fn summary_json(&self) -> Json {
+        let unique_addrs: BTreeSet<String> = self
+            .fingerprints
+            .iter()
+            .map(|f| normalize_opendbc_addr(&f.address))
+            .collect();
+        Json::Object(vec![
+            ("root".into(), Json::String(self.root.clone())),
+            ("files".into(), Json::Number(self.files as f64)),
+            ("py_files".into(), Json::Number(self.py_files as f64)),
+            ("brands".into(), Json::Number(self.brands.len() as f64)),
+            (
+                "fingerprints".into(),
+                Json::Number(self.fingerprints.len() as f64),
+            ),
+            (
+                "unique_addresses".into(),
+                Json::Number(unique_addrs.len() as f64),
+            ),
+            ("dids".into(), Json::Number(self.did_table.len() as f64)),
+            (
+                "fw_literals".into(),
+                Json::Number(self.fw_literals as f64),
+            ),
+            (
+                "requests".into(),
+                Json::Number(self.request_count as f64),
+            ),
+            (
+                "read_data_by_identifier_refs".into(),
+                Json::Number(self.read_data_by_identifier_refs as f64),
+            ),
+        ])
+    }
+
+    pub fn find_brand(&self, brand: &str) -> Option<&OpendbcBrand> {
+        self.brands
+            .iter()
+            .find(|b| b.brand.eq_ignore_ascii_case(brand.trim()))
+    }
+
+    pub fn fingerprints_for_address(&self, address: &str) -> Vec<&OpendbcFingerprint> {
+        let wanted = normalize_opendbc_addr(address);
+        if wanted.is_empty() {
+            return Vec::new();
+        }
+        self.fingerprints
+            .iter()
+            .filter(|f| normalize_opendbc_addr(&f.address) == wanted)
+            .collect()
+    }
+
+    pub fn search_fingerprints(&self, query: &str, limit: usize) -> Vec<&OpendbcFingerprint> {
+        let q = query.trim().to_ascii_lowercase();
+        self.fingerprints
+            .iter()
+            .filter(|f| {
+                q.is_empty()
+                    || f.brand.to_ascii_lowercase().contains(&q)
+                    || f.file.to_ascii_lowercase().contains(&q)
+                    || f.ecu.to_ascii_lowercase().contains(&q)
+                    || f.address.to_ascii_lowercase().contains(&q)
+                    || normalize_opendbc_addr(&f.address) == normalize_opendbc_addr(&q)
+                    || f.subaddr.to_ascii_lowercase().contains(&q)
+            })
+            .take(if limit == 0 { usize::MAX } else { limit })
+            .collect()
+    }
+
+    pub fn lookup_did(&self, name_or_hex: &str) -> Option<&OpendbcDid> {
+        let q = name_or_hex.trim();
+        if q.is_empty() {
+            return None;
+        }
+        let qhex = normalize_opendbc_addr(q);
+        self.did_table.iter().find(|d| {
+            d.name.eq_ignore_ascii_case(q)
+                || normalize_opendbc_addr(&d.value) == qhex
+        })
+    }
+}
+
+fn normalize_opendbc_addr(raw: &str) -> String {
+    let t = raw.trim().to_ascii_lowercase();
+    let t = t.strip_prefix("0x").unwrap_or(&t);
+    if !t.is_empty() && t.chars().all(|c| c.is_ascii_hexdigit()) {
+        // Trim leading zeros but keep at least one digit.
+        let trimmed = t.trim_start_matches('0');
+        if trimmed.is_empty() {
+            "0".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    } else {
+        t.to_string()
+    }
+}
+
+fn opendbc_brand_of(rel: &str) -> String {
+    if let Some(rest) = rel.strip_prefix("opendbc/car/") {
+        if let Some((first, _)) = rest.split_once('/') {
+            if first != "tests" {
+                return first.to_string();
+            }
+        }
+    }
+    "core".to_string()
+}
+
+fn parse_opendbc_did_table(uds_text: &str) -> Vec<OpendbcDid> {
+    let mut out = Vec::new();
+    let mut in_class = false;
+    for line in uds_text.lines() {
+        let trimmed = line.trim();
+        if line.starts_with("class DATA_IDENTIFIER_TYPE") {
+            in_class = true;
+            continue;
+        }
+        if !in_class {
+            continue;
+        }
+        if line.starts_with("class ") {
+            break;
+        }
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if !line.starts_with(char::is_whitespace) {
+            break;
+        }
+        if let Some((name, value)) = trimmed.split_once('=') {
+            let name = name.trim();
+            let value = value.trim();
+            if !name.is_empty()
+                && (value.starts_with("0x") || value.starts_with("0X"))
+                && value[2..].chars().all(|c| c.is_ascii_hexdigit())
+            {
+                out.push(OpendbcDid {
+                    name: name.to_string(),
+                    value: format!("0x{}", value[2..].to_ascii_uppercase()),
+                });
+            }
+        }
+    }
+    out
+}
+
+fn extract_ident_after(text: &str, start: usize) -> (String, usize) {
+    let bytes = text.as_bytes();
+    let mut end = start;
+    while end < bytes.len() {
+        let c = bytes[end] as char;
+        if c.is_ascii_alphanumeric() || c == '_' {
+            end += 1;
+        } else {
+            break;
+        }
+    }
+    (text[start..end].to_string(), end)
+}
+
+fn scan_fingerprints_in_text(
+    brand: &str,
+    rel: &str,
+    text: &str,
+) -> Vec<OpendbcFingerprint> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while let Some(offset) = text[pos..].find("(Ecu.") {
+        let start = pos + offset;
+        let ecu_start = start + 5;
+        let Some(close_rel) = text[start..].find(')') else {
+            break;
+        };
+        let close = start + close_rel;
+        let inner = &text[ecu_start..close];
+        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+        if parts.len() == 3 {
+            let ecu = parts[0].trim();
+            let addr = parts[1].trim();
+            let sub = parts[2].trim();
+            let addr_ok = (addr.starts_with("0x") || addr.starts_with("0X"))
+                && addr.len() > 2
+                && addr[2..].chars().all(|c| c.is_ascii_hexdigit());
+            let sub_ok = sub == "None"
+                || ((sub.starts_with("0x") || sub.starts_with("0X"))
+                    && sub.len() > 2
+                    && sub[2..].chars().all(|c| c.is_ascii_hexdigit()))
+                || sub.chars().all(|c| c.is_ascii_digit());
+            if !ecu.is_empty() && addr_ok && sub_ok {
+                out.push(OpendbcFingerprint {
+                    brand: brand.to_string(),
+                    file: rel.to_string(),
+                    ecu: ecu.to_string(),
+                    address: addr.to_string(),
+                    subaddr: sub.to_string(),
+                });
+            }
+        }
+        pos = close + 1;
+    }
+    out
+}
+
+fn count_byte_literals(text: &str) -> usize {
+    let mut count = 0usize;
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i + 2 <= bytes.len() {
+        if bytes[i] == b'b' && bytes[i + 1] == b'\'' {
+            count += 1;
+            i += 2;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'\'' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    count
+}
+
+/// Load and index the opendbc `car/` tree under `root` (recursively finds
+/// `opendbc-car`).
+pub fn load_opendbc_car(root: &str) -> Result<OpendbcCarIndex> {
+    let base = Path::new(root);
+    if !base.is_dir() {
+        return Err(Error::Io(format!("stat {root}: not a directory")));
+    }
+    let dir = find_dir_opendbc(base, "opendbc-car")
+        .ok_or_else(|| Error::Io(format!("opendbc-car directory not found under {root}")))?;
+    let mut files = Vec::new();
+    collect_files_opendbc(&dir, &mut files)?;
+    files.sort();
+    let mut did_table = Vec::new();
+    for path in &files {
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "uds.py")
+        {
+            did_table = parse_opendbc_did_table(&read_text_lossy_opendbc(path)?);
+            break;
+        }
+    }
+    let mut brand_files: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let mut brand_fps: BTreeMap<String, usize> = BTreeMap::new();
+    let mut brand_addrs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut brand_fw: BTreeMap<String, usize> = BTreeMap::new();
+    let mut brand_r22: BTreeMap<String, usize> = BTreeMap::new();
+    let mut brand_dids: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut brand_std: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut brand_req: BTreeMap<String, usize> = BTreeMap::new();
+    let mut fingerprints = Vec::new();
+    let mut py_files = 0usize;
+    let mut fw_literals = 0usize;
+    let mut request_count = 0usize;
+    let mut read_data_refs = 0usize;
+    for path in &files {
+        let rel = path
+            .strip_prefix(&dir)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let brand = opendbc_brand_of(&rel);
+        let entry = brand_files.entry(brand.clone()).or_insert((0, 0));
+        entry.0 += 1;
+        let is_py = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("py"));
+        if !is_py {
+            continue;
+        }
+        entry.1 += 1;
+        py_files += 1;
+        let text = read_text_lossy_opendbc(path)?;
+        let fps = scan_fingerprints_in_text(&brand, &rel, &text);
+        if !fps.is_empty() {
+            *brand_fps.entry(brand.clone()).or_insert(0) += fps.len();
+            let addrs = brand_addrs.entry(brand.clone()).or_default();
+            for fp in &fps {
+                addrs.insert(fp.address.to_ascii_lowercase());
+            }
+            fingerprints.extend(fps);
+        }
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "fingerprints.py")
+        {
+            let count = count_byte_literals(&text);
+            *brand_fw.entry(brand.clone()).or_insert(0) += count;
+            fw_literals += count;
+        }
+        let r22 = text.matches("READ_DATA_BY_IDENTIFIER").count();
+        if r22 > 0 {
+            *brand_r22.entry(brand.clone()).or_insert(0) += r22;
+            read_data_refs += r22;
+        }
+        let reqs = text.matches("Request(").count();
+        if reqs > 0 {
+            *brand_req.entry(brand.clone()).or_insert(0) += reqs;
+            request_count += reqs;
+        }
+        let mut pos = 0usize;
+        while let Some(off) = text[pos..].find("DATA_IDENTIFIER_TYPE.") {
+            let start = pos + off + "DATA_IDENTIFIER_TYPE.".len();
+            let (ident, end) = extract_ident_after(&text, start);
+            if !ident.is_empty() {
+                brand_dids.entry(brand.clone()).or_default().insert(ident);
+            }
+            pos = end.max(pos + 1);
+        }
+        let mut pos = 0usize;
+        while let Some(off) = text[pos..].find("StdQueries.") {
+            let start = pos + off + "StdQueries.".len();
+            let (ident, end) = extract_ident_after(&text, start);
+            if !ident.is_empty() {
+                brand_std.entry(brand.clone()).or_default().insert(ident);
+            }
+            pos = end.max(pos + 1);
+        }
+    }
+    let mut brands = Vec::new();
+    for (brand, (files_count, py_count)) in &brand_files {
+        brands.push(OpendbcBrand {
+            brand: brand.clone(),
+            files: *files_count,
+            py_files: *py_count,
+            fingerprint_count: brand_fps.get(brand).copied().unwrap_or(0),
+            unique_addresses: brand_addrs
+                .get(brand)
+                .map(|s| s.iter().cloned().collect())
+                .unwrap_or_default(),
+            fw_literals: brand_fw.get(brand).copied().unwrap_or(0),
+            read_data_by_identifier_refs: brand_r22.get(brand).copied().unwrap_or(0),
+            did_refs: brand_dids
+                .get(brand)
+                .map(|s| s.iter().cloned().collect())
+                .unwrap_or_default(),
+            std_queries: brand_std
+                .get(brand)
+                .map(|s| s.iter().cloned().collect())
+                .unwrap_or_default(),
+            request_count: brand_req.get(brand).copied().unwrap_or(0),
+        });
+    }
+    Ok(OpendbcCarIndex {
+        root: root.to_string(),
+        files: files.len(),
+        py_files,
+        did_table,
+        brands,
+        fingerprints,
+        fw_literals,
+        request_count,
+        read_data_by_identifier_refs: read_data_refs,
+    })
 }
 
 #[cfg(test)]
@@ -1659,5 +2196,84 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
         }
         assert!(global_dtc_lookup(&auto9, "P0300").is_empty());
         assert!(global_dtc_lookup(&auto9, "P99999").is_empty());
+    }
+
+    #[test]
+    fn opendbc_car_index_uds_addresses_and_fingerprints() {
+        let tmp = std::env::temp_dir().join(format!(
+            "openlaunch-opendbc-car-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let root = tmp.join("opendbc-car").join("opendbc").join("car");
+        std::fs::create_dir_all(root.join("toyota")).unwrap();
+        std::fs::write(
+            root.join("uds.py"),
+            "class SERVICE_TYPE(IntEnum):\n  READ_DATA_BY_IDENTIFIER = 0x22\n\nclass DATA_IDENTIFIER_TYPE(IntEnum):\n  VIN = 0xF190\n  APPLICATION_SOFTWARE_IDENTIFICATION = 0xF181\n\nclass NEXT:\n  X = 0x1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("toyota").join("fingerprints.py"),
+            "FW_VERSIONS = {\n (Ecu.abs, 0x7b0, None): [b'F152607060', b'F152607110'],\n (Ecu.fwdRadar, 0x750, 0xf): [b'8821F4702000'],\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("toyota").join("values.py"),
+            "FW_QUERY_CONFIG = FwQueryConfig(requests=[Request([StdQueries.UDS_VERSION_REQUEST], [StdQueries.UDS_VERSION_RESPONSE])],)\n# DATA_IDENTIFIER_TYPE.VIN\n",
+        )
+        .unwrap();
+        let idx = load_opendbc_car(&tmp.to_string_lossy()).unwrap();
+        assert_eq!(idx.files, 3);
+        assert_eq!(idx.py_files, 3);
+        assert_eq!(idx.did_table.len(), 2);
+        assert_eq!(idx.did_table[0].name, "VIN");
+        assert_eq!(idx.did_table[0].value, "0xF190");
+        assert_eq!(idx.fingerprints.len(), 2);
+        assert_eq!(idx.find_brand("toyota").unwrap().fingerprint_count, 2);
+        assert_eq!(idx.fingerprints_for_address("7b0").len(), 1);
+        assert_eq!(idx.search_fingerprints("fwdRadar", 0).len(), 1);
+        assert_eq!(idx.lookup_did("vin").unwrap().value, "0xF190");
+        assert_eq!(idx.lookup_did("0xf181").unwrap().name, "APPLICATION_SOFTWARE_IDENTIFICATION");
+        assert!(load_opendbc_car("/no-such-opendbc-dir").is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        for base in ["data/global", "../../data/global"] {
+            let dir = Path::new(base);
+            if !dir.is_dir() {
+                continue;
+            }
+            let data = load_opendbc_car(base).unwrap();
+            assert_eq!(data.files, 206);
+            assert_eq!(data.py_files, 196);
+            assert_eq!(data.brands.len(), 21);
+            assert_eq!(data.did_table.len(), 31);
+            assert_eq!(data.fingerprints.len(), 1037);
+            assert_eq!(data.fw_literals, 5556);
+            assert_eq!(data.request_count, 41);
+            assert_eq!(data.read_data_by_identifier_refs, 34);
+            let toyota = data.find_brand("toyota").unwrap();
+            assert_eq!(toyota.fingerprint_count, 230);
+            assert_eq!(toyota.unique_addresses.len(), 13);
+            assert_eq!(toyota.fw_literals, 1378);
+            let vw = data.find_brand("volkswagen").unwrap();
+            assert_eq!(vw.fingerprint_count, 143);
+            assert!(vw.did_refs.contains(&"APPLICATION_DATA_IDENTIFICATION".to_string()));
+            assert_eq!(data.fingerprints_for_address("0x7b0").len(), 54);
+            assert_eq!(data.lookup_did("VIN").unwrap().value, "0xF190");
+            assert_eq!(data.lookup_did("0xF190").unwrap().name, "VIN");
+            assert_eq!(data.search_fingerprints("0x7e0", 1).len(), 1);
+            assert_eq!(data.fingerprints.len(), 1037);
+            eprintln!(
+                "opendbc smoke: files={} py={} brands={} dids={} fingerprints={} fw_literals={} requests={}",
+                data.files,
+                data.py_files,
+                data.brands.len(),
+                data.did_table.len(),
+                data.fingerprints.len(),
+                data.fw_literals,
+                data.request_count
+            );
+            break;
+        }
     }
 }

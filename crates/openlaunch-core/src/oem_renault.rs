@@ -18,7 +18,6 @@ use crate::ddt4all_ecu::{
     run_service_request, EcuDatabase, EcuRequestDef, ImportedRun, ImportedTransport, ServiceAction,
 };
 use crate::json::Json;
-use crate::obdb::ObdbFile;
 use crate::oem::OemCatalog;
 use crate::transport::{Error, Result, SafetyMode};
 use crate::uds::UdsClient;

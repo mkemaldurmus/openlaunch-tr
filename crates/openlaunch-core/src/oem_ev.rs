@@ -27,9 +27,10 @@
 
 use crate::automotive9::Auto9Db;
 use crate::dbc::DbcDatabase;
-use crate::json::Json;
+use crate::json::{self, Json};
 use crate::obdb::ObdbFile;
 use crate::transport::{Error, Result};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Priority tier: A = mainstream Turkey-market EV families (brand-gate
@@ -994,6 +995,1168 @@ pub fn ev_dtc_lookup(auto9: &Auto9Db, code: &str) -> Vec<(String, String)> {
     out
 }
 
+fn read_text_ev(path: &Path) -> Result<String> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| Error::Io(format!("read {}: {e}", path.display())))?;
+    Ok(match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+    })
+}
+
+fn strip_cpp_comments(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    let mut in_line = false;
+    let mut in_block = false;
+    let mut in_string: Option<char> = None;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        if in_line {
+            if c == '\n' {
+                in_line = false;
+                out.push('\n');
+            }
+            i += 1;
+            continue;
+        }
+        if in_block {
+            if c == '*' && next == Some('/') {
+                in_block = false;
+                i += 2;
+            } else {
+                if c == '\n' {
+                    out.push('\n');
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if let Some(quote) = in_string {
+            out.push(c);
+            if c == '\\' {
+                if let Some(n) = next {
+                    out.push(n);
+                    i += 2;
+                    continue;
+                }
+            } else if c == quote {
+                in_string = None;
+            }
+            i += 1;
+            continue;
+        }
+        if c == '/' && next == Some('/') {
+            in_line = true;
+            i += 2;
+            continue;
+        }
+        if c == '/' && next == Some('*') {
+            in_block = true;
+            i += 2;
+            continue;
+        }
+        if c == '"' || c == '\'' {
+            in_string = Some(c);
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+fn split_cpp_top_level(inner: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0i32;
+    let mut in_string: Option<char> = None;
+    let mut escape = false;
+    for ch in inner.chars() {
+        if let Some(quote) = in_string {
+            cur.push(ch);
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == quote {
+                in_string = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => {
+                in_string = Some(ch);
+                cur.push(ch);
+            }
+            '{' | '(' | '[' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            '}' | ')' | ']' => {
+                depth -= 1;
+                cur.push(ch);
+            }
+            ',' if depth == 0 => {
+                out.push(cur.trim().to_string());
+                cur.clear();
+            }
+            _ => cur.push(ch),
+        }
+    }
+    if !cur.trim().is_empty() || !out.is_empty() {
+        out.push(cur.trim().to_string());
+    }
+    out
+}
+
+fn valid_cpp_token(token: &str) -> bool {
+    let t = token.trim();
+    if t.is_empty() {
+        return false;
+    }
+    if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        return !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit());
+    }
+    if t.chars().all(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    let mut chars = t.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Extract simple numeric/identifier `#define` and `constexpr`/`static const`
+/// values plus the file that defined them (first definition wins).
+fn collect_cpp_defines(
+    component_dir: &Path,
+) -> Result<(BTreeMap<String, (String, String)>, Vec<PathBuf>)> {
+    let mut files = Vec::new();
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+        let entries = std::fs::read_dir(dir)
+            .map_err(|e| Error::Io(format!("read_dir {}: {e}", dir.display())))?;
+        let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        paths.sort();
+        for path in paths {
+            if path.is_dir() {
+                walk(&path, out)?;
+            } else if path.is_file() {
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .unwrap_or_default();
+                if matches!(ext.as_str(), "h" | "hpp" | "cpp" | "c" | "cc") {
+                    out.push(path);
+                }
+            }
+        }
+        Ok(())
+    }
+    walk(component_dir, &mut files)?;
+    let mut defs: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for path in &files {
+        let rel = path
+            .strip_prefix(component_dir)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let text = strip_cpp_comments(&read_text_ev(path)?);
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("#define") {
+                if !rest.starts_with(char::is_whitespace) {
+                    continue;
+                }
+                let rest = rest.trim_start();
+                let name_end = rest
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .unwrap_or(rest.len());
+                let name = &rest[..name_end];
+                if name.is_empty() {
+                    continue;
+                }
+                let after = &rest[name_end..];
+                if after.starts_with('(') {
+                    continue; // function-like macro
+                }
+                let value = after.trim();
+                if value.is_empty() || value.contains(char::is_whitespace) {
+                    continue;
+                }
+                if valid_cpp_token(value) {
+                    defs.entry(name.to_string())
+                        .or_insert_with(|| (value.to_string(), rel.clone()));
+                }
+            } else if trimmed.contains("constexpr") || trimmed.contains("static const") {
+                let Some(eq) = trimmed.find('=') else {
+                    continue;
+                };
+                let Some(semi) = trimmed[eq + 1..].find(';') else {
+                    continue;
+                };
+                let lhs = trimmed[..eq].trim();
+                let rhs = trimmed[eq + 1..eq + 1 + semi].trim();
+                if !valid_cpp_token(rhs) {
+                    continue;
+                }
+                let name = lhs
+                    .split_whitespace()
+                    .last()
+                    .unwrap_or("")
+                    .trim_matches('*');
+                if name.is_empty()
+                    || !name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    continue;
+                }
+                defs.entry(name.to_string())
+                    .or_insert_with(|| (rhs.to_string(), rel.clone()));
+            }
+        }
+    }
+    Ok((defs, files))
+}
+
+fn resolve_cpp_define(
+    defs: &BTreeMap<String, (String, String)>,
+    raw: &str,
+) -> Option<String> {
+    let token = raw.trim();
+    if valid_cpp_token(token) && token.starts_with("0x") || token.starts_with("0X") {
+        return Some(token.to_string());
+    }
+    let mut current = token.to_string();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut resolved = false;
+    for _ in 0..4 {
+        if let Some((value, _)) = defs.get(&current) {
+            if !seen.insert(current.clone()) {
+                break;
+            }
+            current = value.clone();
+            resolved = true;
+        } else {
+            break;
+        }
+    }
+    if resolved && valid_cpp_token(&current) {
+        Some(current)
+    } else if token.chars().all(|c| c.is_ascii_digit()) && !token.is_empty() {
+        Some(token.to_string())
+    } else {
+        None
+    }
+}
+
+fn expand_cpp_define(defs: &BTreeMap<String, (String, String)>, raw: &str) -> String {
+    let mut current = raw.trim().to_string();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for _ in 0..4 {
+        if !seen.insert(current.clone()) {
+            break;
+        }
+        if let Some((value, _)) = defs.get(&current) {
+            current = value.clone();
+        } else {
+            break;
+        }
+    }
+    current
+}
+
+fn service_for_kind(kind: &str, kind_raw: &str) -> String {
+    let resolved = kind.trim();
+    let raw = kind_raw.trim();
+    let upper = resolved.to_ascii_uppercase();
+    if let Some(hex) = upper.strip_prefix("0X") {
+        if !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            if let Ok(value) = u32::from_str_radix(hex, 16) {
+                return format!("{:02X}", value & 0xFF);
+            }
+        }
+    }
+    if upper.chars().all(|c| c.is_ascii_digit()) && !upper.is_empty() {
+        if let Ok(value) = upper.parse::<u32>() {
+            return format!("{:02X}", value & 0xFF);
+        }
+    }
+    let upper_raw = raw.to_ascii_uppercase();
+    let combined = format!("{upper} {upper_raw}");
+    if combined.contains("READDATA")
+        || combined.contains("OBDIIEXTENDED")
+        || (upper_raw == "UDS_READ" || upper_raw == "UDS_READ16")
+    {
+        return "22".to_string();
+    }
+    if combined.contains("OBDIIGROUP") || upper_raw == "UDS_READ8" {
+        return "21".to_string();
+    }
+    if combined.contains("OBDIICURRENT") {
+        return "01".to_string();
+    }
+    if combined.contains("OBDIIVEHICLE") {
+        return "09".to_string();
+    }
+    if combined.contains("OBDIISESSION") {
+        return "10".to_string();
+    }
+    if combined.contains("TESTERPRESENT") {
+        return "3E".to_string();
+    }
+    if combined.contains("ROUTINECONTROL") {
+        return "31".to_string();
+    }
+    if combined.contains("IOCONTROL") {
+        return "2F".to_string();
+    }
+    if combined.contains("OBDII_1A") {
+        return "1A".to_string();
+    }
+    String::new()
+}
+
+/// One static `OvmsPoller::poll_pid_t` table row extracted from OVMS C++.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OvmsPollEntry {
+    pub component: String,
+    pub file: String,
+    pub tx: String,
+    pub tx_value: Option<String>,
+    pub rx: String,
+    pub rx_value: Option<String>,
+    pub kind: String,
+    pub kind_raw: String,
+    pub service: String,
+    pub pid: String,
+    pub pid_value: Option<String>,
+    pub timing: String,
+    pub bus: String,
+    pub addressing: String,
+}
+
+impl OvmsPollEntry {
+    pub fn to_json(&self) -> Json {
+        let opt = |v: &Option<String>| match v {
+            Some(s) => Json::String(s.clone()),
+            None => Json::Null,
+        };
+        Json::Object(vec![
+            ("component".into(), Json::String(self.component.clone())),
+            ("file".into(), Json::String(self.file.clone())),
+            ("tx".into(), Json::String(self.tx.clone())),
+            ("tx_value".into(), opt(&self.tx_value)),
+            ("rx".into(), Json::String(self.rx.clone())),
+            ("rx_value".into(), opt(&self.rx_value)),
+            ("kind".into(), Json::String(self.kind.clone())),
+            ("kind_raw".into(), Json::String(self.kind_raw.clone())),
+            ("service".into(), Json::String(self.service.clone())),
+            ("pid".into(), Json::String(self.pid.clone())),
+            ("pid_value".into(), opt(&self.pid_value)),
+            ("timing".into(), Json::String(self.timing.clone())),
+            ("bus".into(), Json::String(self.bus.clone())),
+            ("addressing".into(), Json::String(self.addressing.clone())),
+        ])
+    }
+
+    pub fn matches(&self, lower_query: &str) -> bool {
+        let fields = [
+            &self.component,
+            &self.file,
+            &self.tx,
+            &self.kind,
+            &self.kind_raw,
+            &self.service,
+            &self.pid,
+            &self.timing,
+            &self.bus,
+            &self.addressing,
+        ];
+        if fields
+            .iter()
+            .any(|f| f.to_ascii_lowercase().contains(lower_query))
+        {
+            return true;
+        }
+        for opt in [&self.tx_value, &self.rx_value, &self.pid_value] {
+            if let Some(v) = opt {
+                if v.to_ascii_lowercase().contains(lower_query) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+/// One DID-style numeric constant defined in an OVMS component (`*_DID_*`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OvmsDidDef {
+    pub component: String,
+    pub file: String,
+    pub name: String,
+    pub value: String,
+}
+
+impl OvmsDidDef {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("component".into(), Json::String(self.component.clone())),
+            ("file".into(), Json::String(self.file.clone())),
+            ("name".into(), Json::String(self.name.clone())),
+            ("value".into(), Json::String(self.value.clone())),
+        ])
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OvmsComponent {
+    pub component: String,
+    pub source_files: usize,
+    pub vehicle_sources: usize,
+    pub poll_entries: Vec<OvmsPollEntry>,
+    pub did_defs: Vec<OvmsDidDef>,
+}
+
+impl OvmsComponent {
+    pub fn summary_json(&self) -> Json {
+        Json::Object(vec![
+            ("component".into(), Json::String(self.component.clone())),
+            ("source_files".into(), Json::Number(self.source_files as f64)),
+            (
+                "vehicle_sources".into(),
+                Json::Number(self.vehicle_sources as f64),
+            ),
+            (
+                "poll_entries".into(),
+                Json::Number(self.poll_entries.len() as f64),
+            ),
+            ("did_defs".into(), Json::Number(self.did_defs.len() as f64)),
+        ])
+    }
+}
+
+/// Extracted OVMS v3 vehicle module index (poll tables + DID constants).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OvmsVehicleIndex {
+    pub root: String,
+    pub components: Vec<OvmsComponent>,
+    pub source_files: usize,
+    pub vehicle_sources: usize,
+}
+
+impl OvmsVehicleIndex {
+    pub fn poll_count(&self) -> usize {
+        self.components
+            .iter()
+            .map(|c| c.poll_entries.len())
+            .sum()
+    }
+
+    pub fn did_def_count(&self) -> usize {
+        self.components.iter().map(|c| c.did_defs.len()).sum()
+    }
+
+    pub fn components_with_polls(&self) -> usize {
+        self.components
+            .iter()
+            .filter(|c| !c.poll_entries.is_empty())
+            .count()
+    }
+
+    pub fn service_counts(&self) -> BTreeMap<String, usize> {
+        let mut counts = BTreeMap::new();
+        for component in &self.components {
+            for entry in &component.poll_entries {
+                if !entry.service.is_empty() {
+                    *counts.entry(entry.service.clone()).or_insert(0) += 1;
+                }
+            }
+        }
+        counts
+    }
+
+    pub fn summary_json(&self) -> Json {
+        let services = self
+            .service_counts()
+            .into_iter()
+            .map(|(k, v)| (k, Json::Number(v as f64)))
+            .collect();
+        Json::Object(vec![
+            ("root".into(), Json::String(self.root.clone())),
+            ("components".into(), Json::Number(self.components.len() as f64)),
+            (
+                "source_files".into(),
+                Json::Number(self.source_files as f64),
+            ),
+            (
+                "vehicle_sources".into(),
+                Json::Number(self.vehicle_sources as f64),
+            ),
+            ("poll_entries".into(), Json::Number(self.poll_count() as f64)),
+            (
+                "components_with_polls".into(),
+                Json::Number(self.components_with_polls() as f64),
+            ),
+            ("did_defs".into(), Json::Number(self.did_def_count() as f64)),
+            ("services".into(), Json::Object(services)),
+        ])
+    }
+
+    pub fn find_component(&self, query: &str) -> Option<&OvmsComponent> {
+        let wanted = query.trim();
+        let bare = wanted.strip_prefix("vehicle_").unwrap_or(wanted);
+        self.components.iter().find(|c| {
+            c.component.eq_ignore_ascii_case(wanted)
+                || c.component
+                    .strip_prefix("vehicle_")
+                    .is_some_and(|name| name.eq_ignore_ascii_case(bare))
+        })
+    }
+
+    pub fn search_polls(&self, query: &str, limit: usize) -> Vec<&OvmsPollEntry> {
+        let q = query.trim().to_ascii_lowercase();
+        let mut out = Vec::new();
+        for component in &self.components {
+            for entry in &component.poll_entries {
+                if q.is_empty() || entry.matches(&q) {
+                    out.push(entry);
+                    if limit > 0 && out.len() >= limit {
+                        return out;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn search_did_defs(&self, query: &str, limit: usize) -> Vec<&OvmsDidDef> {
+        let q = query.trim().to_ascii_lowercase();
+        let mut out = Vec::new();
+        for component in &self.components {
+            for def in &component.did_defs {
+                if q.is_empty()
+                    || def.component.to_ascii_lowercase().contains(&q)
+                    || def.file.to_ascii_lowercase().contains(&q)
+                    || def.name.to_ascii_lowercase().contains(&q)
+                    || def.value.to_ascii_lowercase().contains(&q)
+                {
+                    out.push(def);
+                    if limit > 0 && out.len() >= limit {
+                        return out;
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+fn find_dir_ev(root: &Path, name: &str) -> Option<PathBuf> {
+    if root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+    {
+        return Some(root.to_path_buf());
+    }
+    let entries = std::fs::read_dir(root).ok()?;
+    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    paths.sort();
+    for path in &paths {
+        if path.is_dir() {
+            if let Some(found) = find_dir_ev(path, name) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn collect_files_ev(dir: &Path, filter: fn(&Path) -> bool) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    fn walk(dir: &Path, filter: fn(&Path) -> bool, out: &mut Vec<PathBuf>) -> Result<()> {
+        let entries = std::fs::read_dir(dir)
+            .map_err(|e| Error::Io(format!("read_dir {}: {e}", dir.display())))?;
+        let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        paths.sort();
+        for path in paths {
+            if path.is_dir() {
+                walk(&path, filter, out)?;
+            } else if path.is_file() && filter(&path) {
+                out.push(path);
+            }
+        }
+        Ok(())
+    }
+    walk(dir, filter, &mut out)?;
+    Ok(out)
+}
+
+fn parse_ovms_polls_in_file(
+    component: &str,
+    rel_file: &str,
+    text: &str,
+    defs: &BTreeMap<String, (String, String)>,
+) -> Vec<OvmsPollEntry> {
+    let stripped = strip_cpp_comments(text);
+    let chars: Vec<char> = stripped.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] != '{' {
+            i += 1;
+            continue;
+        }
+        let mut depth = 1i32;
+        let mut j = i + 1;
+        let mut in_string: Option<char> = None;
+        let mut escape = false;
+        while j < chars.len() && depth > 0 {
+            let ch = chars[j];
+            if let Some(quote) = in_string {
+                if escape {
+                    escape = false;
+                } else if ch == '\\' {
+                    escape = true;
+                } else if ch == quote {
+                    in_string = None;
+                }
+            } else if ch == '"' || ch == '\'' {
+                in_string = Some(ch);
+            } else if ch == '{' {
+                depth += 1;
+            } else if ch == '}' {
+                depth -= 1;
+            }
+            j += 1;
+        }
+        if depth != 0 {
+            break;
+        }
+        let inner: String = chars[i + 1..j - 1].iter().collect();
+        let fields = split_cpp_top_level(&inner);
+        let mut parsed: Option<(
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+        )> = None;
+        if (fields.len() == 7 || fields.len() == 8)
+            && !fields[0].contains('{')
+            && !fields[2].contains('{')
+        {
+            let kind_raw = fields[2].trim();
+            if kind_raw.starts_with("VEHICLE_POLL_TYPE_") || kind_raw.starts_with("UDS_") {
+                parsed = Some((
+                    fields[0].trim().to_string(),
+                    fields[1].trim().to_string(),
+                    kind_raw.to_string(),
+                    fields[3].trim().to_string(),
+                    fields[4].trim().to_string(),
+                    fields[5].trim().to_string(),
+                    fields.get(6).map(|s| s.trim().to_string()).unwrap_or_default(),
+                ));
+            }
+        } else if fields.len() == 6
+            && !fields[0].contains('{')
+            && !fields[1].contains('{')
+        {
+            let kind_raw = fields[1].trim();
+            if kind_raw.starts_with("UDS_") || kind_raw.starts_with("VEHICLE_POLL_TYPE_") {
+                parsed = Some((
+                    fields[0].trim().to_string(),
+                    String::new(),
+                    kind_raw.to_string(),
+                    fields[2].trim().to_string(),
+                    fields[3].trim().to_string(),
+                    fields[4].trim().to_string(),
+                    fields[5].trim().to_string(),
+                ));
+            }
+        }
+        if let Some((tx, rx, kind_raw, pid, timing, bus, addressing)) = parsed {
+            let kind = expand_cpp_define(defs, &kind_raw);
+            let tx_value = resolve_cpp_define(defs, &tx);
+            let rx_value = if rx.is_empty() {
+                None
+            } else {
+                resolve_cpp_define(defs, &rx)
+            };
+            let pid_value = resolve_cpp_define(defs, &pid);
+            let service = service_for_kind(&kind, &kind_raw);
+            out.push(OvmsPollEntry {
+                component: component.to_string(),
+                file: rel_file.to_string(),
+                tx,
+                tx_value,
+                rx,
+                rx_value,
+                kind,
+                kind_raw,
+                service,
+                pid,
+                pid_value,
+                timing,
+                bus,
+                addressing,
+            });
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Load the OVMS v3 vehicle module index under `root` (recursively finds
+/// `ovms-vehicles`). Scans the 52 non-generic vehicle C++ sources plus their
+/// companion sources/headers for poll tables and DID constants.
+pub fn load_ovms_index(root: &str) -> Result<OvmsVehicleIndex> {
+    let base = Path::new(root);
+    if !base.is_dir() {
+        return Err(Error::Io(format!("stat {root}: not a directory")));
+    }
+    let ovms = find_dir_ev(base, "ovms-vehicles")
+        .ok_or_else(|| Error::Io(format!("ovms-vehicles directory not found under {root}")))?;
+    let components_dir = ovms
+        .join("vehicle")
+        .join("OVMS.V3")
+        .join("components");
+    if !components_dir.is_dir() {
+        return Err(Error::Io(format!(
+            "components directory not found under {}",
+            ovms.display()
+        )));
+    }
+    const GENERIC: [&str; 4] = [
+        "vehicle_demo",
+        "vehicle_none",
+        "vehicle_obdii",
+        "vehicle_zombie_vcu",
+    ];
+    let mut entries: Vec<(String, PathBuf)> = std::fs::read_dir(&components_dir)
+        .map_err(|e| Error::Io(format!("read_dir {}: {e}", components_dir.display())))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir())
+        .filter_map(|p| {
+            let name = p.file_name()?.to_string_lossy().into_owned();
+            name.starts_with("vehicle_").then_some((name, p))
+        })
+        .filter(|(name, _)| !GENERIC.contains(&name.as_str()))
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut components = Vec::new();
+    let mut total_sources = 0usize;
+    let mut total_vehicle_sources = 0usize;
+    for (name, dir) in entries {
+        let (defs, _code_files) = collect_cpp_defines(&dir)?;
+        let src_dir = dir.join("src");
+        let mut cpp_files = Vec::new();
+        if src_dir.is_dir() {
+            cpp_files = collect_files_ev(&src_dir, |p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("cpp"))
+            })?;
+        }
+        let vehicle_sources = cpp_files
+            .iter()
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("vehicle_") && n.ends_with(".cpp"))
+            })
+            .count();
+        let mut poll_entries = Vec::new();
+        for path in &cpp_files {
+            let rel = path
+                .strip_prefix(&dir)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let text = read_text_ev(path)?;
+            poll_entries.extend(parse_ovms_polls_in_file(&name, &rel, &text, &defs));
+        }
+        let mut did_defs: Vec<OvmsDidDef> = defs
+            .iter()
+            .filter(|(name, (value, _))| {
+                name.to_ascii_uppercase().contains("DID")
+                    && (value.starts_with("0x") || value.starts_with("0X"))
+            })
+            .map(|(name, (value, file))| OvmsDidDef {
+                component: name_component(&dir),
+                file: file.clone(),
+                name: name.clone(),
+                value: value.clone(),
+            })
+            .collect();
+        did_defs.sort_by(|a, b| a.name.cmp(&b.name));
+        total_sources += cpp_files.len();
+        total_vehicle_sources += vehicle_sources;
+        components.push(OvmsComponent {
+            component: name,
+            source_files: cpp_files.len(),
+            vehicle_sources,
+            poll_entries,
+            did_defs,
+        });
+    }
+    Ok(OvmsVehicleIndex {
+        root: root.to_string(),
+        components,
+        source_files: total_sources,
+        vehicle_sources: total_vehicle_sources,
+    })
+}
+
+fn name_component(dir: &Path) -> String {
+    dir.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// One PID entry of an Iternio/ABRP EV OBD profile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IternioPid {
+    pub key: String,
+    pub equation: String,
+    pub command: String,
+    pub ecu: String,
+    pub kind: String,
+    pub unit: String,
+    pub min: String,
+    pub max: String,
+    pub label: String,
+    pub header: String,
+}
+
+impl IternioPid {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("key".into(), Json::String(self.key.clone())),
+            ("equation".into(), Json::String(self.equation.clone())),
+            ("command".into(), Json::String(self.command.clone())),
+            ("ecu".into(), Json::String(self.ecu.clone())),
+            ("type".into(), Json::String(self.kind.clone())),
+            ("unit".into(), Json::String(self.unit.clone())),
+            ("min".into(), Json::String(self.min.clone())),
+            ("max".into(), Json::String(self.max.clone())),
+            ("label".into(), Json::String(self.label.clone())),
+            ("header".into(), Json::String(self.header.clone())),
+        ])
+    }
+}
+
+/// One parsed Iternio EV OBD profile JSON.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IternioProfile {
+    pub path: String,
+    pub name: String,
+    pub protocol: String,
+    pub init_commands: Vec<String>,
+    pub data_commands: Vec<String>,
+    pub pids: Vec<IternioPid>,
+}
+
+impl IternioProfile {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("path".into(), Json::String(self.path.clone())),
+            ("name".into(), Json::String(self.name.clone())),
+            ("protocol".into(), Json::String(self.protocol.clone())),
+            (
+                "init_commands".into(),
+                Json::Array(
+                    self.init_commands
+                        .iter()
+                        .map(|c| Json::String(c.clone()))
+                        .collect(),
+                ),
+            ),
+            (
+                "data_commands".into(),
+                Json::Array(
+                    self.data_commands
+                        .iter()
+                        .map(|c| Json::String(c.clone()))
+                        .collect(),
+                ),
+            ),
+            (
+                "pids".into(),
+                Json::Array(self.pids.iter().map(IternioPid::to_json).collect()),
+            ),
+        ])
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IternioCarMapEntry {
+    pub key: String,
+    pub supports: Vec<String>,
+    pub pids: String,
+}
+
+impl IternioCarMapEntry {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("key".into(), Json::String(self.key.clone())),
+            (
+                "supports".into(),
+                Json::Array(
+                    self.supports
+                        .iter()
+                        .map(|s| Json::String(s.clone()))
+                        .collect(),
+                ),
+            ),
+            ("pids".into(), Json::String(self.pids.clone())),
+        ])
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IternioDataset {
+    pub profiles: Vec<IternioProfile>,
+    pub car_map: Vec<IternioCarMapEntry>,
+}
+
+impl IternioDataset {
+    pub fn pid_count(&self) -> usize {
+        self.profiles.iter().map(|p| p.pids.len()).sum()
+    }
+
+    pub fn data_command_count(&self) -> usize {
+        self.profiles.iter().map(|p| p.data_commands.len()).sum()
+    }
+
+    pub fn summary_json(&self) -> Json {
+        Json::Object(vec![
+            ("profiles".into(), Json::Number(self.profiles.len() as f64)),
+            ("pids".into(), Json::Number(self.pid_count() as f64)),
+            (
+                "data_commands".into(),
+                Json::Number(self.data_command_count() as f64),
+            ),
+            (
+                "car_map".into(),
+                Json::Number(self.car_map.len() as f64),
+            ),
+        ])
+    }
+
+    pub fn find_profile(&self, query: &str) -> Option<&IternioProfile> {
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return None;
+        }
+        self.profiles.iter().find(|p| {
+            p.path.to_ascii_lowercase().contains(&q)
+                || p.name.to_ascii_lowercase().contains(&q)
+        })
+    }
+
+    pub fn search(&self, query: &str, limit: usize) -> Vec<&IternioProfile> {
+        let q = query.trim().to_ascii_lowercase();
+        self.profiles
+            .iter()
+            .filter(|p| {
+                if q.is_empty() {
+                    return true;
+                }
+                p.path.to_ascii_lowercase().contains(&q)
+                    || p.name.to_ascii_lowercase().contains(&q)
+                    || p.protocol.to_ascii_lowercase().contains(&q)
+                    || p.pids.iter().any(|pid| {
+                        pid.key.to_ascii_lowercase().contains(&q)
+                            || pid.command.to_ascii_lowercase().contains(&q)
+                            || pid.ecu.to_ascii_lowercase().contains(&q)
+                            || pid.equation.to_ascii_lowercase().contains(&q)
+                    })
+            })
+            .take(if limit == 0 { usize::MAX } else { limit })
+            .collect()
+    }
+}
+
+fn get_ci<'a>(object: &'a Json, name: &str) -> Option<&'a Json> {
+    let Json::Object(entries) = object else {
+        return None;
+    };
+    entries
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v)
+}
+
+fn json_scalar_string(value: Option<&Json>) -> String {
+    match value {
+        Some(Json::String(s)) => s.trim().to_string(),
+        Some(Json::Number(n)) => {
+            if n.fract() == 0.0 {
+                format!("{}", *n as i64)
+            } else {
+                n.to_string()
+            }
+        }
+        Some(Json::Bool(b)) => b.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn string_list(value: Option<&Json>) -> Vec<String> {
+    let collect_array = |arr: &[Json]| -> Vec<String> {
+        arr.iter()
+            .filter_map(Json::as_str)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+    match value {
+        Some(Json::Array(items)) => collect_array(items),
+        Some(obj @ Json::Object(_)) => {
+            let command = get_ci(obj, "command").or_else(|| get_ci(obj, "commands"));
+            match command {
+                Some(Json::Array(items)) => collect_array(items),
+                Some(Json::String(s)) => vec![s.trim().to_string()],
+                _ => Vec::new(),
+            }
+        }
+        Some(Json::String(s)) if !s.trim().is_empty() => vec![s.trim().to_string()],
+        _ => Vec::new(),
+    }
+}
+
+/// Parse one Iternio EV OBD profile JSON (`path` stored verbatim).
+pub fn parse_iternio_profile_json(path: &str, text: &str) -> Result<IternioProfile> {
+    let root = json::parse(text)?;
+    if root.as_object().is_none() {
+        return Err(Error::Protocol(format!(
+            "iternio profile {path}: expected JSON object"
+        )));
+    }
+    const META: [&str; 7] = [
+        "init_commands",
+        "data_commands",
+        "obd_protocol",
+        "name",
+        "description",
+        "Data_Commands",
+        "Init_Commands",
+    ];
+    let init_commands = string_list(get_ci(&root, "init_commands"));
+    let data_commands = string_list(get_ci(&root, "data_commands"));
+    let protocol = json_scalar_string(get_ci(&root, "obd_protocol"));
+    let name = {
+        let n = json_scalar_string(get_ci(&root, "name"));
+        if n.is_empty() {
+            path.to_string()
+        } else {
+            n
+        }
+    };
+    let mut pids = Vec::new();
+    if let Json::Object(entries) = &root {
+        for (key, value) in entries {
+            if META.iter().any(|m| m.eq_ignore_ascii_case(key)) || value.as_object().is_none() {
+                continue;
+            }
+            let equation = {
+                let e = json_scalar_string(get_ci(value, "equation"));
+                if e.is_empty() {
+                    json_scalar_string(get_ci(value, "formula"))
+                } else {
+                    e
+                }
+            };
+            let ecu = {
+                let e = json_scalar_string(get_ci(value, "ecu"));
+                if e.is_empty() {
+                    json_scalar_string(get_ci(value, "header"))
+                } else {
+                    e
+                }
+            };
+            pids.push(IternioPid {
+                key: key.clone(),
+                equation,
+                command: json_scalar_string(get_ci(value, "command")),
+                ecu,
+                kind: json_scalar_string(get_ci(value, "type")),
+                unit: json_scalar_string(get_ci(value, "unit")),
+                min: json_scalar_string(get_ci(value, "minValue")),
+                max: json_scalar_string(get_ci(value, "maxValue")),
+                label: json_scalar_string(get_ci(value, "label")),
+                header: json_scalar_string(get_ci(value, "header")),
+            });
+        }
+    }
+    Ok(IternioProfile {
+        path: path.to_string(),
+        name,
+        protocol,
+        init_commands,
+        data_commands,
+        pids,
+    })
+}
+
+/// Load all Iternio EV OBD profile JSONs plus `obdble_cars.json` under
+/// `root` (recursively finds `iternio-ev-obd-pids`).
+pub fn load_iternio_profiles(root: &str) -> Result<IternioDataset> {
+    let base = Path::new(root);
+    if !base.is_dir() {
+        return Err(Error::Io(format!("stat {root}: not a directory")));
+    }
+    let dir = find_dir_ev(base, "iternio-ev-obd-pids")
+        .ok_or_else(|| Error::Io(format!("iternio-ev-obd-pids directory not found under {root}")))?;
+    let files = collect_files_ev(&dir, |p| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+    })?;
+    let mut profiles = Vec::new();
+    let mut car_map = Vec::new();
+    for path in files {
+        let rel = path
+            .strip_prefix(&dir)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let text = read_text_ev(&path)?;
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("obdble_cars.json"))
+        {
+            let root_value = json::parse(&text)?;
+            if let Json::Object(entries) = root_value {
+                for (key, value) in entries {
+                    let supports = string_list(get_ci(&value, "supports"));
+                    let pids = json_scalar_string(get_ci(&value, "pids"));
+                    car_map.push(IternioCarMapEntry {
+                        key,
+                        supports,
+                        pids,
+                    });
+                }
+            }
+        } else {
+            profiles.push(parse_iternio_profile_json(&rel, &text)?);
+        }
+    }
+    Ok(IternioDataset { profiles, car_map })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1925,6 +3088,224 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
                 canze.total_ecus,
                 canze.total_fields,
                 canze.total_dtcs
+            );
+            break;
+        }
+    }
+
+    #[test]
+    fn ovms_vehicle_index_polls_and_did_defs() {
+        let tmp = std::env::temp_dir().join(format!(
+            "openlaunch-ovms-index-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let comp = tmp
+            .join("ovms-vehicles")
+            .join("vehicle")
+            .join("OVMS.V3")
+            .join("components");
+        let test = comp.join("vehicle_test");
+        std::fs::create_dir_all(test.join("src")).unwrap();
+        std::fs::create_dir_all(test.join("include")).unwrap();
+        std::fs::create_dir_all(comp.join("vehicle_demo").join("src")).unwrap();
+        std::fs::write(
+            test.join("include").join("defs.h"),
+            "#define TEST_DID_ONE 0x1234\nconstexpr uint16_t TEST_DID_TWO = 0x5678;\n#define UDS_READ_TEST VEHICLE_POLL_TYPE_READDATA\n#define TEST_PID 0xABCD\n",
+        )
+        .unwrap();
+        std::fs::write(
+            test.join("src").join("vehicle_test.cpp"),
+            r#"
+static const OvmsPoller::poll_pid_t test_polls[] = {
+  // { 0x999, 0x998, VEHICLE_POLL_TYPE_READDATA, 0x1111, { 0, 1, 1, 1 }, 0, ISOTP_STD },
+  { 0x6b4, 0x694, VEHICLE_POLL_TYPE_READDATA, TEST_PID, { 0, 5, 1, 999 }, 0, ISOTP_STD },
+  { 0x7e0, 0x7e8, VEHICLE_POLL_TYPE_OBDIIVEHICLE, 0x02, { 0, 10, 15, 25 }, 0, ISOTP_STD },
+  { TEST_ECU, UDS_READ_TEST, 0x0100, { 0, 5, 5, 5 }, 1, ISOTP_STD },
+  POLL_LIST_END
+};
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            comp.join("vehicle_demo").join("src").join("vehicle_demo.cpp"),
+            "static const OvmsPoller::poll_pid_t x[] = { { 0x1, 0x2, VEHICLE_POLL_TYPE_READDATA, 0x3, {0}, 0, ISOTP_STD }, POLL_LIST_END };",
+        )
+        .unwrap();
+        let idx = load_ovms_index(&tmp.to_string_lossy()).unwrap();
+        assert_eq!(idx.components.len(), 1);
+        assert_eq!(idx.vehicle_sources, 1);
+        let c = idx.find_component("test").unwrap();
+        assert_eq!(c.component, "vehicle_test");
+        assert_eq!(c.poll_entries.len(), 3);
+        assert_eq!(c.did_defs.len(), 2);
+        let first = &c.poll_entries[0];
+        assert_eq!(first.pid, "TEST_PID");
+        assert_eq!(first.pid_value.as_deref(), Some("0xABCD"));
+        assert_eq!(first.service, "22");
+        assert_eq!(c.poll_entries[1].service, "09");
+        assert_eq!(c.poll_entries[2].kind, "VEHICLE_POLL_TYPE_READDATA");
+        assert_eq!(c.poll_entries[2].service, "22");
+        assert_eq!(idx.poll_count(), 3);
+        assert_eq!(idx.did_def_count(), 2);
+        assert_eq!(idx.search_polls("0xabcd", 0).len(), 1);
+        assert_eq!(idx.search_did_defs("0x5678", 0).len(), 1);
+        assert_eq!(idx.service_counts().get("22").copied(), Some(2));
+        assert!(load_ovms_index("/no-such-ovms-dir").is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        for base in ["data/ev", "../../data/ev"] {
+            let dir = Path::new(base);
+            if !dir.is_dir() {
+                continue;
+            }
+            let idx = load_ovms_index(base).unwrap();
+            assert_eq!(idx.components.len(), 44);
+            assert_eq!(idx.vehicle_sources, 52);
+            assert_eq!(idx.poll_count(), 1125);
+            assert_eq!(idx.components_with_polls(), 27);
+            assert_eq!(idx.did_def_count(), 21);
+            let expected = [
+                ("vehicle_fiatedoblo", 14usize),
+                ("vehicle_mgev", 267),
+                ("vehicle_byd_atto3", 6),
+                ("vehicle_hyundai_ioniq5", 29),
+                ("vehicle_kianiroev", 23),
+                ("vehicle_renaultzoe", 10),
+                ("vehicle_renaultzoe_ph2", 334),
+                ("vehicle_vweup", 56),
+                ("vehicle_bmwi3", 47),
+            ];
+            for (name, polls) in expected {
+                let c = idx.find_component(name).unwrap_or_else(|| panic!("missing {name}"));
+                assert_eq!(c.poll_entries.len(), polls, "{name}");
+            }
+            let fi = idx.find_component("fiatedoblo").unwrap();
+            assert!(fi.poll_entries.iter().any(|e| {
+                e.pid_value.as_deref() == Some("0xd410") && e.service == "22"
+            }));
+            let vw = idx.find_component("vwegolf").unwrap();
+            assert_eq!(vw.poll_entries.len(), 0);
+            assert_eq!(vw.did_defs.len(), 21);
+            assert!(vw.did_defs.iter().any(|d| {
+                d.name == "VWEGOLF_BMS_DID_HEALTH" && d.value == "0x74CB"
+            }));
+            let up = idx.find_component("vweup").unwrap();
+            assert!(up.poll_entries.iter().any(|e| {
+                e.pid == "VWUP_CHG_MGMT_CCS_STATUS"
+                    && e.pid_value.as_deref() == Some("0x1DEF")
+                    && e.service == "22"
+            }));
+            let bmw = idx.find_component("bmwi3").unwrap();
+            assert!(bmw.poll_entries.iter().any(|e| {
+                e.pid == "I3_PID_SME_ALTERUNG_KAPAZITAET_TS"
+                    && e.pid_value.as_deref() == Some("0x6335")
+                    && e.service == "22"
+            }));
+            assert!(!idx.search_polls("0x6335", 0).is_empty());
+            assert_eq!(idx.search_did_defs("0x74CB", 0).len(), 1);
+            assert!(idx.search_polls("no-such-poll-token", 0).is_empty());
+            eprintln!(
+                "ovms smoke: components={} vehicle_sources={} polls={} with_polls={} did_defs={} services={:?}",
+                idx.components.len(),
+                idx.vehicle_sources,
+                idx.poll_count(),
+                idx.components_with_polls(),
+                idx.did_def_count(),
+                idx.service_counts()
+            );
+            break;
+        }
+    }
+
+    #[test]
+    fn iternio_ev_profiles_parser_and_search() {
+        let tmp = std::env::temp_dir().join(format!(
+            "openlaunch-iternio-profiles-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let dir = tmp.join("iternio-ev-obd-pids");
+        std::fs::create_dir_all(dir.join("volkswagen")).unwrap();
+        std::fs::write(
+            dir.join("volkswagen").join("MEB.json"),
+            r#"{"Init_Commands":{"command":["ATZ","ATSP6"]},"Data_Commands":{"command":["22F190","220101"]},
+               "obd_protocol":"7",
+               "soc":{"equation":"A/2","command":"220101","ecu":"7E4","minValue":"0","maxValue":"100","type":"Number"},
+               "is_charging":{"formula":"{j:1}","command":"22F190","header":"7E5","type":"Boolean"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("obdble_cars.json"),
+            r#"{"volkswagen:meb:*":{"supports":["charging","driving"],"pids":"MEB"}}"#,
+        )
+        .unwrap();
+        let parsed = parse_iternio_profile_json(
+            "test.json",
+            r#"{"init_commands":{"command":["ATZ"]},"data_commands":["22F22F","22F228"],
+               "obd_protocol":"6","name":"Test Profile",
+               "soc":{"formula":"A","header":"7A1","command":"22F22F","unit":"%","label":"SOC"}}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.name, "Test Profile");
+        assert_eq!(parsed.init_commands, vec!["ATZ"]);
+        assert_eq!(parsed.data_commands, vec!["22F22F", "22F228"]);
+        assert_eq!(parsed.pids.len(), 1);
+        assert_eq!(parsed.pids[0].equation, "A");
+        assert_eq!(parsed.pids[0].ecu, "7A1");
+        assert!(parse_iternio_profile_json("bad.json", "[]").is_err());
+
+        let loaded = load_iternio_profiles(&tmp.to_string_lossy()).unwrap();
+        assert_eq!(loaded.profiles.len(), 1);
+        assert_eq!(loaded.profiles[0].path, "volkswagen/MEB.json");
+        assert_eq!(loaded.profiles[0].pids.len(), 2);
+        assert_eq!(loaded.profiles[0].init_commands, vec!["ATZ", "ATSP6"]);
+        assert_eq!(loaded.profiles[0].data_commands, vec!["22F190", "220101"]);
+        assert_eq!(loaded.car_map.len(), 1);
+        assert_eq!(loaded.car_map[0].key, "volkswagen:meb:*");
+        assert_eq!(loaded.car_map[0].supports, vec!["charging", "driving"]);
+        assert_eq!(loaded.search("charging", 0).len(), 1);
+        assert_eq!(loaded.search("nope", 0).len(), 0);
+        assert!(load_iternio_profiles("/no-such-iternio-dir").is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        for base in ["data/ev", "../../data/ev"] {
+            let dir = Path::new(base);
+            if !dir.is_dir() {
+                continue;
+            }
+            let data = load_iternio_profiles(base).unwrap();
+            assert_eq!(data.profiles.len(), 20);
+            assert_eq!(data.pid_count(), 170);
+            assert_eq!(data.data_command_count(), 178);
+            assert_eq!(data.car_map.len(), 33);
+            let ioniq = data
+                .profiles
+                .iter()
+                .find(|p| p.path == "hkmc/Ioniq5.json")
+                .unwrap();
+            assert_eq!(ioniq.pids.len(), 15);
+            assert_eq!(ioniq.protocol, "6");
+            assert!(ioniq.data_commands.contains(&"220101".to_string()));
+            let deepal = data.profiles.iter().find(|p| p.path.contains("deepal")).unwrap();
+            assert_eq!(deepal.pids.len(), 13);
+            assert_eq!(deepal.data_commands.len(), 10);
+            let zoe = data
+                .profiles
+                .iter()
+                .find(|p| p.path == "renault/zoe.json")
+                .unwrap();
+            assert_eq!(zoe.pids.len(), 6);
+            assert_eq!(data.search("Ioniq5", 0).len(), 1);
+            assert_eq!(data.search("22F22F", 0).len(), 1);
+            assert!(data.search("MachE", 0).len() == 1);
+            assert!(data.car_map.iter().any(|c| c.key == "aiways:u5:*"));
+            eprintln!(
+                "iternio smoke: profiles={} pids={} data_commands={} car_map={}",
+                data.profiles.len(),
+                data.pid_count(),
+                data.data_command_count(),
+                data.car_map.len()
             );
             break;
         }

@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 381 core + 53 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 385 core + 54 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 **Active OEM content depth goal (2026-12-24):** brand-by-brand model/ECU/DTC/function depth with a brand gate + parallel research/subagents — see §10–§11 and `VEHICLE_COVERAGE.md`.
@@ -1168,7 +1168,7 @@ yüzdeler:** `VEHICLE_COVERAGE.md`.
 
 | Metrik | Değer |
 | :--- | :--- |
-| Son test | **381 core + 53 CLI** yeşil; WP4 15/15 grup: #1 Renault/Dacia (Tier A 23/23 sim) + #2 VW (36 model) + #3 Stellantis (50 model) + #5 GM/Opel (30 model) + #6 Hyundai/Kia (37 model) + #7 Toyota/Lexus (28 model) + #8 Mercedes/Smart (22 model, 5/5 bağlı model sim) + #9 BMW/MINI (28 model) + #10 Nissan/Infiniti (47 model, 18/20 bağlı model sim) + #11 Honda/Acura (26 model) + #12 Mitsubishi (18 model) + #13 Lada/VAZ (19 model, 4/5 bağlı model sim) + #15a Global (49 model) + #15b Rising (46 model) + #14 EV (11 model, 428 batarya sinyali) + #4 Ford/Mazda (22 model) |
+| Son test | **385 core + 54 CLI** yeşil; WP4 15/15 grup: #1 Renault/Dacia (Tier A 23/23 sim) + #2 VW (36 model) + #3 Stellantis (50 model) + #5 GM/Opel (30 model) + #6 Hyundai/Kia (37 model) + #7 Toyota/Lexus (28 model) + #8 Mercedes/Smart (22 model, 5/5 bağlı model sim) + #9 BMW/MINI (28 model) + #10 Nissan/Infiniti (47 model, 18/20 bağlı model sim) + #11 Honda/Acura (26 model) + #12 Mitsubishi (18 model) + #13 Lada/VAZ (19 model, 4/5 bağlı model sim) + #15a Global (49 model) + #15b Rising (46 model) + #14 EV (11 model, 428 batarya sinyali) + #4 Ford/Mazda (22 model) |
 | WP0 öncesi temel | `d4c9b06`, 260 core + 28 CLI, 1217 TR kod; Linux+Windows CI `51566839703` ✅ |
 | ddt4all `projects.json` | 185 anahtar = `All` + **184 proje** = **179 gerçek araç + 5 eğitim/test** |
 | ddt4all `ecu-json` | **5.673 ECU JSON (3,69 GB)** + **`db.json` manifesti (5.673 kayıt, 10,15 MB)**, 5.666 dosyada istek, 0 atlandı, **4.137.982 request**, **9.953.323 data**, **93.892 rutin**, **2.752.793 DID okuma**, **58.733 autoidents** |
@@ -1615,6 +1615,24 @@ gitignored):
 *(Ayrıca yalnız referans olan hafif depolar: `bri3d/mcd-diag-rs`, `NinjaStyle82/dtcsweep`, `kartoffelpflanze/ODIS-project-explorer`, `emdzej/ediabasx`. `gon7187/techstream` içindeki `native-operations.json` araç PID/DID verisi değil DLL analiz çıktısı olduğu için elendi. Güncel `ddt4all` topluluk `ecu.zip` paylaşımları için `cedricp/ddt4all` Discussions #912, #1494 ve #1853 kalıcı referans olarak kaydedildi.)*
 
 **WP8 uygulama günlüğü (2026-12-24):**
+- **WP8.5 — EV & çoklu marka (`data/ev/`, `data/global/`, `data/bmw/`) — ✅ tamamlandı:**
+  `oem_ev`: `load_ovms_index` (44 bileşen/52 `vehicle_*.cpp` kaynağı; 1.125
+  `poll_pid_t` satırı, 27 bileşende poll; servis dağılımı 22→1.047, 21→46,
+  01→18 vb.; 21 `*_DID_*` sabiti — `fiatedoblo` 14, `mgev` 267, `byd_atto3` 6,
+  `hyundai_ioniq5` 29, `kianiroev` 23, `renaultzoe` 10, `renaultzoe_ph2` 334,
+  `vweup` 56, `bmwi3` 47, `vwegolf` 21 DID), `load_iternio_profiles` (20 profil/
+  170 PID/178 veri komutu + 33 `obdble_cars` haritası). `oem_global`:
+  `load_opendbc_car` (206 dosya/196 `.py`, 21 marka grubu, 31 UDS DID, 1.037
+  `(Ecu, addr, sub)` parmak izi, 64 tekil adres, 5.556 firmware literal’i, 41
+  `Request(`, 34 `READ_DATA_BY_IDENTIFIER` referansı). `oem_bmw`:
+  `load_bimmer_json` (6 dosya/174 istek/858 job/383 tekil job; 68 `0x22` isteği).
+  CLI `oem-ev <dir> ovms|iternio [filter] [limit]`, `oem-global <dir> opendbc
+  [filter] [limit]`, `oem-bmw <dir> bimmer [filter] [limit]`. Testler:
+  `ovms_vehicle_index_polls_and_did_defs`,
+  `iternio_ev_profiles_parser_and_search`,
+  `opendbc_car_index_uds_addresses_and_fingerprints`,
+  `bimmer_json_parser_and_search` + `oem_ev_global_bmw_local_sources_cli`.
+  Suite **385 core + 54 CLI**.
 - **WP8.4 — Ford/Mazda CyanLabs + LibreTuner (`data/ford/`) — ✅ tamamlandı:**
   `oem_ford`: `parse_cyanlabs_asbuilt_blocks` / `load_cyanlabs_asbuilt` (55
   modül/8.214 blok/333 tekil `7xx-xx-xx` adres; `search_blocks`,

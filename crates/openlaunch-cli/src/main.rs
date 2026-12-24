@@ -129,14 +129,14 @@ flags:\n\
   oem-hyundai <dir> [dtc <code> [auto9_dir]]        Hyundai/Kia/Genesis catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 lookup when dictionary exists)\n\
   oem-toyota <dir> [dtc <code> [auto9_dir]]         Toyota/Lexus/Daihatsu catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 lookup when dictionary exists)\n\
   oem-mercedes <oem_dir> [all|model_id|code] [mercedes_dir]  Mercedes/Smart/Maybach catalog + ddt4all coverage/sim verification + external scan (dtc <code> [auto9_dir] too)\n\
-  oem-bmw <dir> [dtc <code> [auto9_dir]]              BMW/MINI/Rolls-Royce catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 BMW DTC lookup)\n\
+  oem-bmw <dir> [dtc <code> [auto9_dir] | bimmer [filter] [limit]]  BMW/MINI/Rolls-Royce catalog + DBC/OBDb/Caruspex/DTC/BimmerJson scan (+ Automotive-9 BMW DTC lookup)\n\
   oem-honda <dir> [dtc <code> [auto9_dir]]            Honda/Acura catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 Honda DTC lookup)\n\
   oem-mitsubishi <dir> [dtc <code> [auto9_dir]]       Mitsubishi catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 Mitsubishi DTC lookup)\n\
   oem-nissan <oem_dir> [all|model_id|code] [nissan_dir]  Nissan/Infiniti/Datsun catalog + 22 ddt4all coverage/sim verification + external scan (dtc <code> [auto9_dir] too)\n\
   oem-lada <oem_dir> [all|model_id|code] [lada_dir]      Lada/VAZ catalog + 5 ddt4all coverage/sim verification + external scan (dtc <code> [auto9_dir] too)\n\
-  oem-global <dir> [dtc <code> [auto9_dir]]           Global established brands (Subaru/Suzuki/Volvo/Polestar/JLR/Tesla) catalog + DBC/OBDb/Caruspex/DTC scan (+ forward-compatible DTC lookup)\n\
+  oem-global <dir> [dtc <code> [auto9_dir] | opendbc [filter] [limit]]  Global brands catalog + DBC/OBDb/Caruspex/DTC/opendbc-car fingerprint+DID scan (+ forward-compatible DTC lookup)\n\
   oem-rising <dir> [dtc <code> [auto9_dir]]           Rising brands (BYD/MG/Chery/Geely/GWM/Hongqi/Rivian) catalog + DBC/OBDb/Caruspex/DTC scan (+ forward-compatible DTC lookup)\n\
-  oem-ev <dir> [dtc <code> [auto9_dir]]               EV special (Tata Nexon EV / Renault Zoe / Nissan Leaf) catalog + DBC/OBDb/PID/battery-signal/DTC scan (+ Automotive-9 Nissan DTC)\n\
+  oem-ev <dir> [dtc <code> [auto9_dir] | ovms [filter] [limit] | iternio [filter] [limit]]  EV special catalog + DBC/OBDb/PID/battery-signal/DTC/OVMS poll tables/Iternio profiles scan (+ Automotive-9 Nissan DTC)\n\
   obdex <path> [code]    look up one OBDex entry, or summarize the database\n\
   odx <file|dir|pdx> [variant]                       summarize an ODX-D database or a flattened variant (inheritance/exclusions)\n\
   lbl <labels_dir> <part_number> [address]           resolve a VCDS .lbl label file (REDIRECT chains, blocks/fields)\n\
@@ -2603,6 +2603,40 @@ fn run(parsed: &Parsed) -> Result<String> {
             if args
                 .get(2)
                 .map(String::as_str)
+                .is_some_and(|a| a.eq_ignore_ascii_case("bimmer"))
+            {
+                let filter = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(20);
+                let dataset = openlaunch_core::oem_bmw::load_bimmer_json(dir)?;
+                let matches: Vec<Json> = dataset
+                    .search(filter, limit)
+                    .into_iter()
+                    .map(|(request, job)| {
+                        Json::Object(vec![
+                            ("file".into(), Json::String(request.file.clone())),
+                            ("request".into(), Json::String(request.key.clone())),
+                            ("job".into(), job.to_json()),
+                        ])
+                    })
+                    .collect();
+                let files: Vec<Json> = dataset.files.iter().map(|f| f.to_json()).collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-bmw".into())),
+                    ("mode".into(), Json::String("bimmer".into())),
+                    ("root".into(), Json::String(dir.to_string())),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("summary".into(), dataset.summary_json()),
+                    ("files".into(), Json::Array(files)),
+                    ("count".into(), Json::Number(matches.len() as f64)),
+                    ("matches".into(), Json::Array(matches)),
+                ])));
+            }
+            if args
+                .get(2)
+                .map(String::as_str)
                 .is_some_and(|a| a.eq_ignore_ascii_case("dtc"))
             {
                 let code = args.get(3).map(String::as_str).ok_or_else(|| {
@@ -2940,6 +2974,50 @@ fn run(parsed: &Parsed) -> Result<String> {
             if args
                 .get(2)
                 .map(String::as_str)
+                .is_some_and(|a| a.eq_ignore_ascii_case("opendbc"))
+            {
+                let filter = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(20);
+                let dataset = openlaunch_core::oem_global::load_opendbc_car(dir)?;
+                let q = filter.trim().to_ascii_lowercase();
+                let brands: Vec<Json> = dataset
+                    .brands
+                    .iter()
+                    .filter(|b| q.is_empty() || b.brand.to_ascii_lowercase().contains(&q))
+                    .map(|b| b.summary_json())
+                    .collect();
+                let fingerprints: Vec<Json> = dataset
+                    .search_fingerprints(filter, limit)
+                    .into_iter()
+                    .map(|f| f.to_json())
+                    .collect();
+                let dids: Vec<Json> = dataset
+                    .did_table
+                    .iter()
+                    .filter(|d| {
+                        q.is_empty()
+                            || d.name.to_ascii_lowercase().contains(&q)
+                            || d.value.to_ascii_lowercase().contains(&q)
+                    })
+                    .map(|d| d.to_json())
+                    .collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-global".into())),
+                    ("mode".into(), Json::String("opendbc".into())),
+                    ("root".into(), Json::String(dir.to_string())),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("summary".into(), dataset.summary_json()),
+                    ("brands".into(), Json::Array(brands)),
+                    ("fingerprints".into(), Json::Array(fingerprints)),
+                    ("dids".into(), Json::Array(dids)),
+                ])));
+            }
+            if args
+                .get(2)
+                .map(String::as_str)
                 .is_some_and(|a| a.eq_ignore_ascii_case("dtc"))
             {
                 let code = args.get(3).map(String::as_str).ok_or_else(|| {
@@ -3045,6 +3123,78 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .get(1)
                 .map(String::as_str)
                 .ok_or_else(|| Error::Protocol(format!("missing EV data dir\n{USAGE}")))?;
+            if args
+                .get(2)
+                .map(String::as_str)
+                .is_some_and(|a| a.eq_ignore_ascii_case("ovms"))
+            {
+                let filter = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(20);
+                let dataset = openlaunch_core::oem_ev::load_ovms_index(dir)?;
+                let q = filter.trim().to_ascii_lowercase();
+                let components: Vec<Json> = dataset
+                    .components
+                    .iter()
+                    .filter(|c| q.is_empty() || c.component.to_ascii_lowercase().contains(&q))
+                    .map(|c| c.summary_json())
+                    .collect();
+                let polls: Vec<Json> = dataset
+                    .search_polls(filter, limit)
+                    .into_iter()
+                    .map(|e| e.to_json())
+                    .collect();
+                let did_limit = if filter.trim().is_empty() { 0 } else { limit };
+                let did_defs: Vec<Json> = dataset
+                    .search_did_defs(filter, did_limit)
+                    .into_iter()
+                    .map(|d| d.to_json())
+                    .collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-ev".into())),
+                    ("mode".into(), Json::String("ovms".into())),
+                    ("root".into(), Json::String(dir.to_string())),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("summary".into(), dataset.summary_json()),
+                    ("components".into(), Json::Array(components)),
+                    ("polls".into(), Json::Array(polls)),
+                    ("did_defs".into(), Json::Array(did_defs)),
+                ])));
+            }
+            if args
+                .get(2)
+                .map(String::as_str)
+                .is_some_and(|a| a.eq_ignore_ascii_case("iternio"))
+            {
+                let filter = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(20);
+                let dataset = openlaunch_core::oem_ev::load_iternio_profiles(dir)?;
+                let profiles: Vec<Json> = dataset
+                    .search(filter, limit)
+                    .into_iter()
+                    .map(|p| p.to_json())
+                    .collect();
+                let car_map: Vec<Json> = dataset
+                    .car_map
+                    .iter()
+                    .map(|c| c.to_json())
+                    .collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-ev".into())),
+                    ("mode".into(), Json::String("iternio".into())),
+                    ("root".into(), Json::String(dir.to_string())),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("summary".into(), dataset.summary_json()),
+                    ("count".into(), Json::Number(profiles.len() as f64)),
+                    ("profiles".into(), Json::Array(profiles)),
+                    ("car_map".into(), Json::Array(car_map)),
+                ])));
+            }
             if args
                 .get(2)
                 .map(String::as_str)
@@ -9620,6 +9770,162 @@ mod tests {
             "oem-stellantis".into(),
             "/nonexistent-stellantis-sources".into(),
             "obdb".into(),
+        ];
+        assert!(run(&parsed).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn oem_ev_global_bmw_local_sources_cli() {
+        let tmp = std::env::temp_dir().join(format!(
+            "openlaunch-ev-global-bmw-sources-cli-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        // EV: OVMS + Iternio
+        let ev = tmp.join("ev");
+        let comp = ev
+            .join("ovms-vehicles")
+            .join("vehicle")
+            .join("OVMS.V3")
+            .join("components")
+            .join("vehicle_test")
+            .join("src");
+        std::fs::create_dir_all(&comp).unwrap();
+        std::fs::write(
+            comp.join("vehicle_test.cpp"),
+            "static const OvmsPoller::poll_pid_t t[] = {\n  { 0x6b4, 0x694, VEHICLE_POLL_TYPE_READDATA, 0xD410, { 0, 5, 1, 999 }, 0, ISOTP_STD },\n  POLL_LIST_END\n};\n",
+        )
+        .unwrap();
+        let iternio = ev.join("iternio-ev-obd-pids").join("volkswagen");
+        std::fs::create_dir_all(&iternio).unwrap();
+        std::fs::write(
+            iternio.join("MEB.json"),
+            r#"{"init_commands":{"command":["ATZ","ATSP6"]},"data_commands":{"command":["220101"]},
+               "obd_protocol":"7",
+               "soc":{"equation":"A/2","command":"220101","ecu":"7E4","type":"Number"},
+               "is_charging":{"formula":"{j:1}","command":"220101","header":"7E5","type":"Boolean"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ev.join("iternio-ev-obd-pids").join("obdble_cars.json"),
+            r#"{"volkswagen:meb:*":{"supports":["charging"],"pids":"MEB"}}"#,
+        )
+        .unwrap();
+        // Global: opendbc-car
+        let car = tmp
+            .join("global")
+            .join("opendbc-car")
+            .join("opendbc")
+            .join("car");
+        std::fs::create_dir_all(car.join("toyota")).unwrap();
+        std::fs::write(
+            car.join("uds.py"),
+            "class DATA_IDENTIFIER_TYPE(IntEnum):\n  VIN = 0xF190\n  APPLICATION_SOFTWARE_IDENTIFICATION = 0xF181\n\nclass NEXT:\n  X = 1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            car.join("toyota").join("fingerprints.py"),
+            "FW_VERSIONS = {\n (Ecu.abs, 0x7b0, None): [b'F152607060'],\n (Ecu.fwdRadar, 0x750, 0xf): [b'8821F4702000'],\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            car.join("toyota").join("values.py"),
+            "FW_QUERY_CONFIG = FwQueryConfig(requests=[Request([StdQueries.UDS_VERSION_REQUEST], [StdQueries.UDS_VERSION_RESPONSE])],)\n",
+        )
+        .unwrap();
+        // BMW: BimmerJson
+        let ex = tmp
+            .join("bmw")
+            .join("bimmer-json")
+            .join("assets")
+            .join("example");
+        std::fs::create_dir_all(&ex).unwrap();
+        std::fs::write(
+            ex.join("sample.json"),
+            r#"{"0xB8, 0x12, 0xF1, 0x3, 0x22, 0x40, 0x0, 0x3A":[{"NAME":"TI_W","BYTE":"7","DATA_TYPE":"5","FACT_A":"0.016","MEAS":"ms"}]}"#,
+        )
+        .unwrap();
+        let ev_s = ev.to_string_lossy().to_string();
+        let gl_s = tmp.join("global").to_string_lossy().to_string();
+        let bmw_s = tmp.join("bmw").to_string_lossy().to_string();
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+
+        parsed.args = vec!["oem-ev".into(), ev_s.clone(), "ovms".into(), "test".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"ovms\""), "{out}");
+        assert!(out.contains("\"components\":1"), "{out}");
+        assert!(out.contains("\"vehicle_sources\":1"), "{out}");
+        assert!(out.contains("\"poll_entries\":1"), "{out}");
+        assert!(out.contains("\"pid_value\":\"0xD410\""), "{out}");
+        assert!(out.contains("\"service\":\"22\""), "{out}");
+
+        parsed.args = vec!["oem-ev".into(), ev_s.clone(), "iternio".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"iternio\""), "{out}");
+        assert!(out.contains("\"profiles\":1"), "{out}");
+        assert!(out.contains("\"pids\":2"), "{out}");
+        assert!(out.contains("\"path\":\"volkswagen/MEB.json\""), "{out}");
+        assert!(out.contains("\"car_map\":1"), "{out}");
+
+        parsed.args = vec![
+            "oem-global".into(),
+            gl_s.clone(),
+            "opendbc".into(),
+            "toyota".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"opendbc\""), "{out}");
+        assert!(out.contains("\"files\":3"), "{out}");
+        assert!(out.contains("\"py_files\":3"), "{out}");
+        assert!(out.contains("\"fingerprints\":2"), "{out}");
+        assert!(out.contains("\"brand\":\"toyota\""), "{out}");
+        assert!(out.contains("\"count\":2") == false, "{out}");
+        parsed.args = vec![
+            "oem-global".into(),
+            gl_s.clone(),
+            "opendbc".into(),
+            "0x7b0".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"fingerprints\":[{\"brand\":\"toyota\""), "{out}");
+        assert!(out.contains("\"address\":\"0x7b0\""), "{out}");
+        assert!(out.contains("\"brands\":[]"), "{out}");
+        parsed.args = vec![
+            "oem-global".into(),
+            gl_s.clone(),
+            "opendbc".into(),
+            "VIN".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"name\":\"VIN\",\"value\":\"0xF190\""), "{out}");
+
+        parsed.args = vec!["oem-bmw".into(), bmw_s.clone(), "bimmer".into(), "ti_w".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"bimmer\""), "{out}");
+        assert!(out.contains("\"files\":1"), "{out}");
+        assert!(out.contains("\"requests\":1"), "{out}");
+        assert!(out.contains("\"jobs\":1"), "{out}");
+        assert!(out.contains("\"uds_0x22_requests\":1"), "{out}");
+        assert!(out.contains("\"count\":1"), "{out}");
+        assert!(out.contains("\"name\":\"TI_W\""), "{out}");
+
+        parsed.args = vec![
+            "oem-ev".into(),
+            "/nonexistent-ev-sources".into(),
+            "ovms".into(),
+        ];
+        assert!(run(&parsed).is_err());
+        parsed.args = vec![
+            "oem-global".into(),
+            "/nonexistent-global-sources".into(),
+            "opendbc".into(),
+        ];
+        assert!(run(&parsed).is_err());
+        parsed.args = vec![
+            "oem-bmw".into(),
+            "/nonexistent-bmw-sources".into(),
+            "bimmer".into(),
         ];
         assert!(run(&parsed).is_err());
         let _ = std::fs::remove_dir_all(&tmp);
