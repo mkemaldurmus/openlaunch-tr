@@ -338,10 +338,10 @@ Detailed plan and vehicle tracker: **[PLAN.md](PLAN.md) §10–§11** · **[VEHI
 | [ELM327 / STN](https://www.elmelectronics.com/products/ics/obd/elm327/) | Serial/TCP OBD adapter chips | Cheap USB/Bluetooth/Wi-Fi adapters with AT/ST commands |
 | [ODX (ASAM MCD-2 D)](https://www.asam.net/standards/detail/mcd-2-d/) · [odxtools](https://github.com/mercedes-benz/odxtools) | Standard OEM diagnostic description format (ISO 22901) | Real OEM data dictionaries: DOPs, compu methods, services, DTC-DOPs |
 | [ddt4all](https://github.com/cedricp/ddt4all) | Open Renault/Dacia/Nissan diagnostic app | Provides ECU definitions and vehicle projects (local data) |
-| [OBDb](https://github.com/OBDb) | Open vehicle signal/PID definitions | Community signalsets, e.g. Nissan Leaf battery/SOH (CC BY-SA 4.0) |
+| [OBDb](https://github.com/OBDb) | Open vehicle signal/PID definitions | Community signalsets (CC BY-SA 4.0): Nissan Leaf battery/SOH + 6 Renault repos (ZOE/Clio/Megane E-Tech/Kadjar/Symbol/Kwid) loaded in WP4 |
 | [OBDex](https://github.com/foerbsnavi/OBDex) | Open DTC encyclopedia (titles/causes/symptoms) | Generic fault-code descriptions and guidance (CC0) |
 | [Automotive-9 DTC codes](https://gitlab.com/GhostTypes/dtc-codes) | 31.272 manufacturer-specific DTCs (10 brands) | Brand-specific DTC descriptions for personal use (WP1/WP2) |
-| [opendbc](https://github.com/commaai/opendbc) | Community DBC/signal database (MIT) | CAN signal definitions across 15 brands; feeds DBC catalog (WP4) |
+| [opendbc](https://github.com/commaai/opendbc) | Community DBC/signal database (MIT) | CAN signal definitions across 15 brands; 7 VW Group DBCs fetched/parsed in WP4 (618 messages / 7,274 signals), Ford/Stellantis next |
 | [DBC format](https://www.csselectronics.com/pages/can-dbc-file-database-intro) | CAN database format (messages/signals/scaling) | Decoding raw CAN frames into engineering values |
 | [VCDS label files](https://ross-tech.com/vag-com/labelsredirect.html) | Ross-Tech `.lbl` measurement-block labels | VAG measuring blocks/adaptation labels; `.lbl` parser + REDIRECT resolution |
 | [`.x431`/`.dzx` logs](https://github.com/ucukertz/x431-to-csv) | LAUNCH diagnostic log formats | Offline conversion of real Launch logs to structured/CSV data (MIT port) |
@@ -349,7 +349,7 @@ Detailed plan and vehicle tracker: **[PLAN.md](PLAN.md) §10–§11** · **[VEHI
 | [SA2 bytecode VM](https://github.com/bri3d/sa2_seed_key) | VW/Audi seed-key bytecode algorithm | SecurityAccess key derivation for VAG ECUs |
 | [UnlockECU](https://github.com/jglim/UnlockECU) | Open seed-key algorithm collection | 13 ported algorithms for many brands (MIT) |
 | [PSA seedkey algorithm](https://github.com/ludwig-v/psa-seedkey-algorithm) | PSA/Stellantis seed-key transform | SecurityAccess for PSA/Opel vehicles (GPL-3.0) |
-| [Nexon EV ECU PIDs](https://github.com/amethyst8118/NexonEV-ECU-PIDs) · [CanZE](https://github.com/fesch/CanZE) | EV community PID/data references | Planned Tata Nexon EV / Renault Zoe data integration (WP4) |
+| [Nexon EV ECU PIDs](https://github.com/amethyst8118/NexonEV-ECU-PIDs) · [CanZE](https://github.com/fesch/CanZE) | EV community PID/data references | CanZE ZOE/ZOE_Ph2/Twingo_3_Ph2/Twizy CSV corpus loaded in WP4 (82 ECUs, 1,065 fields, 3,456 DTCs; `oem-renault dtc`); NexonEV planned |
 | [Caruspex](https://github.com/SenseiIssei/Caruspex) | Open multi-brand diagnostics project | Source for brand/ECU/function data discovery (selective scan) |
 | [VIN / WMI](https://en.wikipedia.org/wiki/Vehicle_identification_number) | Vehicle identification number / world manufacturer identifier | Brand/model-year identification and auto-VIN matching |
 

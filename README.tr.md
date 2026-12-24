@@ -338,10 +338,10 @@ Ayrıntılı plan ve araç takibi: **[PLAN.md](PLAN.md) §10–§11** · **[VEHI
 | [ELM327 / STN](https://www.elmelectronics.com/products/ics/obd/elm327/) | Seri/TCP OBD adaptör çipleri | AT/ST komutlu ucuz USB/Bluetooth/Wi-Fi adaptörler |
 | [ODX (ASAM MCD-2 D)](https://www.asam.net/standards/detail/mcd-2-d/) · [odxtools](https://github.com/mercedes-benz/odxtools) | Standart OEM teşhis tanım formatı (ISO 22901) | Gerçek OEM veri sözlükleri: DOP'lar, compu yöntemleri, servisler, DTC-DOP'lar |
 | [ddt4all](https://github.com/cedricp/ddt4all) | Açık Renault/Dacia/Nissan teşhis uygulaması | ECU tanımları ve araç projeleri (lokal veri) |
-| [OBDb](https://github.com/OBDb) | Açık araç sinyal/PID tanımları | Topluluk signalset'leri, ör. Nissan Leaf batarya/SOH (CC BY-SA 4.0) |
+| [OBDb](https://github.com/OBDb) | Açık araç sinyal/PID tanımları | Topluluk signalset'leri (CC BY-SA 4.0): Nissan Leaf batarya/SOH + 6 Renault repo (ZOE/Clio/Megane E-Tech/Kadjar/Symbol/Kwid) WP4'te yüklendi |
 | [OBDex](https://github.com/foerbsnavi/OBDex) | Açık DTC ansiklopedisi (başlık/neden/belirti) | Jenerik arıza kodu açıklamaları ve rehberliği (CC0) |
 | [Automotive-9 DTC](https://gitlab.com/GhostTypes/dtc-codes) | 10 markada 31.272 üreticiye özel DTC | Kişisel kullanım için marka bazlı DTC açıklamaları (WP1/WP2) |
-| [opendbc](https://github.com/commaai/opendbc) | Topluluk DBC/sinyal veritabanı (MIT) | 15 markada CAN sinyal tanımları; DBC kataloğunu besler (WP4) |
+| [opendbc](https://github.com/commaai/opendbc) | Topluluk DBC/sinyal veritabanı (MIT) | 15 markada CAN sinyal tanımları; WP4'te 7 VW Grubu DBC indirildi/parse edildi (618 mesaj / 7.274 sinyal), Ford/Stellantis sırada |
 | [DBC formatı](https://www.csselectronics.com/pages/can-dbc-file-database-intro) | CAN veritabanı formatı (mesaj/sinyal/ölçek) | Ham CAN çerçevelerini mühendislik değerlerine çevirir |
 | [VCDS etiket dosyaları](https://ross-tech.com/vag-com/labelsredirect.html) | Ross-Tech `.lbl` ölçüm bloğu etiketleri | VAG ölçüm blokları/adaptasyon etiketleri; `.lbl` parser + REDIRECT çözümü |
 | [`.x431`/`.dzx` logları](https://github.com/ucukertz/x431-to-csv) | LAUNCH teşhis log formatları | Gerçek Launch loglarını yapısal/CSV veriye çevirme (MIT port) |
@@ -349,7 +349,7 @@ Ayrıntılı plan ve araç takibi: **[PLAN.md](PLAN.md) §10–§11** · **[VEHI
 | [SA2 bytecode VM](https://github.com/bri3d/sa2_seed_key) | VW/Audi seed-key bytecode algoritması | VAG ECU'ları için SecurityAccess anahtar türetimi |
 | [UnlockECU](https://github.com/jglim/UnlockECU) | Açık seed-key algoritma koleksiyonu | Birçok marka için portlanan 13 algoritma (MIT) |
 | [PSA seedkey](https://github.com/ludwig-v/psa-seedkey-algorithm) | PSA/Stellantis seed-key dönüşümü | PSA/Opel araçları için SecurityAccess (GPL-3.0) |
-| [Nexon EV ECU PID](https://github.com/amethyst8118/NexonEV-ECU-PIDs) · [CanZE](https://github.com/fesch/CanZE) | EV topluluk PID/veri referansları | Planlanan Tata Nexon EV / Renault Zoe veri entegrasyonu (WP4) |
+| [Nexon EV ECU PID](https://github.com/amethyst8118/NexonEV-ECU-PIDs) · [CanZE](https://github.com/fesch/CanZE) | EV topluluk PID/veri referansları | CanZE ZOE/ZOE_Ph2/Twingo_3_Ph2/Twizy CSV külliyatı WP4'te yüklendi (82 ECU, 1.065 alan, 3.456 DTC; `oem-renault dtc`); NexonEV planlı |
 | [Caruspex](https://github.com/SenseiIssei/Caruspex) | Açık çok markalı teşhis projesi | Marka/ECU/fonksiyon verisi keşfi (seçmeli tarama) |
 | [VIN / WMI](https://en.wikipedia.org/wiki/Vehicle_identification_number) | Araç kimlik numarası / dünya üretici kodu | Marka/model-yılı tanıma ve otomatik VIN eşleme |
 
