@@ -546,6 +546,39 @@ const DTC_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P03DC", "Cylinder 8 Pressure Sensor Circuit Range/Performance"),
     ("P03DD", "Cylinder 8 Pressure Sensor Circuit Low"),
     ("P03DE", "Cylinder 8 Pressure Sensor Circuit High"),
+    ("P03DF", "Cylinder 8 Pressure Sensor Circuit Intermittent/Erratic"),
+    ("P03E0", "Cylinder 8 Pressure Too Low"),
+    ("P03E1", "Cylinder 8 Pressure Too High"),
+    ("P03E2", "Cylinder 8 Pressure Variation Low"),
+    ("P03E3", "Cylinder 8 Pressure Variation High"),
+    ("P03E4", "Cylinder 8 Combustion Performance"),
+    ("P03E5", "A Camshaft Position Actuator Position Sensor C Circuit Bank 1"),
+    ("P03E6", "A Camshaft Position Actuator Position Sensor C Range/Performance Bank 1"),
+    ("P03E7", "A Camshaft Position Actuator Position Sensor C Circuit Low Bank 1"),
+    ("P03E8", "A Camshaft Position Actuator Position Sensor C Circuit High Bank 1"),
+    ("P03E9", "A Camshaft Profile Actuator Position Sensor A Exceeded Learning Limit"),
+    ("P03EA", "A Camshaft Profile Actuator Position Sensor B Exceeded Learning Limit"),
+    ("P03EB", "A Camshaft Profile Actuator Position Sensor C Exceeded Learning Limit"),
+    ("P03EC", "A Camshaft Profile Actuator C Control Circuit/Open Bank 1"),
+    ("P03ED", "A Camshaft Profile Actuator C Control Circuit Low Bank 1"),
+    ("P03EE", "A Camshaft Profile Actuator C Control Circuit High Bank 1"),
+    ("P03EF", "A Camshaft Profile Actuator C Control Performance/Stuck Off Bank 1"),
+    ("P03F0", "A Camshaft Profile Actuator C Control Stuck On Bank 1"),
+    ("P03F1", "B Camshaft Profile Actuator C Control Circuit/Open Bank 1"),
+    ("P03F2", "B Camshaft Profile Actuator C Control Circuit Low Bank 1"),
+    ("P03F3", "B Camshaft Profile Actuator C Control Circuit High Bank 1"),
+    ("P03F4", "B Camshaft Profile Actuator C Control Performance/Stuck Off Bank 1"),
+    ("P03F5", "B Camshaft Profile Actuator C Control Stuck On Bank 1"),
+    ("P03F6", "B Camshaft Position Actuator Position Sensor C Circuit Bank 1"),
+    ("P03F7", "B Camshaft Position Actuator Position Sensor C Range/Performance Bank 1"),
+    ("P03F8", "B Camshaft Position Actuator Position Sensor C Circuit Low Bank 1"),
+    ("P03F9", "B Camshaft Position Actuator Position Sensor C Circuit High Bank 1"),
+    ("P03FA", "Ignition K Control Signal Circuit/Open"),
+    ("P03FB", "Ignition K Control Signal Circuit Low"),
+    ("P03FC", "Ignition K Control Signal Circuit High"),
+    ("P03FD", "Ignition L Control Signal Circuit/Open"),
+    ("P03FE", "Ignition L Control Signal Circuit Low"),
+    ("P03FF", "Ignition L Control Signal Circuit High"),
     ("P0400", "Exhaust gas recirculation flow malfunction"),
     ("P0401", "Exhaust gas recirculation flow insufficient detected"),
     ("P0402", "Exhaust gas recirculation flow excessive detected"),
@@ -555,11 +588,61 @@ const DTC_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P0406", "EGR Sensor A Circuit High"),
     ("P0407", "EGR Sensor B Circuit Low"),
     ("P0408", "EGR Sensor B Circuit High"),
+    ("P0409", "EGR Sensor A Circuit"),
+    ("P040A", "EGR Temperature Sensor A Circuit"),
+    ("P040B", "EGR Temperature Sensor A Circuit Range/Performance"),
+    ("P040C", "EGR Temperature Sensor A Circuit Low"),
+    ("P040D", "EGR Temperature Sensor A Circuit High"),
+    ("P040E", "EGR Temperature Sensor A Circuit Intermittent/Erratic"),
+    ("P040F", "EGR Temperature Sensor A/B Correlation"),
     ("P0410", "AIR System A"),
     ("P0411", "AIR System A Incorrect Flow Detected"),
+    ("P0412", "AIR System Switching Valve A Circuit"),
+    ("P0413", "AIR System Switching Valve A Circuit Open"),
+    ("P0414", "AIR System Switching Valve A Circuit Shorted"),
+    ("P0415", "AIR System Switching Valve B Circuit"),
+    ("P0416", "AIR System Switching Valve B Circuit Open"),
+    ("P0417", "AIR System Switching Valve B Circuit Shorted"),
+    ("P0418", "AIR System Control A Circuit"),
+    ("P0419", "AIR System Control B Circuit"),
+    ("P041A", "EGR Temperature Sensor B Circuit"),
+    ("P041B", "EGR Temperature Sensor B Circuit Range/Performance"),
+    ("P041C", "EGR Temperature Sensor B Circuit Low"),
+    ("P041D", "EGR Temperature Sensor B Circuit High"),
+    ("P041E", "EGR Temperature Sensor B Circuit Intermittent/Erratic"),
+    ("P041F", "AIR System Switching Valve A Circuit Low"),
     ("P0420", "Catalyst system efficiency below threshold (bank 1)"),
     ("P0421", "Catalyst 1 Efficiency Below Threshold Bank 1"),
+    ("P0422", "Catalyst 2 Efficiency Below Threshold Bank 1"),
+    ("P0423", "Heated Catalyst Efficiency Below Threshold Bank 1"),
+    ("P0424", "Heated Catalyst Temperature Below Threshold Bank 1"),
+    ("P0425", "Catalyst Temperature Sensor Circuit Bank 1 Sensor 1"),
+    ("P0426", "Catalyst Temperature Sensor Circuit Range/Performance Bank 1 Sensor 1"),
+    ("P0427", "Catalyst Temperature Sensor Circuit Low Bank 1 Sensor 1"),
+    ("P0428", "Catalyst Temperature Sensor Circuit High Bank 1 Sensor 1"),
+    ("P0429", "Catalyst Heater Control Circuit/Open Bank 1"),
+    ("P042A", "Catalyst Temperature Sensor Circuit Bank 1 Sensor 2"),
+    ("P042B", "Catalyst Temperature Sensor Circuit Range/Performance Bank 1 Sensor 2"),
+    ("P042C", "Catalyst Temperature Sensor Circuit Low Bank 1 Sensor 2"),
+    ("P042D", "Catalyst Temperature Sensor Circuit High Bank 1 Sensor 2"),
+    ("P042E", "EGR A Control Stuck Open"),
+    ("P042F", "EGR A Control Stuck Closed"),
     ("P0430", "Catalyst system efficiency below threshold (bank 2)"),
+    ("P0431", "Catalyst 1 Efficiency Below Threshold Bank 2"),
+    ("P0432", "Catalyst 2 Efficiency Below Threshold Bank 2"),
+    ("P0433", "Heated Catalyst Efficiency Below Threshold Bank 2"),
+    ("P0434", "Heated Catalyst Temperature Below Threshold Bank 2"),
+    ("P0435", "Catalyst Temperature Sensor Circuit Bank 2 Sensor 1"),
+    ("P0436", "Catalyst Temperature Sensor Circuit Range/Performance Bank 2 Sensor 1"),
+    ("P0437", "Catalyst Temperature Sensor Circuit Low Bank 2 Sensor 1"),
+    ("P0438", "Catalyst Temperature Sensor Circuit High Bank 2 Sensor 1"),
+    ("P0439", "Catalyst Heater Control Circuit/Open Bank 2"),
+    ("P043A", "Catalyst Temperature Sensor Circuit Bank 2 Sensor 2"),
+    ("P043B", "Catalyst Temperature Sensor Circuit Range/Performance Bank 2 Sensor 2"),
+    ("P043C", "Catalyst Temperature Sensor Circuit Low Bank 2 Sensor 2"),
+    ("P043D", "Catalyst Temperature Sensor Circuit High Bank 2 Sensor 2"),
+    ("P043E", "EVAP System Leak Detection Reference Orifice Low Flow"),
+    ("P043F", "EVAP System Leak Detection Reference Orifice High Flow"),
     ("P0440", "Evaporative emission control system malfunction"),
     ("P0441", "Evaporative emission control system incorrect purge flow"),
     ("P0442", "Evaporative emission control system leak detected (small leak)"),
@@ -567,12 +650,25 @@ const DTC_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P0444", "EVAP System Purge Control Valve A Circuit Open"),
     ("P0445", "EVAP System Purge Control Valve A Circuit Shorted"),
     ("P0446", "Evaporative emission control system vent control circuit"),
+    ("P0447", "EVAP System Vent Control Circuit Open"),
+    ("P0448", "EVAP System Vent Control Circuit Shorted"),
+    ("P0449", "EVAP System Vent Valve Control Circuit/Open"),
+    ("P044A", "EGR Sensor C Circuit"),
+    ("P044B", "EGR Sensor C Circuit Range/Performance"),
+    ("P044C", "EGR Sensor C Circuit Low"),
+    ("P044D", "EGR Sensor C Circuit High"),
+    ("P044E", "EGR Sensor C Circuit Intermittent/Erratic"),
+    ("P044F", "AIR System Switching Valve A Circuit High"),
     ("P0450", "EVAP System Pressure Sensor/Switch A Circuit"),
     ("P0451", "EVAP System Pressure Sensor/Switch A Circuit Range/Performance"),
     ("P0452", "EVAP System Pressure Sensor/Switch A Circuit Low"),
     ("P0453", "EVAP System Pressure Sensor/Switch A Circuit High"),
+    ("P0454", "EVAP System Pressure Sensor/Switch A Circuit Intermittent"),
     ("P0455", "Evaporative emission control system leak detected (large leak)"),
     ("P0456", "Evaporative emission control system leak detected (very small leak)"),
+    ("P0457", "EVAP System Leak Detected (fuel cap loose/off)"),
+    ("P0458", "EVAP System Purge Control Valve A Circuit Low"),
+    ("P0459", "EVAP System Purge Control Valve A Circuit High"),
     ("P0460", "Fuel Level Sensor A Circuit"),
     ("P0461", "Fuel Level Sensor A Circuit Range/Performance"),
     ("P0462", "Fuel Level Sensor A Circuit Low"),
@@ -1232,6 +1328,39 @@ const DTC_TR_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P03DC", "Silindir 8 Basınç Sensörü Devresi Aralık/Performans"),
     ("P03DD", "Silindir 8 Basınç Sensörü Devresi Düşük"),
     ("P03DE", "Silindir 8 Basınç Sensörü Devresi Yüksek"),
+    ("P03DF", "Silindir 8 Basınç Sensörü Devresi Aralıklı/Düzensiz"),
+    ("P03E0", "Silindir 8 Basınç Çok Düşük"),
+    ("P03E1", "Silindir 8 Basınç Çok Yüksek"),
+    ("P03E2", "Silindir 8 Basınç Sapması Düşük"),
+    ("P03E3", "Silindir 8 Basınç Sapması Yüksek"),
+    ("P03E4", "Silindir 8 Yanma Performansı"),
+    ("P03E5", "A Eksantrik Mili Konum Aktüatörü Konum Sensörü C Devresi Bank 1"),
+    ("P03E6", "A Eksantrik Mili Konum Aktüatörü Konum Sensörü C Aralık/Performans Bank 1"),
+    ("P03E7", "A Eksantrik Mili Konum Aktüatörü Konum Sensörü C Devresi Düşük Bank 1"),
+    ("P03E8", "A Eksantrik Mili Konum Aktüatörü Konum Sensörü C Devresi Yüksek Bank 1"),
+    ("P03E9", "A Eksantrik Mili Profili Aktüatörü Konum Sensörü A Öğrenme Sınırını Aştı"),
+    ("P03EA", "A Eksantrik Mili Profili Aktüatörü Konum Sensörü B Öğrenme Sınırını Aştı"),
+    ("P03EB", "A Eksantrik Mili Profili Aktüatörü Konum Sensörü C Öğrenme Sınırını Aştı"),
+    ("P03EC", "A Eksantrik Mili Profili Aktüatörü C Kontrol Devresi/Açık Devre Bank 1"),
+    ("P03ED", "A Eksantrik Mili Profili Aktüatörü C Kontrol Devresi Düşük Bank 1"),
+    ("P03EE", "A Eksantrik Mili Profili Aktüatörü C Kontrol Devresi Yüksek Bank 1"),
+    ("P03EF", "A Eksantrik Mili Profili Aktüatörü C Kontrol Performansı/Kapalı Takılı Kaldı Bank 1"),
+    ("P03F0", "A Eksantrik Mili Profili Aktüatörü C Kontrol Açık Takılı Kaldı Bank 1"),
+    ("P03F1", "B Eksantrik Mili Profili Aktüatörü C Kontrol Devresi/Açık Devre Bank 1"),
+    ("P03F2", "B Eksantrik Mili Profili Aktüatörü C Kontrol Devresi Düşük Bank 1"),
+    ("P03F3", "B Eksantrik Mili Profili Aktüatörü C Kontrol Devresi Yüksek Bank 1"),
+    ("P03F4", "B Eksantrik Mili Profili Aktüatörü C Kontrol Performansı/Kapalı Takılı Kaldı Bank 1"),
+    ("P03F5", "B Eksantrik Mili Profili Aktüatörü C Kontrol Açık Takılı Kaldı Bank 1"),
+    ("P03F6", "B Eksantrik Mili Konum Aktüatörü Konum Sensörü C Devresi Bank 1"),
+    ("P03F7", "B Eksantrik Mili Konum Aktüatörü Konum Sensörü C Aralık/Performans Bank 1"),
+    ("P03F8", "B Eksantrik Mili Konum Aktüatörü Konum Sensörü C Devresi Düşük Bank 1"),
+    ("P03F9", "B Eksantrik Mili Konum Aktüatörü Konum Sensörü C Devresi Yüksek Bank 1"),
+    ("P03FA", "Ateşleme K Kontrol Sinyali Devresi/Açık Devre"),
+    ("P03FB", "Ateşleme K Kontrol Sinyali Devresi Düşük"),
+    ("P03FC", "Ateşleme K Kontrol Sinyali Devresi Yüksek"),
+    ("P03FD", "Ateşleme L Kontrol Sinyali Devresi/Açık Devre"),
+    ("P03FE", "Ateşleme L Kontrol Sinyali Devresi Düşük"),
+    ("P03FF", "Ateşleme L Kontrol Sinyali Devresi Yüksek"),
     ("P0400", "Egzoz gaz devridaim (EGR) akış arızası"),
     ("P0401", "Egzoz gaz devridaim (EGR) akışı yetersiz algılandı"),
     ("P0402", "Egzoz gaz devridaim (EGR) akışı aşırı algılandı"),
@@ -1241,11 +1370,61 @@ const DTC_TR_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P0406", "EGR Sensörü A Devresi Yüksek"),
     ("P0407", "EGR Sensörü B Devresi Düşük"),
     ("P0408", "EGR Sensörü B Devresi Yüksek"),
+    ("P0409", "EGR Sensörü A Devresi"),
+    ("P040A", "EGR Sıcaklık Sensörü A Devresi"),
+    ("P040B", "EGR Sıcaklık Sensörü A Devresi Aralık/Performans"),
+    ("P040C", "EGR Sıcaklık Sensörü A Devresi Düşük"),
+    ("P040D", "EGR Sıcaklık Sensörü A Devresi Yüksek"),
+    ("P040E", "EGR Sıcaklık Sensörü A Devresi Aralıklı/Düzensiz"),
+    ("P040F", "EGR Sıcaklık Sensörü A/B Korelasyonu"),
     ("P0410", "İkincil Hava Sistemi A"),
     ("P0411", "İkincil Hava Sistemi A Yanlış Akış Algılandı"),
+    ("P0412", "İkincil Hava Sistemi Anahtarlama Valfi A Devresi"),
+    ("P0413", "İkincil Hava Sistemi Anahtarlama Valfi A Devresi Açık"),
+    ("P0414", "İkincil Hava Sistemi Anahtarlama Valfi A Devresi Kısa Devre"),
+    ("P0415", "İkincil Hava Sistemi Anahtarlama Valfi B Devresi"),
+    ("P0416", "İkincil Hava Sistemi Anahtarlama Valfi B Devresi Açık"),
+    ("P0417", "İkincil Hava Sistemi Anahtarlama Valfi B Devresi Kısa Devre"),
+    ("P0418", "İkincil Hava Sistemi Kontrolü A Devresi"),
+    ("P0419", "İkincil Hava Sistemi Kontrolü B Devresi"),
+    ("P041A", "EGR Sıcaklık Sensörü B Devresi"),
+    ("P041B", "EGR Sıcaklık Sensörü B Devresi Aralık/Performans"),
+    ("P041C", "EGR Sıcaklık Sensörü B Devresi Düşük"),
+    ("P041D", "EGR Sıcaklık Sensörü B Devresi Yüksek"),
+    ("P041E", "EGR Sıcaklık Sensörü B Devresi Aralıklı/Düzensiz"),
+    ("P041F", "İkincil Hava Sistemi Anahtarlama Valfi A Devresi Düşük"),
     ("P0420", "Katalizör sistemi verimi eşik altında (bank 1)"),
     ("P0421", "Katalizör 1 Verimi Eşik Değerin Altında Bank 1"),
+    ("P0422", "Katalizör 2 Verimi Eşik Değerin Altında Bank 1"),
+    ("P0423", "Isıtmalı Katalizör Verimi Eşik Değerin Altında Bank 1"),
+    ("P0424", "Isıtmalı Katalizör Sıcaklığı Eşik Değerin Altında Bank 1"),
+    ("P0425", "Katalizör Sıcaklık Sensörü Devresi Bank 1 Sensör 1"),
+    ("P0426", "Katalizör Sıcaklık Sensörü Devresi Aralık/Performans Bank 1 Sensör 1"),
+    ("P0427", "Katalizör Sıcaklık Sensörü Devresi Düşük Bank 1 Sensör 1"),
+    ("P0428", "Katalizör Sıcaklık Sensörü Devresi Yüksek Bank 1 Sensör 1"),
+    ("P0429", "Katalizör Isıtıcı Kontrol Devresi/Açık Devre Bank 1"),
+    ("P042A", "Katalizör Sıcaklık Sensörü Devresi Bank 1 Sensör 2"),
+    ("P042B", "Katalizör Sıcaklık Sensörü Devresi Aralık/Performans Bank 1 Sensör 2"),
+    ("P042C", "Katalizör Sıcaklık Sensörü Devresi Düşük Bank 1 Sensör 2"),
+    ("P042D", "Katalizör Sıcaklık Sensörü Devresi Yüksek Bank 1 Sensör 2"),
+    ("P042E", "EGR A Kontrolü Açık Takılı Kaldı"),
+    ("P042F", "EGR A Kontrolü Kapalı Takılı Kaldı"),
     ("P0430", "Katalizör sistemi verimi eşik altında (bank 2)"),
+    ("P0431", "Katalizör 1 Verimi Eşik Değerin Altında Bank 2"),
+    ("P0432", "Katalizör 2 Verimi Eşik Değerin Altında Bank 2"),
+    ("P0433", "Isıtmalı Katalizör Verimi Eşik Değerin Altında Bank 2"),
+    ("P0434", "Isıtmalı Katalizör Sıcaklığı Eşik Değerin Altında Bank 2"),
+    ("P0435", "Katalizör Sıcaklık Sensörü Devresi Bank 2 Sensör 1"),
+    ("P0436", "Katalizör Sıcaklık Sensörü Devresi Aralık/Performans Bank 2 Sensör 1"),
+    ("P0437", "Katalizör Sıcaklık Sensörü Devresi Düşük Bank 2 Sensör 1"),
+    ("P0438", "Katalizör Sıcaklık Sensörü Devresi Yüksek Bank 2 Sensör 1"),
+    ("P0439", "Katalizör Isıtıcı Kontrol Devresi/Açık Devre Bank 2"),
+    ("P043A", "Katalizör Sıcaklık Sensörü Devresi Bank 2 Sensör 2"),
+    ("P043B", "Katalizör Sıcaklık Sensörü Devresi Aralık/Performans Bank 2 Sensör 2"),
+    ("P043C", "Katalizör Sıcaklık Sensörü Devresi Düşük Bank 2 Sensör 2"),
+    ("P043D", "Katalizör Sıcaklık Sensörü Devresi Yüksek Bank 2 Sensör 2"),
+    ("P043E", "EVAP Sistemi Kaçak Algılama Referans Orifisi Düşük Akış"),
+    ("P043F", "EVAP Sistemi Kaçak Algılama Referans Orifisi Yüksek Akış"),
     ("P0440", "Evaporatif emisyon kontrol sistemi arızası"),
     ("P0441", "Evaporatif emisyon kontrol sistemi yanlış purj akışı"),
     ("P0442", "Evaporatif emisyon sisteminde kaçak algılandı (küçük kaçak)"),
@@ -1253,12 +1432,25 @@ const DTC_TR_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P0444", "EVAP Sistemi Tahliye Kontrol Valfi A Devresi Açık"),
     ("P0445", "EVAP Sistemi Tahliye Kontrol Valfi A Devresi Kısa Devre"),
     ("P0446", "Evaporatif emisyon kontrol sistemi havalandırma kontrol devresi"),
+    ("P0447", "EVAP Sistemi Havalandırma Kontrol Devresi Açık"),
+    ("P0448", "EVAP Sistemi Havalandırma Kontrol Devresi Kısa Devre"),
+    ("P0449", "EVAP Sistemi Havalandırma Valfi Kontrol Devresi/Açık Devre"),
+    ("P044A", "EGR Sensörü C Devresi"),
+    ("P044B", "EGR Sensörü C Devresi Aralık/Performans"),
+    ("P044C", "EGR Sensörü C Devresi Düşük"),
+    ("P044D", "EGR Sensörü C Devresi Yüksek"),
+    ("P044E", "EGR Sensörü C Devresi Aralıklı/Düzensiz"),
+    ("P044F", "İkincil Hava Sistemi Anahtarlama Valfi A Devresi Yüksek"),
     ("P0450", "EVAP Sistemi Basınç Sensörü/Şalteri A Devresi"),
     ("P0451", "EVAP Sistemi Basınç Sensörü/Şalteri A Devresi Aralık/Performans"),
     ("P0452", "EVAP Sistemi Basınç Sensörü/Şalteri A Devresi Düşük"),
     ("P0453", "EVAP Sistemi Basınç Sensörü/Şalteri A Devresi Yüksek"),
+    ("P0454", "EVAP Sistemi Basınç Sensörü/Şalteri A Devresi Aralıklı"),
     ("P0455", "Evaporatif emisyon sisteminde kaçak algılandı (büyük kaçak)"),
     ("P0456", "Evaporatif emisyon sisteminde kaçak algılandı (çok küçük kaçak)"),
+    ("P0457", "EVAP Sisteminde Kaçak Algılandı (Yakıt Kapağı Gevşek/Açık)"),
+    ("P0458", "EVAP Sistemi Purj Kontrol Valfi A Devresi Düşük"),
+    ("P0459", "EVAP Sistemi Purj Kontrol Valfi A Devresi Yüksek"),
     ("P0460", "Yakıt Seviye Sensörü A Devresi"),
     ("P0461", "Yakıt Seviye Sensörü A Devresi Aralık/Performans"),
     ("P0462", "Yakıt Seviye Sensörü A Devresi Düşük"),
@@ -1739,6 +1931,87 @@ mod tests {
         for code in [
             "P0382", "P0389", "P038D", "P0394", "P039B", "P03A0", "P03AF", "P03B2",
             "P03BF", "P03C9", "P03D5", "P03DD",
+        ] {
+            assert!(describe(code).is_some(), "EN missing {code}");
+            assert!(describe_tr(code).is_some(), "TR missing {code}");
+        }
+    }
+
+    #[test]
+    fn turkish_covers_seventh_batch_from_obdex() {
+        // Seventh batch translated from OBDex (CC0) EN+DE titles.
+        assert!(describe("P03DF")
+            .unwrap()
+            .contains("Cylinder 8 Pressure Sensor Circuit Intermittent/Erratic"));
+        assert!(describe_tr("P03DF")
+            .unwrap()
+            .contains("Silindir 8 Basınç Sensörü Devresi Aralıklı/Düzensiz"));
+        assert!(describe_tr("P03E4").unwrap().contains("Silindir 8 Yanma Performansı"));
+        assert!(describe_tr("P03E5")
+            .unwrap()
+            .contains("A Eksantrik Mili Konum Aktüatörü Konum Sensörü C Devresi Bank 1"));
+        assert!(describe_tr("P03E9")
+            .unwrap()
+            .contains("A Eksantrik Mili Profili Aktüatörü Konum Sensörü A Öğrenme Sınırını Aştı"));
+        assert!(describe_tr("P03EC")
+            .unwrap()
+            .contains("A Eksantrik Mili Profili Aktüatörü C Kontrol Devresi/Açık Devre Bank 1"));
+        assert!(describe_tr("P03F4")
+            .unwrap()
+            .contains("B Eksantrik Mili Profili Aktüatörü C Kontrol Performansı/Kapalı Takılı Kaldı Bank 1"));
+        assert!(describe_tr("P03FA")
+            .unwrap()
+            .contains("Ateşleme K Kontrol Sinyali Devresi/Açık Devre"));
+        assert!(describe_tr("P03FF")
+            .unwrap()
+            .contains("Ateşleme L Kontrol Sinyali Devresi Yüksek"));
+        assert!(describe_tr("P0409").unwrap().contains("EGR Sensörü A Devresi"));
+        assert!(describe_tr("P040F")
+            .unwrap()
+            .contains("EGR Sıcaklık Sensörü A/B Korelasyonu"));
+        assert!(describe_tr("P0412")
+            .unwrap()
+            .contains("İkincil Hava Sistemi Anahtarlama Valfi A Devresi"));
+        assert!(describe_tr("P0414")
+            .unwrap()
+            .contains("İkincil Hava Sistemi Anahtarlama Valfi A Devresi Kısa Devre"));
+        assert!(describe_tr("P0418")
+            .unwrap()
+            .contains("İkincil Hava Sistemi Kontrolü A Devresi"));
+        assert!(describe_tr("P0423")
+            .unwrap()
+            .contains("Isıtmalı Katalizör Verimi Eşik Değerin Altında Bank 1"));
+        assert!(describe("P0425")
+            .unwrap()
+            .contains("Catalyst Temperature Sensor Circuit Bank 1 Sensor 1"));
+        assert!(describe_tr("P0425")
+            .unwrap()
+            .contains("Katalizör Sıcaklık Sensörü Devresi Bank 1 Sensör 1"));
+        assert!(describe_tr("P042E")
+            .unwrap()
+            .contains("EGR A Kontrolü Açık Takılı Kaldı"));
+        assert!(describe_tr("P0432")
+            .unwrap()
+            .contains("Katalizör 2 Verimi Eşik Değerin Altında Bank 2"));
+        assert!(describe_tr("P043E")
+            .unwrap()
+            .contains("EVAP Sistemi Kaçak Algılama Referans Orifisi Düşük Akış"));
+        assert!(describe_tr("P0447")
+            .unwrap()
+            .contains("EVAP Sistemi Havalandırma Kontrol Devresi Açık"));
+        assert!(describe_tr("P044A").unwrap().contains("EGR Sensörü C Devresi"));
+        assert!(describe_tr("P0454")
+            .unwrap()
+            .contains("EVAP Sistemi Basınç Sensörü/Şalteri A Devresi Aralıklı"));
+        assert!(describe_tr("P0457")
+            .unwrap()
+            .contains("Yakıt Kapağı Gevşek/Açık"));
+        assert!(describe_tr("P0459")
+            .unwrap()
+            .contains("EVAP Sistemi Purj Kontrol Valfi A Devresi Yüksek"));
+        for code in [
+            "P03E0", "P03E8", "P03F0", "P03F9", "P03FD", "P040A", "P0416", "P041C",
+            "P0431", "P0439", "P044E", "P0458",
         ] {
             assert!(describe(code).is_some(), "EN missing {code}");
             assert!(describe_tr(code).is_some(), "TR missing {code}");
