@@ -7,6 +7,10 @@ use crate::brands::BrandProfile;
 use crate::dtc;
 use crate::isotp::{decode_flow_control, encode_frames, FlowControl, Reassembler};
 use crate::transport::{Error, Frame, Result, SafetyMode, Transport};
+use crate::write_preflight::{
+    service_requires_preflight, validate_pid_responses, WritePreflight, BATTERY_VOLTAGE_PID,
+    ENGINE_RPM_PID, PREFLIGHT_REQUEST_IDS,
+};
 
 /// Maximum number of consecutive NRC 0x78 (ResponsePending) replies a
 /// single request awaits before giving up.
@@ -25,6 +29,8 @@ pub struct UdsClient<'a, T: Transport> {
     /// Last unlocked SecurityAccess level per request id (auto-redone when
     /// a request fails with `securityAccessDenied`).
     unlocked: Vec<(u32, u8)>,
+    /// Cached successful RealWrite battery/RPM preflight (once per client).
+    write_preflight: Option<WritePreflight>,
 }
 
 pub struct FoundEcu {
@@ -58,6 +64,7 @@ impl<'a, T: Transport> UdsClient<'a, T> {
             key_deriver: None,
             desired_session: Vec::new(),
             unlocked: Vec::new(),
+            write_preflight: None,
         }
     }
 
@@ -109,11 +116,22 @@ impl<'a, T: Transport> UdsClient<'a, T> {
             )));
         }
         let sid = payload[0];
-        if !self.mode.allows(sid) {
+        if !self.mode.allows_request(payload) {
+            if sid == 0x10 {
+                let sub = payload.get(1).copied().unwrap_or(0);
+                return Err(Error::Blocked(format!(
+                    "UDS session 0x10 0x{sub:02X} is blocked in {:?} mode (only 0x10 0x01 default and 0x10 0x03 extended reading sessions are allowed; programming session 0x02/bootloader is always blocked on a real vehicle)",
+                    self.mode
+                )));
+            }
             return Err(Error::Blocked(format!(
-                "service 0x{sid:02X} is blocked in {:?} mode (read-only: UDS 0x19/0x21/0x22/0x3E and OBD modes 01/02/03/06/07/09/0A allowed)",
-                self.mode
+                "service 0x{sid:02X} is blocked in {:?} mode ({}; RealReadOnly permits UDS 0x01/02/03/06/07/09/0A/10(01,03)/19/21/22/3E, --allow-clear-dtc adds 0x14/OBD 04, --allow-write adds UDS write/control services)",
+                self.mode,
+                self.mode.as_str()
             )));
+        }
+        if service_requires_preflight(self.mode, sid) {
+            self.enforce_write_preflight()?;
         }
         match self.request_once(request_id, payload) {
             Err(Error::Nrc { service, code })
@@ -127,6 +145,58 @@ impl<'a, T: Transport> UdsClient<'a, T> {
             }
             other => other,
         }
+    }
+
+    /// Return the cached RealWrite preflight report, if it has run.
+    pub fn write_preflight_report(&self) -> Option<&WritePreflight> {
+        self.write_preflight.as_ref()
+    }
+
+    /// Enforce the RealWrite battery/RPM (KOEO) preflight once for this
+    /// client. Reads OBD-II Mode 01 PID 0x42 (control module voltage, must be
+    /// at least 11.8 V) and PID 0x0C (engine speed, must be 0 RPM) over the
+    /// same transport. Any read failure or out-of-range value returns
+    /// [`Error::Blocked`] before a write frame can be sent.
+    pub fn enforce_write_preflight(&mut self) -> Result<WritePreflight> {
+        if self.mode != SafetyMode::RealWrite {
+            return Err(Error::Blocked(format!(
+                "write preflight only applies to RealWrite mode (current mode {:?})",
+                self.mode
+            )));
+        }
+        if let Some(report) = &self.write_preflight {
+            return Ok(report.clone());
+        }
+        let mut errors = Vec::new();
+        for &request_id in PREFLIGHT_REQUEST_IDS {
+            let voltage_response = match self.request_once(request_id, &[0x01, BATTERY_VOLTAGE_PID]) {
+                Ok((_, data)) => match crate::write_preflight::decode_pid_response(BATTERY_VOLTAGE_PID, &data) {
+                    Ok(_) => data,
+                    Err(e) => {
+                        errors.push(format!("0x{request_id:X} PID 0x42: {e}"));
+                        continue;
+                    }
+                },
+                Err(e) => {
+                    errors.push(format!("0x{request_id:X} PID 0x42: {e}"));
+                    continue;
+                }
+            };
+            let rpm_response = match self.request_once(request_id, &[0x01, ENGINE_RPM_PID]) {
+                Ok((_, data)) => data,
+                Err(e) => {
+                    errors.push(format!("0x{request_id:X} PID 0x0C: {e}"));
+                    continue;
+                }
+            };
+            let report = validate_pid_responses(&voltage_response, &rpm_response, request_id)?;
+            self.write_preflight = Some(report.clone());
+            return Ok(report);
+        }
+        Err(Error::Blocked(format!(
+            "RealWrite preflight refused: could not read OBD-II PID 0x42/0x0C ({})",
+            errors.join("; ")
+        )))
     }
 
     /// Re-enter the remembered session and redo SecurityAccess for
@@ -147,7 +217,7 @@ impl<'a, T: Transport> UdsClient<'a, T> {
         }
         let mut restored = false;
         if let Some(session) = session {
-            if session != 0x01 && self.mode.allows(0x10) {
+            if session != 0x01 && self.mode.allows_request(&[0x10, session]) {
                 let (_, data) = self.request_once(request_id, &[0x10, session])?;
                 if data.len() < 2 || data[0] != 0x50 || data[1] != session {
                     return Err(Error::Protocol(

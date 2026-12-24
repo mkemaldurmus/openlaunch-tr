@@ -84,7 +84,9 @@ impl Write for Elm327Stream {
 pub struct Elm327Transport<S: Read + Write> {
     stream: S,
     current_header: Option<(u32, bool)>,
-    protocol_extended: Option<bool>,
+    /// Current ELM327 protocol number (6 = 11-bit 500k, 7 = 29-bit 500k,
+    /// 8 = 11-bit 250k, 3 = ISO 9141 K-Line, 5 = KWP2000 5-baud K-Line).
+    protocol: u8,
     pending: VecDeque<Frame>,
 }
 
@@ -93,7 +95,7 @@ impl<S: Read + Write> Elm327Transport<S> {
         let mut transport = Elm327Transport {
             stream,
             current_header: None,
-            protocol_extended: None,
+            protocol: 6,
             pending: VecDeque::new(),
         };
         transport.command("ATZ")?;
@@ -103,7 +105,7 @@ impl<S: Read + Write> Elm327Transport<S> {
                 return Err(Error::Protocol(format!("ELM327 does not support {cmd}")));
             }
         }
-        transport.protocol_extended = Some(false);
+        transport.protocol = 6;
         Ok(transport)
     }
 
@@ -160,9 +162,61 @@ impl<S: Read + Write> Elm327Transport<S> {
                 "adapter rejected {cmd}: {trimmed}"
             )));
         }
-        self.protocol_extended = Some(false);
+        self.protocol = 6;
         self.current_header = None;
         Ok(())
+    }
+
+    /// Select an ELM327 protocol (`ATSP<hex>`): 6 = 11-bit 500k, 7 = 29-bit
+    /// 500k, 8 = 11-bit 250k, 3 = ISO 9141 K-Line, 5 = KWP2000 5-baud.
+    pub fn set_elm_protocol(&mut self, protocol: u8) -> Result<()> {
+        let cmd = format!("ATSP{protocol:X}");
+        let resp = self.command(&cmd)?;
+        let trimmed = resp.trim();
+        if trimmed == "?" || !trimmed.contains("OK") {
+            return Err(Error::Protocol(format!(
+                "ELM327 rejected {cmd}: {trimmed}"
+            )));
+        }
+        self.protocol = protocol;
+        self.current_header = None;
+        Ok(())
+    }
+
+    /// Probe the K-Line phase used by `auto`: try ISO 9141-2 (`ATSP3`) and
+    /// KWP2000 5-baud (`ATSP5`), send OBD Mode 09 PID 02 (`0902`) with
+    /// headers off and scan the hex response for a 17-character VIN.
+    pub fn probe_kline_vin(&mut self) -> Result<String> {
+        let mut errors: Vec<String> = Vec::new();
+        for protocol in [3u8, 5u8] {
+            if let Err(e) = self.set_elm_protocol(protocol) {
+                errors.push(format!("ATSP{protocol:X}: {e}"));
+                continue;
+            }
+            let _ = self.command("ATH0");
+            let resp = self.command("0902");
+            let _ = self.command("ATH1");
+            match resp {
+                Ok(text) => {
+                    if let Some(vin) = crate::vin::find_vin_in_hex_text(&text) {
+                        if let Ok(valid) = crate::vin::validate_vin(&vin) {
+                            let _ = self.set_elm_protocol(6);
+                            return Ok(valid);
+                        }
+                    }
+                    errors.push(format!(
+                        "ATSP{protocol:X}: no VIN in response {}",
+                        text.trim().replace(['\r', '\n'], " ")
+                    ));
+                }
+                Err(e) => errors.push(format!("ATSP{protocol:X}: {e}")),
+            }
+        }
+        let _ = self.set_elm_protocol(6);
+        Err(Error::Protocol(format!(
+            "K-Line VIN probe failed: {}",
+            errors.join("; ")
+        )))
     }
 
     fn set_header(&mut self, id: u32, extended: bool) -> Result<()> {
@@ -181,16 +235,8 @@ impl<S: Read + Write> Elm327Transport<S> {
             return Ok(());
         }
         if extended {
-            if self.protocol_extended != Some(true) {
-                let resp = self.command("ATSP7")?;
-                if !resp.contains("OK") {
-                    return Err(Error::Protocol(format!(
-                        "ELM327 rejected ATSP7: {}",
-                        resp.trim()
-                    )));
-                }
-                self.protocol_extended = Some(true);
-                self.current_header = None;
+            if self.protocol != 7 {
+                self.set_elm_protocol(7)?;
             }
             let cp = (id >> 24) & 0x1F;
             let resp = self.command(&format!("ATCP {cp:02X}"))?;
@@ -211,16 +257,8 @@ impl<S: Read + Write> Elm327Transport<S> {
                 )));
             }
         } else {
-            if self.protocol_extended == Some(true) {
-                let resp = self.command("ATSP6")?;
-                if !resp.contains("OK") {
-                    return Err(Error::Protocol(format!(
-                        "ELM327 rejected ATSP6: {}",
-                        resp.trim()
-                    )));
-                }
-                self.protocol_extended = Some(false);
-                self.current_header = None;
+            if self.protocol != 6 {
+                self.set_elm_protocol(6)?;
             }
             let resp = self.command(&format!("ATSH{id:03X}"))?;
             if !resp.contains("OK") {
@@ -617,6 +655,22 @@ where
         let _ = handle_elm327_connection(stream, transport);
     }
     Ok(())
+}
+
+impl<S: Read + Write> crate::auto_detect::AutoTransport for Elm327Transport<S> {
+    fn prepare_auto_phase(&mut self, phase: crate::auto_detect::AutoPhase) -> Result<()> {
+        let protocol = match phase {
+            crate::auto_detect::AutoPhase::Can11Bit500k => 6,
+            crate::auto_detect::AutoPhase::Can29Bit500k => 7,
+            crate::auto_detect::AutoPhase::Can11Bit250k => 8,
+            crate::auto_detect::AutoPhase::KLine => 5,
+        };
+        self.set_elm_protocol(protocol)
+    }
+
+    fn probe_kline_vin(&mut self) -> Result<String> {
+        Elm327Transport::probe_kline_vin(self)
+    }
 }
 
 #[cfg(test)]

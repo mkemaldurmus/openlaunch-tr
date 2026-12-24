@@ -424,6 +424,15 @@ impl Transport for SocketCanTransport {
     }
 }
 
+impl crate::auto_detect::AutoTransport for SocketCanTransport {
+    fn prepare_auto_phase(&mut self, _phase: crate::auto_detect::AutoPhase) -> Result<()> {
+        // SocketCAN baud/bus mode is configured on the Linux interface (or by
+        // the external CANable adapter); the probe simply sends frames on the
+        // open interface. K-Line is not available over CAN.
+        Ok(())
+    }
+}
+
 /// Serve a raw-frame backend (typically `MockTransport` / virtual ECU) on a
 /// SocketCAN interface: every CAN frame received from the bus is fed into
 /// `transport.send`, and whatever the backend queues is written back to the

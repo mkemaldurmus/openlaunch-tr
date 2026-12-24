@@ -3,7 +3,10 @@ use openlaunch_core::adapter_doctor::{
     cable_guide, detect_security_gate, doctor_report_json, probe_adapter_default_clock,
     probe_gate_uds, StreamProbeLink,
 };
+use openlaunch_core::auto_detect::{auto_detect_vin, AutoPhase, AutoTransport};
 use openlaunch_core::backup_guard::{self, BackupMeta, BackupRecord};
+use openlaunch_core::clear_backup::{write_clear_backup, DtcClearEntry};
+use openlaunch_core::session_log::{LoggingTransport, SessionLogPaths};
 use openlaunch_core::brands::{by_id, BrandProfile, EcuProfile, BRANDS};
 use openlaunch_core::ddt4all::{Ddt4allDb, Ddt4allProject};
 use openlaunch_core::doip::DoipTransport;
@@ -29,25 +32,26 @@ use openlaunch_core::sim::{
 #[cfg(target_os = "linux")]
 use openlaunch_core::socketcan::SocketCanTransport;
 use openlaunch_core::transport::{Error, Frame, Result, SafetyMode, Transport};
-use openlaunch_core::vin::{decode_vin, identify_vehicle};
+use openlaunch_core::vin::{brand_for_manufacturer, decode_vin, identify_vehicle};
 use openlaunch_core::uds::{autoscan, scan_dids, sweep, UdsClient, STANDARD_SWEEP_RANGES};
 
-const USAGE: &str = "usage: openlaunch-cli <command> [args] [--mode sim|real] [--elm addr | --can iface]\n\
+const USAGE: &str = "usage: openlaunch-cli <command> [args] [--mode sim|real] [--allow-clear-dtc] [--allow-write] [--elm addr | --can iface]\n\
 commands:\n\
   brands\n\
   repl                                               interactive terminal (stdin lines as commands; exit/quit to leave)\n\
   web [host:port]                                    HTTP GUI server + read-only MCP at POST /mcp (default 127.0.0.1:8080)\n\
   decode-vin <vin>                                   decode a VIN and match its brand pack (WMI)\n\
+  auto                                               brand-less Auto-VIN: 11-bit/29-bit 500k -> 250k/K-Line, unified WMI+VDS+brand/ECUs\n\
   identify <brand>                                   sweep ECUs, read VIN, auto-match brand profile (+ ecu file with --ecu-dir)\n\
   ecu-index <dir> [out.json]                         scan a ddt4all data dir into a part-number index\n\
   kwp-start <brand>                                  KWP2000 StartCommunication (0x10) via kwp-sim\n\
   kwp-dtc <brand>                                    KWP2000 read DTCs (0x18) via kwp-sim\n\
   kwp-live <brand> <local_id_hex>                    KWP2000 live data (0x21) via kwp-sim\n\
-  kwp-clear <brand>                                  KWP2000 clear DTCs (0x14, blocked in --mode real)\n\
+  kwp-clear <brand>                                  KWP2000 clear DTCs (0x14; real needs --allow-clear-dtc + JSON backup)\n\
   kwp1281-ident <brand>                              KWP1281 identify (legacy VAG KKL, simulator link)\n\
   kwp1281-dtc <brand>                                KWP1281 read fault codes (0x07)\n\
   kwp1281-live <brand> <group>                       KWP1281 group read (0x29) with sensor decode\n\
-  kwp1281-clear <brand>                              KWP1281 delete fault codes (0x05, blocked in --mode real)\n\
+  kwp1281-clear <brand>                              KWP1281 delete fault codes (0x05; real needs --allow-clear-dtc + JSON backup)\n\
   correlate <ref_log> <candidate_log> [min_abs_r]    Pearson-correlate readings series across two live logs (default 0.8)\n\
   obd-eval <expr> [bytes_hex]                        evaluate a Torque-style OBD equation (A B C D from up to 4 bytes)\n\
   pid-csv <file|dir> [filter]                        parse Torque/Caruspex PID CSV files (filter substring; eval: pid-csv <file> eval <short_name|name> <bytes_hex>)\n\
@@ -72,10 +76,10 @@ commands:\n\
   session <brand> <ecu_index> <session_hex>          (e.g. 03 extended)\n\
   read-vin <brand> <ecu_index>\n\
   read-did <brand> <ecu_index> <did_hex>\n\
-  write-did <brand> <ecu_index> <did_hex> <hex_data> (sim: session+security+write; multi-frame OK)\n\
+  write-did <brand> <ecu_index> <did_hex> <hex_data> (sim or --allow-write: backup guard + voltage/RPM preflight)\n\
   routine <brand> <ecu_index> <start|stop|results> <routine_id_hex>\n\
   read-dtc <brand> <ecu_index>\n\
-  clear-dtc <brand> <ecu_index>\n\
+  clear-dtc <brand> <ecu_index>                       UDS 0x14 clear (real needs --allow-clear-dtc + JSON backup)\n\
   did-scan <brand> <ecu_index> <start_hex> <end_hex> (0x22 read-class DID discovery)\n\
   signals                                          live-data signal catalog (DID + scale/offset)\n\
   live <brand> <ecu_index> [did_csv|all] [samples] batch-read live signals (0x22 multi-DID)\n\
@@ -87,7 +91,7 @@ commands:\n\
   obd-dtc <brand> [stored|pending|permanent|all]     generic OBD-II DTCs + descriptions\n\
   obd-mode06 <brand>                                 Mode $06 monitor test results (all supported tests)\n\
   battery-test <brand> [samples_per_stage]           4-step battery/alternator test via PID 0x42 (--interval-ms between stages)\n\
-  obd-clear-dtc <brand>                              OBD Mode 04 (blocked in --mode real)\n\
+  obd-clear-dtc <brand>                              OBD Mode 04 (real needs --allow-clear-dtc + JSON backup)\n\
   obd-freeze <brand>                                 Mode 02 freeze-frame DTC + PIDs\n\
   obd-info <brand>                                   Mode 09 VIN, calibration IDs, CVN, ECU name\n\
   doip-info <brand>                                DoIP discovery: announcement, entity status, alive check (--doip required)\n\
@@ -102,7 +106,11 @@ commands:\n\
   ddt4all-list <projects.json> [filter]\n\
   ddt4all-ecus <projects.json> <project_code|name>\n\
 flags:\n\
-  --mode sim|real        sim = full write tests, real = core-enforced read-only\n\
+  --mode sim|real        sim = full write tests, real = RealReadOnly (0x10 01/03 sessions allowed, 0x10 02 blocked)\n\
+  --allow-clear-dtc      RealClearDtc: only DTC clear allowed (0x14/04/KWP1281 05) + mandatory pre-clear JSON backup\n\
+  --allow-write          RealWrite: explicit writes + backup guard + >=11.8 V and 0 RPM (KOEO) preflight\n\
+  --session-dir <dir>    real-session black box dir for <date>_<vin>.jsonl/.candump (default sessions)\n\
+  --no-session-log       disable automatic real-session logging (tests/diagnostics only)\n\
   --elm host:port        ELM327/STN ASCII over TCP (e.g. openlaunch-sim)\n\
   --elm /dev/ttyUSB0     ELM327/STN serial port (Unix; append @baud to override 115200)\n\
   --baud <n>             default serial baud rate (115200)\n\
@@ -158,7 +166,7 @@ flags:\n\
   unified <sqlite_path> stats | search <q> [limit] | dtc <code> [brand] | vehicle <brand> | proxi [byte] | routines [brand] | seedkey <ecu> | wmi <vin>  read-only unified SQLite/FTS5 queries\n\
   ports                                              list detected serial/USB diagnostic ports with VID/PID\n\
   doctor [brand]                                     probe adapter class + SGW/SFD gate + Turkish cable guide\n\
-  rollback <backup.json>                             restore old DID value from a read-before-write backup (blocked in --mode real)\n\
+  rollback <backup.json>                             restore old DID value from backup (sim or --allow-write; RealReadOnly/RealClearDtc blocked)\n\
   obdex <path> [code]    look up one OBDex entry, or summarize the database\n\
   odx <file|dir|pdx> [variant]                       summarize an ODX-D database or a flattened variant (inheritance/exclusions)\n\
   lbl <labels_dir> <part_number> [address]           resolve a VCDS .lbl label file (REDIRECT chains, blocks/fields)\n\
@@ -202,11 +210,16 @@ struct Parsed {
     watch_pending: bool,
     backup_dir: String,
     unified_db: Option<String>,
+    session_dir: String,
+    no_session_log: bool,
     args: Vec<String>,
 }
 
 fn parse_args() -> Result<Parsed> {
-    let mut mode = SafetyMode::Simulation;
+    let mut mode_arg: Option<String> = None;
+    let mut real_flag = false;
+    let mut allow_clear_dtc = false;
+    let mut allow_write = false;
     let mut elm = None;
     let mut can = None;
     let mut doip = None;
@@ -233,19 +246,27 @@ fn parse_args() -> Result<Parsed> {
     let mut watch_pending = false;
     let mut backup_dir = "backups".to_string();
     let mut unified_db: Option<String> = None;
+    let mut session_dir =
+        std::env::var("OPENLAUNCH_SESSION_DIR").unwrap_or_else(|_| "sessions".to_string());
+    let mut no_session_log = false;
     let mut args = Vec::new();
     let mut it = std::env::args().skip(1).peekable();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--mode" => {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --mode".into()))?;
-                mode = match v.as_str() {
-                    "sim" => SafetyMode::Simulation,
-                    "real" => SafetyMode::RealReadOnly,
-                    other => return Err(Error::Protocol(format!("unknown mode {other}"))),
-                };
+                mode_arg = Some(v);
             }
-            "--real" => mode = SafetyMode::RealReadOnly,
+            "--real" => real_flag = true,
+            "--allow-clear-dtc" => allow_clear_dtc = true,
+            "--allow-write" => allow_write = true,
+            "--session-dir" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --session-dir".into()))?;
+                session_dir = v;
+            }
+            "--no-session-log" => no_session_log = true,
             "--elm" => {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --elm".into()))?;
                 elm = Some(v);
@@ -415,7 +436,25 @@ fn parse_args() -> Result<Parsed> {
             "use only one transport: --elm, --can, --doip or --j2534".into(),
         ));
     }
-    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, backup_dir, unified_db, args })
+    let explicit_sim = mode_arg.as_deref() == Some("sim");
+    if explicit_sim && (allow_clear_dtc || allow_write || real_flag) {
+        return Err(Error::Protocol(
+            "--mode sim cannot be combined with --real/--allow-clear-dtc/--allow-write".into(),
+        ));
+    }
+    let mode = if allow_write {
+        SafetyMode::RealWrite
+    } else if allow_clear_dtc {
+        SafetyMode::RealClearDtc
+    } else if real_flag {
+        SafetyMode::RealReadOnly
+    } else if let Some(raw) = mode_arg.as_deref() {
+        SafetyMode::parse_cli(raw)
+            .ok_or_else(|| Error::Protocol(format!("unknown mode {raw} (sim|real|real-clear-dtc|real-write)")))?
+    } else {
+        SafetyMode::Simulation
+    };
+    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, backup_dir, unified_db, session_dir, no_session_log, args })
 }
 
 enum CliTransport {
@@ -427,6 +466,7 @@ enum CliTransport {
     #[cfg(windows)]
     J2534(openlaunch_core::j2534::J2534Transport<openlaunch_core::j2534::WinJ2534>),
     Imported(Box<openlaunch_core::ddt4all_ecu::ImportedTransport>),
+    Logged(Box<LoggingTransport<CliTransport>>),
 }
 
 impl Transport for CliTransport {
@@ -438,6 +478,7 @@ impl Transport for CliTransport {
             CliTransport::Can(t) => t.send(frame),
             CliTransport::Doip(t) => t.send(frame),
             CliTransport::Imported(t) => t.send(frame),
+            CliTransport::Logged(t) => t.send(frame),
             #[cfg(windows)]
             CliTransport::J2534(t) => t.send(frame),
         }
@@ -451,6 +492,7 @@ impl Transport for CliTransport {
             CliTransport::Can(t) => t.recv(),
             CliTransport::Doip(t) => t.recv(),
             CliTransport::Imported(t) => t.recv(),
+            CliTransport::Logged(t) => t.recv(),
             #[cfg(windows)]
             CliTransport::J2534(t) => t.recv(),
         }
@@ -462,8 +504,38 @@ impl CliTransport {
     fn set_can_bus(&mut self, bus: CanBus) -> Result<()> {
         match self {
             CliTransport::Elm(t) => t.set_can_bus(bus),
+            CliTransport::Logged(t) => t.inner_mut().set_can_bus(bus),
             _ => Err(Error::Protocol(
                 "--bus auto requires an --elm transport".into(),
+            )),
+        }
+    }
+
+    fn session_log_paths(&self) -> Option<SessionLogPaths> {
+        match self {
+            CliTransport::Logged(t) => Some(t.paths()),
+            _ => None,
+        }
+    }
+}
+
+impl AutoTransport for CliTransport {
+    fn prepare_auto_phase(&mut self, phase: AutoPhase) -> Result<()> {
+        match self {
+            CliTransport::Elm(t) => t.prepare_auto_phase(phase),
+            CliTransport::Logged(t) => t.prepare_auto_phase(phase),
+            // Sim/SocketCAN/DoIP/J2534/Imported: fixed link; the probes try
+            // the phase ids directly.
+            _ => Ok(()),
+        }
+    }
+
+    fn probe_kline_vin(&mut self) -> Result<String> {
+        match self {
+            CliTransport::Elm(t) => t.probe_kline_vin(),
+            CliTransport::Logged(t) => t.probe_kline_vin(),
+            _ => Err(Error::Protocol(
+                "K-Line VIN probe requires an --elm transport".into(),
             )),
         }
     }
@@ -648,7 +720,7 @@ fn make_client<'a, T: Transport>(transport: &'a mut T, parsed: &Parsed) -> UdsCl
     client
 }
 
-fn open_transport(parsed: &Parsed, brand: &'static BrandProfile) -> Result<CliTransport> {
+fn open_raw_transport(parsed: &Parsed, brand: &'static BrandProfile) -> Result<CliTransport> {
     if let Some(dll) = &parsed.j2534 {
         #[cfg(windows)]
         {
@@ -714,6 +786,40 @@ fn open_transport(parsed: &Parsed, brand: &'static BrandProfile) -> Result<CliTr
         }
         None => Ok(CliTransport::Sim(MockTransport::new(brand))),
     }
+}
+
+fn session_iface_label(parsed: &Parsed) -> String {
+    if let Some(iface) = &parsed.can {
+        return iface.clone();
+    }
+    if let Some(addr) = &parsed.elm {
+        return addr.clone();
+    }
+    if let Some(addr) = &parsed.doip {
+        return format!("doip:{addr}");
+    }
+    if parsed.j2534.is_some() {
+        return "j2534".to_string();
+    }
+    "sim".to_string()
+}
+
+fn wrap_session_log(parsed: &Parsed, transport: CliTransport) -> Result<CliTransport> {
+    if !parsed.mode.is_real() || parsed.no_session_log {
+        return Ok(transport);
+    }
+    let logged = LoggingTransport::new(
+        transport,
+        &parsed.session_dir,
+        None,
+        session_iface_label(parsed),
+    )?;
+    Ok(CliTransport::Logged(Box::new(logged)))
+}
+
+fn open_transport(parsed: &Parsed, brand: &'static BrandProfile) -> Result<CliTransport> {
+    let transport = open_raw_transport(parsed, brand)?;
+    wrap_session_log(parsed, transport)
 }
 
 fn brand(id: Option<&String>) -> Result<&'static BrandProfile> {
@@ -1602,6 +1708,244 @@ fn run_ports_cmd() -> Result<String> {
     ])))
 }
 
+fn default_vds_rules_path() -> Option<std::path::PathBuf> {
+    if let Ok(path) = std::env::var("OPENLAUNCH_VDS_RULES") {
+        let p = std::path::PathBuf::from(path);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let mut candidates = vec![
+        std::path::PathBuf::from("data/global/erdesigns-delphi-obd/catalogs/vin/vds-rules.json"),
+        std::path::PathBuf::from("../../data/global/erdesigns-delphi-obd/catalogs/vin/vds-rules.json"),
+    ];
+    if let Ok(exe) = std::env::current_exe() {
+        // target/release/openlaunch-cli -> workspace root is three levels up.
+        if let Some(root) = exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()).and_then(|p| p.parent()) {
+            candidates.push(root.join("data/global/erdesigns-delphi-obd/catalogs/vin/vds-rules.json"));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+#[allow(clippy::type_complexity)]
+fn auto_vds_json(
+    vin: &str,
+    model_year: u16,
+) -> (
+    String,
+    Option<String>,
+    Option<String>,
+    usize,
+    Vec<Json>,
+    Option<String>,
+    usize,
+    usize,
+) {
+    let Some(path) = default_vds_rules_path() else {
+        return ("missing".to_string(), None, None, 0, Vec::new(), None, 0, 0);
+    };
+    let path_text = path.display().to_string();
+    match openlaunch_core::delphi_catalog::load_delphi_vds_rules(&path_text) {
+        Ok(rules) => {
+            let matches = rules.lookup_vin(vin, Some(model_year));
+            let count = matches.len();
+            let schemas = rules.schemas.len();
+            let patterns = rules.pattern_count();
+            let model_hint = matches
+                .iter()
+                .find(|m| matches!(m.field, "Model" | "Series" | "VehicleType"))
+                .map(|m| m.value.to_string());
+            let rows: Vec<Json> = matches
+                .iter()
+                .take(80)
+                .map(|m| m.to_json())
+                .collect();
+            (
+                "ok".to_string(),
+                Some(rules.version.clone()),
+                Some(rules.source.clone()),
+                count,
+                rows,
+                model_hint,
+                schemas,
+                patterns,
+            )
+        }
+        Err(e) => (
+            format!("error: {e}"),
+            None,
+            None,
+            0,
+            Vec::new(),
+            None,
+            0,
+            0,
+        ),
+    }
+}
+
+fn run_auto_cmd(parsed: &Parsed) -> Result<String> {
+    // The first brand is only a placeholder for transports that need one
+    // (MockTransport / DoIP initialization); auto itself never trusts it.
+    let mut transport = open_transport(parsed, &BRANDS[0])?;
+    let detection = auto_detect_vin(&mut transport, std::time::Duration::from_secs(3))?;
+    let session_paths = transport.session_log_paths();
+    drop(transport);
+
+    let info = decode_vin(&detection.vin)?;
+    let db = open_unified_auto(parsed);
+    let wmi_row = db
+        .as_ref()
+        .and_then(|db| db.wmi_lookup(&info.vin).ok().flatten());
+    let (brand_profile, brand_source) = if let Some(brand) = info.brand {
+        (Some(brand), "builtin_wmi".to_string())
+    } else if let Some(name) = wmi_row.as_ref().and_then(|r| r.name.as_deref()) {
+        match brand_for_manufacturer(name) {
+            Some(brand) => (Some(brand), "unified_wmi".to_string()),
+            None => (None, "unified_wmi_no_brand_pack".to_string()),
+        }
+    } else {
+        (None, "unmatched".to_string())
+    };
+
+    let ecus: Vec<Json> = brand_profile
+        .map(|b| {
+            b.ecus
+                .iter()
+                .enumerate()
+                .map(|(idx, ecu)| {
+                    Json::Object(vec![
+                        ("index".into(), Json::Number(idx as f64)),
+                        ("name".into(), Json::String(ecu.name.to_string())),
+                        (
+                            "request_id".into(),
+                            Json::String(format!("0x{:X}", ecu.request_id)),
+                        ),
+                        (
+                            "response_id".into(),
+                            Json::String(format!("0x{:X}", ecu.response_id)),
+                        ),
+                    ])
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let (
+        vds_status,
+        vds_version,
+        vds_source,
+        vds_count,
+        vds_matches,
+        vds_model,
+        vds_schemas,
+        vds_patterns,
+    ) = auto_vds_json(&info.vin, info.model_year);
+    let unified_brand = db
+        .as_ref()
+        .zip(brand_profile)
+        .and_then(|(db, brand)| db.vehicle_summary(brand.id).ok())
+        .map(|summary| summary.to_json());
+    let attempts: Vec<Json> = detection.attempts.iter().map(|a| a.to_json()).collect();
+    let session_log = session_paths
+        .map(|paths| {
+            Json::Object(vec![
+                (
+                    "jsonl".into(),
+                    Json::String(paths.jsonl.display().to_string()),
+                ),
+                (
+                    "candump".into(),
+                    Json::String(paths.candump.display().to_string()),
+                ),
+            ])
+        })
+        .unwrap_or(Json::Null);
+
+    Ok(json::stringify(&Json::Object(vec![
+        ("command".into(), Json::String("auto".into())),
+        ("mode".into(), Json::String(parsed.mode.as_str().into())),
+        ("vehicle_verified".into(), Json::Bool(false)),
+        ("vin".into(), Json::String(info.vin.clone())),
+        ("wmi".into(), Json::String(info.wmi.clone())),
+        ("vds".into(), Json::String(info.vds.clone())),
+        ("model_year".into(), Json::Number(info.model_year as f64)),
+        ("plant".into(), Json::String(info.plant.to_string())),
+        ("serial".into(), Json::String(info.serial.clone())),
+        ("matched".into(), Json::Bool(brand_profile.is_some())),
+        (
+            "brand".into(),
+            brand_profile
+                .map(|b| Json::String(b.id.into()))
+                .unwrap_or(Json::Null),
+        ),
+        (
+            "brand_display".into(),
+            brand_profile
+                .map(|b| Json::String(b.display.into()))
+                .unwrap_or(Json::Null),
+        ),
+        ("brand_source".into(), Json::String(brand_source)),
+        (
+            "phase".into(),
+            Json::String(detection.phase.label().into()),
+        ),
+        (
+            "protocol".into(),
+            Json::String(detection.phase.protocol_description().into()),
+        ),
+        ("method".into(), Json::String(detection.method.into())),
+        (
+            "request_id".into(),
+            detection
+                .request_id
+                .map(|id| Json::String(format!("0x{id:X}")))
+                .unwrap_or(Json::Null),
+        ),
+        (
+            "elapsed_ms".into(),
+            Json::Number(detection.elapsed_ms as f64),
+        ),
+        (
+            "wmi_record".into(),
+            wmi_row
+                .as_ref()
+                .map(|r| r.to_json())
+                .unwrap_or(Json::Null),
+        ),
+        (
+            "vds_rules".into(),
+            Json::Object(vec![
+                ("status".into(), Json::String(vds_status)),
+                (
+                    "version".into(),
+                    vds_version.map(Json::String).unwrap_or(Json::Null),
+                ),
+                (
+                    "source".into(),
+                    vds_source.map(Json::String).unwrap_or(Json::Null),
+                ),
+                ("match_count".into(), Json::Number(vds_count as f64)),
+                (
+                    "model_hint".into(),
+                    vds_model.map(Json::String).unwrap_or(Json::Null),
+                ),
+                ("schemas".into(), Json::Number(vds_schemas as f64)),
+                ("patterns".into(), Json::Number(vds_patterns as f64)),
+                ("matches".into(), Json::Array(vds_matches)),
+            ]),
+        ),
+        ("ecus".into(), Json::Array(ecus)),
+        (
+            "unified_brand".into(),
+            unified_brand.unwrap_or(Json::Null),
+        ),
+        ("attempts".into(), Json::Array(attempts)),
+        ("session_log".into(), session_log),
+    ])))
+}
+
 fn run_doctor_cmd(parsed: &Parsed, args: &[String]) -> Result<String> {
     let brand_arg = args.get(1).cloned();
     let brand_profile = match &brand_arg {
@@ -1674,21 +2018,28 @@ fn run(parsed: &Parsed) -> Result<String> {
             Ok(json::stringify(&Json::Object(entries)))
         }
         "unified" => run_unified_cmd(args),
+        "auto" => run_auto_cmd(parsed),
         "ports" => run_ports_cmd(),
         "doctor" => run_doctor_cmd(parsed, args),
         "rollback" => {
             let path = args
                 .get(1)
                 .ok_or_else(|| Error::Protocol(format!("missing backup.json\n{USAGE}")))?;
-            let backup = BackupRecord::from_file(std::path::Path::new(path))?;
-            if parsed.mode == SafetyMode::RealReadOnly {
+            if !parsed.mode.allows(0x2E) {
                 return Err(Error::Blocked(format!(
-                    "rollback is blocked in RealReadOnly mode; backup {path} not applied"
+                    "rollback is blocked in {} mode (requires --allow-write); backup {path} not applied",
+                    parsed.mode.as_str()
                 )));
             }
+            let backup = BackupRecord::from_file(std::path::Path::new(path))?;
             let brand_profile = brand(Some(&backup.brand))?;
             let mut transport = open_transport(parsed, brand_profile)?;
             let mut client = make_client(&mut transport, parsed);
+            let preflight = if parsed.mode == SafetyMode::RealWrite {
+                Some(client.enforce_write_preflight()?.to_json())
+            } else {
+                None
+            };
             client.diagnostic_session_control(backup.request_id, SESSION_EXTENDED)?;
             client.security_access_auto(backup.request_id, 0x01)?;
             let restored = backup_guard::rollback_from_file(
@@ -1697,11 +2048,16 @@ fn run(parsed: &Parsed) -> Result<String> {
             )?;
             Ok(json::stringify(&Json::Object(vec![
                 ("command".into(), Json::String("rollback".into())),
+                ("mode".into(), Json::String(parsed.mode.as_str().into())),
                 ("brand".into(), Json::String(restored.brand.clone())),
                 ("ecu".into(), Json::String(restored.ecu_name.clone())),
                 ("did".into(), Json::String(format!("0x{:04X}", restored.did))),
                 ("restored".into(), Json::String(restored.old_hex.clone())),
                 ("backup".into(), Json::String(path.clone())),
+                (
+                    "preflight".into(),
+                    preflight.unwrap_or(Json::Null),
+                ),
                 ("vehicle_verified".into(), Json::Bool(false)),
             ])))
         }
@@ -4801,6 +5157,17 @@ fn run(parsed: &Parsed) -> Result<String> {
         }
         "kwp1281-ident" | "kwp1281-dtc" | "kwp1281-live" | "kwp1281-clear" => {
             let brand = brand(args.get(1))?;
+            if cmd == "kwp1281-clear"
+                && !openlaunch_core::kwp1281::kwp1281_allows(
+                    parsed.mode,
+                    openlaunch_core::kwp1281::TITLE_FAULT_CODES_DELETE,
+                )
+            {
+                return Err(Error::Blocked(format!(
+                    "kwp1281-clear is blocked in {} mode (real clearing requires --allow-clear-dtc or --allow-write with a pre-clear JSON backup)",
+                    parsed.mode.as_str()
+                )));
+            }
             let mut sim = openlaunch_core::kwp1281::Kwp1281Sim::new();
             let mut client =
                 openlaunch_core::kwp1281::Kwp1281Client::new(&mut sim, parsed.mode);
@@ -4881,20 +5248,63 @@ fn run(parsed: &Parsed) -> Result<String> {
                     ))
                 }
                 "kwp1281-clear" => {
+                    let mut backup_path: Option<String> = None;
+                    let mut backed_up = 0usize;
+                    if parsed.mode.is_real() {
+                        let faults = client.read_fault_codes()?;
+                        let entries: Vec<DtcClearEntry> = faults
+                            .iter()
+                            .map(|f| {
+                                DtcClearEntry::new(
+                                    f.code(),
+                                    format!("0x{:02X}", f.status),
+                                    f.status_text(),
+                                )
+                            })
+                            .collect();
+                        backed_up = entries.len();
+                        let (path, _) = write_clear_backup(
+                            std::path::Path::new(&parsed.backup_dir),
+                            brand.id,
+                            "KWP1281",
+                            None,
+                            "kwp1281",
+                            "",
+                            entries,
+                        )?;
+                        backup_path = Some(path.display().to_string());
+                    }
                     let remaining = client.clear_fault_codes()?;
-                    Ok(format!(
-                        "{{\"command\":\"kwp1281-clear\",\"brand\":\"{}\",\"transport\":\"{}\",\"mode\":\"{}\",\"cleared\":true,\"remaining\":{}}}",
-                        esc(brand.id),
-                        transport_label,
-                        parsed.mode.as_str(),
-                        remaining.len()
-                    ))
+                    Ok(json::stringify(&Json::Object(vec![
+                        ("command".into(), Json::String("kwp1281-clear".into())),
+                        ("brand".into(), Json::String(brand.id.into())),
+                        ("transport".into(), Json::String(transport_label.into())),
+                        ("mode".into(), Json::String(parsed.mode.as_str().into())),
+                        ("cleared".into(), Json::Bool(true)),
+                        ("remaining".into(), Json::Number(remaining.len() as f64)),
+                        (
+                            "backup".into(),
+                            backup_path.map(Json::String).unwrap_or(Json::Null),
+                        ),
+                        (
+                            "dtcs_backed_up".into(),
+                            Json::Number(backed_up as f64),
+                        ),
+                    ])))
                 }
                 _ => unreachable!(),
             }
         }
         "kwp-start" | "kwp-dtc" | "kwp-live" | "kwp-clear" => {
             let brand = brand(args.get(1))?;
+            if cmd == "kwp-clear"
+                && !openlaunch_core::kwp::kwp_allows(parsed.mode, 0x14)
+            {
+                return Err(Error::Blocked(format!(
+                    "kwp-clear is blocked in {} mode (real clearing requires --allow-clear-dtc or --allow-write with a pre-clear JSON backup)",
+                    parsed.mode.as_str()
+                )));
+            }
             let (mut link, transport_label): (
                 Box<dyn openlaunch_core::kwp::KwpLink>,
                 &str,
@@ -5024,13 +5434,48 @@ fn run(parsed: &Parsed) -> Result<String> {
                     ))
                 }
                 _ => {
+                    let mut backup_path: Option<String> = None;
+                    let mut backed_up = 0usize;
+                    if parsed.mode.is_real() {
+                        let dtcs = client.read_dtcs()?;
+                        let entries: Vec<DtcClearEntry> = dtcs
+                            .iter()
+                            .map(|d| {
+                                DtcClearEntry::new(
+                                    &d.code,
+                                    format!("0x{:02X}", d.status),
+                                    "",
+                                )
+                            })
+                            .collect();
+                        backed_up = entries.len();
+                        let (path, _) = write_clear_backup(
+                            std::path::Path::new(&parsed.backup_dir),
+                            brand.id,
+                            "KWP2000",
+                            None,
+                            "kwp2000",
+                            "",
+                            entries,
+                        )?;
+                        backup_path = Some(path.display().to_string());
+                    }
                     client.clear_dtcs()?;
-                    Ok(format!(
-                        "{{\"command\":\"kwp-clear\",\"brand\":\"{}\",\"transport\":\"{}\",\"mode\":\"{}\",\"cleared\":true}}",
-                        esc(brand.id),
-                        transport_label,
-                        parsed.mode.as_str()
-                    ))
+                    Ok(json::stringify(&Json::Object(vec![
+                        ("command".into(), Json::String("kwp-clear".into())),
+                        ("brand".into(), Json::String(brand.id.into())),
+                        ("transport".into(), Json::String(transport_label.into())),
+                        ("mode".into(), Json::String(parsed.mode.as_str().into())),
+                        ("cleared".into(), Json::Bool(true)),
+                        (
+                            "backup".into(),
+                            backup_path.map(Json::String).unwrap_or(Json::Null),
+                        ),
+                        (
+                            "dtcs_backed_up".into(),
+                            Json::Number(backed_up as f64),
+                        ),
+                    ])))
                 }
             }
         }
@@ -5361,6 +5806,23 @@ fn run(parsed: &Parsed) -> Result<String> {
             let brand = brand(args.get(1))?;
             let ecu = ecu_at(brand, args)?;
             let payload = parse_hex_bytes(args, 3, "payload")?;
+            if parsed.mode.is_real() {
+                match payload.first().copied() {
+                    Some(0x2E) => {
+                        return Err(Error::Blocked(
+                            "raw 0x2E writes are blocked in real modes; use write-did (mandatory read-before-write backup guard + voltage/RPM preflight)"
+                                .into(),
+                        ))
+                    }
+                    Some(0x14) => {
+                        return Err(Error::Blocked(
+                            "raw 0x14 clear is blocked in real modes; use clear-dtc (mandatory pre-clear JSON backup)"
+                                .into(),
+                        ))
+                    }
+                    _ => {}
+                }
+            }
             let mut transport = open_transport(parsed, brand)?;
             let mut client = make_client(&mut transport, parsed);
             let (response_id, data) = client.request_with_id(ecu.request_id, &payload)?;
@@ -5378,6 +5840,12 @@ fn run(parsed: &Parsed) -> Result<String> {
         "obd-raw" => {
             let brand = brand(args.get(1))?;
             let payload = parse_hex_bytes(args, 2, "payload")?;
+            if parsed.mode.is_real() && payload.first() == Some(&0x04) {
+                return Err(Error::Blocked(
+                    "obd-raw Mode 04 clear is blocked in real modes; use obd-clear-dtc (mandatory pre-clear JSON backup)"
+                        .into(),
+                ));
+            }
             let mut transport = open_transport(parsed, brand)?;
             let mut obd = ObdClient::new(&mut transport, parsed.mode);
             let (response_id, data) = obd.raw_request(&payload)?;
@@ -5815,7 +6283,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             };
             let mut transport = open_transport(parsed, brand)?;
             let mut client = make_client(&mut transport, parsed);
-            if parsed.mode == SafetyMode::Simulation {
+            if matches!(parsed.mode, SafetyMode::Simulation | SafetyMode::RealWrite) {
                 client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
                 client.security_access_auto(ecu.request_id, 0x01)?;
             }
@@ -5880,7 +6348,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             };
             let mut transport = open_transport(parsed, brand)?;
             let mut client = make_client(&mut transport, parsed);
-            if parsed.mode == SafetyMode::Simulation {
+            if matches!(parsed.mode, SafetyMode::Simulation | SafetyMode::RealWrite) {
                 client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
             }
             client.control_dtc_setting(ecu.request_id, setting)?;
@@ -6223,13 +6691,19 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .ok_or_else(|| Error::Protocol("bad ecu_index".to_string()))?;
             let did = parse_hex_u16(args, 3, "did")?;
             let data = parse_hex_bytes(args, 4, "data")?;
-            if parsed.mode == SafetyMode::RealReadOnly {
-                return Err(Error::Blocked(
-                    "write-did is blocked in RealReadOnly mode (read-before-write backup still requires explicit bench/sim mode)".into(),
-                ));
+            if !parsed.mode.allows(0x2E) {
+                return Err(Error::Blocked(format!(
+                    "write-did is blocked in {} mode (real writes require --allow-write, backup guard and battery/KOEO preflight)",
+                    parsed.mode.as_str()
+                )));
             }
             let mut transport = open_transport(parsed, brand)?;
             let mut client = make_client(&mut transport, parsed);
+            let preflight = if parsed.mode == SafetyMode::RealWrite {
+                Some(client.enforce_write_preflight()?.to_json())
+            } else {
+                None
+            };
             client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
             client.security_access_auto(ecu.request_id, 0x01)?;
             let meta = BackupMeta::new(brand.id, ecu.name, ecu_index, brand.vin);
@@ -6247,15 +6721,18 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default();
-            Ok(format!(
-                "{{\"command\":\"write-did\",\"brand\":\"{}\",\"ecu\":\"{}\",\"did\":\"0x{:04X}\",\"written\":\"{}\",\"readback\":\"{}\",\"backup\":\"{}\",\"vehicle_verified\":false}}",
-                esc(brand.id),
-                esc(ecu.name),
-                did,
-                hex(&data),
-                hex(&readback),
-                esc(&backup_path)
-            ))
+            Ok(json::stringify(&Json::Object(vec![
+                ("command".into(), Json::String("write-did".into())),
+                ("mode".into(), Json::String(parsed.mode.as_str().into())),
+                ("brand".into(), Json::String(brand.id.into())),
+                ("ecu".into(), Json::String(ecu.name.into())),
+                ("did".into(), Json::String(format!("0x{did:04X}"))),
+                ("written".into(), Json::String(hex(&data))),
+                ("readback".into(), Json::String(hex(&readback))),
+                ("backup".into(), Json::String(backup_path)),
+                ("preflight".into(), preflight.unwrap_or(Json::Null)),
+                ("vehicle_verified".into(), Json::Bool(false)),
+            ])))
         }
         "routine" => {
             let brand = brand(args.get(1))?;
@@ -6266,7 +6743,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             let rid = parse_hex_u16(args, 4, "routine_id")?;
             let mut transport = open_transport(parsed, brand)?;
             let mut client = make_client(&mut transport, parsed);
-            if parsed.mode == SafetyMode::Simulation {
+            if matches!(parsed.mode, SafetyMode::Simulation | SafetyMode::RealWrite) {
                 client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
                 client.security_access_auto(ecu.request_id, 0x01)?;
             }
@@ -6353,14 +6830,58 @@ fn run(parsed: &Parsed) -> Result<String> {
         "clear-dtc" => {
             let brand = brand(args.get(1))?;
             let ecu = ecu_at(brand, args)?;
+            if !parsed.mode.allows(0x14) {
+                return Err(Error::Blocked(format!(
+                    "clear-dtc is blocked in {} mode (real clearing requires --allow-clear-dtc or --allow-write with a pre-clear JSON backup)",
+                    parsed.mode.as_str()
+                )));
+            }
+            let ecu_index = args.get(2).and_then(|s| s.parse::<u32>().ok());
             let mut transport = open_transport(parsed, brand)?;
             let mut client = make_client(&mut transport, parsed);
+            let mut backup_path: Option<String> = None;
+            let mut backed_up = 0usize;
+            if parsed.mode.is_real() {
+                let records = client.read_dtc_records(ecu.request_id)?;
+                let entries: Vec<DtcClearEntry> = records
+                    .iter()
+                    .map(|d| {
+                        DtcClearEntry::new(
+                            &d.code,
+                            format!("0x{:02X}", d.status),
+                            format!("failure_type=0x{:02X}", d.failure_type),
+                        )
+                    })
+                    .collect();
+                let vin = client.read_vin(ecu.request_id).unwrap_or_default();
+                backed_up = entries.len();
+                let (path, _) = write_clear_backup(
+                    std::path::Path::new(&parsed.backup_dir),
+                    brand.id,
+                    ecu.name,
+                    ecu_index,
+                    "uds",
+                    &vin,
+                    entries,
+                )?;
+                backup_path = Some(path.display().to_string());
+            }
             client.clear_dtcs(ecu.request_id)?;
-            Ok(format!(
-                "{{\"command\":\"clear-dtc\",\"brand\":\"{}\",\"ecu\":\"{}\",\"cleared\":true}}",
-                esc(brand.id),
-                esc(ecu.name)
-            ))
+            Ok(json::stringify(&Json::Object(vec![
+                ("command".into(), Json::String("clear-dtc".into())),
+                ("brand".into(), Json::String(brand.id.into())),
+                ("ecu".into(), Json::String(ecu.name.into())),
+                ("mode".into(), Json::String(parsed.mode.as_str().into())),
+                ("cleared".into(), Json::Bool(true)),
+                (
+                    "backup".into(),
+                    backup_path.map(Json::String).unwrap_or(Json::Null),
+                ),
+                (
+                    "dtcs_backed_up".into(),
+                    Json::Number(backed_up as f64),
+                ),
+            ])))
         }
         "did-scan" => {
             let brand = brand(args.get(1))?;
@@ -7196,14 +7717,58 @@ fn run(parsed: &Parsed) -> Result<String> {
         }
         "obd-clear-dtc" => {
             let brand = brand(args.get(1))?;
+            if !parsed.mode.allows(0x04) {
+                return Err(Error::Blocked(format!(
+                    "obd-clear-dtc is blocked in {} mode (real clearing requires --allow-clear-dtc or --allow-write with a pre-clear JSON backup)",
+                    parsed.mode.as_str()
+                )));
+            }
             let mut transport = open_transport(parsed, brand)?;
             let mut obd = ObdClient::new(&mut transport, parsed.mode);
+            let mut backup_path: Option<String> = None;
+            let mut backed_up = 0usize;
+            if parsed.mode.is_real() {
+                let stored = obd.stored_dtcs()?;
+                let pending = obd.pending_dtcs().unwrap_or_default();
+                let permanent = obd.permanent_dtcs().unwrap_or_default();
+                let mut entries = Vec::new();
+                for code in &stored {
+                    entries.push(DtcClearEntry::new(code, "stored", ""));
+                }
+                for code in &pending {
+                    entries.push(DtcClearEntry::new(code, "pending", ""));
+                }
+                for code in &permanent {
+                    entries.push(DtcClearEntry::new(code, "permanent", ""));
+                }
+                let vin = obd.read_vin().unwrap_or_default();
+                backed_up = entries.len();
+                let (path, _) = write_clear_backup(
+                    std::path::Path::new(&parsed.backup_dir),
+                    brand.id,
+                    "OBD-II",
+                    None,
+                    "obd",
+                    &vin,
+                    entries,
+                )?;
+                backup_path = Some(path.display().to_string());
+            }
             obd.clear_dtcs()?;
-            Ok(format!(
-                "{{\"command\":\"obd-clear-dtc\",\"brand\":\"{}\",\"mode\":\"{}\",\"cleared\":true}}",
-                esc(brand.id),
-                parsed.mode.as_str()
-            ))
+            Ok(json::stringify(&Json::Object(vec![
+                ("command".into(), Json::String("obd-clear-dtc".into())),
+                ("brand".into(), Json::String(brand.id.into())),
+                ("mode".into(), Json::String(parsed.mode.as_str().into())),
+                ("cleared".into(), Json::Bool(true)),
+                (
+                    "backup".into(),
+                    backup_path.map(Json::String).unwrap_or(Json::Null),
+                ),
+                (
+                    "dtcs_backed_up".into(),
+                    Json::Number(backed_up as f64),
+                ),
+            ])))
         }
         "obd-freeze" => {
             let brand = brand(args.get(1))?;
@@ -7304,6 +7869,24 @@ fn run(parsed: &Parsed) -> Result<String> {
             let input = std::fs::read_to_string(path)
                 .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
             let m = Macro::parse(&input)?;
+            let macro_sids: Vec<u8> = m
+                .steps
+                .iter()
+                .filter_map(|step| step.tx.as_ref().and_then(|bytes| bytes.first().copied()))
+                .collect();
+            let bypasses_real_guard = match parsed.mode {
+                SafetyMode::RealWrite => {
+                    macro_sids.iter().any(|sid| matches!(sid, 0x2E | 0x14))
+                }
+                SafetyMode::RealClearDtc => macro_sids.contains(&0x14),
+                _ => false,
+            };
+            if bypasses_real_guard {
+                return Err(Error::Blocked(
+                    "macro 0x2E/0x14 steps are blocked in RealWrite/RealClearDtc; use write-did/clear-dtc (backup guard mandatory)"
+                        .into(),
+                ));
+            }
             let ecu_idx = match args.get(3) {
                 Some(raw) => raw
                     .parse::<usize>()
@@ -7483,7 +8066,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             }
             let mut transport = open_transport(parsed, brand)?;
             let mut client = make_client(&mut transport, parsed);
-            if parsed.mode == SafetyMode::Simulation {
+            if matches!(parsed.mode, SafetyMode::Simulation | SafetyMode::RealWrite) {
                 client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
                 client.security_access_auto(ecu.request_id, 0x01)?;
             }
@@ -8670,7 +9253,7 @@ pre{background:#000;border:1px solid #333;border-radius:8px;padding:12px;white-s
 </style></head><body>
 <h1>OpenLaunch-TR</h1>
 <div class="row">Brand <select id="brand"></select>
-Mode <select id="mode"><option value="sim">sim</option><option value="real">real (read-only)</option></select></div>
+Mode <select id="mode"><option value="sim">sim</option><option value="real">real (read-only)</option><option value="real-clear-dtc">real + clear DTC</option><option value="real-write">real write (--allow-write)</option></select></div>
 <div class="row" id="buttons"></div>
 <div class="row"><input id="cmd" size="60" placeholder="custom command, e.g. read-dtc renault 0">
 <button id="run">Run</button></div>
@@ -8798,6 +9381,7 @@ async function init(){
   B('Health',[]); // placeholder replaced below
   $('buttons').innerHTML='';
   const mk=(label,fn)=>B(label,fn());
+  mk('Auto detect (Auto-VIN)',()=>['auto']);
   mk('Health report',()=>['health',sel()]);
   mk('Scan ECUs',()=>['scan',sel()]);
   mk('Read DTC',()=>['read-dtc',sel(),'0']);
@@ -8865,6 +9449,7 @@ const MCP_READ_ONLY_COMMANDS: &[&str] = &[
     "scan",
     "sweep",
     "identify",
+    "auto",
     "decode-vin",
     "health",
     "read-vin",
@@ -8949,7 +9534,17 @@ const MCP_READ_ONLY_COMMANDS: &[&str] = &[
 
 /// Flags that could escape read-only mode or write files; rejected in
 /// MCP tool arguments (`--mode sim`, `--html path`, `--unsafe-write`).
-const MCP_BLOCKED_FLAGS: &[&str] = &["--mode", "--html", "--unsafe-write"];
+const MCP_BLOCKED_FLAGS: &[&str] = &[
+    "--mode",
+    "--real",
+    "--allow-clear-dtc",
+    "--allow-write",
+    "--html",
+    "--unsafe-write",
+    "--backup-dir",
+    "--session-dir",
+    "--no-session-log",
+];
 
 const MCP_TOOLS_JSON: &str = r#"{"tools":[{"name":"openlaunch","description":"Run a read-only openlaunch-cli diagnostic command. Writes, control actions, raw frames, --mode and --html file output are blocked.","inputSchema":{"type":"object","properties":{"args":{"type":"array","items":{"type":"string"},"description":"Command and arguments, e.g. [\"brands\"] or [\"health\",\"renault\"]"}},"required":["args"]}},{"name":"dtc_lookup","description":"Look up a DTC code in the built-in EN/TR description table (read-only).","inputSchema":{"type":"object","properties":{"code":{"type":"string","description":"DTC code such as P0301 or P033F"}},"required":["code"]}},{"name":"unified_search","description":"Full-text search the read-only unified SQLite/FTS5 index (vehicle_verified:false).","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Search text such as P0100 or oxygen sensor"},"limit":{"type":"integer","description":"Maximum results (default 10, max 100)"}},"required":["query"]}}]}"#;
 
@@ -9303,6 +9898,10 @@ fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
                 line_parsed.mode = match mode {
                     "sim" => SafetyMode::Simulation,
                     "real" => SafetyMode::RealReadOnly,
+                    "real-clear-dtc" | "real_clear_dtc" | "allow-clear-dtc" => {
+                        SafetyMode::RealClearDtc
+                    }
+                    "real-write" | "real_write" | "allow-write" => SafetyMode::RealWrite,
                     other => {
                         return (
                             400,
@@ -9489,6 +10088,8 @@ mod tests {
             watch_pending: false,
             backup_dir: "backups".to_string(),
             unified_db: None,
+            session_dir: "sessions".to_string(),
+            no_session_log: true,
             args: Vec::new(),
         }
     }
@@ -13661,4 +14262,229 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
         assert!(resp.contains("renault"), "{resp}");
         assert!(resp.contains("application/json"), "{resp}");
     }
+    fn unique_tmp_dir(label: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "openlaunch-cli-{label}-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn real_clear_dtc_backs_up_before_clearing_and_real_readonly_blocks() {
+        let cases: &[(&[&str], &str)] = &[
+            (&["clear-dtc", "renault", "0"], "uds"),
+            (&["obd-clear-dtc", "renault"], "obd"),
+            (&["kwp-clear", "renault"], "kwp2000"),
+            (&["kwp1281-clear", "vag"], "kwp1281"),
+        ];
+        for (args, protocol) in cases {
+            let backup_dir = unique_tmp_dir(&format!("clear-{protocol}"));
+            let mut parsed = test_parsed(SafetyMode::RealClearDtc);
+            parsed.backup_dir = backup_dir.to_string_lossy().to_string();
+            parsed.args = args.iter().map(|s| s.to_string()).collect();
+            let out = run(&parsed).unwrap_or_else(|e| panic!("{args:?} failed: {e}"));
+            let parsed_out = json::parse(&out).expect("clear output json");
+            assert_eq!(
+                parsed_out.get("cleared"),
+                Some(&Json::Bool(true)),
+                "{out}"
+            );
+            let backup_path = parsed_out
+                .get("backup")
+                .and_then(Json::as_str)
+                .unwrap_or_else(|| panic!("{args:?} missing backup path: {out}"));
+            assert!(backup_path.ends_with(".json"), "{backup_path}");
+            let backed_up = parsed_out
+                .get("dtcs_backed_up")
+                .and_then(Json::as_u32)
+                .unwrap_or(0);
+            assert!(backed_up >= 1, "{args:?} backed_up={backed_up}: {out}");
+            let text = std::fs::read_to_string(backup_path).expect("backup file exists");
+            assert!(text.contains("\"source\":\"read-before-clear\""), "{text}");
+            assert!(text.contains("\"vehicle_verified\":false"), "{text}");
+            assert!(text.contains(&format!("\"protocol\":\"{protocol}\"")), "{text}");
+            let record = openlaunch_core::clear_backup::DtcClearBackup::from_file(
+                std::path::Path::new(backup_path),
+            )
+            .expect("valid checksummed backup");
+            assert_eq!(record.dtcs.len() as u32, backed_up);
+            assert_eq!(record.protocol, *protocol);
+
+            // Same command in RealReadOnly must be blocked before any frame
+            // or backup file.
+            let before = std::fs::read_dir(&backup_dir)
+                .map(|rd| rd.filter_map(|e| e.ok()).count())
+                .unwrap_or(0);
+            parsed.mode = SafetyMode::RealReadOnly;
+            let err = run(&parsed).unwrap_err();
+            assert!(matches!(err, Error::Blocked(_)), "{args:?}: {err:?}");
+            let after = std::fs::read_dir(&backup_dir)
+                .map(|rd| rd.filter_map(|e| e.ok()).count())
+                .unwrap_or(0);
+            assert_eq!(before, after, "{args:?}: RealReadOnly created a backup");
+            let _ = std::fs::remove_dir_all(&backup_dir);
+        }
+    }
+
+    #[test]
+    fn real_write_preflight_blocks_simulator_before_backup() {
+        let backup_dir = unique_tmp_dir("realwrite-block");
+        let mut parsed = test_parsed(SafetyMode::RealWrite);
+        parsed.backup_dir = backup_dir.to_string_lossy().to_string();
+        parsed.args = vec![
+            "write-did".into(),
+            "renault".into(),
+            "0".into(),
+            "F199".into(),
+            "00112233445566778899AABBCCDDEEFF".into(),
+        ];
+        let err = run(&parsed).unwrap_err();
+        assert!(
+            matches!(err, Error::Blocked(ref m) if m.contains("engine speed") || m.contains("preflight")),
+            "{err:?}"
+        );
+        assert!(
+            !backup_dir.exists()
+                || std::fs::read_dir(&backup_dir)
+                    .map(|rd| rd.filter_map(|e| e.ok()).next().is_none())
+                    .unwrap_or(true),
+            "preflight failure must not create a backup"
+        );
+
+        // RealWrite still includes DTC clearing with a pre-clear backup.
+        parsed.args = vec!["clear-dtc".into(), "renault".into(), "0".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"cleared\":true"), "{out}");
+        assert!(out.contains("\"backup\":"), "{out}");
+        assert!(out.contains("\"dtcs_backed_up\":"), "{out}");
+        let _ = std::fs::remove_dir_all(&backup_dir);
+    }
+
+    #[test]
+    fn auto_command_detects_sim_vehicle_and_web_mcp_expose_it() {
+        let mut parsed = test_parsed(SafetyMode::RealReadOnly);
+        parsed.args = vec!["auto".into()];
+        let out = run(&parsed).unwrap();
+        let value = json::parse(&out).expect("auto json");
+        assert_eq!(value.get("command").and_then(Json::as_str), Some("auto"));
+        assert_eq!(
+            value.get("vin").and_then(Json::as_str),
+            Some("VF112345678901234")
+        );
+        assert_eq!(value.get("brand").and_then(Json::as_str), Some("renault"));
+        assert_eq!(
+            value.get("phase").and_then(Json::as_str),
+            Some("11bit_500k")
+        );
+        assert_eq!(
+            value.get("vehicle_verified"),
+            Some(&Json::Bool(false))
+        );
+        assert_eq!(
+            value.get("brand_source").and_then(Json::as_str),
+            Some("builtin_wmi")
+        );
+        let ecus = value.get("ecus").and_then(Json::as_array).expect("ecus");
+        assert!(!ecus.is_empty());
+        let attempts = value.get("attempts").and_then(Json::as_array).expect("attempts");
+        assert!(attempts.iter().any(|a| a.get("ok") == Some(&Json::Bool(true))));
+        assert!(value.get("vds_rules").and_then(Json::as_object).is_some());
+        assert!(value.get("wmi_record").is_some());
+
+        // Web GUI exposes the one-click auto detection button and runs it.
+        assert!(WEB_HTML.contains("Auto detect"), "web missing auto button");
+        assert!(WEB_HTML.contains("['auto']"), "web missing auto call");
+        let base = test_parsed(SafetyMode::RealReadOnly);
+        let body = r#"{"args":["auto"],"mode":"real"}"#;
+        let req = format!(
+            "POST /api/run HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let (status, resp) = handle_http_request(req.as_bytes(), &base);
+        assert_eq!(status, 200, "{resp}");
+        assert!(resp.contains("\"ok\":true"), "{resp}");
+        assert!(resp.contains("\"command\":\"auto\""), "{resp}");
+        assert!(resp.contains("VF112345678901234"), "{resp}");
+
+        // MCP exposes auto via the read-only whitelist, but still blocks
+        // elevation flags such as --allow-write.
+        let call = |args: &str| {
+            let body = format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"openlaunch\",\"arguments\":{args}}}}}"
+            );
+            let req = format!(
+                "POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            handle_http_request(req.as_bytes(), &base)
+        };
+        let (_, out) = call(r#"{"args":["auto"]}"#);
+        assert!(out.contains("\"isError\":false"), "{out}");
+        assert!(out.contains("VF112345678901234"), "{out}");
+        assert!(out.contains("auto"), "{out}");
+        let (_, out) = call(r#"{"args":["auto","--allow-write"]}"#);
+        assert!(out.contains("\"isError\":true"), "{out}");
+        assert!(out.contains("--allow-write"), "{out}");
+    }
+
+    #[test]
+    fn real_session_log_writes_jsonl_candump_and_renames_to_vin() {
+        let dir = unique_tmp_dir("session-log");
+        let mut parsed = test_parsed(SafetyMode::RealReadOnly);
+        parsed.no_session_log = false;
+        parsed.session_dir = dir.to_string_lossy().to_string();
+        parsed.args = vec!["read-vin".into(), "renault".into(), "0".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("VF112345678901234"), "{out}");
+        let files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .collect();
+        let jsonl = files
+            .iter()
+            .find(|p| p.extension().and_then(|e| e.to_str()) == Some("jsonl"))
+            .unwrap_or_else(|| panic!("missing jsonl in {files:?}"));
+        let candump = files
+            .iter()
+            .find(|p| p.extension().and_then(|e| e.to_str()) == Some("candump"))
+            .unwrap_or_else(|| panic!("missing candump in {files:?}"));
+        assert!(
+            jsonl
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with("_VF112345678901234.jsonl"),
+            "{}",
+            jsonl.display()
+        );
+        assert!(
+            candump
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with("_VF112345678901234.candump")
+        );
+        assert!(!files.iter().any(|p| p.to_string_lossy().contains("_unknown")));
+        let json_text = std::fs::read_to_string(jsonl).unwrap();
+        assert!(json_text.contains("\"dir\":\"tx\""), "{json_text}");
+        assert!(json_text.contains("\"dir\":\"rx\""), "{json_text}");
+        assert!(json_text.contains("\"vehicle_verified\":false"), "{json_text}");
+        for line in json_text.lines() {
+            assert!(json::parse(line).is_ok(), "bad jsonl: {line}");
+        }
+        let candump_text = std::fs::read_to_string(candump).unwrap();
+        assert!(candump_text.contains(" sim 7E0#"), "{candump_text}");
+        assert!(candump_text.contains(" sim 7E8#"), "{candump_text}");
+        assert!(candump_text.lines().all(|l| l.starts_with('(') && l.contains('#')));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

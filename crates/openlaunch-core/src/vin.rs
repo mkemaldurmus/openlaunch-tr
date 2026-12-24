@@ -71,6 +71,77 @@ pub fn brand_for_wmi(wmi: &str) -> Option<&'static BrandProfile> {
         .and_then(|(_, brand_id)| by_id(brand_id))
 }
 
+/// Try to map a manufacturer/WMI name from the unified database to one of
+/// the built-in brand packs (heuristic, case-insensitive keyword match).
+pub fn brand_for_manufacturer(name: &str) -> Option<&'static BrandProfile> {
+    let lower = name.to_ascii_lowercase();
+    const RULES: &[(&[&str], &str)] = &[
+        (&["renault", "dacia"], "renault"),
+        (&["fiat", "alfa", "stellantis", "lancia", "abarth", "maserati"], "fiat"),
+        (&["ford"], "ford"),
+        (&["volkswagen", "audi", "skoda", "seat", "porsche"], "vag"),
+        (&["hyundai"], "hyundai"),
+        (&["kia"], "kia"),
+        (&["toyota", "lexus"], "toyota"),
+        (&["opel", "vauxhall", "gm "], "opel"),
+        (&["bmw", "mini"], "bmw"),
+        (&["mercedes", "daimler"], "mercedes"),
+    ];
+    RULES
+        .iter()
+        .find(|(needles, _)| needles.iter().any(|n| lower.contains(n)))
+        .and_then(|(_, id)| by_id(id))
+}
+
+/// Scan a byte buffer for the first contiguous 17-character VIN-shaped
+/// ASCII sequence (ISO 3779 shape: alphanumeric, no I/O/Q). Used on raw
+/// diagnostic responses and session-log frames.
+pub fn find_vin_in_bytes(bytes: &[u8]) -> Option<String> {
+    if bytes.len() < 17 {
+        return None;
+    }
+    for start in 0..=bytes.len() - 17 {
+        let window = &bytes[start..start + 17];
+        if !window.iter().all(|b| b.is_ascii_alphanumeric()) {
+            continue;
+        }
+        let candidate = String::from_utf8_lossy(window).to_string();
+        if let Ok(valid) = validate_vin(&candidate) {
+            return Some(valid);
+        }
+    }
+    None
+}
+
+/// Extract a VIN from whitespace-separated hex byte text (e.g. an ELM327
+/// K-Line OBD response with headers off).
+pub fn find_vin_in_hex_text(text: &str) -> Option<String> {
+    let mut bytes = Vec::new();
+    for token in text.split_whitespace() {
+        let cleaned = token.trim_matches(|c: char| !c.is_ascii_hexdigit());
+        if cleaned.is_empty() || !cleaned.len().is_multiple_of(2) {
+            continue;
+        }
+        let mut ok = true;
+        for pair in cleaned.as_bytes().chunks(2) {
+            match std::str::from_utf8(pair)
+                .ok()
+                .and_then(|s| u8::from_str_radix(s, 16).ok())
+            {
+                Some(b) => bytes.push(b),
+                None => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if !ok {
+            break;
+        }
+    }
+    find_vin_in_bytes(&bytes)
+}
+
 /// Model year for a VIN year-code character (2010-based cycle, see
 /// [`VinInfo::model_year`]). Returns `None` for non-year characters.
 pub fn model_year_for_char(c: char) -> Option<u16> {
@@ -262,4 +333,28 @@ mod tests {
         assert_eq!(id.vin.brand.map(|b| b.id), Some("bmw"));
         assert_eq!(id.responders.len(), 9);
     }
+    #[test]
+    fn finds_vin_in_bytes_and_hex_text_and_maps_manufacturers() {
+        let vin = "ZFA35600006123456";
+        let mut payload = vec![0x62, 0xF1, 0x90];
+        payload.extend_from_slice(vin.as_bytes());
+        assert_eq!(find_vin_in_bytes(&payload).as_deref(), Some(vin));
+        assert!(find_vin_in_bytes(b"not a vin at all").is_none());
+        let hex_text = payload
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(find_vin_in_hex_text(&hex_text).as_deref(), Some(vin));
+        assert_eq!(
+            brand_for_manufacturer("Fiat Chrysler Automobiles").map(|b| b.id),
+            Some("fiat")
+        );
+        assert_eq!(
+            brand_for_manufacturer("Renault SAS").map(|b| b.id),
+            Some("renault")
+        );
+        assert!(brand_for_manufacturer("Unknown Motors").is_none());
+    }
+
 }

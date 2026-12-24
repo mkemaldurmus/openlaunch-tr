@@ -908,10 +908,14 @@ mod tests {
         .unwrap();
         let run = run_macro(&mut client, &m, req);
         assert!(!run.passed);
-        assert_eq!(run.steps.len(), 1);
-        assert!(run.steps[0].error.as_deref().unwrap().contains("blocked"));
-        assert!(run.steps[0].response.is_none());
-        assert!(!run.steps[0].ok);
+        // The harmless extended reading session (0x10 0x03) is now allowed
+        // and succeeds on the simulator; the write step is blocked before
+        // the transport.
+        assert_eq!(run.steps.len(), 2);
+        assert!(run.steps[0].ok, "session step should succeed: {:?}", run.steps[0]);
+        assert!(run.steps[1].error.as_deref().unwrap().contains("blocked"));
+        assert!(run.steps[1].response.is_none());
+        assert!(!run.steps[1].ok);
 
         // Read-only macro still works in real mode.
         let read = Macro::parse(
@@ -924,8 +928,7 @@ mod tests {
         let run = run_macro(&mut client, &read, req);
         assert!(run.passed, "steps: {:?}", run.steps);
         assert_eq!(run.steps.len(), 2);
-        // Simulator state is untouched (DTCs still present, coding default,
-        // session stayed default).
+        // Simulator state is untouched (DTCs still present, coding default).
         assert!(!client.read_dtcs(req).unwrap().is_empty());
     }
 }

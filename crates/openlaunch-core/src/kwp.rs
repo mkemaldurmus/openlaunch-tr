@@ -33,6 +33,10 @@ pub fn kwp_allows(mode: SafetyMode, sid: u8) -> bool {
     match mode {
         SafetyMode::Simulation => true,
         SafetyMode::RealReadOnly => matches!(sid, 0x10 | 0x18 | 0x21 | 0x3E),
+        SafetyMode::RealClearDtc => matches!(sid, 0x10 | 0x14 | 0x18 | 0x21 | 0x3E),
+        SafetyMode::RealWrite => {
+            matches!(sid, 0x10 | 0x14 | 0x18 | 0x21 | 0x27 | 0x2E | 0x31 | 0x3E)
+        }
     }
 }
 
@@ -623,6 +627,12 @@ mod tests {
             assert!(!kwp_allows(SafetyMode::RealReadOnly, sid), "0x{sid:02X}");
             assert!(kwp_allows(SafetyMode::Simulation, sid));
         }
+        // RealClearDtc unlocks only 0x14; RealWrite adds write services.
+        assert!(kwp_allows(SafetyMode::RealClearDtc, 0x14));
+        assert!(!kwp_allows(SafetyMode::RealClearDtc, 0x2E));
+        assert!(kwp_allows(SafetyMode::RealWrite, 0x14));
+        assert!(kwp_allows(SafetyMode::RealWrite, 0x2E));
+        assert!(kwp_allows(SafetyMode::RealWrite, 0x27));
     }
 
     #[test]

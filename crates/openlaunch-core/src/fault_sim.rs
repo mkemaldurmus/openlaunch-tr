@@ -1542,7 +1542,17 @@ mod tests {
             for sid in 0u8..=255 {
                 let allowed = matches!(
                     sid,
-                    0x01 | 0x02 | 0x03 | 0x06 | 0x07 | 0x09 | 0x0A | 0x19 | 0x21 | 0x22 | 0x3E
+                    0x01 | 0x02
+                        | 0x03
+                        | 0x06
+                        | 0x07
+                        | 0x09
+                        | 0x0A
+                        | 0x10
+                        | 0x19
+                        | 0x21
+                        | 0x22
+                        | 0x3E
                 );
                 assert_eq!(client.mode().allows(sid), allowed, "SID 0x{sid:02X}");
                 assert_eq!(
@@ -1558,10 +1568,52 @@ mod tests {
                     );
                 }
             }
+            // 0x10 is allowed only for default (0x01) / extended (0x03)
+            // reading sessions; programming/bootloader session 0x02 must
+            // always be blocked before any frame is sent.
+            let result = client.request_with_id(0x7E0, &[0x10, 0x02, 0x00]);
+            assert!(
+                matches!(result, Err(Error::Blocked(_))),
+                "0x10 0x02 programming session must be Blocked, got {result:?}"
+            );
         }
         assert!(sim.attempted().is_empty());
         assert!(sim.wire().is_empty());
         assert_eq!(sim.recv_calls(), 0);
+    }
+
+    #[test]
+    fn uds_real_readonly_allows_default_and_extended_session_but_blocks_programming() {
+        let mut sim = fault_sim();
+        sim.inject_iso_tp_response(0x7E8, &[0x50, 0x03]).unwrap();
+        sim.inject_iso_tp_response(0x7E8, &[0x50, 0x01]).unwrap();
+        {
+            let mut client = UdsClient::new(&mut sim, SafetyMode::RealReadOnly);
+            client.diagnostic_session_control(0x7E0, 0x03).unwrap();
+            client.diagnostic_session_control(0x7E0, 0x01).unwrap();
+            for sub in [0x02u8, 0x04, 0xFF] {
+                let result = client.diagnostic_session_control(0x7E0, sub);
+                assert!(
+                    matches!(result, Err(Error::Blocked(_))),
+                    "0x10 0x{sub:02X} must be Blocked, got {result:?}"
+                );
+            }
+            // SecurityAccess and writes remain blocked.
+            assert!(matches!(
+                client.security_access(0x7E0, 0x01, |_| vec![0]),
+                Err(Error::Blocked(_))
+            ));
+            assert!(matches!(
+                client.write_did(0x7E0, 0x1234, &[1, 2, 3]),
+                Err(Error::Blocked(_))
+            ));
+        }
+        // Exactly the two allowed sessions reached the transport; the
+        // blocked session/write attempts sent zero frames.
+        assert_eq!(sim.attempted().len(), 2);
+        assert_eq!(sim.attempted()[0].data, response_sf(&[0x10, 0x03]));
+        assert_eq!(sim.attempted()[1].data, response_sf(&[0x10, 0x01]));
+        assert_eq!(sim.recv_calls(), 2);
     }
 
     #[test]
@@ -1581,7 +1633,7 @@ mod tests {
                     );
                 };
             }
-            blocked!(client.diagnostic_session_control(req, 0x03), "0x10");
+            blocked!(client.diagnostic_session_control(req, 0x02), "0x10 02");
             blocked!(
                 client.security_access(req, 0x01, |_| vec![0]),
                 "0x27 seed"
@@ -1648,7 +1700,7 @@ mod tests {
                 &[0x31, 0x01, 0xFF, 0x00],
                 &[0x2F, 0xF0, 0x04, 0x03, 0x01],
                 &[0x11, 0x01],
-                &[0x10, 0x03],
+                &[0x10, 0x02],
                 &[0x27, 0x01],
                 &[0x85, 0x02],
                 &[0x28, 0x00, 0x03],
@@ -1711,18 +1763,33 @@ mod tests {
             assert_eq!(run.steps.len(), 10);
             for step in &run.steps {
                 assert!(!step.ok, "{} unexpectedly passed", step.name);
-                assert!(
-                    step.error.as_deref().unwrap_or("").contains("blocked"),
-                    "{} expected blocked error, got {:?}",
-                    step.name,
-                    step.error
-                );
+                if step.name == "session" {
+                    // 0x10 0x03 is an allowed reading session; the scripted
+                    // transport has no reply, so it fails with timeout, not
+                    // a safety block.
+                    assert_eq!(
+                        step.error.as_deref(),
+                        Some("timeout: no response from ECU"),
+                        "session: {:?}",
+                        step.error
+                    );
+                } else {
+                    assert!(
+                        step.error.as_deref().unwrap_or("").contains("blocked"),
+                        "{} expected blocked error, got {:?}",
+                        step.name,
+                        step.error
+                    );
+                }
                 assert!(step.response.is_none());
             }
         }
-        assert!(sim.attempted().is_empty());
-        assert!(sim.wire().is_empty());
-        assert_eq!(sim.recv_calls(), 0);
+        // Only the allowed session request reached the transport; every
+        // write/control/clear/reset step sent zero frames.
+        assert_eq!(sim.attempted().len(), 1);
+        assert_eq!(sim.attempted()[0].data, response_sf(&[0x10, 0x03]));
+        assert_eq!(sim.wire().len(), 1);
+        assert_eq!(sim.recv_calls(), 1);
     }
 
     #[test]
@@ -2131,7 +2198,7 @@ mod tests {
             let mut client = UdsClient::new(&mut sim, SafetyMode::RealReadOnly);
             let req = brand.ecus[0].request_id;
             assert!(matches!(
-                client.diagnostic_session_control(req, 0x03),
+                client.diagnostic_session_control(req, 0x02),
                 Err(Error::Blocked(_))
             ));
             assert!(matches!(

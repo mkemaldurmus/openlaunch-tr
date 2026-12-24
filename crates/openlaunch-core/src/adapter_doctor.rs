@@ -1052,9 +1052,11 @@ fn outcome_from_result(result: Result<Vec<u8>>) -> ProbeOutcome {
 /// `0x31 0x01 <routine_id>`. `0x2E` is never sent and stays `NotRun`.
 ///
 /// The [`SafetyMode`] gate is respected: with `SafetyMode::RealReadOnly`
-/// only the `0x22` read is sent and the other four operations become
-/// [`ProbeOutcome::NotRun`]. Use `SafetyMode::Simulation` only against a
-/// mock/simulator or bench transport, never on a real vehicle.
+/// only the `0x22` read and the harmless `0x10 0x03` extended reading session
+/// are sent; the write/control probes (`0x27`, `0x14`, `0x31`) become
+/// [`ProbeOutcome::NotRun`] and `0x2E` is never sent. Use
+/// `SafetyMode::Simulation` only against a mock/simulator or bench transport,
+/// never on a real vehicle.
 pub fn probe_gate_uds<T: Transport>(
     transport: &mut T,
     mode: SafetyMode,
@@ -2927,7 +2929,7 @@ mod tests {
     }
 
     #[test]
-    fn probe_gate_uds_real_read_only_sends_only_read_did() {
+    fn probe_gate_uds_real_read_only_sends_read_did_and_extended_session_only() {
         let mut transport = ScriptedGateTransport::new(vec![
             (0x22, Some(vec![0x62, 0xF1, 0x90, 0x41])),
             (0x10, Some(vec![0x7F, 0x10, 0x33])),
@@ -2942,15 +2944,23 @@ mod tests {
             0xF190,
             0x0203,
         );
-        assert_eq!(transport.sent_sids, vec![0x22]);
+        // 0x10 0x03 is a harmless reading session and is now probed; all
+        // write/control services stay blocked before the transport.
+        assert_eq!(transport.sent_sids, vec![0x22, 0x10]);
         assert!(results.read_did.is_positive());
-        assert_eq!(results.extended_session, ProbeOutcome::NotRun);
+        assert_eq!(
+            results.extended_session,
+            ProbeOutcome::Negative {
+                service: 0x10,
+                nrc: 0x33
+            }
+        );
         assert_eq!(results.security_access, ProbeOutcome::NotRun);
         assert_eq!(results.clear_dtcs, ProbeOutcome::NotRun);
         assert_eq!(results.routine, ProbeOutcome::NotRun);
         assert_eq!(results.write_did, ProbeOutcome::NotRun);
         let report = detect_security_gate("fiat", &results);
-        assert_eq!(report.gate, SecurityGate::None);
+        assert_eq!(report.gate, SecurityGate::FcaSgw);
         assert!(!report.vehicle_verified);
     }
 

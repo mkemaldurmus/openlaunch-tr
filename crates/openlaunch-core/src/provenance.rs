@@ -48,7 +48,9 @@ impl Provenance {
 pub fn for_mode(mode: SafetyMode) -> Provenance {
     match mode {
         SafetyMode::Simulation => Provenance::Simulator,
-        SafetyMode::RealReadOnly => Provenance::Vehicle,
+        SafetyMode::RealReadOnly | SafetyMode::RealClearDtc | SafetyMode::RealWrite => {
+            Provenance::Vehicle
+        }
     }
 }
 

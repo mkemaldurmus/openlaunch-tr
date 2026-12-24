@@ -42,9 +42,10 @@ pub const TITLE_GROUP_READ_RESPONSE: u8 = 0xE7;
 pub const TITLE_ASCII_DATA: u8 = 0xF6;
 pub const TITLE_FAULT_CODES_RESPONSE: u8 = 0xFC;
 
-/// Read-only safety gate for KWP1281 block titles. `RealReadOnly`
-/// permits the read requests (ident, fault codes, raw data, group read)
-/// plus the protocol control blocks (ACK, end).
+/// Safety gate for KWP1281 block titles. Every real tier permits the read
+/// requests (ident, fault codes, raw data, group read) plus the protocol
+/// control blocks (ACK, end). `RealClearDtc`/`RealWrite` additionally permit
+/// the fault-code delete block (`0x05`).
 pub fn kwp1281_allows(mode: SafetyMode, title: u8) -> bool {
     match mode {
         SafetyMode::Simulation => true,
@@ -57,6 +58,9 @@ pub fn kwp1281_allows(mode: SafetyMode, title: u8) -> bool {
                 | TITLE_RAW_DATA_READ
                 | TITLE_GROUP_READ
         ),
+        SafetyMode::RealClearDtc | SafetyMode::RealWrite => {
+            kwp1281_allows(SafetyMode::RealReadOnly, title) || title == TITLE_FAULT_CODES_DELETE
+        }
     }
 }
 
@@ -1132,6 +1136,18 @@ mod tests {
             client.end_communication().unwrap();
         }
         assert_eq!(sim.fault_count(), 0);
+        assert!(kwp1281_allows(
+            SafetyMode::RealClearDtc,
+            TITLE_FAULT_CODES_DELETE
+        ));
+        assert!(kwp1281_allows(
+            SafetyMode::RealWrite,
+            TITLE_FAULT_CODES_DELETE
+        ));
+        assert!(!kwp1281_allows(
+            SafetyMode::RealReadOnly,
+            TITLE_FAULT_CODES_DELETE
+        ));
     }
 
     #[test]

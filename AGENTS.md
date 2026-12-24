@@ -12,6 +12,7 @@ This file captures permanent hard rules learned from past review rounds so futur
 
 ## 2. Verification & Honesty Rule
 - **Never fabricate verification:** imported/forum/open-repo records keep `vehicle_verified: false` (and `confidence` + `source` + `license`) until confirmed on real hardware (`SafetyMode::RealReadOnly` / bench ECU).
+- **Real-vehicle tiers:** `RealReadOnly` (`--mode real`) is the default real tier and permits only read-class services plus harmless UDS `0x10 0x01`/`0x10 0x03` reading sessions; `0x10 0x02` programming/bootloader is blocked in every real tier. `RealClearDtc` (`--allow-clear-dtc`) permits only DTC clear services and always writes a SHA-256 JSON pre-clear backup (`vehicle_verified: false`). `RealWrite` (`--allow-write`) requires the read-before-write backup guard plus OBD-II PID `0x42` voltage >= 11.8 V and PID `0x0C` RPM == 0 (KOEO) preflight. Real-mode connections log raw TX/RX frames to `sessions/<date>_<vin>.jsonl` + `.candump` (gitignored).
 - **Never self-test only:** passing tests against our own `MockTransport` does NOT prove protocol conformance. Cross-test against independent emulators, conformance vectors, fault-injection/malicious ECUs, and real recorded trace replays.
 - Always state honestly what software tests prove (~95–99% for our code & framing; ~99–100% for known seed-key vectors) vs. what only real ECU firmware/bench testing proves (~40–70% for third-party forum write/PROXI bytes).
 - Never bypass authentication, paywalls, or anti-bot/CAPTCHA checks.

@@ -1502,6 +1502,14 @@ mod tests {
         assert!(matches!(obd.clear_dtcs(), Err(Error::Blocked(_))));
         assert_eq!(obd.stored_dtcs().unwrap().len(), brand.dtcs.len());
 
+        // RealClearDtc allows Mode 04 clear only, not UDS write services.
+        assert!(SafetyMode::RealClearDtc.allows(0x04));
+        assert!(!SafetyMode::RealClearDtc.allows(0x2E));
+        let mut mock = MockTransport::new(brand);
+        let mut clear_obd = ObdClient::new(&mut mock, SafetyMode::RealClearDtc);
+        clear_obd.clear_dtcs().unwrap();
+        assert!(clear_obd.stored_dtcs().unwrap().is_empty());
+
         // Simulation mode: clear works; stored/pending/freeze frame disappear,
         // permanent DTCs remain.
         let mut mock = MockTransport::new(brand);

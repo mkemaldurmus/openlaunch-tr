@@ -65,6 +65,10 @@ export PATH="$HOME/.cargo/bin:$PATH"
 ./target/release/openlaunch-cli oem-global data/global                     # Global yerleşik markalar (Subaru/Suzuki/Volvo/Polestar/JLR/Tesla) 49 model katalog
 ./target/release/openlaunch-cli oem-rising data/rising                     # Yükselen markalar (BYD/MG/Chery/Geely/GWM/Hongqi/Rivian) 46 model katalog
 ./target/release/openlaunch-cli oem-ev data/ev                             # EV özel (Tata Nexon EV / Renault Zoe / Nissan Leaf) 11 model katalog + batarya sinyalleri
+./target/release/openlaunch-cli auto --no-session-log                                      # WP13 markasız Auto-VIN: 11/29-bit 500k -> 250k/K-Line + WMI/VDS/ECU listesi
+./target/release/openlaunch-cli --mode real --session-dir sessions read-vin renault 0       # WP13 gerçek mod kara kutu -> sessions/<tarih>_<vin>.jsonl + .candump
+./target/release/openlaunch-cli clear-dtc renault 0 --allow-clear-dtc --backup-dir backups  # RealClearDtc: silmeden önce zorunlu JSON yedek, yalnız DTC silme
+./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF --allow-write --backup-dir backups  # RealWrite: backup guard + >=11.8V ve 0 RPM KOEO
 ./target/release/openlaunch-cli web 127.0.0.1:8080   # tarayıcı: http://127.0.0.1:8080/
 ```
 
@@ -202,7 +206,9 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
                  oem-rising (46 model, 7 DBC / 163 mesaj / 1.064 sinyal, 34 OBDb repo),
                  oem-ev (11 model, 6 DBC / 181 mesaj / 1.147 sinyal, 3 OBDb signalset, 428 batarya sinyali), gap raporları
 ✅ Analiz        JSON + yazdırılabilir HTML sağlık raporu · JSONL canlı loglar · Pearson korelasyon
-✅ Güvenlik      18 seed-key algoritması (IC204 dahil UnlockECU portları, vag-kw1281test EDC15 Lvl41, PSA, VW/Audi SA2 VM) · salt-okunur kapı
+✅ Güvenlik      18 seed-key algoritması (IC204 dahil UnlockECU portları, vag-kw1281test EDC15 Lvl41, PSA, VW/Audi SA2 VM) · kademeli gerçek modlar:
+                 RealReadOnly (0x10 01/03 okuma oturumları, 0x10 02 blok) · RealClearDtc (DTC silme + SHA-256 ön-silme JSON yedeği) ·
+                 RealWrite (backup guard + PID 0x42 >=11,8 V + PID 0x0C 0 RPM KOEO ön kontrolü); otomatik sessions/<tarih>_<vin>.jsonl/.candump kara kutu
 ✅ Arayüzler     CLI · REPL · canlı grafikli Web GUI · salt-okunur MCP endpoint (POST /mcp) · başlatıcı
 ✅ WP11 testbed  3 ISO hatası düzeltildi (DTC count byte, DoIP Table 24, TCP announcement yok), fault_sim 45 test, Zephyr 18/18, IC204 16/16,
                  HyundaiSIMK 6/6, SA2 4/4, EDC15 Lvl41 40/40, EDC15 checksum 12/12, KWP2000 addressing/stale + SensorValue + VDO/Marelli SKC/keyfinder/dump/part-number vektörleri,
@@ -210,7 +216,11 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
 ✅ WP12 hazır     rusqlite FTS5 unified CLI/Web/MCP (177.963 satır, P0100 median ~71 µs), serialport + K-Line fast/5-baud HAL,
                  zorunlu read-before-write JSON yedek/rollback kalkanı, adapter doctor + SGW/SFD + Türkçe kablo rehberi, RFC/NIST kripto +
                  31 proptest 0-panic testi; 18 seed-key algoritması; RealReadOnly sıfır-yazma kapıları
-✅ Kalite        TDD, son yeşil commit'te 687 core + 31 proptest_fuzz + 58 CLI testi (+1 ignored), Linux + Windows CI, çevrimdışı test/build
+✅ WP13 hazır     kademeli gerçek modlar (RealReadOnly 0x10 01/03 + RealClearDtc ön-silme JSON yedeği + RealWrite voltaj>=11.8V/RPM=0 KOEO ön kontrolü),
+                 otomatik oturum kara kutusu sessions/<tarih>_<vin>.jsonl + .candump (VIN sniff/yeniden adlandırma, replay_ecu.py uyumlu),
+                 markasız `auto` Auto-VIN (11-bit/29-bit 500k -> 250k/K-Line + 913 WMI / 398.670 VDS kuralı -> marka/model/ECU listesi),
+                 Web Auto butonu + MCP auto; 800 geçen test
+✅ Kalite        TDD, son yeşil commit'te 707 core + 31 proptest_fuzz + 62 CLI testi (+1 ignored), Linux + Windows CI, çevrimdışı test/build
 ```
 
 **Henüz bitmeyenler (dürüst liste):**

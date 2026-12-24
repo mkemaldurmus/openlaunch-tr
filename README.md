@@ -72,11 +72,15 @@ export PATH="$HOME/.cargo/bin:$PATH"
 ./target/release/openlaunch-cli bmw-extra data bimmercode 102613                           # BimmerCode + MS4x + Mercedes W203/W204
 ./target/release/openlaunch-cli renault-wp9 data/renault spring                            # Spring/K9K/R5 PIDs + DF/P-code map
 ./target/release/openlaunch-cli community-sheets data gmlan CHIME                          # GMLAN/Ford/Nissan + PID sheets
+./target/release/openlaunch-cli auto --no-session-log                                      # WP13 brand-less Auto-VIN: 11/29-bit 500k -> 250k/K-Line + WMI/VDS/ECU list
+./target/release/openlaunch-cli --mode real --session-dir sessions read-vin renault 0       # WP13 real-mode black box -> sessions/<date>_<vin>.jsonl + .candump
+./target/release/openlaunch-cli clear-dtc renault 0 --allow-clear-dtc --backup-dir backups  # RealClearDtc: mandatory pre-clear JSON backup, only DTC clear
+./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF --allow-write --backup-dir backups  # RealWrite: backup guard + >=11.8V & 0 RPM KOEO preflight
 ./target/release/openlaunch-cli unified data/openlaunch_unified.sqlite search P0100 5      # WP12 rusqlite FTS5 unified search (vehicle_verified:false)
 ./target/release/openlaunch-cli ports                                                        # WP12 serial/USB diagnostic ports (VID/PID)
 ./target/release/openlaunch-cli doctor fiat                                                  # WP12 adapter + SGW/SFD + Turkish cable guide
 ./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF --backup-dir backups   # mandatory read-before-write backup
-./target/release/openlaunch-cli rollback backups/<backup>.json                               # restore old DID (blocked in --mode real)
+./target/release/openlaunch-cli rollback backups/<backup>.json                               # restore old DID (needs sim or --allow-write)
 ./target/release/openlaunch-cli fiat-tr data/stellantis/fiat_tr summary                     # WP10 Fiat TR UDS/PROXI/Ducato/Marelli
 ./target/release/openlaunch-cli seedkey-db data/staged/seedkey_and_routines summary         # UnlockECU/PSA/Beemuu (vehicle_verified:false)
 ./target/release/openlaunch-cli manuals-kb data/staged/manuals_pipeline summary             # EDC16/PQ25/diag reports/SSP
@@ -230,7 +234,9 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
                  Beemuu 235 signals+213 DTCs, manuals (110 EDC16 DTC/39 PQ25/49 reports/56 codes/61 SSP), MQB MDF 528 defs/773 J533
                  DTC/121 kw1281test files; Python stdlib unified SQLite+FTS5 (177,963 rows, all vehicle_verified=0, 277 checks)
 ✅ Analysis      JSON + printable HTML health report · live-data JSONL logs · Pearson correlation across logs
-✅ Security      18 seed-key algorithms (UnlockECU ports incl. IC204, vag-kw1281test EDC15 Lvl41, PSA, VW/Audi SA2 bytecode VM) · read-only gate
+✅ Security      18 seed-key algorithms (UnlockECU ports incl. IC204, vag-kw1281test EDC15 Lvl41, PSA, VW/Audi SA2 bytecode VM) · tiered real modes:
+                 RealReadOnly (0x10 01/03 reading sessions, 0x10 02 blocked) · RealClearDtc (DTC clear + SHA-256 pre-clear JSON backup) ·
+                 RealWrite (backup guard + PID 0x42 >=11.8 V + PID 0x0C 0 RPM KOEO preflight); automatic sessions/<date>_<vin>.jsonl/.candump black box
 ✅ Interfaces    CLI · REPL · Web GUI with live chart · read-only MCP endpoint (POST /mcp) · launcher script
 ✅ WP11 testbed   3 ISO bugs fixed (DTC count byte, DoIP Table 24, no TCP announcement), fault_sim 45 tests, Zephyr 18/18, IC204 16/16,
                  HyundaiSIMK 6/6, SA2 4/4, EDC15 Lvl41 40/40, EDC15 checksum 12/12, KWP2000 addressing/stale + SensorValue + VDO/Marelli SKC/keyfinder/dump/part-number vectors,
@@ -238,7 +244,11 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
 ✅ WP12 ready      rusqlite FTS5 unified query CLI/Web/MCP (177,963 rows, P0100 median ~71 µs), serialport + K-Line fast/5-baud HAL,
                  mandatory read-before-write JSON backup/rollback guard, adapter doctor + SGW/SFD + Turkish cable guide, RFC/NIST crypto +
                  31 proptest 0-panic tests; 18 seed-key algorithms; RealReadOnly zero-write gates
-✅ Quality       TDD, 687 core + 31 proptest_fuzz + 58 CLI tests passed (+1 ignored) at last green commit, Linux + Windows CI, offline tests/build
+✅ WP13 ready      tiered real modes (RealReadOnly 0x10 01/03 + RealClearDtc pre-clear JSON backup + RealWrite voltage>=11.8V/RPM=0 KOEO preflight),
+                 automatic session black box sessions/<date>_<vin>.jsonl + .candump (VIN sniff/rename, replay_ecu.py compatible),
+                 brand-less `auto` Auto-VIN (11-bit/29-bit 500k -> 250k/K-Line + 913 WMI / 398,670 VDS rules -> brand/model/ECUs),
+                 Web Auto button + MCP auto; 800 passed tests
+✅ Quality       TDD, 707 core + 31 proptest_fuzz + 62 CLI tests passed (+1 ignored) at last green commit, Linux + Windows CI, offline tests/build
 ```
 
 **Not done yet (honest list):**

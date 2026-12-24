@@ -305,6 +305,9 @@ pub fn backup_write_did<T: Transport>(
     meta: BackupMeta,
 ) -> Result<BackupRecord> {
     ensure_write_allowed(client)?;
+    if client.mode() == crate::transport::SafetyMode::RealWrite {
+        client.enforce_write_preflight()?;
+    }
 
     // 1) Mandatory read-before-write. On failure no backup or write happens.
     let old_data = client.read_did(request_id, did)?;
@@ -376,6 +379,9 @@ pub fn rollback_from_file<T: Transport>(
     path: &Path,
 ) -> Result<BackupRecord> {
     ensure_write_allowed(client)?;
+    if client.mode() == crate::transport::SafetyMode::RealWrite {
+        client.enforce_write_preflight()?;
+    }
     let mut record = BackupRecord::from_file(path)?;
     record.backup_path = Some(path.to_path_buf());
     let old_data = record.old_bytes()?;
@@ -1235,4 +1241,171 @@ mod tests {
         let listed = list_backups(&dir).unwrap();
         assert_eq!(listed, vec![dir.join("a.json"), dir.join("b.json")]);
     }
+    /// Wraps `MockTransport` and answers OBD-II Mode 01 PID 0x42/0x0C with
+    /// configurable voltage/RPM so RealWrite preflight can be exercised
+    /// without a physical vehicle.
+    struct KoeoMock {
+        inner: crate::sim::MockTransport,
+        voltage_mv: u16,
+        rpm: u16,
+        queue: VecDeque<Frame>,
+        sent: Vec<Frame>,
+    }
+
+    impl KoeoMock {
+        fn new(brand: &'static crate::brands::BrandProfile, voltage_mv: u16, rpm: u16) -> Self {
+            KoeoMock {
+                inner: crate::sim::MockTransport::new(brand),
+                voltage_mv,
+                rpm,
+                queue: VecDeque::new(),
+                sent: Vec::new(),
+            }
+        }
+
+    }
+
+    impl Transport for KoeoMock {
+        fn send(&mut self, frame: &Frame) -> Result<()> {
+            self.sent.push(frame.clone());
+            if frame.id == 0x7E0 && frame.data.len() >= 3 && frame.data[0] == 0x02 {
+                if let Ok(payload) = crate::isotp::decode_single_frame(&frame.data) {
+                    if payload.len() == 2 && payload[0] == 0x01 {
+                        let pid = payload[1];
+                        let resp = match pid {
+                            0x42 => Some(vec![
+                                0x41,
+                                0x42,
+                                (self.voltage_mv >> 8) as u8,
+                                self.voltage_mv as u8,
+                            ]),
+                            0x0C => {
+                                let raw = self.rpm.saturating_mul(4);
+                                Some(vec![0x41, 0x0C, (raw >> 8) as u8, raw as u8])
+                            }
+                            _ => None,
+                        };
+                        if let Some(resp) = resp {
+                            let sf = crate::isotp::encode_single_frame(&resp)?;
+                            self.queue
+                                .push_back(Frame::standard(0x7E8, sf));
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            self.inner.send(frame)
+        }
+
+        fn recv(&mut self) -> Result<Option<Frame>> {
+            if let Some(frame) = self.queue.pop_front() {
+                return Ok(Some(frame));
+            }
+            self.inner.recv()
+        }
+    }
+
+    fn frame_has_write_sid(frame: &Frame) -> bool {
+        if let Ok(payload) = crate::isotp::decode_single_frame(&frame.data) {
+            return payload.first() == Some(&0x2E);
+        }
+        // Multi-frame request: first frame carries the first 6 payload bytes.
+        if frame.data.first().is_some_and(|b| b >> 4 == 1) {
+            return frame.data.get(2) == Some(&0x2E);
+        }
+        false
+    }
+
+    #[test]
+    fn real_write_requires_preflight_and_allows_guarded_write_with_koeo() {
+        let tmp = TempDir::new("realwrite-ok");
+        let backup_dir = tmp.path().join("backups");
+        let brand = crate::brands::by_id("renault").unwrap();
+        let mut transport = KoeoMock::new(brand, 12_600, 0);
+        let req = brand.ecus[0].request_id;
+        let did = crate::sim::WRITABLE_CODING_DID;
+        let new = [0x01u8, 0x02, 0x03, 0x04];
+        let record = {
+            let mut client = UdsClient::new(&mut transport, SafetyMode::RealWrite);
+            client.diagnostic_session_control(req, crate::sim::SESSION_EXTENDED).unwrap();
+            client.security_access_auto(req, 0x01).unwrap();
+            let record = backup_write_did(&mut client, req, did, &new, &backup_dir, meta()).unwrap();
+            let preflight = client.write_preflight_report().expect("cached preflight");
+            assert!((preflight.voltage_v - 12.6).abs() < 1e-9);
+            assert_eq!(preflight.rpm, 0.0);
+            assert!(preflight.voltage_ok && preflight.rpm_ok && !preflight.vehicle_verified);
+            record
+        };
+        assert_eq!(record.did, did);
+        assert_eq!(record.old_hex, "00000000");
+        assert_eq!(record.new_hex, "01020304");
+        assert!(record.backup_path.as_ref().is_some_and(|p| p.exists()));
+        assert!(!record.vehicle_verified);
+        assert!(transport.sent.iter().any(frame_has_write_sid));
+    }
+
+    #[test]
+    fn real_write_blocks_low_voltage_and_running_engine_before_backup_or_write() {
+        let brand = crate::brands::by_id("renault").unwrap();
+        for (label, mv, rpm, needle) in [
+            ("low-voltage", 11_500u16, 0u16, "battery voltage"),
+            ("engine-running", 12_600, 800, "engine speed"),
+        ] {
+            let tmp = TempDir::new(label);
+            let backup_dir = tmp.path().join("backups");
+            let mut transport = KoeoMock::new(brand, mv, rpm);
+            let req = brand.ecus[0].request_id;
+            let err = {
+                let mut client = UdsClient::new(&mut transport, SafetyMode::RealWrite);
+                backup_write_did(
+                    &mut client,
+                    req,
+                    crate::sim::WRITABLE_CODING_DID,
+                    &[1, 2, 3, 4],
+                    &backup_dir,
+                    meta(),
+                )
+                .unwrap_err()
+            };
+            assert!(
+                matches!(err, Error::Blocked(ref m) if m.contains(needle)),
+                "{label}: {err:?}"
+            );
+            assert!(!backup_dir.exists() || fs::read_dir(&backup_dir).unwrap().next().is_none());
+            assert!(
+                transport.sent.iter().all(|f| !frame_has_write_sid(f)),
+                "{label}: a 0x2E frame reached the transport"
+            );
+        }
+    }
+
+    #[test]
+    fn real_write_rollback_preflight_blocks_before_touching_file_or_bus() {
+        let brand = crate::brands::by_id("renault").unwrap();
+        let tmp = TempDir::new("rollback-preflight");
+        let missing = tmp.path().join("missing.json");
+        let mut transport = KoeoMock::new(brand, 11_500, 0);
+        let err = {
+            let mut client = UdsClient::new(&mut transport, SafetyMode::RealWrite);
+            rollback_from_file(&mut client, &missing).unwrap_err()
+        };
+        assert!(matches!(err, Error::Blocked(ref m) if m.contains("battery voltage")), "{err:?}");
+        assert!(transport.sent.iter().all(|f| !frame_has_write_sid(f)));
+    }
+
+    #[test]
+    fn real_clear_dtc_blocks_did_write_without_frames_or_backup() {
+        let tmp = TempDir::new("realclear-write");
+        let backup_dir = tmp.path().join("backups");
+        let mut transport = ScriptedTransport::with_did(REQ, DID, &OLD, Fault::None);
+        let err = {
+            let mut client = UdsClient::new(&mut transport, SafetyMode::RealClearDtc);
+            backup_write_did(&mut client, REQ, DID, &NEW, &backup_dir, meta()).unwrap_err()
+        };
+        assert!(matches!(err, Error::Blocked(_)), "{err:?}");
+        assert!(transport.sent_frames.is_empty());
+        assert_eq!(transport.write_frame_count(), 0);
+        assert!(!backup_dir.exists() || fs::read_dir(&backup_dir).unwrap().next().is_none());
+    }
+
 }

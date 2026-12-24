@@ -1152,3 +1152,11 @@ impl Transport for MockTransport {
         Ok(self.inbox.pop_front())
     }
 }
+
+impl crate::auto_detect::AutoTransport for MockTransport {
+    fn prepare_auto_phase(&mut self, _phase: crate::auto_detect::AutoPhase) -> Result<()> {
+        // The in-memory simulator is protocol-agnostic; CAN phases issue
+        // their probes against the same mock ECU.
+        Ok(())
+    }
+}

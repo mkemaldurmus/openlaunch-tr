@@ -839,7 +839,7 @@ pub fn run_service_request<T: Transport>(
     request_id: u32,
     action: ServiceAction,
 ) -> Result<ImportedRun> {
-    if client.mode() == SafetyMode::Simulation {
+    if matches!(client.mode(), SafetyMode::Simulation | SafetyMode::RealWrite) {
         client.diagnostic_session_control(request_id, SESSION_EXTENDED)?;
         client.security_access_auto(request_id, 0x01)?;
     }

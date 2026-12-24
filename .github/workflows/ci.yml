@@ -467,9 +467,10 @@ jobs:
           ./target/release/openlaunch-cli read-vin renault 0 --elm /tmp/openlaunch-elm-pty
           ./target/release/openlaunch-cli obd-status renault --elm /tmp/openlaunch-elm-pty
 
-      - name: Smoke test WP12 CLI (ports / doctor / backup / rollback / unified)
+      - name: Smoke test WP12/WP13 CLI (ports / doctor / backup / rollback / auto / tiers / sessions / unified)
         run: |
-          rm -rf /tmp/wp12-backups && mkdir -p /tmp/wp12-backups
+          rm -rf /tmp/wp12-backups /tmp/wp12-clear /tmp/wp12-sessions
+          mkdir -p /tmp/wp12-backups /tmp/wp12-clear /tmp/wp12-sessions
           ./target/release/openlaunch-cli ports | grep -q '"command":"ports"'
           ./target/release/openlaunch-cli doctor renault | grep -q '"cable_guide"'
           ./target/release/openlaunch-cli doctor renault | grep -q '"vehicle_verified":false'
@@ -478,6 +479,18 @@ jobs:
           ./target/release/openlaunch-cli rollback "$backup_file" | grep -q '"command":"rollback"'
           ! ./target/release/openlaunch-cli rollback "$backup_file" --mode real
           ! ./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF --backup-dir /tmp/wp12-backups --mode real
+          # RealReadOnly allows 0x10 0x03 reading session; 0x10 0x02 stays blocked by core tests.
+          ./target/release/openlaunch-cli --mode real --no-session-log session renault 0 03 | grep -q '"ok":true'
+          ./target/release/openlaunch-cli --mode real --no-session-log auto | grep -q '"command":"auto"'
+          ./target/release/openlaunch-cli --mode real --no-session-log auto | grep -q '"vehicle_verified":false'
+          ./target/release/openlaunch-cli --mode real --session-dir /tmp/wp12-sessions read-vin renault 0 | grep -q 'VF112345678901234'
+          ls /tmp/wp12-sessions/*_VF112345678901234.jsonl >/dev/null
+          ls /tmp/wp12-sessions/*_VF112345678901234.candump >/dev/null
+          ./target/release/openlaunch-cli clear-dtc renault 0 --allow-clear-dtc --backup-dir /tmp/wp12-clear | grep -q '"dtcs_backed_up":2'
+          test -f "$(ls /tmp/wp12-clear/*.json | head -1)"
+          ! ./target/release/openlaunch-cli clear-dtc renault 0 --mode real --backup-dir /tmp/wp12-clear
+          ! ./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF --allow-write --backup-dir /tmp/wp12-clear
+          [ "$(ls /tmp/wp12-clear/*.json | wc -l)" -eq 1 ]
           if [ -f data/openlaunch_unified.sqlite ]; then
             ./target/release/openlaunch-cli unified data/openlaunch_unified.sqlite stats | grep -q '"vehicle_verified":false'
             ./target/release/openlaunch-cli unified data/openlaunch_unified.sqlite search P0100 2 | grep -q '"P0100"'
@@ -542,7 +555,7 @@ jobs:
             Stop-Process -Id $doip.Id -Force -ErrorAction SilentlyContinue
           }
 
-      - name: Smoke test WP12 CLI (ports / doctor / backup / rollback) (Windows)
+      - name: Smoke test WP12/WP13 CLI (ports / doctor / backup / rollback / auto / tiers / sessions) (Windows)
         shell: pwsh
         run: |
           $bk = Join-Path $env:RUNNER_TEMP "wp12-backups"
@@ -560,6 +573,26 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or (($out | Out-String) -notmatch '"command":"rollback"')) { throw "rollback failed" }
           $real = & ./target/release/openlaunch-cli.exe rollback $backup.FullName --mode real 2>&1
           if ($LASTEXITCODE -eq 0) { throw "real-mode rollback should be blocked" }
+          $out = & ./target/release/openlaunch-cli.exe --mode real --no-session-log auto
+          if ($LASTEXITCODE -ne 0 -or (($out | Out-String) -notmatch '"command":"auto"')) { throw "auto failed" }
+          $out = & ./target/release/openlaunch-cli.exe --mode real --no-session-log session renault 0 03
+          if ($LASTEXITCODE -ne 0 -or (($out | Out-String) -notmatch '"ok":true')) { throw "real session 0x03 failed" }
+          $clearBk = Join-Path $env:RUNNER_TEMP "wp12-clear"
+          Remove-Item -Recurse -Force $clearBk -ErrorAction SilentlyContinue
+          $out = & ./target/release/openlaunch-cli.exe clear-dtc renault 0 --allow-clear-dtc --backup-dir $clearBk
+          if ($LASTEXITCODE -ne 0 -or (($out | Out-String) -notmatch '"dtcs_backed_up"')) { throw "clear-dtc backup failed" }
+          $clearBackup = Get-ChildItem $clearBk -Filter *.json | Select-Object -First 1
+          if (-not $clearBackup) { throw "clear backup file missing" }
+          $blockedClear = & ./target/release/openlaunch-cli.exe clear-dtc renault 0 --mode real --backup-dir $clearBk 2>&1
+          if ($LASTEXITCODE -eq 0) { throw "real-mode clear-dtc should be blocked" }
+          $blockedWrite = & ./target/release/openlaunch-cli.exe write-did renault 0 F199 00112233445566778899AABBCCDDEEFF --allow-write --backup-dir $clearBk 2>&1
+          if ($LASTEXITCODE -eq 0) { throw "RealWrite preflight should block simulator RPM" }
+          $sess = Join-Path $env:RUNNER_TEMP "wp12-sessions"
+          Remove-Item -Recurse -Force $sess -ErrorAction SilentlyContinue
+          $out = & ./target/release/openlaunch-cli.exe --mode real --session-dir $sess read-vin renault 0
+          if ($LASTEXITCODE -ne 0 -or (($out | Out-String) -notmatch 'VF112345678901234')) { throw "session read-vin failed" }
+          $sessFiles = Get-ChildItem $sess -Filter *_VF112345678901234.candump
+          if (-not $sessFiles) { throw "session candump missing" }
 
       - name: Verify openlaunch-can-sim is Linux-only (Windows)
         shell: pwsh

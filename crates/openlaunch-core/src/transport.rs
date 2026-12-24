@@ -64,36 +64,158 @@ pub trait Transport {
     fn recv(&mut self) -> Result<Option<Frame>>;
 }
 
-/// Safety mode. Simulation allows writes for full testing; a real vehicle
-/// is read-only at the core level until an explicit future milestone.
+/// Safety mode. `Simulation` allows everything for tests and demos;
+/// real-vehicle operation is tiered so the default real mode has zero write
+/// risk while explicit flags unlock narrowly scoped operations.
+///
+/// * [`SafetyMode::RealReadOnly`] (default for `--mode real`): read-class
+///   services only, plus harmless UDS DiagnosticSessionControl `0x10 0x01`
+///   (default) and `0x10 0x03` (extended) reading sessions. The dangerous
+///   `0x10 0x02` programming/bootloader session stays blocked in every real
+///   tier.
+/// * [`SafetyMode::RealClearDtc`] (`--allow-clear-dtc`): read + DTC clearing
+///   only (UDS/KWP `0x14`, OBD Mode `04`, KWP1281 delete block `0x05`). Write
+///   services remain blocked; the CLI saves current DTCs to a JSON backup
+///   before clearing.
+/// * [`SafetyMode::RealWrite`] (`--allow-write`): explicit write tier for
+///   UDS `0x27`/`0x2E`/`0x2F`/`0x31`/`0x11`/`0x85`/`0x28` etc. Callers must
+///   still run the read-before-write backup guard and the battery voltage /
+///   engine-off (KOEO) preflight enforced by [`crate::uds::UdsClient`].
+///   Programming session `0x10 0x02` remains blocked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SafetyMode {
     Simulation,
     RealReadOnly,
+    RealClearDtc,
+    RealWrite,
 }
 
 impl SafetyMode {
     /// Service-id gate applied by the clients before any frame reaches the
-    /// transport. `RealReadOnly` permits read-class UDS services (0x19, 0x21,
-    /// 0x22, 0x3E) and read-class SAE J1979 OBD-II modes (01, 02, 03, 06, 07,
-    /// 09, 0A). `0x21` is ReadDataByLocalIdentifier, a read-only service used
-    /// by older KWP/K-line ECUs (and Nissan Leaf battery records); it has no
-    /// write form. OBD clear (04) and all UDS write/control services stay
-    /// blocked.
+    /// transport. The UDS client additionally applies
+    /// [`allows_request`](Self::allows_request) so `0x10` subfunctions are
+    /// checked per request.
     pub fn allows(self, service_id: u8) -> bool {
         match self {
             SafetyMode::Simulation => true,
             SafetyMode::RealReadOnly => matches!(
                 service_id,
-                0x01 | 0x02 | 0x03 | 0x06 | 0x07 | 0x09 | 0x0A | 0x19 | 0x21 | 0x22 | 0x3E
+                0x01 | 0x02
+                    | 0x03
+                    | 0x06
+                    | 0x07
+                    | 0x09
+                    | 0x0A
+                    | 0x10
+                    | 0x19
+                    | 0x21
+                    | 0x22
+                    | 0x3E
             ),
+            SafetyMode::RealClearDtc => {
+                Self::RealReadOnly.allows(service_id) || matches!(service_id, 0x04 | 0x14)
+            }
+            SafetyMode::RealWrite => {
+                Self::RealClearDtc.allows(service_id)
+                    || matches!(
+                        service_id,
+                        0x11 | 0x27 | 0x28 | 0x2E | 0x2F | 0x31 | 0x85
+                    )
+            }
         }
+    }
+
+    /// UDS DiagnosticSessionControl (`0x10`) subfunction gate for real
+    /// vehicles: only default `0x01` and extended `0x03` reading sessions are
+    /// allowed. Programming session `0x02` (bootloader) and every other
+    /// subfunction are always blocked in real modes.
+    pub fn allows_session(self, subfunction: u8) -> bool {
+        match self {
+            SafetyMode::Simulation => true,
+            _ => matches!(subfunction, 0x01 | 0x03),
+        }
+    }
+
+    /// Full UDS request gate including `0x10` subfunction checks. Empty
+    /// payloads are rejected.
+    pub fn allows_request(self, payload: &[u8]) -> bool {
+        let Some(&sid) = payload.first() else {
+            return false;
+        };
+        if !self.allows(sid) {
+            return false;
+        }
+        if sid == 0x10 {
+            return payload
+                .get(1)
+                .is_some_and(|sub| self.allows_session(*sub));
+        }
+        true
+    }
+
+    /// Whether this is any real-vehicle tier (not the simulator).
+    pub fn is_real(self) -> bool {
+        !matches!(self, SafetyMode::Simulation)
+    }
+
+    pub fn is_read_only(self) -> bool {
+        matches!(self, SafetyMode::RealReadOnly)
+    }
+
+    /// Whether this tier permits explicit vehicle writes (used by helpers to
+    /// decide whether to enter extended session / SecurityAccess).
+    pub fn allows_real_write(self) -> bool {
+        matches!(self, SafetyMode::RealWrite)
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
             SafetyMode::Simulation => "sim",
             SafetyMode::RealReadOnly => "real",
+            SafetyMode::RealClearDtc => "real-clear-dtc",
+            SafetyMode::RealWrite => "real-write",
         }
+    }
+
+    /// Parse a CLI/web mode name. `sim` and `real` remain backwards
+    /// compatible; the tiered names are accepted for explicit callers.
+    pub fn parse_cli(value: &str) -> Option<Self> {
+        match value {
+            "sim" => Some(SafetyMode::Simulation),
+            "real" => Some(SafetyMode::RealReadOnly),
+            "real-clear-dtc" | "real_clear_dtc" => Some(SafetyMode::RealClearDtc),
+            "real-write" | "real_write" => Some(SafetyMode::RealWrite),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn real_readonly_allows_reading_sessions_only() {
+        for mode in [
+            SafetyMode::RealReadOnly,
+            SafetyMode::RealClearDtc,
+            SafetyMode::RealWrite,
+        ] {
+            assert!(mode.allows(0x10));
+            assert!(mode.allows_request(&[0x10, 0x01]));
+            assert!(mode.allows_request(&[0x10, 0x03]));
+            assert!(!mode.allows_request(&[0x10, 0x02]));
+            assert!(!mode.allows_request(&[0x10, 0x04]));
+            assert!(!mode.allows_request(&[0x10]));
+            assert!(!mode.allows_request(&[]));
+        }
+        assert!(!SafetyMode::RealReadOnly.allows(0x14));
+        assert!(!SafetyMode::RealReadOnly.allows(0x2E));
+        assert!(SafetyMode::RealClearDtc.allows(0x14));
+        assert!(SafetyMode::RealClearDtc.allows(0x04));
+        assert!(!SafetyMode::RealClearDtc.allows(0x2E));
+        assert!(SafetyMode::RealWrite.allows(0x2E));
+        assert!(SafetyMode::RealWrite.allows(0x27));
+        assert!(!SafetyMode::RealWrite.allows_request(&[0x10, 0x02]));
     }
 }
