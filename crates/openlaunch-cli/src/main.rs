@@ -89,7 +89,7 @@ flags:\n\
   --elm host:port        ELM327/STN ASCII over TCP (e.g. openlaunch-sim)\n\
   --elm /dev/ttyUSB0     ELM327/STN serial port (Unix; append @baud to override 115200)\n\
   --baud <n>             default serial baud rate (115200)\n\
-  --bus hs|ms            select HS-CAN (default) or Ford MS-CAN on an STN adapter\n\
+  --bus hs|ms|auto       select HS-CAN (default), Ford MS-CAN, or auto dual-bus health scan (ELM only)\n\
   --can <iface>          Linux SocketCAN raw transport (e.g. can0 or virtual vcan0)\n\
   --doip host:port       ISO 13400 DoIP over TCP (e.g. openlaunch-doip-sim)\n\
   --j2534 <dll>          SAE J2534 Pass-Thru DLL over CAN (Windows only)\n\
@@ -119,6 +119,7 @@ struct Parsed {
     ecu_file: Option<String>,
     baud: u32,
     bus: CanBus,
+    bus_auto: bool,
     interval_ms: u64,
     args: Vec<String>,
 }
@@ -138,6 +139,7 @@ fn parse_args() -> Result<Parsed> {
     let mut ecu_file = None;
     let mut baud = 115_200u32;
     let mut bus = CanBus::HighSpeed;
+    let mut bus_auto = false;
     let mut interval_ms = 200u64;
     let mut args = Vec::new();
     let mut it = std::env::args().skip(1).peekable();
@@ -229,8 +231,12 @@ fn parse_args() -> Result<Parsed> {
             }
             "--bus" => {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --bus".into()))?;
-                bus = CanBus::parse(&v)
-                    .ok_or_else(|| Error::Protocol(format!("unknown bus '{v}' (hs|ms)")))?;
+                if v == "auto" {
+                    bus_auto = true;
+                } else {
+                    bus = CanBus::parse(&v)
+                        .ok_or_else(|| Error::Protocol(format!("unknown bus '{v}' (hs|ms|auto)")))?;
+                }
             }
             "--interval-ms" => {
                 let v = it
@@ -258,7 +264,7 @@ fn parse_args() -> Result<Parsed> {
             "use only one transport: --elm, --can, --doip or --j2534".into(),
         ));
     }
-    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, html, obdex, iso9141, ecu_dir, ecu_file, baud, bus, interval_ms, args })
+    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, html, obdex, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, args })
 }
 
 enum CliTransport {
@@ -296,6 +302,18 @@ impl Transport for CliTransport {
             CliTransport::Imported(t) => t.recv(),
             #[cfg(windows)]
             CliTransport::J2534(t) => t.recv(),
+        }
+    }
+}
+
+impl CliTransport {
+    /// Switch the ELM/STN adapter bus (STP33/STP53) for dual-bus scans.
+    fn set_can_bus(&mut self, bus: CanBus) -> Result<()> {
+        match self {
+            CliTransport::Elm(t) => t.set_can_bus(bus),
+            _ => Err(Error::Protocol(
+                "--bus auto requires an --elm transport".into(),
+            )),
         }
     }
 }
@@ -1156,7 +1174,7 @@ fn run(parsed: &Parsed) -> Result<String> {
         "health" => {
             let brand = brand(args.get(1))?;
             let mut transport = open_transport(parsed, brand)?;
-            let report = match &parsed.ecu_file {
+            let mut report = match &parsed.ecu_file {
                 Some(path) => {
                     let input = std::fs::read_to_string(path)
                         .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
@@ -1178,6 +1196,41 @@ fn run(parsed: &Parsed) -> Result<String> {
                 }
                 None => build_health_report(&mut transport, brand, parsed.mode),
             };
+            if parsed.bus_auto {
+                // Dual-bus scan: HS-CAN pack scan above, then switch the
+                // STN adapter to MS-CAN (STP53), sweep and merge, restore.
+                transport.set_can_bus(CanBus::MsCan)?;
+                let extra = openlaunch_core::health::sweep_ms_modules(
+                    &mut transport,
+                    parsed.mode,
+                    &report.modules,
+                    openlaunch_core::health::MS_CAN_SWEEP_RANGES,
+                );
+                let _ = transport.set_can_bus(CanBus::HighSpeed);
+                report.modules.extend(extra);
+                let uds_count: usize =
+                    report.modules.iter().map(|m| m.dtcs.len()).sum();
+                let offline = report.modules.iter().filter(|m| !m.online).count();
+                let (stored, pending, permanent, mil, ready) = match &report.obd {
+                    Some(o) => (
+                        o.stored_dtcs.len(),
+                        o.pending_dtcs.len(),
+                        o.permanent_dtcs.len(),
+                        o.monitor.mil_on,
+                        o.monitor.readiness_complete(),
+                    ),
+                    None => (0, 0, 0, false, true),
+                };
+                report.overall = openlaunch_core::health::overall_rating(
+                    uds_count,
+                    stored,
+                    pending,
+                    permanent,
+                    mil,
+                    ready,
+                    offline,
+                );
+            }
             let text = report.to_json_string();
             if let Some(html_path) = &parsed.html {
                 std::fs::write(html_path, render_html_report(&report))
@@ -3588,6 +3641,7 @@ mod tests {
             ecu_file: None,
             baud: 115_200,
             bus: CanBus::HighSpeed,
+            bus_auto: false,
             interval_ms: 200,
             args: Vec::new(),
         }

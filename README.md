@@ -447,7 +447,11 @@ external crates) does the same — so ELM CAN and KWP2000 K-line flows
 work over real COM ports on both platforms. The default baud rate is
 115200 and can be overridden with `@baud` or `--baud`. STN adapters switch buses with `STP33` (HS-CAN) / `STP53` (Ford
 MS-CAN, select with `--bus ms`); plain ELM327 clones fall back to `ATSP6` for
-HS-CAN only.
+HS-CAN only. `health --bus auto` (ELM only) scans the HS-CAN pack first,
+switches to MS-CAN, sweeps the 0x700–0x77F window for extra modules,
+merges them deduplicated into one report and restores HS-CAN — the
+dual-bus scan a Launch performs on Ford-era vehicles (cluster/HVAC on
+MS-CAN).
 
 ```sh
 cargo run -p openlaunch-cli --bin openlaunch-cli -- scan renault --elm /dev/ttyUSB0

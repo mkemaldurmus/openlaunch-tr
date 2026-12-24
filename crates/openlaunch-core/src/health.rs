@@ -376,23 +376,7 @@ pub fn build_health_report_with_imported<T: Transport>(
                     module.online = true;
                     // Enrich each DTC with snapshot + extended data
                     // (best-effort: modules without 0x19 0x04/0x06 keep None).
-                    for record in records.iter_mut() {
-                        let code = record.code.clone();
-                        if record.snapshot.is_none() {
-                            if let Ok(snap) =
-                                uds.read_dtc_snapshot(ecu.request_id, &code, 0x01)
-                            {
-                                record.snapshot = Some(snap);
-                            }
-                        }
-                        if record.extended.is_none() {
-                            if let Ok(ext) =
-                                uds.read_dtc_extended_data(ecu.request_id, &code, 0x01)
-                            {
-                                record.extended = Some(ext);
-                            }
-                        }
-                    }
+                    enrich_dtcs(&mut uds, ecu.request_id, &mut records);
                     module.dtcs = records;
                     // VIN can be unsupported on some modules; leave None.
                     if let Ok(vin) = uds.read_vin(ecu.request_id) {
@@ -773,6 +757,71 @@ fn imported_json(imported: Option<&ImportedHealth>) -> Json {
             ),
         ]),
     }
+}
+
+/// Enrich DTC records with snapshot (0x19 0x04) and extended data
+/// (0x19 0x06), best-effort per record.
+fn enrich_dtcs<T: Transport>(
+    uds: &mut UdsClient<T>,
+    request_id: u32,
+    records: &mut [DtcRecord],
+) {
+    for record in records.iter_mut() {
+        let code = record.code.clone();
+        if record.snapshot.is_none() {
+            if let Ok(snap) = uds.read_dtc_snapshot(request_id, &code, 0x01) {
+                record.snapshot = Some(snap);
+            }
+        }
+        if record.extended.is_none() {
+            if let Ok(ext) = uds.read_dtc_extended_data(request_id, &code, 0x01) {
+                record.extended = Some(ext);
+            }
+        }
+    }
+}
+
+/// Physical ID window swept on Ford-style MS-CAN (cluster/HVAC/body
+/// modules live here, e.g. instrument cluster and climate control).
+pub const MS_CAN_SWEEP_RANGES: &[(u32, u32)] = &[(0x700, 0x77F)];
+
+/// Sweep a secondary (MS-CAN) bus segment for modules not already in
+/// the report, enriching their DTCs like pack modules. Used after an
+/// STN bus switch so one health report covers both HS- and MS-CAN.
+pub fn sweep_ms_modules<T: Transport>(
+    transport: &mut T,
+    mode: SafetyMode,
+    existing: &[ModuleHealth],
+    ranges: &[(u32, u32)],
+) -> Vec<ModuleHealth> {
+    let mut uds = UdsClient::new(transport, mode);
+    let responders = crate::uds::sweep(&mut uds, ranges).unwrap_or_default();
+    let mut out = Vec::new();
+    for r in responders {
+        if existing.iter().any(|m| m.request_id == r.request_id) {
+            continue;
+        }
+        let mut module = ModuleHealth {
+            name: "MS-CAN",
+            request_id: r.request_id,
+            response_id: r.response_id,
+            online: true,
+            vin: None,
+            dtcs: Vec::new(),
+            error: None,
+        };
+        if let Ok(mut records) = uds.read_dtc_records(r.request_id) {
+            enrich_dtcs(&mut uds, r.request_id, &mut records);
+            module.dtcs = records;
+        }
+        if let Ok(vin) = uds.read_vin(r.request_id) {
+            if !vin.is_empty() {
+                module.vin = Some(vin);
+            }
+        }
+        out.push(module);
+    }
+    out
 }
 
 fn esc_html(s: &str) -> String {
@@ -1495,6 +1544,34 @@ mod tests {
         assert_eq!(format_date_ms(0), "1970-01-01 00:00:00 UTC");
         assert_eq!(format_date_ms(1798070305273), "2026-12-23 23:58:25 UTC");
         assert_eq!(esc_html("<a>&\"'"), "&lt;a&gt;&amp;&quot;&#39;");
+    }
+
+    #[test]
+    fn sweep_ms_modules_finds_and_dedupes() {
+        let brand = by_id("ford").unwrap();
+        let mut mock = MockTransport::new(brand);
+        let existing = vec![ModuleHealth {
+            name: "PCM",
+            request_id: 0x7E0,
+            response_id: 0x7E8,
+            online: true,
+            vin: None,
+            dtcs: Vec::new(),
+            error: None,
+        }];
+        let found = sweep_ms_modules(
+            &mut mock,
+            SafetyMode::Simulation,
+            &existing,
+            MS_CAN_SWEEP_RANGES,
+        );
+        let ids: Vec<u32> = found.iter().map(|m| m.request_id).collect();
+        assert!(ids.contains(&0x760) && ids.contains(&0x726), "{ids:?}");
+        assert!(!ids.contains(&0x7E0));
+        assert!(found
+            .iter()
+            .all(|m| m.online && m.name == "MS-CAN" && !m.dtcs.is_empty()));
+        assert!(found[0].dtcs[0].snapshot.is_some());
     }
 
     #[test]

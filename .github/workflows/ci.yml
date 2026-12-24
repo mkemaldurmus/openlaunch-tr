@@ -147,6 +147,7 @@ jobs:
           ./target/release/openlaunch-cli read-vin renault 0 --elm 127.0.0.1:35000
           ./target/release/openlaunch-cli did-scan renault 0 F190 F199 --elm 127.0.0.1:35000
           ./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF --elm 127.0.0.1:35000
+          ./target/release/openlaunch-cli health ford --elm 127.0.0.1:35000 --bus auto | grep -q '"modules_online":9'
 
       - name: Smoke test web GUI server
         run: |
