@@ -331,10 +331,18 @@ fn split_elm_addr(raw: &str, default_baud: u32) -> Result<(String, u32)> {
     Ok((raw.to_string(), default_baud))
 }
 
-/// An imported ECU file, either ddt4all (XML/JSON) or OBDb (JSON).
+/// An imported ECU file: ddt4all (XML/JSON), OBDb (JSON) or ODX-D (XML).
 enum LoadedImported {
     Ddt4all(openlaunch_core::ddt4all_ecu::EcuDatabase),
     Obdb(openlaunch_core::obdb::ObdbFile),
+    Odx(openlaunch_core::odx::OdxDatabase),
+}
+
+/// ODX-D documents have an `<ODX>` root (after an optional XML prolog).
+fn is_odx(input: &str) -> bool {
+    let t = input.trim_start();
+    t.starts_with("<ODX")
+        || (t.starts_with("<?xml") && (input.contains("<ODX ") || input.contains("<ODX>")))
 }
 
 /// Load an OBDex database from a YAML file or a directory of
@@ -398,6 +406,11 @@ fn obdex_entry_json(entry: &openlaunch_core::obdex::ObdexEntry) -> String {
 /// Load an imported ECU file, auto-detecting ddt4all vs OBDb JSON shape
 /// (OBDb files carry `commands` without `requests`/`data`).
 fn load_imported(input: &str) -> Result<LoadedImported> {
+    if is_odx(input) {
+        return Ok(LoadedImported::Odx(
+            openlaunch_core::odx::OdxDatabase::parse(input)?,
+        ));
+    }
     if input.trim_start().starts_with('{') {
         if let Ok(value) = openlaunch_core::json::parse(input) {
             let is_obdb = value.get("commands").is_some() && value.get("requests").is_none();
@@ -1195,6 +1208,9 @@ fn run(parsed: &Parsed) -> Result<String> {
                         LoadedImported::Obdb(file) => {
                             openlaunch_core::health::ImportedSource::Obdb(file)
                         }
+                        LoadedImported::Odx(db) => {
+                            openlaunch_core::health::ImportedSource::Odx(db)
+                        }
                     };
                     build_health_report_full(
                         &mut transport,
@@ -1328,21 +1344,50 @@ fn run(parsed: &Parsed) -> Result<String> {
             if let Some(path) = &parsed.ecu_file {
                 let input = std::fs::read_to_string(path)
                     .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
-                let db = load_ecu_db(&input)?;
-                for s in db.service_requests() {
-                    list.push(format!(
-                        "{{\"id\":\"{}\",\"source\":\"ddt4all\",\"name\":\"{}\",\"category\":\"{}\",\"routine_id\":{},\"sent_bytes\":\"{}\",\"received\":{},\"ecu_file\":\"{}\"}}",
-                        esc(&s.request.name),
-                        esc(&s.request.name),
-                        s.category,
-                        match s.routine_id {
-                            Some(rid) => format!("\"0x{rid:04X}\""),
-                            None => "null".to_string(),
-                        },
-                        hex_spaced(&s.request.sent_bytes),
-                        s.request.received_items.len(),
-                        esc(path)
-                    ));
+                if is_odx(&input) {
+                    let db = openlaunch_core::odx::OdxDatabase::parse(&input)?;
+                    for (s, rid) in db.routine_services() {
+                        let sent = db
+                            .request_by_id(&s.request_ref)
+                            .map(|r| db.build_request_payload(r))
+                            .unwrap_or_default();
+                        let (b, t) = db.service_signals(s);
+                        let category = if s.semantic.is_empty() {
+                            "routine".to_string()
+                        } else {
+                            s.semantic.to_ascii_lowercase()
+                        };
+                        list.push(format!(
+                            "{{\"id\":\"{}\",\"source\":\"odx\",\"name\":\"{}\",\"category\":\"{}\",\"routine_id\":{},\"sent_bytes\":\"{}\",\"received\":{},\"ecu_file\":\"{}\"}}",
+                            esc(&s.short_name),
+                            esc(&s.short_name),
+                            esc(&category),
+                            match rid {
+                                Some(v) => format!("\"0x{v:04X}\""),
+                                None => "null".to_string(),
+                            },
+                            hex_spaced(&sent),
+                            b.len() + t.len(),
+                            esc(path)
+                        ));
+                    }
+                } else {
+                    let db = load_ecu_db(&input)?;
+                    for s in db.service_requests() {
+                        list.push(format!(
+                            "{{\"id\":\"{}\",\"source\":\"ddt4all\",\"name\":\"{}\",\"category\":\"{}\",\"routine_id\":{},\"sent_bytes\":\"{}\",\"received\":{},\"ecu_file\":\"{}\"}}",
+                            esc(&s.request.name),
+                            esc(&s.request.name),
+                            s.category,
+                            match s.routine_id {
+                                Some(rid) => format!("\"0x{rid:04X}\""),
+                                None => "null".to_string(),
+                            },
+                            hex_spaced(&s.request.sent_bytes),
+                            s.request.received_items.len(),
+                            esc(path)
+                        ));
+                    }
                 }
             }
             Ok(format!(
@@ -1368,6 +1413,84 @@ fn run(parsed: &Parsed) -> Result<String> {
                 if let Some(path) = &parsed.ecu_file {
                     let input = std::fs::read_to_string(path)
                         .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+                    if is_odx(&input) {
+                        let db = openlaunch_core::odx::OdxDatabase::parse(&input)?;
+                        let service = db
+                            .services
+                            .iter()
+                            .find(|s| {
+                                s.short_name.eq_ignore_ascii_case(id) || s.id == *id
+                            })
+                            .ok_or_else(|| {
+                                Error::Protocol(format!(
+                                    "unknown service function '{id}' (try: functions {})",
+                                    brand.id
+                                ))
+                            })?;
+                        let action = match args.get(3) {
+                            Some(raw) => FunctionAction::parse(raw).ok_or_else(|| {
+                                Error::Protocol(format!(
+                                    "unknown function action '{raw}' (run|start|stop|status)"
+                                ))
+                            })?,
+                            None => FunctionAction::Run,
+                        };
+                        let ecu_override = match args.get(4) {
+                            Some(raw) => Some(raw.parse::<usize>().map_err(|_| {
+                                Error::Protocol(format!("bad ecu_index '{raw}'"))
+                            })?),
+                            None => None,
+                        };
+                        let ecu_idx = ecu_override.unwrap_or(0);
+                        let ecu = brand.ecus.get(ecu_idx).ok_or_else(|| {
+                            Error::Protocol(format!("ecu_index {ecu_idx} out of range"))
+                        })?;
+                        let service_action =
+                            openlaunch_core::ddt4all_ecu::ServiceAction::from(action);
+                        let category = if service.semantic.is_empty() {
+                            "service".to_string()
+                        } else {
+                            service.semantic.to_ascii_lowercase()
+                        };
+                        let mut transport = open_transport(parsed, brand)?;
+                        let mut client = make_client(&mut transport, parsed);
+                        let run = db.run_service(
+                            &mut client,
+                            service,
+                            ecu.request_id,
+                            service_action,
+                        )?;
+                        let items_json: Vec<String> = run
+                            .readings
+                            .iter()
+                            .map(|item| {
+                                format!(
+                                    "{{\"name\":\"{}\",\"raw_value\":{},\"text\":\"{}\"}}",
+                                    esc(&item.name),
+                                    item.raw_value,
+                                    esc(&item.text)
+                                )
+                            })
+                            .collect();
+                        return Ok(format!(
+                            "{{\"command\":\"function\",\"source\":\"odx\",\"brand\":\"{}\",\"mode\":\"{}\",\"id\":\"{}\",\"name\":\"{}\",\"category\":\"{}\",\"routine_id\":{},\"ecu_index\":{},\"ecu_name\":\"{}\",\"action\":\"{}\",\"status\":{},\"response\":\"{}\",\"items\":[{}]}}",
+                            esc(brand.id),
+                            parsed.mode.as_str(),
+                            esc(&run.service_name),
+                            esc(&run.service_name),
+                            esc(&category),
+                            match run.routine_id {
+                                Some(rid) => format!("\"0x{rid:04X}\""),
+                                None => "null".to_string(),
+                            },
+                            ecu_idx,
+                            esc(ecu.name),
+                            service_action.as_str(),
+                            run.status,
+                            hex_spaced(&run.response),
+                            items_json.join(",")
+                        ));
+                    }
                     let db = load_ecu_db(&input)?;
                     if let Some(request) = db.request_by_name(id) {
                         let action = match args.get(3) {
@@ -2145,6 +2268,23 @@ fn run(parsed: &Parsed) -> Result<String> {
                                 })?;
                         imported_defs = command.to_signal_defs();
                         imported_bit_defs = command.to_bit_signal_defs();
+                    }
+                    LoadedImported::Odx(db) => {
+                        let service = db
+                            .services
+                            .iter()
+                            .find(|s| {
+                                let (b, t) = db.service_signals(s);
+                                !b.is_empty() || !t.is_empty()
+                            })
+                            .ok_or_else(|| {
+                                Error::Protocol(format!(
+                                    "no service with convertible signals in ECU file {path}"
+                                ))
+                            })?;
+                        let (defs, bit_defs) = db.service_signals(service);
+                        imported_defs = defs;
+                        imported_bit_defs = bit_defs;
                     }
                 }
                 if imported_defs.is_empty() && imported_bit_defs.is_empty() {
@@ -4113,6 +4253,35 @@ mod tests {
         assert_eq!(status, 200);
         assert!(resp.contains("\"imported\":{"), "{resp}");
         assert!(resp.contains("rpm"), "{resp}");
+    }
+
+    #[test]
+    fn functions_catalog_includes_odx_routines() {
+        let dir = std::env::temp_dir();
+        let odx_path = dir.join("openlaunch-web-smoke.odx-d");
+        std::fs::write(
+            &odx_path,
+            r##"<ODX><DIAG-LAYER-CONTAINER><BASE-VARIANTS><BASE-VARIANT><SHORT-NAME>EMS_TEST</SHORT-NAME><DIAG-DATA-DICTIONARY><DATA-OBJECT-PROPS><DATA-OBJECT-PROP ID="ems.DOP.rpm"><SHORT-NAME>rpm</SHORT-NAME><COMPU-METHOD><CATEGORY>LINEAR</CATEGORY><COMPU-INTERNAL-TO-PHYS><COMPU-SCALES><COMPU-SCALE><LOWER-LIMIT>0</LOWER-LIMIT><UPPER-LIMIT>65535</UPPER-LIMIT><FACTOR>1</FACTOR><DENOMINATOR>4</DENOMINATOR></COMPU-SCALE></COMPU-SCALES></COMPU-INTERNAL-TO-PHYS></COMPU-METHOD><DIAG-CODED-TYPE BASE-DATA-TYPE="A_UINT32"><BIT-LENGTH>16</BIT-LENGTH></DIAG-CODED-TYPE><PHYSICAL-TYPE BASE-DATA-TYPE="A_UINT32" /><UNIT-REF ID-REF="ems.unit.rpm" /></DATA-OBJECT-PROP><DATA-OBJECT-PROP ID="ems.DOP.flag"><SHORT-NAME>flag</SHORT-NAME><COMPU-METHOD><CATEGORY>IDENTICAL</CATEGORY></COMPU-METHOD><DIAG-CODED-TYPE BASE-DATA-TYPE="A_UINT32"><BIT-LENGTH>4</BIT-LENGTH></DIAG-CODED-TYPE><PHYSICAL-TYPE BASE-DATA-TYPE="A_UINT32" /></DATA-OBJECT-PROP></DATA-OBJECT-PROPS></DIAG-DATA-DICTIONARY><REQUESTS><REQUEST ID="ems.RQ.read_rpm"><SHORT-NAME>read_rpm</SHORT-NAME><PARAMS><PARAM xsi:type="CODED-CONST"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>34</CODED-VALUE></PARAM><PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_hi</SHORT-NAME><BYTE-POSITION>1</BYTE-POSITION><CODED-VALUE>32</CODED-VALUE></PARAM><PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_lo</SHORT-NAME><BYTE-POSITION>2</BYTE-POSITION><CODED-VALUE>1</CODED-VALUE></PARAM></PARAMS></REQUEST><REQUEST ID="ems.RQ.oil_reset"><SHORT-NAME>oil_reset</SHORT-NAME><PARAMS><PARAM xsi:type="CODED-CONST"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>49</CODED-VALUE></PARAM><PARAM xsi:type="CODED-CONST"><SHORT-NAME>sub</SHORT-NAME><BYTE-POSITION>1</BYTE-POSITION><CODED-VALUE>1</CODED-VALUE></PARAM><PARAM xsi:type="CODED-CONST"><SHORT-NAME>rid_hi</SHORT-NAME><BYTE-POSITION>2</BYTE-POSITION><CODED-VALUE>255</CODED-VALUE></PARAM><PARAM xsi:type="CODED-CONST"><SHORT-NAME>rid_lo</SHORT-NAME><BYTE-POSITION>3</BYTE-POSITION><CODED-VALUE>0</CODED-VALUE></PARAM><PARAM xsi:type="VALUE"><SHORT-NAME>confirm</SHORT-NAME><BYTE-POSITION>4</BYTE-POSITION><DOP-REF ID-REF="ems.DOP.flag"/></PARAM></PARAMS></REQUEST></REQUESTS><POS-RESPONSES><POS-RESPONSE ID="ems.PR.read_rpm"><SHORT-NAME>read_rpm</SHORT-NAME><PARAMS><PARAM xsi:type="CODED-CONST"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>98</CODED-VALUE></PARAM><PARAM xsi:type="VALUE"><SHORT-NAME>rpm</SHORT-NAME><BYTE-POSITION>3</BYTE-POSITION><DOP-REF ID-REF="ems.DOP.rpm"/></PARAM></PARAMS></POS-RESPONSE></POS-RESPONSES><DIAG-SERVICES><DIAG-SERVICE ID="ems.service.read_rpm" SEMANTIC="READ"><SHORT-NAME>read_rpm</SHORT-NAME><REQUEST-REF ID-REF="ems.RQ.read_rpm"/><POS-RESPONSE-REFS><POS-RESPONSE-REF ID-REF="ems.PR.read_rpm"/></POS-RESPONSE-REFS></DIAG-SERVICE><DIAG-SERVICE ID="ems.service.oil_reset" SEMANTIC="ROUTINE"><SHORT-NAME>oil_reset</SHORT-NAME><REQUEST-REF ID-REF="ems.RQ.oil_reset"/></DIAG-SERVICE></DIAG-SERVICES></BASE-VARIANT></BASE-VARIANTS><UNITS><UNIT ID="ems.unit.rpm"><SHORT-NAME>rpm</SHORT-NAME></UNIT></UNITS></DIAG-LAYER-CONTAINER></ODX>"##,
+        )
+        .unwrap();
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.ecu_file = Some(odx_path.display().to_string());
+
+        parsed.args = ["functions", "renault"].iter().map(|s| s.to_string()).collect();
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"source\":\"odx\""), "catalog missing odx entries: {out}");
+        assert!(out.contains("\"oil_reset\""), "catalog missing oil_reset: {out}");
+        assert!(out.contains("\"routine_id\":\"0xFF00\""), "routine id missing: {out}");
+
+        parsed.args = ["function", "renault", "oil_reset"].iter().map(|s| s.to_string()).collect();
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"source\":\"odx\""), "function run not odx: {out}");
+        assert!(out.contains("\"status\":1"), "routine status missing: {out}");
+
+        parsed.args = ["live", "renault", "0"].iter().map(|s| s.to_string()).collect();
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("rpm"), "live odx missing rpm: {out}");
+        let _ = std::fs::remove_file(&odx_path);
     }
 
     #[test]

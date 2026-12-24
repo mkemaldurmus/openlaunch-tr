@@ -674,6 +674,12 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- live-odx path/to/database.od
 # Execute a service end-to-end (guided session/security with the
 # --seedkey deriver, payload built from ODX parameters, response decoded):
 cargo run -p openlaunch-cli --bin openlaunch-cli -- run-odx path/to/database.odx-d renault 0 oil_reset start
+# ODX files also work through the unified --ecu-file path (auto-detected
+# alongside ddt4all/OBDb): routine services join the `functions` catalog
+# with source "odx", run via the generic `function` fallback, and feed
+# the health report imported section and `live`:
+cargo run -p openlaunch-cli --bin openlaunch-cli -- functions renault --ecu-file path/to/database.odx-d
+cargo run -p openlaunch-cli --bin openlaunch-cli -- function renault oil_reset --ecu-file path/to/database.odx-d
 ```
 
 ## License

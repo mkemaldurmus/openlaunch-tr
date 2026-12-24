@@ -92,6 +92,7 @@ pub struct ImportedHealth {
 pub enum ImportedSource<'a> {
     Ddt4all(&'a EcuDatabase),
     Obdb(&'a crate::obdb::ObdbFile),
+    Odx(&'a crate::odx::OdxDatabase),
 }
 
 /// Complete read-only vehicle health report.
@@ -192,6 +193,9 @@ pub fn read_imported_live<T: Transport>(
     let db = match source {
         ImportedSource::Obdb(file) => {
             return read_imported_obdb_live(transport, brand, mode, file);
+        }
+        ImportedSource::Odx(db) => {
+            return read_imported_odx_live(transport, brand, mode, db);
         }
         ImportedSource::Ddt4all(db) => db,
     };
@@ -347,6 +351,79 @@ pub fn read_imported_obdb_live<T: Transport>(
             did,
             readings: Vec::new(),
             error: Some(e.to_string()),
+        },
+    }
+}
+
+/// Read an ODX file's first service with convertible signals against
+/// the primary pack ECU (the skeleton carries no CAN addressing).
+pub fn read_imported_odx_live<T: Transport>(
+    transport: &mut T,
+    brand: &'static BrandProfile,
+    mode: SafetyMode,
+    db: &crate::odx::OdxDatabase,
+) -> ImportedHealth {
+    let ecu_index = 0;
+    let ecu = &brand.ecus[ecu_index];
+    let base = ImportedHealth {
+        ecu_name: db.ecu_name.clone(),
+        ecu_index,
+        request_name: String::new(),
+        did: None,
+        readings: Vec::new(),
+        error: None,
+    };
+    let Some(service) = db.services.iter().find(|s| {
+        let (byte_defs, bit_defs) = db.service_signals(s);
+        !byte_defs.is_empty() || !bit_defs.is_empty()
+    }) else {
+        return ImportedHealth {
+            error: Some("no service with convertible signals in ODX file".into()),
+            ..base
+        };
+    };
+    let (defs, bit_defs) = db.service_signals(service);
+    let did = defs
+        .first()
+        .map(|d| d.did)
+        .or_else(|| bit_defs.first().map(|d| d.did));
+    let def_refs: Vec<&crate::signals::SignalDef> = defs.iter().collect();
+    let mut uds = UdsClient::new(transport, mode);
+    let byte_readings = if defs.is_empty() {
+        Ok(Vec::new())
+    } else {
+        crate::signals::read_live_signals(&mut uds, ecu.request_id, &def_refs)
+    };
+    match byte_readings {
+        Ok(readings) => {
+            let mut all: Vec<ImportedReading> = readings
+                .iter()
+                .map(|r| ImportedReading {
+                    did: r.def.did,
+                    name: r.def.name.to_string(),
+                    value: if r.value.is_finite() {
+                        Some(r.value)
+                    } else {
+                        None
+                    },
+                    unit: r.def.unit.to_string(),
+                    text: r.text.clone(),
+                    raw_value: r.raw_value,
+                })
+                .collect();
+            extend_with_bit_readings(&mut uds, ecu.request_id, &bit_defs, &mut all);
+            ImportedHealth {
+                request_name: service.short_name.clone(),
+                did,
+                readings: all,
+                ..base
+            }
+        }
+        Err(e) => ImportedHealth {
+            request_name: service.short_name.clone(),
+            did,
+            error: Some(e.to_string()),
+            ..base
         },
     }
 }
@@ -1664,6 +1741,30 @@ mod tests {
         assert!(text.contains("\"obdex_title\""), "json missing obdex_title");
         let html = render_html_report(&report);
         assert!(html.contains("Ignition coil faulty"), "html missing cause");
+    }
+
+    #[test]
+    fn health_report_with_odx_imported_signals() {
+        let brand = by_id("renault").unwrap();
+        let db = crate::odx::OdxDatabase::parse(
+            "<ODX><DIAG-LAYER-CONTAINER><BASE-VARIANTS><BASE-VARIANT><SHORT-NAME>EMS_TEST</SHORT-NAME><DIAG-DATA-DICTIONARY><DATA-OBJECT-PROPS><DATA-OBJECT-PROP ID=\"ems.DOP.rpm\"><SHORT-NAME>rpm</SHORT-NAME><COMPU-METHOD><CATEGORY>LINEAR</CATEGORY><COMPU-INTERNAL-TO-PHYS><COMPU-SCALES><COMPU-SCALE><LOWER-LIMIT>0</LOWER-LIMIT><UPPER-LIMIT>65535</UPPER-LIMIT><FACTOR>1</FACTOR><DENOMINATOR>4</DENOMINATOR></COMPU-SCALE></COMPU-SCALES></COMPU-INTERNAL-TO-PHYS></COMPU-METHOD><DIAG-CODED-TYPE BASE-DATA-TYPE=\"A_UINT32\"><BIT-LENGTH>16</BIT-LENGTH></DIAG-CODED-TYPE><PHYSICAL-TYPE BASE-DATA-TYPE=\"A_UINT32\" /><UNIT-REF ID-REF=\"ems.unit.rpm\" /></DATA-OBJECT-PROP></DATA-OBJECT-PROPS></DIAG-DATA-DICTIONARY><REQUESTS><REQUEST ID=\"ems.RQ.read_rpm\"><SHORT-NAME>read_rpm</SHORT-NAME><PARAMS><PARAM xsi:type=\"CODED-CONST\"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>34</CODED-VALUE></PARAM><PARAM xsi:type=\"CODED-CONST\"><SHORT-NAME>did_hi</SHORT-NAME><BYTE-POSITION>1</BYTE-POSITION><CODED-VALUE>32</CODED-VALUE></PARAM><PARAM xsi:type=\"CODED-CONST\"><SHORT-NAME>did_lo</SHORT-NAME><BYTE-POSITION>2</BYTE-POSITION><CODED-VALUE>1</CODED-VALUE></PARAM></PARAMS></REQUEST></REQUESTS><POS-RESPONSES><POS-RESPONSE ID=\"ems.PR.read_rpm\"><SHORT-NAME>read_rpm</SHORT-NAME><PARAMS><PARAM xsi:type=\"CODED-CONST\"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>98</CODED-VALUE></PARAM><PARAM xsi:type=\"VALUE\"><SHORT-NAME>rpm</SHORT-NAME><BYTE-POSITION>3</BYTE-POSITION><DOP-REF ID-REF=\"ems.DOP.rpm\"/></PARAM></PARAMS></POS-RESPONSE></POS-RESPONSES><DIAG-SERVICES><DIAG-SERVICE ID=\"ems.service.read_rpm\" SEMANTIC=\"READ\"><SHORT-NAME>read_rpm</SHORT-NAME><REQUEST-REF ID-REF=\"ems.RQ.read_rpm\"/><POS-RESPONSE-REFS><POS-RESPONSE-REF ID-REF=\"ems.PR.read_rpm\"/></POS-RESPONSE-REFS></DIAG-SERVICE></DIAG-SERVICES></BASE-VARIANT></BASE-VARIANTS><UNITS><UNIT ID=\"ems.unit.rpm\"><SHORT-NAME>rpm</SHORT-NAME></UNIT></UNITS></DIAG-LAYER-CONTAINER></ODX>",
+        )
+        .unwrap();
+        let mut mock = MockTransport::new(brand);
+        let report = build_health_report_with_imported(
+            &mut mock,
+            brand,
+            SafetyMode::Simulation,
+            Some(ImportedSource::Odx(&db)),
+        );
+        let imp = report.imported.as_ref().expect("imported section");
+        assert_eq!(imp.ecu_name, "EMS_TEST");
+        assert_eq!(imp.did, Some(0x2001));
+        assert!(imp.error.is_none(), "imported error: {:?}", imp.error);
+        assert_eq!(imp.readings.len(), 1);
+        assert_eq!(imp.readings[0].name, "rpm");
+        assert!(imp.readings[0].text.ends_with("rpm"));
+        assert!(report.to_json_string().contains("\"imported\":{"));
     }
 
     #[test]
