@@ -18,9 +18,10 @@
 
 use crate::automotive9::Auto9Db;
 use crate::dbc::DbcDatabase;
-use crate::json::Json;
+use crate::json::{self, Json};
 use crate::obdb::ObdbFile;
 use crate::transport::{Error, Result};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// Priority tier: A = mainstream Turkey-market families (brand-gate
@@ -586,6 +587,543 @@ pub fn ford_dtc_lookup(auto9: &Auto9Db, code: &str) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+fn read_text_lossy_ford(path: &Path) -> Result<String> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| Error::Io(format!("read {}: {e}", path.display())))?;
+    Ok(match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+    })
+}
+
+fn find_file_named_ford(root: &Path, filename: &str) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(root).ok()?;
+    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    paths.sort();
+    for path in &paths {
+        if path.is_file()
+            && path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(filename))
+        {
+            return Some(path.clone());
+        }
+    }
+    for path in &paths {
+        if path.is_dir() {
+            if let Some(found) = find_file_named_ford(path, filename) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// One AsBuilt block row from `data/ford/cyanlabs/asbuilt_blocks.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FordAsBuiltBlock {
+    pub address: String,
+    pub text: String,
+}
+
+/// One CyanLabs AsBuilt module database.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FordAsBuiltModule {
+    pub slug: String,
+    pub url: String,
+    pub declared_count: usize,
+    pub blocks: Vec<FordAsBuiltBlock>,
+}
+
+/// Parsed CyanLabs `asbuilt_blocks.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FordAsBuiltDataset {
+    pub source: String,
+    pub modules: Vec<FordAsBuiltModule>,
+}
+
+impl FordAsBuiltDataset {
+    pub fn block_count(&self) -> usize {
+        self.modules.iter().map(|m| m.blocks.len()).sum()
+    }
+
+    pub fn unique_addresses(&self) -> usize {
+        let mut set = BTreeSet::new();
+        for module in &self.modules {
+            for block in &module.blocks {
+                set.insert(block.address.as_str());
+            }
+        }
+        set.len()
+    }
+
+    pub fn summary_json(&self) -> Json {
+        Json::Object(vec![
+            ("source".into(), Json::String(self.source.clone())),
+            ("modules".into(), Json::Number(self.modules.len() as f64)),
+            ("blocks".into(), Json::Number(self.block_count() as f64)),
+            (
+                "unique_addresses".into(),
+                Json::Number(self.unique_addresses() as f64),
+            ),
+        ])
+    }
+
+    pub fn find_module(&self, slug: &str) -> Option<&FordAsBuiltModule> {
+        self.modules
+            .iter()
+            .find(|m| m.slug.eq_ignore_ascii_case(slug.trim()))
+    }
+
+    /// Case-insensitive substring search over module slug, address and text
+    /// (address-only queries like `7D0-01-01` match). Limit 0 = unlimited.
+    pub fn search_blocks<'a>(
+        &'a self,
+        query: &str,
+        limit: usize,
+    ) -> Vec<(&'a str, &'a FordAsBuiltBlock)> {
+        let q = query.trim().to_ascii_lowercase();
+        let mut out = Vec::new();
+        for module in &self.modules {
+            let module_hit = !q.is_empty() && module.slug.to_ascii_lowercase().contains(&q);
+            for block in &module.blocks {
+                if q.is_empty()
+                    || module_hit
+                    || block.address.to_ascii_lowercase().contains(&q)
+                    || block.text.to_ascii_lowercase().contains(&q)
+                {
+                    out.push((module.slug.as_str(), block));
+                    if limit > 0 && out.len() >= limit {
+                        return out;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn blocks_for_address(&self, address: &str) -> Vec<(&str, &FordAsBuiltBlock)> {
+        let wanted = address.trim().to_ascii_uppercase();
+        if wanted.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for module in &self.modules {
+            for block in &module.blocks {
+                if block.address.eq_ignore_ascii_case(&wanted) {
+                    out.push((module.slug.as_str(), block));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Parse `cyanlabs/asbuilt_blocks.json`.
+pub fn parse_cyanlabs_asbuilt_blocks(text: &str) -> Result<FordAsBuiltDataset> {
+    let root = json::parse(text)?;
+    let items = root
+        .get("modules")
+        .and_then(Json::as_array)
+        .ok_or_else(|| Error::Protocol("cyanlabs asbuilt: missing modules array".into()))?;
+    let mut modules = Vec::new();
+    for item in items {
+        if item.as_object().is_none() {
+            continue;
+        }
+        let mut blocks = Vec::new();
+        for block in item
+            .get("blocks")
+            .and_then(Json::as_array)
+            .unwrap_or(&[])
+        {
+            if block.as_object().is_none() {
+                continue;
+            }
+            let address = block
+                .get("address")
+                .and_then(Json::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let text = block
+                .get("text")
+                .and_then(Json::as_str)
+                .unwrap_or("")
+                .to_string();
+            if address.is_empty() || text.is_empty() {
+                continue;
+            }
+            blocks.push(FordAsBuiltBlock { address, text });
+        }
+        let declared_count = item
+            .get("block_count")
+            .and_then(Json::as_f64)
+            .filter(|v| *v >= 0.0)
+            .map(|v| v as usize)
+            .unwrap_or(blocks.len());
+        modules.push(FordAsBuiltModule {
+            slug: item
+                .get("slug")
+                .and_then(Json::as_str)
+                .unwrap_or("")
+                .to_string(),
+            url: item
+                .get("url")
+                .and_then(Json::as_str)
+                .unwrap_or("")
+                .to_string(),
+            declared_count,
+            blocks,
+        });
+    }
+    Ok(FordAsBuiltDataset {
+        source: root
+            .get("source")
+            .and_then(Json::as_str)
+            .unwrap_or("")
+            .to_string(),
+        modules,
+    })
+}
+
+/// Locate and parse `asbuilt_blocks.json` under `root`.
+pub fn load_cyanlabs_asbuilt(root: &str) -> Result<FordAsBuiltDataset> {
+    let base = Path::new(root);
+    if !base.is_dir() {
+        return Err(Error::Io(format!("stat {root}: not a directory")));
+    }
+    let path = find_file_named_ford(base, "asbuilt_blocks.json")
+        .ok_or_else(|| Error::Protocol(format!("asbuilt_blocks.json not found under {root}")))?;
+    parse_cyanlabs_asbuilt_blocks(&read_text_lossy_ford(&path)?)
+}
+
+/// One Mazda DTC code from LibreTuner `codes.xml`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MazdaCodeEntry {
+    pub code: String,
+    pub description: String,
+}
+
+impl MazdaCodeEntry {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("code".into(), Json::String(self.code.clone())),
+            (
+                "description".into(),
+                Json::String(self.description.clone()),
+            ),
+        ])
+    }
+}
+
+/// Parse LibreTuner `codes.xml` (`<codes><code code="B1200">…</code>…`).
+pub fn parse_mazda_codes_xml(text: &str) -> Result<Vec<MazdaCodeEntry>> {
+    let root = crate::xml::parse(text)?;
+    let mut out = Vec::new();
+    for element in root.find_all("code") {
+        let code = element.attr("code").unwrap_or("").trim();
+        let description = element.text_trimmed().trim();
+        if code.is_empty() || description.is_empty() {
+            continue;
+        }
+        out.push(MazdaCodeEntry {
+            code: code.to_string(),
+            description: description.to_string(),
+        });
+    }
+    if out.is_empty() {
+        return Err(Error::Protocol(
+            "mazda codes.xml: no <code code=...> entries found".into(),
+        ));
+    }
+    Ok(out)
+}
+
+/// One table entry inside a LibreTuner Mazda definition JSON.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MazdaTable {
+    pub key: String,
+    pub name: String,
+    pub category: String,
+    pub datatype: String,
+    pub width: Option<usize>,
+    pub height: Option<usize>,
+}
+
+/// One parsed LibreTuner Mazda definition file (`definitions/<dir>/<file>.json`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MazdaDefinition {
+    pub path: String,
+    pub id: String,
+    pub name: String,
+    pub tables: Vec<MazdaTable>,
+    pub axes: usize,
+    pub identifiers: usize,
+    pub checksums: usize,
+}
+
+impl MazdaDefinition {
+    pub fn summary_json(&self) -> Json {
+        Json::Object(vec![
+            ("path".into(), Json::String(self.path.clone())),
+            ("id".into(), Json::String(self.id.clone())),
+            ("name".into(), Json::String(self.name.clone())),
+            ("tables".into(), Json::Number(self.tables.len() as f64)),
+            ("axes".into(), Json::Number(self.axes as f64)),
+            (
+                "identifiers".into(),
+                Json::Number(self.identifiers as f64),
+            ),
+            ("checksums".into(), Json::Number(self.checksums as f64)),
+        ])
+    }
+}
+
+fn container_len(value: Option<&Json>) -> usize {
+    match value {
+        Some(Json::Array(items)) => items.len(),
+        Some(Json::Object(items)) => items.len(),
+        _ => 0,
+    }
+}
+
+/// Parse one LibreTuner Mazda definition JSON (`path` is stored verbatim).
+pub fn parse_mazda_definition_json(path: &str, text: &str) -> Result<MazdaDefinition> {
+    let root = json::parse(text)?;
+    if root.as_object().is_none() {
+        return Err(Error::Protocol(format!(
+            "mazda definition {path}: expected JSON object"
+        )));
+    }
+    let mut tables = Vec::new();
+    if let Some(Json::Object(entries)) = root.get("tables") {
+        for (key, value) in entries {
+            let name = value
+                .get("name")
+                .and_then(Json::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(key.as_str())
+                .to_string();
+            let num = |field: &str| -> Option<usize> {
+                value
+                    .get(field)
+                    .and_then(Json::as_f64)
+                    .filter(|v| *v >= 0.0)
+                    .map(|v| v as usize)
+            };
+            tables.push(MazdaTable {
+                key: key.clone(),
+                name,
+                category: value
+                    .get("category")
+                    .and_then(Json::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                datatype: value
+                    .get("datatype")
+                    .and_then(Json::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                width: num("width"),
+                height: num("height"),
+            });
+        }
+    }
+    let id = root
+        .get("id")
+        .and_then(Json::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(path)
+        .to_string();
+    let name = root
+        .get("name")
+        .and_then(Json::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&id)
+        .to_string();
+    Ok(MazdaDefinition {
+        path: path.to_string(),
+        id,
+        name,
+        tables,
+        axes: container_len(root.get("axes")),
+        identifiers: container_len(root.get("identifiers")),
+        checksums: container_len(root.get("checksums")),
+    })
+}
+
+/// Parsed Mazda LibreTuner corpus (DTC XML + definitions). `index` maps codes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MazdaLibreTunerDataset {
+    pub codes: Vec<MazdaCodeEntry>,
+    pub definitions: Vec<MazdaDefinition>,
+}
+
+impl MazdaLibreTunerDataset {
+    pub fn table_count(&self) -> usize {
+        self.definitions.iter().map(|d| d.tables.len()).sum()
+    }
+
+    pub fn axis_count(&self) -> usize {
+        self.definitions.iter().map(|d| d.axes).sum()
+    }
+
+    pub fn identifier_count(&self) -> usize {
+        self.definitions.iter().map(|d| d.identifiers).sum()
+    }
+
+    pub fn checksum_count(&self) -> usize {
+        self.definitions.iter().map(|d| d.checksums).sum()
+    }
+
+    pub fn summary_json(&self) -> Json {
+        Json::Object(vec![
+            ("codes".into(), Json::Number(self.codes.len() as f64)),
+            (
+                "definitions".into(),
+                Json::Number(self.definitions.len() as f64),
+            ),
+            ("tables".into(), Json::Number(self.table_count() as f64)),
+            ("axes".into(), Json::Number(self.axis_count() as f64)),
+            (
+                "identifiers".into(),
+                Json::Number(self.identifier_count() as f64),
+            ),
+            (
+                "checksums".into(),
+                Json::Number(self.checksum_count() as f64),
+            ),
+        ])
+    }
+
+    pub fn lookup_code(&self, code: &str) -> Option<&str> {
+        let wanted = code.trim();
+        self.codes
+            .iter()
+            .find(|c| c.code.eq_ignore_ascii_case(wanted))
+            .map(|c| c.description.as_str())
+    }
+
+    pub fn search_codes(&self, query: &str, limit: usize) -> Vec<&MazdaCodeEntry> {
+        let q = query.trim().to_ascii_lowercase();
+        self.codes
+            .iter()
+            .filter(|c| {
+                q.is_empty()
+                    || c.code.to_ascii_lowercase().contains(&q)
+                    || c.description.to_ascii_lowercase().contains(&q)
+            })
+            .take(if limit == 0 { usize::MAX } else { limit })
+            .collect()
+    }
+
+    pub fn find_definition(&self, query: &str) -> Option<&MazdaDefinition> {
+        let q = query.trim();
+        self.definitions.iter().find(|d| {
+            d.id.eq_ignore_ascii_case(q)
+                || d.path.eq_ignore_ascii_case(q)
+                || d.name.eq_ignore_ascii_case(q)
+        })
+    }
+
+    pub fn definitions_in_dir(&self, dir: &str) -> Vec<&MazdaDefinition> {
+        let prefix = format!("{}/", dir.trim().trim_end_matches('/'));
+        self.definitions
+            .iter()
+            .filter(|d| d.path.starts_with(&prefix))
+            .collect()
+    }
+
+    pub fn search_tables<'a>(
+        &'a self,
+        query: &str,
+        limit: usize,
+    ) -> Vec<(&'a MazdaDefinition, &'a MazdaTable)> {
+        let q = query.trim().to_ascii_lowercase();
+        let mut out = Vec::new();
+        for definition in &self.definitions {
+            let def_hit = !q.is_empty()
+                && (definition.id.to_ascii_lowercase().contains(&q)
+                    || definition.name.to_ascii_lowercase().contains(&q)
+                    || definition.path.to_ascii_lowercase().contains(&q));
+            for table in &definition.tables {
+                if q.is_empty()
+                    || def_hit
+                    || table.key.to_ascii_lowercase().contains(&q)
+                    || table.name.to_ascii_lowercase().contains(&q)
+                    || table.category.to_ascii_lowercase().contains(&q)
+                    || table.datatype.to_ascii_lowercase().contains(&q)
+                {
+                    out.push((definition, table));
+                    if limit > 0 && out.len() >= limit {
+                        return out;
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Locate and parse LibreTuner Mazda resources under `root` (finds
+/// `codes.xml` and its sibling `definitions/**/*.json`).
+pub fn load_libretuner_mazda(root: &str) -> Result<MazdaLibreTunerDataset> {
+    let base = Path::new(root);
+    if !base.is_dir() {
+        return Err(Error::Io(format!("stat {root}: not a directory")));
+    }
+    let codes_path = find_file_named_ford(base, "codes.xml")
+        .ok_or_else(|| Error::Protocol(format!("codes.xml not found under {root}")))?;
+    let resources = codes_path
+        .parent()
+        .ok_or_else(|| Error::Protocol("codes.xml has no parent directory".into()))?;
+    let codes = parse_mazda_codes_xml(&read_text_lossy_ford(&codes_path)?)?;
+    let defs_dir = resources.join("definitions");
+    if !defs_dir.is_dir() {
+        return Err(Error::Protocol(format!(
+            "definitions directory not found next to {}",
+            codes_path.display()
+        )));
+    }
+    let mut files = Vec::new();
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+        let entries = std::fs::read_dir(dir)
+            .map_err(|e| Error::Io(format!("read_dir {}: {e}", dir.display())))?;
+        let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        paths.sort();
+        for path in paths {
+            if path.is_dir() {
+                walk(&path, out)?;
+            } else if path.is_file()
+                && path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+            {
+                out.push(path);
+            }
+        }
+        Ok(())
+    }
+    walk(&defs_dir, &mut files)?;
+    let mut definitions = Vec::new();
+    for path in files {
+        let rel = path
+            .strip_prefix(&defs_dir)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let text = read_text_lossy_ford(&path)?;
+        definitions.push(parse_mazda_definition_json(&rel, &text)?);
+    }
+    Ok(MazdaLibreTunerDataset {
+        codes,
+        definitions,
+    })
 }
 
 #[cfg(test)]
@@ -1224,6 +1762,188 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
             } else if path.is_file() {
                 out.push(path);
             }
+        }
+    }
+
+    #[test]
+    fn cyanlabs_asbuilt_parser_and_search() {
+        let parsed = parse_cyanlabs_asbuilt_blocks(
+            r#"{"source":"https://cyanlabs.net/asbuilt-db/","modules":[
+              {"slug":"sync-4","url":"https://cyanlabs.net/x/","block_count":2,"blocks":[
+                {"address":"7D0-01-01","text":"7D0-01-01 * xxx-xxxx-xx-- Lo"},
+                {"address":"7D0-01-02","text":"7D0-01-02: Values 0=Disabled, 1=Enabled"}]},
+              {"slug":"empty","url":"","block_count":0,"blocks":[]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.modules.len(), 2);
+        assert_eq!(parsed.block_count(), 2);
+        assert_eq!(parsed.unique_addresses(), 2);
+        assert_eq!(parsed.find_module("SYNC-4").unwrap().declared_count, 2);
+        assert_eq!(parsed.search_blocks("7d0-01-01", 0).len(), 1);
+        assert_eq!(parsed.search_blocks("enabled", 0).len(), 1);
+        assert_eq!(parsed.search_blocks("", 1).len(), 1);
+        assert_eq!(parsed.blocks_for_address("7d0-01-02").len(), 1);
+        assert!(parsed.blocks_for_address("").is_empty());
+        assert_eq!(parsed.summary_json().get("modules").and_then(Json::as_u32), Some(2));
+        assert!(parse_cyanlabs_asbuilt_blocks("{}").is_err());
+        assert!(parse_cyanlabs_asbuilt_blocks("{bad").is_err());
+
+        let tmp = std::env::temp_dir().join(format!(
+            "openlaunch-ford-cyanlabs-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("cyanlabs")).unwrap();
+        std::fs::write(
+            tmp.join("cyanlabs").join("asbuilt_blocks.json"),
+            r#"{"source":"fixture","modules":[{"slug":"m1","url":"","block_count":1,"blocks":[{"address":"720-01-01","text":"720-01-01: Value"}]}]}"#,
+        )
+        .unwrap();
+        let loaded = load_cyanlabs_asbuilt(&tmp.to_string_lossy()).unwrap();
+        assert_eq!(loaded.modules.len(), 1);
+        assert_eq!(loaded.block_count(), 1);
+        assert!(load_cyanlabs_asbuilt("/no-such-cyanlabs-dir").is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        for base in ["data/ford", "../../data/ford"] {
+            let dir = Path::new(base);
+            if !dir.is_dir() {
+                continue;
+            }
+            let data = load_cyanlabs_asbuilt(base).unwrap();
+            assert_eq!(data.source, "https://cyanlabs.net/asbuilt-db/");
+            assert_eq!(data.modules.len(), 55);
+            assert_eq!(data.block_count(), 8214);
+            assert_eq!(data.unique_addresses(), 333);
+            assert!(data
+                .modules
+                .iter()
+                .all(|m| m.declared_count == m.blocks.len()));
+            assert!(data.modules.iter().all(|m| m
+                .blocks
+                .iter()
+                .all(|b| b.address.len() == 9 && b.address.as_bytes()[3] == b'-')));
+            let sync4 = data.find_module("sync-4-apim-database-2024").unwrap();
+            assert_eq!(sync4.blocks.len(), 432);
+            assert!(!data.blocks_for_address("7D0-01-01").is_empty());
+            assert_eq!(data.search_blocks("7D0-01-01", 1).len(), 1);
+            assert!(!data.search_blocks("SDSP", 1).is_empty());
+            eprintln!(
+                "cyanlabs asbuilt smoke: modules={} blocks={} unique_addresses={}",
+                data.modules.len(),
+                data.block_count(),
+                data.unique_addresses()
+            );
+            break;
+        }
+    }
+
+    #[test]
+    fn mazda_libretuner_codes_and_definitions_parser() {
+        let codes = parse_mazda_codes_xml(
+            r#"<codes><code code="B1200">Climate Control Pushbutton Circuit Failure</code><code code="P0BDC">Inverter &amp; Sensor</code></codes>"#,
+        )
+        .unwrap();
+        assert_eq!(codes.len(), 2);
+        assert_eq!(codes[0].code, "B1200");
+        assert_eq!(codes[1].description, "Inverter & Sensor");
+        assert!(parse_mazda_codes_xml("<codes></codes>").is_err());
+        assert!(parse_mazda_codes_xml("<codes>").is_err());
+
+        let def = parse_mazda_definition_json(
+            "mx5_nc/L831ED.json",
+            r#"{"id":"L831ED","name":"L831ED","axes":{"a1":1,"a2":2},
+               "identifiers":[{"data":"L831ED","offset":1}],
+               "tables":{
+                 "APP to Throttle Duty Desired - Max_18_1":{"name":"APP to Throttle Duty Desired - Max",
+                   "category":"Data Integrity","datatype":"float","width":18,"height":1},
+                 "plain":{}}}"#,
+        )
+        .unwrap();
+        assert_eq!(def.id, "L831ED");
+        assert_eq!(def.tables.len(), 2);
+        assert_eq!(def.tables[0].name, "APP to Throttle Duty Desired - Max");
+        assert_eq!(def.tables[0].width, Some(18));
+        assert_eq!(def.tables[1].name, "plain");
+        assert_eq!(def.axes, 2);
+        assert_eq!(def.identifiers, 1);
+        assert_eq!(def.checksums, 0);
+        assert!(parse_mazda_definition_json("bad.json", "[]").is_err());
+
+        let dataset = MazdaLibreTunerDataset {
+            codes,
+            definitions: vec![def],
+        };
+        assert_eq!(dataset.lookup_code("b1200"), Some("Climate Control Pushbutton Circuit Failure"));
+        assert_eq!(dataset.search_codes("inverter", 0).len(), 1);
+        assert_eq!(dataset.search_tables("throttle", 0).len(), 1);
+        assert_eq!(dataset.find_definition("L831ED").unwrap().axes, 2);
+        assert_eq!(dataset.definitions_in_dir("mx5_nc").len(), 1);
+        assert_eq!(dataset.table_count(), 2);
+        assert_eq!(dataset.axis_count(), 2);
+
+        let tmp = std::env::temp_dir().join(format!(
+            "openlaunch-ford-mazda-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let res = tmp.join("ui").join("resources");
+        std::fs::create_dir_all(res.join("definitions").join("mx5_nc")).unwrap();
+        std::fs::write(
+            res.join("codes.xml"),
+            r#"<codes><code code="B1200">Circuit failure</code></codes>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            res.join("definitions").join("mx5_nc").join("L831ED.json"),
+            r#"{"id":"L831ED","name":"L831ED","tables":{"t1":{"name":"Table One"}}}"#,
+        )
+        .unwrap();
+        let loaded = load_libretuner_mazda(&tmp.to_string_lossy()).unwrap();
+        assert_eq!(loaded.codes.len(), 1);
+        assert_eq!(loaded.definitions.len(), 1);
+        assert_eq!(loaded.definitions[0].path, "mx5_nc/L831ED.json");
+        assert_eq!(loaded.table_count(), 1);
+        assert!(load_libretuner_mazda("/no-such-libretuner-dir").is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        for base in ["data/ford", "../../data/ford"] {
+            let dir = Path::new(base);
+            if !dir.is_dir() {
+                continue;
+            }
+            let data = load_libretuner_mazda(base).unwrap();
+            assert_eq!(data.codes.len(), 6665);
+            assert_eq!(data.definitions.len(), 50);
+            assert_eq!(data.table_count(), 44867);
+            assert_eq!(data.axis_count(), 26210);
+            assert_eq!(data.identifier_count(), 48);
+            assert_eq!(data.checksum_count(), 1);
+            assert_eq!(data.definitions_in_dir("mx5_nc").len(), 48);
+            assert_eq!(data.definitions_in_dir("mazdaspeed6").len(), 2);
+            assert_eq!(
+                data.lookup_code("B1200"),
+                Some("Climate Control Pushbutton Circuit Failure")
+            );
+            assert!(data.lookup_code("B1200").is_some());
+            assert!(data.search_codes("B1200", 0).len() == 1);
+            let l831 = data.find_definition("L831ED").unwrap();
+            assert_eq!(l831.tables.len(), 870);
+            assert_eq!(l831.axes, 516);
+            assert_eq!(l831.identifiers, 1);
+            assert!(data.find_definition("mx5_nc/main.json").is_some());
+            assert_eq!(data.search_tables("Throttle Duty Desired", 1).len(), 1);
+            assert!(data.search_tables("Throttle Duty Desired", 0).len() >= 14);
+            assert_eq!(data.search_tables("", 1).len(), 1);
+            eprintln!(
+                "libretuner mazda smoke: codes={} definitions={} tables={} axes={} identifiers={}",
+                data.codes.len(),
+                data.definitions.len(),
+                data.table_count(),
+                data.axis_count(),
+                data.identifier_count()
+            );
+            break;
         }
     }
 }

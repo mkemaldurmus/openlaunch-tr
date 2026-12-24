@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 379 core + 52 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 381 core + 53 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 **Active OEM content depth goal (2026-12-24):** brand-by-brand model/ECU/DTC/function depth with a brand gate + parallel research/subagents — see §10–§11 and `VEHICLE_COVERAGE.md`.
@@ -1168,7 +1168,7 @@ yüzdeler:** `VEHICLE_COVERAGE.md`.
 
 | Metrik | Değer |
 | :--- | :--- |
-| Son test | **379 core + 52 CLI** yeşil; WP4 15/15 grup: #1 Renault/Dacia (Tier A 23/23 sim) + #2 VW (36 model) + #3 Stellantis (50 model) + #5 GM/Opel (30 model) + #6 Hyundai/Kia (37 model) + #7 Toyota/Lexus (28 model) + #8 Mercedes/Smart (22 model, 5/5 bağlı model sim) + #9 BMW/MINI (28 model) + #10 Nissan/Infiniti (47 model, 18/20 bağlı model sim) + #11 Honda/Acura (26 model) + #12 Mitsubishi (18 model) + #13 Lada/VAZ (19 model, 4/5 bağlı model sim) + #15a Global (49 model) + #15b Rising (46 model) + #14 EV (11 model, 428 batarya sinyali) + #4 Ford/Mazda (22 model) |
+| Son test | **381 core + 53 CLI** yeşil; WP4 15/15 grup: #1 Renault/Dacia (Tier A 23/23 sim) + #2 VW (36 model) + #3 Stellantis (50 model) + #5 GM/Opel (30 model) + #6 Hyundai/Kia (37 model) + #7 Toyota/Lexus (28 model) + #8 Mercedes/Smart (22 model, 5/5 bağlı model sim) + #9 BMW/MINI (28 model) + #10 Nissan/Infiniti (47 model, 18/20 bağlı model sim) + #11 Honda/Acura (26 model) + #12 Mitsubishi (18 model) + #13 Lada/VAZ (19 model, 4/5 bağlı model sim) + #15a Global (49 model) + #15b Rising (46 model) + #14 EV (11 model, 428 batarya sinyali) + #4 Ford/Mazda (22 model) |
 | WP0 öncesi temel | `d4c9b06`, 260 core + 28 CLI, 1217 TR kod; Linux+Windows CI `51566839703` ✅ |
 | ddt4all `projects.json` | 185 anahtar = `All` + **184 proje** = **179 gerçek araç + 5 eğitim/test** |
 | ddt4all `ecu-json` | **5.673 ECU JSON (3,69 GB)** + **`db.json` manifesti (5.673 kayıt, 10,15 MB)**, 5.666 dosyada istek, 0 atlandı, **4.137.982 request**, **9.953.323 data**, **93.892 rutin**, **2.752.793 DID okuma**, **58.733 autoidents** |
@@ -1615,6 +1615,18 @@ gitignored):
 *(Ayrıca yalnız referans olan hafif depolar: `bri3d/mcd-diag-rs`, `NinjaStyle82/dtcsweep`, `kartoffelpflanze/ODIS-project-explorer`, `emdzej/ediabasx`. `gon7187/techstream` içindeki `native-operations.json` araç PID/DID verisi değil DLL analiz çıktısı olduğu için elendi. Güncel `ddt4all` topluluk `ecu.zip` paylaşımları için `cedricp/ddt4all` Discussions #912, #1494 ve #1853 kalıcı referans olarak kaydedildi.)*
 
 **WP8 uygulama günlüğü (2026-12-24):**
+- **WP8.4 — Ford/Mazda CyanLabs + LibreTuner (`data/ford/`) — ✅ tamamlandı:**
+  `oem_ford`: `parse_cyanlabs_asbuilt_blocks` / `load_cyanlabs_asbuilt` (55
+  modül/8.214 blok/333 tekil `7xx-xx-xx` adres; `search_blocks`,
+  `blocks_for_address`, modül offset/toplam doğrulama); `parse_mazda_codes_xml`
+  (6.665 DTC), `parse_mazda_definition_json` / `load_libretuner_mazda` (50
+  tanım dosyası: `mx5_nc` 48 + `mazdaspeed6` 2; 44.867 tablo/26.210 eksen/48
+  identifier/1 checksum; `lookup_code`, `search_codes`, `search_tables`,
+  `find_definition`, `definitions_in_dir`). CLI `oem-ford <dir> cyanlabs [filter]
+  [limit] | libretuner [filter] [limit]`. Testler:
+  `cyanlabs_asbuilt_parser_and_search`,
+  `mazda_libretuner_codes_definitions_parser` + `oem_ford_local_sources_cli`.
+  Suite **381 core + 53 CLI**.
 - **WP8.3 — Stellantis ek kaynaklar (`data/stellantis/`) — ✅ tamamlandı:**
   paylaşımlı `obdb::load_obdb_repo_index` (Renault loader da buna delege eder);
   `oem_stellantis`: `parse_messer_zones_json` (14 modül/614 zone/3.692 alan/

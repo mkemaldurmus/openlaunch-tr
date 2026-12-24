@@ -123,7 +123,7 @@ flags:\n\
   oem-renault <oem_dir> dtc <code> [canze_dir]       CanZE EV DTC lookup (Renault Zoe/Twingo/Twizy)\n\
   oem-renault <oem_dir> obdb [renault_data_dir] [filter]  OBDb model signalsets (nested signalsets/v3 + legacy default.json)\n\
   oem-vag <vag_dir> [dtc <code> [auto9_dir] | obdb [filter] | ross-tech [filter] [limit] | community [filter] [limit] | flash [filter]]  VW Group catalog + VCDS/OBDb/Ross-Tech/VW-Flash scan (+ Automotive-9 VW DTC lookup)\n\
-  oem-ford <ford_dir> [dtc <code> [auto9_dir]]       Ford/Mazda catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 Ford DTC lookup)\n\
+  oem-ford <ford_dir> [dtc <code> [auto9_dir] | cyanlabs [filter] [limit] | libretuner [filter] [limit]]  Ford/Mazda catalog + DBC/OBDb/Caruspex/DTC/CyanLabs AsBuilt/LibreTuner Mazda scan (+ Automotive-9 Ford DTC lookup)\n\
   oem-stellantis <dir> [dtc <code> [auto9_dir] | psa-ecu | pacifica [filter] | ecmp [filter] | obdb [filter] | config-messer [filter] | arduino [filter] [limit] | multiecuscan [filter] [limit]]  Fiat/Stellantis catalog + OBDb/Messer/Arduino PSA/MultiECUScan/Pacifica/e-CMP/PSA-ECU scan (+ Automotive-9 DTC lookup)\n\
   oem-gm <gm_dir> [dtc <code> [auto9_dir]]          GM/Opel catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 GM DTC lookup)\n\
   oem-hyundai <dir> [dtc <code> [auto9_dir]]        Hyundai/Kia/Genesis catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 lookup when dictionary exists)\n\
@@ -1909,6 +1909,98 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .get(1)
                 .map(String::as_str)
                 .ok_or_else(|| Error::Protocol(format!("missing Ford/Mazda data dir\n{USAGE}")))?;
+            if args
+                .get(2)
+                .map(String::as_str)
+                .is_some_and(|a| a.eq_ignore_ascii_case("cyanlabs"))
+            {
+                let filter = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(50);
+                let dataset = openlaunch_core::oem_ford::load_cyanlabs_asbuilt(dir)?;
+                let hits = dataset.search_blocks(filter, limit);
+                let blocks: Vec<Json> = hits
+                    .iter()
+                    .map(|(module, block)| {
+                        Json::Object(vec![
+                            ("module".into(), Json::String((*module).to_string())),
+                            ("address".into(), Json::String(block.address.clone())),
+                            ("text".into(), Json::String(block.text.clone())),
+                        ])
+                    })
+                    .collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-ford".into())),
+                    ("mode".into(), Json::String("cyanlabs".into())),
+                    ("root".into(), Json::String(dir.to_string())),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("summary".into(), dataset.summary_json()),
+                    ("count".into(), Json::Number(blocks.len() as f64)),
+                    ("blocks".into(), Json::Array(blocks)),
+                ])));
+            }
+            if args
+                .get(2)
+                .map(String::as_str)
+                .is_some_and(|a| a.eq_ignore_ascii_case("libretuner"))
+            {
+                let filter = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(20);
+                let dataset = openlaunch_core::oem_ford::load_libretuner_mazda(dir)?;
+                let codes: Vec<Json> = dataset
+                    .search_codes(filter, limit)
+                    .into_iter()
+                    .map(|c| c.to_json())
+                    .collect();
+                let tables: Vec<Json> = dataset
+                    .search_tables(filter, limit)
+                    .into_iter()
+                    .map(|(definition, table)| {
+                        Json::Object(vec![
+                            (
+                                "definition".into(),
+                                Json::String(definition.path.clone()),
+                            ),
+                            ("id".into(), Json::String(definition.id.clone())),
+                            ("key".into(), Json::String(table.key.clone())),
+                            ("name".into(), Json::String(table.name.clone())),
+                            (
+                                "category".into(),
+                                Json::String(table.category.clone()),
+                            ),
+                            (
+                                "datatype".into(),
+                                Json::String(table.datatype.clone()),
+                            ),
+                        ])
+                    })
+                    .collect();
+                let definitions: Vec<Json> = dataset
+                    .definitions
+                    .iter()
+                    .map(|d| d.summary_json())
+                    .collect();
+                let exact = dataset
+                    .lookup_code(filter)
+                    .map(|s| Json::String(s.to_string()))
+                    .unwrap_or(Json::Null);
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-ford".into())),
+                    ("mode".into(), Json::String("libretuner".into())),
+                    ("root".into(), Json::String(dir.to_string())),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("summary".into(), dataset.summary_json()),
+                    ("dtc_exact".into(), exact),
+                    ("codes".into(), Json::Array(codes)),
+                    ("tables".into(), Json::Array(tables)),
+                    ("definitions".into(), Json::Array(definitions)),
+                ])));
+            }
             if args
                 .get(2)
                 .map(String::as_str)
@@ -9528,6 +9620,93 @@ mod tests {
             "oem-stellantis".into(),
             "/nonexistent-stellantis-sources".into(),
             "obdb".into(),
+        ];
+        assert!(run(&parsed).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn oem_ford_local_sources_cli() {
+        let tmp = std::env::temp_dir().join(format!(
+            "openlaunch-ford-sources-cli-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let root = tmp.join("ford");
+        std::fs::create_dir_all(root.join("cyanlabs")).unwrap();
+        let res = root
+            .join("libretuner-mazda")
+            .join("ui")
+            .join("resources");
+        std::fs::create_dir_all(res.join("definitions").join("mx5_nc")).unwrap();
+        std::fs::write(
+            root.join("cyanlabs").join("asbuilt_blocks.json"),
+            r#"{"source":"https://cyanlabs.net/asbuilt-db/","modules":[
+              {"slug":"sync-4","url":"","block_count":2,"blocks":[
+                {"address":"7D0-01-01","text":"7D0-01-01 * Disabled"},
+                {"address":"737-01-01","text":"737-01-01: Value"}]}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            res.join("codes.xml"),
+            r#"<codes><code code="B1200">Climate Control Pushbutton Circuit Failure</code><code code="P0BDC">Inverter Sensor</code></codes>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            res.join("definitions").join("mx5_nc").join("L831ED.json"),
+            r#"{"id":"L831ED","name":"L831ED","axes":{"a":1},"identifiers":[{"data":"L831ED"}],
+               "tables":{"APP to Throttle Duty Desired - Max_18_1":{"name":"APP to Throttle Duty Desired - Max","category":"DBW","datatype":"float","width":18}}}"#,
+        )
+        .unwrap();
+        let r = root.to_string_lossy().to_string();
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+
+        parsed.args = vec![
+            "oem-ford".into(),
+            r.clone(),
+            "cyanlabs".into(),
+            "737".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"cyanlabs\""), "{out}");
+        assert!(out.contains("\"modules\":1"), "{out}");
+        assert!(out.contains("\"blocks\":2"), "{out}");
+        assert!(out.contains("\"count\":1"), "{out}");
+        assert!(out.contains("737-01-01"), "{out}");
+        parsed.args = vec!["oem-ford".into(), r.clone(), "cyanlabs".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"count\":2"), "{out}");
+
+        parsed.args = vec![
+            "oem-ford".into(),
+            r.clone(),
+            "libretuner".into(),
+            "B1200".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"libretuner\""), "{out}");
+        assert!(out.contains("\"codes\":2"), "{out}");
+        assert!(out.contains("\"tables\":1"), "{out}");
+        assert!(out.contains("\"axes\":1"), "{out}");
+        assert!(
+            out.contains("\"dtc_exact\":\"Climate Control Pushbutton Circuit Failure\""),
+            "{out}"
+        );
+        assert!(out.contains("\"count\":0") == false, "{out}");
+        parsed.args = vec![
+            "oem-ford".into(),
+            r.clone(),
+            "libretuner".into(),
+            "throttle".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("APP to Throttle Duty Desired - Max"), "{out}");
+        assert!(out.contains("\"definition\":\"mx5_nc/L831ED.json\""), "{out}");
+
+        parsed.args = vec![
+            "oem-ford".into(),
+            "/nonexistent-ford-sources".into(),
+            "cyanlabs".into(),
         ];
         assert!(run(&parsed).is_err());
         let _ = std::fs::remove_dir_all(&tmp);
