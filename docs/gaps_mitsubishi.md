@@ -840,3 +840,11 @@ Kaynak: `data/automotive9/Mitsubishi.json` (3.998 kod; `B1000`, `P1100`, `P0300`
   Chery/Geely/GWM/Hongqi, Rivian)** (PLAN §10.3). Bu worktree'de yalnız
   `crates/openlaunch-core/src/oem_mitsubishi.rs` ve `docs/gaps_mitsubishi.md` + lokal
   gitignored `data/mitsubishi/` oluşturuldu/değiştirildi.
+
+## Ana ajan entegrasyonu (2026-12-24, main)
+
+- Worktree branch `feat/mitsubishi` -> `main` merge (`lib.rs` çakışması `oem_bmw` + `oem_honda` + `oem_mitsubishi` birlikte çözüldü); ana ajan CLI/MCP entegrasyonu: `oem-mitsubishi <dir> [dtc <code> [auto9_dir]]` (`main.rs`), MCP whitelist'e `oem-mitsubishi` eklendi; CI fixture smoke satırları (`.github/workflows/ci.yml`).
+- Ana dal gerçek smoke:
+  - `oem-mitsubishi data/mitsubishi` -> `models_total=18` (11 Tier A + 7 Tier B; mitsubishi 18); `sources`: 5 DBC -> 120 mesaj / 454 sinyal, 5 Caruspex, 15 OBDb repo -> 898 komut / 2.420 sinyal, 2 DTC JSON, 148 diğer (175 dosya / 1,78 MiB).
+  - `oem-mitsubishi data/mitsubishi dtc B1000 data/automotive9` -> `count=1`, `manufacturer=Mitsubishi`, `description="Inside temp.sensor performance"` (Automotive-9 `Mitsubishi` 3.998 kod; P1100 -> MAF/induction açıklaması, P99999 -> 0).
+- Toplam ana dal testleri: **334 core + 41 CLI** yeşil.

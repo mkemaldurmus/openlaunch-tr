@@ -204,6 +204,10 @@ jobs:
           ./target/release/openlaunch-cli oem-honda /tmp/honda-fixture | grep -q '"models_total":26'
           ./target/release/openlaunch-cli oem-honda /tmp/honda-fixture | grep -q '"dbc_messages":1,"dbc_signals":1'
           ./target/release/openlaunch-cli oem-honda /tmp/honda-fixture dtc P1253 /tmp/honda-auto9 | grep -q 'VTEC System Circuit Fault'
+          mkdir -p /tmp/mitsubishi-fixture/caruspex /tmp/mitsubishi-fixture/dtc /tmp/mitsubishi-fixture/obdb/Mitsubishi-ASX /tmp/mitsubishi-auto9 && printf '%s\n' 'BO_ 256 ECU: 8 ECU' ' SG_ Rpm : 0|16@1+ (0.25,0) [0|16383.75] "rpm" ECU' > /tmp/mitsubishi-fixture/sample.dbc && printf '%s\n' '# header' > /tmp/mitsubishi-fixture/caruspex/mitsubishi.csv && printf '%s\n' '{}' > /tmp/mitsubishi-fixture/dtc/mitsubishi.json && printf '%s\n' '{"commands":[{"hdr":"7E0","cmd":{"22":"2001"},"signals":[{"id":"RPM","name":"Engine speed","fmt":{"len":16,"div":4,"unit":"rpm"}}]}]}' > /tmp/mitsubishi-fixture/obdb/Mitsubishi-ASX/default.json && printf '%s\n' '{"B1000":"Inside temp.sensor performance"}' > /tmp/mitsubishi-auto9/Mitsubishi.json
+          ./target/release/openlaunch-cli oem-mitsubishi /tmp/mitsubishi-fixture | grep -q '"models_total":18'
+          ./target/release/openlaunch-cli oem-mitsubishi /tmp/mitsubishi-fixture | grep -q '"dbc_messages":1,"dbc_signals":1'
+          ./target/release/openlaunch-cli oem-mitsubishi /tmp/mitsubishi-fixture dtc B1000 /tmp/mitsubishi-auto9 | grep -q 'Inside temp.sensor performance'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":1,"dtc_source":"brand:renault"'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":2,"dtc_source":"family:dacia"'
           ./target/release/openlaunch-cli dtc-info renault 0 | grep -q '"dtc_tier":3,"dtc_source":"builtin"'
