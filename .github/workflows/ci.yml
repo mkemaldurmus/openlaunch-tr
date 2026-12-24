@@ -63,6 +63,7 @@ jobs:
           ./target/release/openlaunch-cli obd-log renault 0C,05,42 2 /tmp/live.jsonl --interval-ms 10
           test "$(wc -l < /tmp/live.jsonl)" -eq 2
           ./target/release/openlaunch-cli health renault /tmp/health.json
+          grep -q '"mode06":' /tmp/health.json
           ./target/release/openlaunch-cli health renault --mode real
           ./target/release/openlaunch-cli raw renault 0 22F190
           ./target/release/openlaunch-cli obd-raw renault 010C

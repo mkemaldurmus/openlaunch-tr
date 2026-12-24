@@ -9,7 +9,9 @@ use crate::brands::BrandProfile;
 use crate::ddt4all_ecu::EcuDatabase;
 use crate::dtc;
 use crate::json::{self, Json};
-use crate::obd::{FreezeFrame, MonitorStatus, ObdClient, PidReading, VehicleInfo};
+use crate::obd::{
+    FreezeFrame, Mode06Result, MonitorStatus, ObdClient, PidReading, VehicleInfo,
+};
 use crate::transport::{SafetyMode, Transport};
 use crate::uds::{DtcRecord, UdsClient};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -57,6 +59,7 @@ pub struct ObdHealth {
     pub pending_dtcs: Vec<String>,
     pub permanent_dtcs: Vec<String>,
     pub freeze_frame: Option<FreezeFrame>,
+    pub mode06_results: Vec<Mode06Result>,
     pub live_data: Vec<PidReading>,
 }
 
@@ -363,6 +366,7 @@ pub fn build_health_report_with_imported<T: Transport>(
                 let pending_dtcs = client.pending_dtcs().unwrap_or_default();
                 let permanent_dtcs = client.permanent_dtcs().unwrap_or_default();
                 let freeze_frame = client.read_freeze_frame().ok().flatten();
+                let mode06_results = client.all_test_results().unwrap_or_default();
                 let mut live_data = Vec::new();
                 for &pid in HEALTH_LIVE_PIDS {
                     if let Ok(reading) = client.read_pid(pid) {
@@ -376,6 +380,7 @@ pub fn build_health_report_with_imported<T: Transport>(
                     pending_dtcs,
                     permanent_dtcs,
                     freeze_frame,
+                    mode06_results,
                     live_data,
                 });
             }
@@ -687,6 +692,33 @@ impl HealthReport {
                     },
                 ),
                 (
+                    "mode06".into(),
+                    Json::Array(
+                        o.mode06_results
+                            .iter()
+                            .map(|r| {
+                                Json::Object(vec![
+                                    (
+                                        "test_id".into(),
+                                        Json::String(format!("0x{:02X}", r.test_id)),
+                                    ),
+                                    (
+                                        "component_id".into(),
+                                        Json::String(format!("0x{:02X}", r.component_id)),
+                                    ),
+                                    ("min".into(), Json::Number(r.min)),
+                                    ("max".into(), Json::Number(r.max)),
+                                    ("value".into(), Json::Number(r.value)),
+                                    (
+                                        "pass".into(),
+                                        Json::Bool(r.value >= r.min && r.value <= r.max),
+                                    ),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+                (
                     "live_data".into(),
                     Json::Array(o.live_data.iter().map(reading_json).collect()),
                 ),
@@ -923,6 +955,22 @@ mod tests {
         let imp = report.imported.as_ref().unwrap();
         assert!(imp.error.is_some());
         assert!(imp.readings.is_empty());
+    }
+
+    #[test]
+    fn health_report_includes_mode06_results() {
+        let brand = by_id("renault").unwrap();
+        let mut mock = MockTransport::new(brand);
+        let report = build_health_report(&mut mock, brand, SafetyMode::Simulation);
+        let obd = report.obd.as_ref().expect("obd section");
+        assert_eq!(obd.mode06_results.len(), 6);
+        let first = &obd.mode06_results[0];
+        assert_eq!(first.test_id, 0x01);
+        assert_eq!(first.component_id, 0x01);
+        assert_eq!(first.value, 0.125);
+        let text = report.to_json_string();
+        assert!(text.contains("\"mode06\":["), "mode06 missing in JSON");
+        assert!(text.contains("\"pass\":true"));
     }
 
     #[test]
