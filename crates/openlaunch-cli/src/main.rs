@@ -14,6 +14,7 @@ use openlaunch_core::macro_runner::{run_macro, Macro, MacroRun};
 use openlaunch_core::obd::{
     decode_pid, pid_meta, snapshot_entries, ObdClient, PidReading,
 };
+use openlaunch_core::oem::{OemCatalog, OemGroup, OemProject, OemSearchKind};
 use openlaunch_core::signals::{self as signals, BitSignalDef, SignalDef};
 use openlaunch_core::sim::{
     routine_name, routine_status_name, sim_key_for_seed, MockTransport, SESSION_EXTENDED,
@@ -107,7 +108,16 @@ flags:\n\
   --obdex <path|dir>     OBDex enriched DTC database (file or directory) for read-dtc/obdex\n\
   --dtc-table <file>     brand/family DTC table JSON for the 3-tier resolver (read-dtc/dtc-info/kwp-dtc)\n\
   --auto9 <path|dir>     Automotive-9 manufacturer DTC dictionaries for the resolver / dtc-code\n\
+  --oem-dir <dir>        ddt4all OEM data root for brands/identify/health (projects.json + ecu-json/)\n\
+  --oem-cache <file>     OEM index cache path (default <dir>/.oem-index.cache.json)\n\
+  --no-oem-cache         never write the OEM index cache (still reads an existing cache)\n\
+  --kind <kind>          oem-search scope: all|vehicle|ecu|request|data (default all)\n\
+  --project <code|name>  oem-search project filter\n\
+  --limit <n>            oem-search result limit (default 20)\n\
   automotive9 <dir|file> [code [manufacturer]]       summarize or look up Automotive-9 DTC dictionaries\n\
+  oem-stats <dir>                                    summarize a ddt4all OEM data root (projects/ECUs/requests/groups)\n\
+  oem-search <dir> <query> [--kind all|vehicle|ecu|request|data] [--project code] [--limit N]  search OEM catalog + ECU content\n\
+  oem-vehicle <dir> <code|name> [max_functions]      OEM vehicle detail: ECUs, linked ECU files, guided OEM routines\n\
   obdex <path> [code]    look up one OBDex entry, or summarize the database\n\
   odx <file|dir|pdx> [variant]                       summarize an ODX-D database or a flattened variant (inheritance/exclusions)\n\
   lbl <labels_dir> <part_number> [address]           resolve a VCDS .lbl label file (REDIRECT chains, blocks/fields)\n\
@@ -133,6 +143,12 @@ struct Parsed {
     obdex: Option<String>,
     dtc_table: Option<String>,
     auto9: Option<String>,
+    oem_dir: Option<String>,
+    oem_cache: Option<String>,
+    oem_cache_off: bool,
+    oem_kind: Option<String>,
+    oem_project: Option<String>,
+    oem_limit: Option<usize>,
     iso9141: bool,
     ecu_dir: Option<String>,
     ecu_file: Option<String>,
@@ -156,6 +172,12 @@ fn parse_args() -> Result<Parsed> {
     let mut obdex: Option<String> = None;
     let mut dtc_table: Option<String> = None;
     let mut auto9: Option<String> = None;
+    let mut oem_dir: Option<String> = None;
+    let mut oem_cache: Option<String> = None;
+    let mut oem_cache_off = false;
+    let mut oem_kind: Option<String> = None;
+    let mut oem_project: Option<String> = None;
+    let mut oem_limit: Option<usize> = None;
     let mut iso9141 = false;
     let mut ecu_dir: Option<String> = None;
     let mut ecu_file = None;
@@ -207,6 +229,40 @@ fn parse_args() -> Result<Parsed> {
                     .next()
                     .ok_or_else(|| Error::Protocol("missing value for --auto9".into()))?;
                 auto9 = Some(v);
+            }
+            "--oem-dir" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --oem-dir".into()))?;
+                oem_dir = Some(v);
+            }
+            "--oem-cache" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --oem-cache".into()))?;
+                oem_cache = Some(v);
+            }
+            "--no-oem-cache" => oem_cache_off = true,
+            "--kind" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --kind".into()))?;
+                oem_kind = Some(v);
+            }
+            "--project" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --project".into()))?;
+                oem_project = Some(v);
+            }
+            "--limit" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --limit".into()))?;
+                oem_limit = Some(
+                    v.parse::<usize>()
+                        .map_err(|_| Error::Protocol(format!("bad --limit '{v}'")))?,
+                );
             }
             "--seedkey" => {
                 let v = it
@@ -300,7 +356,7 @@ fn parse_args() -> Result<Parsed> {
             "use only one transport: --elm, --can, --doip or --j2534".into(),
         ));
     }
-    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, html, obdex, dtc_table, auto9, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, args })
+    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, args })
 }
 
 enum CliTransport {
@@ -893,6 +949,202 @@ fn pid_reading_json(r: &PidReading) -> String {
     )
 }
 
+/// Load the ddt4all OEM catalog, honouring `--oem-cache` / `--no-oem-cache`.
+fn load_oem(parsed: &Parsed, dir: &str) -> Result<OemCatalog> {
+    if parsed.oem_cache_off {
+        OemCatalog::load_readonly(dir, parsed.oem_cache.as_deref())
+    } else {
+        OemCatalog::load(dir, parsed.oem_cache.as_deref())
+    }
+}
+
+fn opt_hex_value(v: Option<u32>, width: usize) -> Json {
+    match v {
+        Some(n) => Json::String(format!("0x{n:0width$X}", width = width)),
+        None => Json::Null,
+    }
+}
+
+fn oem_groups_json(cat: &OemCatalog) -> Json {
+    let groups = [
+        OemGroup::Renault,
+        OemGroup::Dacia,
+        OemGroup::Nissan,
+        OemGroup::Mercedes,
+        OemGroup::Lada,
+        OemGroup::Training,
+    ];
+    Json::Array(
+        groups
+            .iter()
+            .map(|group| {
+                let members: Vec<&OemProject> = cat
+                    .projects
+                    .iter()
+                    .filter(|p| p.group == *group)
+                    .collect();
+                let vehicles = members.iter().filter(|p| !p.training).count();
+                let training = members.iter().filter(|p| p.training).count();
+                let matched_vehicles = members
+                    .iter()
+                    .filter(|p| !p.training && p.matched())
+                    .count();
+                let mut files: std::collections::BTreeSet<&str> =
+                    std::collections::BTreeSet::new();
+                for project in &members {
+                    if !project.training {
+                        for file in &project.ecu_files {
+                            files.insert(file.as_str());
+                        }
+                    }
+                }
+                Json::Object(vec![
+                    ("id".into(), Json::String(group.id().to_string())),
+                    (
+                        "display".into(),
+                        Json::String(group.display().to_string()),
+                    ),
+                    ("vehicles".into(), Json::Number(vehicles as f64)),
+                    ("training".into(), Json::Number(training as f64)),
+                    (
+                        "matched_vehicles".into(),
+                        Json::Number(matched_vehicles as f64),
+                    ),
+                    ("ecu_files".into(), Json::Number(files.len() as f64)),
+                    (
+                        "brand_pack".into(),
+                        match group.brand_pack() {
+                            Some(pack) => Json::String(pack.to_string()),
+                            None => Json::Null,
+                        },
+                    ),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// Compact OEM catalog JSON used by `brands --oem-dir`.
+fn oem_catalog_json(cat: &OemCatalog) -> Json {
+    let real = cat.real_projects();
+    let training = cat.training_projects().len();
+    let matched = real.iter().filter(|p| p.matched()).count();
+    Json::Object(vec![
+        ("source".into(), Json::String(cat.root.clone())),
+        ("cache_hit".into(), Json::Bool(cat.cache_hit)),
+        (
+            "cache_path".into(),
+            match &cat.cache_path {
+                Some(p) => Json::String(p.clone()),
+                None => Json::Null,
+            },
+        ),
+        (
+            "projects_total".into(),
+            Json::Number(cat.projects_total as f64),
+        ),
+        ("has_all_project".into(), Json::Bool(cat.has_all_project)),
+        ("vehicles_total".into(), Json::Number(real.len() as f64)),
+        ("training_total".into(), Json::Number(training as f64)),
+        ("matched_vehicles".into(), Json::Number(matched as f64)),
+        ("groups".into(), oem_groups_json(cat)),
+        (
+            "vehicles".into(),
+            Json::Array(real.iter().map(|p| p.to_compact_json()).collect()),
+        ),
+    ])
+}
+
+/// Full `oem-stats` JSON: catalog totals + ECU file aggregates.
+fn oem_stats_json(cat: &OemCatalog, parsed: &Parsed) -> Json {
+    let real = cat.real_projects();
+    let training = cat.training_projects().len();
+    let matched = real.iter().filter(|p| p.matched()).count();
+    let requests: usize = cat.ecus.iter().map(|e| e.request_count).sum();
+    let data: usize = cat.ecus.iter().map(|e| e.data_count).sum();
+    let services: usize = cat.ecus.iter().map(|e| e.service_count).sum();
+    let did_reads: usize = cat.ecus.iter().map(|e| e.did_read_count).sum();
+    let auto_idents: usize = cat.ecus.iter().map(|e| e.auto_idents.len()).sum();
+    let total_bytes: u64 = cat.ecus.iter().map(|e| e.byte_size).sum();
+    let with_requests = cat.ecus.iter().filter(|e| e.request_count > 0).count();
+    let mut by_protocol: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    for ecu in &cat.ecus {
+        let key = if ecu.protocol.is_empty() {
+            "(none)".to_string()
+        } else {
+            ecu.protocol.clone()
+        };
+        *by_protocol.entry(key).or_insert(0) += 1;
+    }
+    let protocols: Vec<Json> = by_protocol
+        .iter()
+        .map(|(protocol, files)| {
+            Json::Object(vec![
+                ("protocol".into(), Json::String(protocol.clone())),
+                ("files".into(), Json::Number(*files as f64)),
+            ])
+        })
+        .collect();
+    Json::Object(vec![
+        ("command".into(), Json::String("oem-stats".into())),
+        ("root".into(), Json::String(cat.root.clone())),
+        (
+            "cache_path".into(),
+            match &cat.cache_path {
+                Some(p) => Json::String(p.clone()),
+                None => Json::Null,
+            },
+        ),
+        ("cache_hit".into(), Json::Bool(cat.cache_hit)),
+        ("cache_written".into(), Json::Bool(cat.cache_written)),
+        ("cache_enabled".into(), Json::Bool(!parsed.oem_cache_off)),
+        (
+            "projects_total".into(),
+            Json::Number(cat.projects_total as f64),
+        ),
+        ("has_all_project".into(), Json::Bool(cat.has_all_project)),
+        ("vehicles_total".into(), Json::Number(real.len() as f64)),
+        ("training_total".into(), Json::Number(training as f64)),
+        ("matched_vehicles".into(), Json::Number(matched as f64)),
+        ("groups".into(), oem_groups_json(cat)),
+        (
+            "ecu_files".into(),
+            Json::Object(vec![
+                ("count".into(), Json::Number(cat.ecus.len() as f64)),
+                (
+                    "skipped".into(),
+                    Json::Number(cat.skipped_files.len() as f64),
+                ),
+                (
+                    "skipped_files".into(),
+                    Json::Array(
+                        cat.skipped_files
+                            .iter()
+                            .map(|f| Json::String(f.clone()))
+                            .collect(),
+                    ),
+                ),
+                ("bytes".into(), Json::Number(total_bytes as f64)),
+                (
+                    "with_requests".into(),
+                    Json::Number(with_requests as f64),
+                ),
+                ("requests".into(), Json::Number(requests as f64)),
+                ("data".into(), Json::Number(data as f64)),
+                ("services".into(), Json::Number(services as f64)),
+                ("did_reads".into(), Json::Number(did_reads as f64)),
+                ("auto_idents".into(), Json::Number(auto_idents as f64)),
+                ("by_protocol".into(), Json::Array(protocols)),
+            ]),
+        ),
+        (
+            "vehicles".into(),
+            Json::Array(real.iter().map(|p| p.to_compact_json()).collect()),
+        ),
+    ])
+}
+
 fn run(parsed: &Parsed) -> Result<String> {
     let args = &parsed.args;
     let cmd = args
@@ -901,11 +1153,16 @@ fn run(parsed: &Parsed) -> Result<String> {
         .as_str();
     match cmd {
         "brands" => {
-            let ids: Vec<String> = BRANDS
+            let ids: Vec<Json> = BRANDS
                 .iter()
-                .map(|b| format!("\"{}\"", esc(b.id)))
+                .map(|b| Json::String(b.id.to_string()))
                 .collect();
-            Ok(format!("{{\"brands\":[{}]}}", ids.join(",")))
+            let mut entries = vec![("brands".into(), Json::Array(ids))];
+            if let Some(dir) = &parsed.oem_dir {
+                let cat = load_oem(parsed, dir)?;
+                entries.push(("oem".into(), oem_catalog_json(&cat)));
+            }
+            Ok(json::stringify(&Json::Object(entries)))
         }
         "obdex" => {
             let path = args
@@ -1004,6 +1261,143 @@ fn run(parsed: &Parsed) -> Result<String> {
                     manufacturers.join(",")
                 ))
             }
+        }
+        "oem-stats" => {
+            let dir = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing ddt4all OEM dir\n{USAGE}")))?;
+            let cat = load_oem(parsed, dir)?;
+            Ok(json::stringify(&oem_stats_json(&cat, parsed)))
+        }
+        "oem-search" => {
+            let dir = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing ddt4all OEM dir\n{USAGE}")))?;
+            let query = args
+                .get(2)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing OEM search query\n{USAGE}")))?;
+            let kind = match &parsed.oem_kind {
+                Some(raw) => OemSearchKind::parse(raw).ok_or_else(|| {
+                    Error::Protocol(format!(
+                        "unknown search kind '{raw}' (all|vehicle|ecu|request|data)"
+                    ))
+                })?,
+                None => OemSearchKind::All,
+            };
+            let limit = parsed.oem_limit.unwrap_or(20);
+            if limit == 0 {
+                return Err(Error::Protocol("--limit must be >= 1".into()));
+            }
+            let cat = load_oem(parsed, dir)?;
+            let result =
+                cat.search(query, kind, parsed.oem_project.as_deref(), limit)?;
+            let mut entries = vec![
+                ("command".into(), Json::String("oem-search".into())),
+                ("root".into(), Json::String(cat.root.clone())),
+            ];
+            if let Json::Object(fields) = result.to_json() {
+                entries.extend(fields);
+            }
+            Ok(json::stringify(&Json::Object(entries)))
+        }
+        "oem-vehicle" => {
+            let dir = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing ddt4all OEM dir\n{USAGE}")))?;
+            let query = args
+                .get(2)
+                .map(String::as_str)
+                .ok_or_else(|| {
+                    Error::Protocol(format!("missing OEM vehicle code or name\n{USAGE}"))
+                })?;
+            let max_functions = match args.get(3) {
+                Some(raw) => raw.parse::<usize>().map_err(|_| {
+                    Error::Protocol(format!("bad max_functions '{raw}'"))
+                })?,
+                None => 50,
+            };
+            if max_functions == 0 {
+                return Err(Error::Protocol("max_functions must be >= 1".into()));
+            }
+            let cat = load_oem(parsed, dir)?;
+            let project = cat.resolve_project(query)?;
+            let ecus: Vec<Json> = cat
+                .ecus_for_project(project)
+                .into_iter()
+                .map(|e| {
+                    let key_width = if e.key <= 0xFF {
+                        2
+                    } else if e.key <= 0xFFF {
+                        3
+                    } else {
+                        4
+                    };
+                    Json::Object(vec![
+                        (
+                            "key".into(),
+                            Json::String(format!(
+                                "0x{:0width$X}",
+                                e.key,
+                                width = key_width
+                            )),
+                        ),
+                        ("name".into(), Json::String(e.name)),
+                        ("description".into(), Json::String(e.description)),
+                        (
+                            "request_id".into(),
+                            opt_hex_value(e.request_id, 3),
+                        ),
+                        (
+                            "response_id".into(),
+                            opt_hex_value(e.response_id, 3),
+                        ),
+                        (
+                            "request_id_ext".into(),
+                            opt_hex_value(e.request_id_ext, 8),
+                        ),
+                        (
+                            "response_id_ext".into(),
+                            opt_hex_value(e.response_id_ext, 8),
+                        ),
+                        (
+                            "doip".into(),
+                            match e.doip {
+                                Some(v) => Json::Number(v as f64),
+                                None => Json::Null,
+                            },
+                        ),
+                    ])
+                })
+                .collect();
+            let files: Vec<Json> = project
+                .ecu_files
+                .iter()
+                .filter_map(|f| cat.ecu_file_by_name(f).map(|e| e.to_json()))
+                .collect();
+            let (guided, total) = cat.guided_functions(project, max_functions)?;
+            let guided_json: Vec<Json> =
+                guided.iter().map(|g| g.to_json()).collect();
+            Ok(json::stringify(&Json::Object(vec![
+                ("command".into(), Json::String("oem-vehicle".into())),
+                ("root".into(), Json::String(cat.root.clone())),
+                ("project".into(), project.to_json()),
+                ("ecus".into(), Json::Array(ecus)),
+                (
+                    "ecu_file_count".into(),
+                    Json::Number(files.len() as f64),
+                ),
+                ("ecu_files".into(), Json::Array(files)),
+                ("guided_total".into(), Json::Number(total as f64)),
+                (
+                    "guided_truncated".into(),
+                    Json::Bool(total > guided_json.len()),
+                ),
+                ("guided_functions".into(), Json::Array(guided_json)),
+            ])))
         }
         "seedkeys" => {
             let list: Vec<String> = openlaunch_core::seedkey::SEEDKEY_ALGOS
@@ -1382,6 +1776,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 Some(s) => format!("\"{}\"", esc(s)),
                 None => "null".to_string(),
             };
+            let mut matched_ecu_filename: Option<String> = None;
             let (ecu_file_json, ecu_dir_error_json) = match &parsed.ecu_dir {
                 Some(dir) => {
                     match openlaunch_core::ddt4all_ecu::EcuIndex::build(dir) {
@@ -1395,7 +1790,15 @@ fn run(parsed: &Parsed) -> Result<String> {
                             .collect();
                             let found = index
                                 .find(&candidates)
-                                .map(|e| format!("\"{}\"", esc(&e.file)))
+                                .map(|e| {
+                                    matched_ecu_filename = Some(
+                                        std::path::Path::new(&e.file)
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().into_owned())
+                                            .unwrap_or_else(|| e.file.clone()),
+                                    );
+                                    format!("\"{}\"", esc(&e.file))
+                                })
                                 .unwrap_or_else(|| "null".to_string());
                             (found, "null".to_string())
                         }
@@ -1406,6 +1809,74 @@ fn run(parsed: &Parsed) -> Result<String> {
                     }
                 }
                 None => ("null".to_string(), "null".to_string()),
+            };
+            let oem_json = match &parsed.oem_dir {
+                Some(dir) => {
+                    let cat = load_oem(parsed, dir)?;
+                    let candidates: Vec<String> = [
+                        id.part_number.clone(),
+                        id.software_version.clone(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                    let mut matched_files = cat.match_ecu_files(&candidates);
+                    if let Some(file) = &matched_ecu_filename {
+                        if !matched_files.contains(file) {
+                            matched_files.push(file.clone());
+                        }
+                    }
+                    let brand_vehicles = cat.brand_pack_vehicles(brand.id);
+                    let matched_vehicles: Vec<&OemProject> = brand_vehicles
+                        .iter()
+                        .copied()
+                        .filter(|p| {
+                            p.ecu_files
+                                .iter()
+                                .any(|f| matched_files.contains(f))
+                        })
+                        .collect();
+                    json::stringify(&Json::Object(vec![
+                        ("source".into(), Json::String(cat.root.clone())),
+                        ("cache_hit".into(), Json::Bool(cat.cache_hit)),
+                        (
+                            "brand_pack".into(),
+                            Json::String(brand.id.to_string()),
+                        ),
+                        (
+                            "vehicle_count".into(),
+                            Json::Number(brand_vehicles.len() as f64),
+                        ),
+                        (
+                            "vehicles".into(),
+                            Json::Array(
+                                brand_vehicles
+                                    .iter()
+                                    .map(|p| p.to_compact_json())
+                                    .collect(),
+                            ),
+                        ),
+                        (
+                            "matched_ecu_files".into(),
+                            Json::Array(
+                                matched_files
+                                    .iter()
+                                    .map(|f| Json::String(f.clone()))
+                                    .collect(),
+                            ),
+                        ),
+                        (
+                            "matched_vehicles".into(),
+                            Json::Array(
+                                matched_vehicles
+                                    .iter()
+                                    .map(|p| p.to_compact_json())
+                                    .collect(),
+                            ),
+                        ),
+                    ]))
+                }
+                None => "null".to_string(),
             };
             let responders: Vec<String> = id
                 .responders
@@ -1418,7 +1889,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 })
                 .collect();
             Ok(format!(
-                "{{\"command\":\"identify\",\"requested_brand\":\"{}\",\"matched\":{},\"brand\":{},\"brand_display\":{},\"vin\":\"{}\",\"wmi\":\"{}\",\"vds\":\"{}\",\"model_year\":{},\"plant\":\"{}\",\"serial\":\"{}\",\"part_number\":{},\"software_version\":{},\"ecu_file\":{},\"ecu_dir_error\":{},\"responders\":[{}]}}",
+                "{{\"command\":\"identify\",\"requested_brand\":\"{}\",\"matched\":{},\"brand\":{},\"brand_display\":{},\"vin\":\"{}\",\"wmi\":\"{}\",\"vds\":\"{}\",\"model_year\":{},\"plant\":\"{}\",\"serial\":\"{}\",\"part_number\":{},\"software_version\":{},\"ecu_file\":{},\"ecu_dir_error\":{},\"responders\":[{}],\"oem\":{}}}",
                 esc(brand.id),
                 matched,
                 brand_id,
@@ -1433,7 +1904,8 @@ fn run(parsed: &Parsed) -> Result<String> {
                 opt_str(&id.software_version),
                 ecu_file_json,
                 ecu_dir_error_json,
-                responders.join(",")
+                responders.join(","),
+                oem_json
             ))
         }
         "health" => {
@@ -1510,6 +1982,10 @@ fn run(parsed: &Parsed) -> Result<String> {
                     ready,
                     offline,
                 );
+            }
+            if let Some(dir) = &parsed.oem_dir {
+                let cat = load_oem(parsed, dir)?;
+                report.oem = Some(cat.health_for_brand(brand.id));
             }
             let text = report.to_json_string();
             if let Some(html_path) = &parsed.html {
@@ -4913,6 +5389,9 @@ const MCP_READ_ONLY_COMMANDS: &[&str] = &[
     "seedkeys",
     "seedkey",
     "automotive9",
+    "oem-stats",
+    "oem-search",
+    "oem-vehicle",
 ];
 
 /// Flags that could escape read-only mode or write files; rejected in
@@ -5043,6 +5522,8 @@ fn mcp_tools_call(id: &str, request: &Json, base: &Parsed) -> String {
     line_parsed.args = args.clone();
     line_parsed.mode = SafetyMode::RealReadOnly;
     line_parsed.html = None;
+    // MCP stays strictly read-only on disk too: never write the OEM cache.
+    line_parsed.oem_cache_off = true;
     let (text, is_error) = match run(&line_parsed) {
         Ok(output) => (output, false),
         Err(Error::Raw(text)) => (text, true),
@@ -5321,6 +5802,12 @@ mod tests {
             obdex: None,
             dtc_table: None,
             auto9: None,
+            oem_dir: None,
+            oem_cache: None,
+            oem_cache_off: false,
+            oem_kind: None,
+            oem_project: None,
+            oem_limit: None,
             iso9141: false,
             ecu_dir: None,
             ecu_file: None,
@@ -6404,6 +6891,199 @@ mod tests {
         parsed.args = vec!["read-dtc".into(), "fiat".into(), "0".into()];
         let out = run(&parsed).unwrap();
         assert!(out.contains("\"dtc_source\":\"auto9:Fiat\""), "{out}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn oem_cli_stats_search_vehicle_and_integrations() {
+        let dir = std::env::temp_dir().join(format!(
+            "openlaunch-oem-cli-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ecu_dir = dir.join("ecu-json");
+        std::fs::create_dir_all(&ecu_dir).unwrap();
+        std::fs::write(
+            dir.join("projects.json"),
+            r#"{
+              "projects": {
+                "All": {"code":"ALL","addressing":{"00":["CAN","Primary"]},"snat":{},"dnat":{},"snat_ext":{},"dnat_ext":{},"DoIP":{}},
+                "[X52] - Dacia Logan": {"code":"X52","addressing":{"02":["Injection","Engine management"]},"snat":{"02":"7E0"},"dnat":{"02":"7E8"},"snat_ext":{},"dnat_ext":{},"DoIP":{}},
+                "[X79PH2] - Dacia Duster Ph2": {"code":"X79PH2","addressing":{"02":["Injection","Engine"]},"snat":{"02":"7E0"},"dnat":{"02":"7E8"},"snat_ext":{},"dnat_ext":{},"DoIP":{}},
+                "[W205] - Daimler w205": {"code":"W205","addressing":{"02":["ME","Engine"]},"snat":{"02":"7E0"},"dnat":{"02":"7E8"},"snat_ext":{},"dnat_ext":{},"DoIP":{}},
+                "[XPIV_C1A] - Ddt_Training DDT-Training C1A": {"code":"XPIV_C1A","addressing":{"02":["Injection","Engine"]},"snat":{"02":"7E0"},"dnat":{"02":"7E8"},"snat_ext":{},"dnat_ext":{},"DoIP":{}}
+              }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ecu_dir.join("X52_EMS.json"),
+            r#"{
+              "endian":"Big","ecuname":"EMS_X52",
+              "obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8","baudrate":500000},
+              "autoidents":[{"diagversion":"68","supplier":"OL-RENAULT-PN","soft":"SW01","version":"1000"}],
+              "devices":[],
+              "requests":[
+                {"name":"ReadEngineSpeed","sentbytes":"22 20 01","receivebyte_dataitems":{"EngineSpeed":{"firstbyte":4}}},
+                {"name":"DpfRegeneration","sentbytes":"31 01 02 01","receivebyte_dataitems":{"RegenStatus":{"firstbyte":5}}}
+              ],
+              "data":{
+                "EngineSpeed":{"bitscount":16,"bytescount":2,"scaled":true,"step":1,"offset":0,"divideby":4,"unit":"rpm","description":"Engine speed"},
+                "SootMass":{"bitscount":16,"bytescount":2,"scaled":true,"step":1,"offset":0,"divideby":10,"unit":"g","description":"DPF soot mass"},
+                "RegenStatus":{"bitscount":8,"bytescount":1,"lists":{"0":"idle","1":"active"}}
+              }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ecu_dir.join("X79_ABS.json"),
+            r#"{
+              "endian":"Big","ecuname":"ABS_X79",
+              "obd":{"protocol":"CAN","send_id":"760","recv_id":"740","baudrate":500000},
+              "autoidents":[],"devices":[],
+              "requests":[{"name":"ReadWheelSpeed","sentbytes":"222001","receivebyte_dataitems":{"WheelSpeed":{"firstbyte":4}}}],
+              "data":{"WheelSpeed":{"bitscount":16,"bytescount":2,"scaled":true,"step":1,"offset":0,"divideby":10,"unit":"km/h"}}
+            }"#,
+        )
+        .unwrap();
+        let d = dir.to_string_lossy().to_string();
+
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec!["oem-stats".into(), d.clone()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"command\":\"oem-stats\""), "{out}");
+        assert!(out.contains("\"projects_total\":5"), "{out}");
+        assert!(out.contains("\"vehicles_total\":3"), "{out}");
+        assert!(out.contains("\"training_total\":1"), "{out}");
+        assert!(out.contains("\"matched_vehicles\":2"), "{out}");
+        assert!(out.contains("\"cache_hit\":false"), "{out}");
+        assert!(out.contains("\"cache_written\":true"), "{out}");
+        assert!(out.contains("\"ecu_files\":{\"count\":2"), "{out}");
+        assert!(out.contains("\"requests\":3"), "{out}");
+        assert!(out.contains("\"services\":1"), "{out}");
+        assert!(out.contains("\"did_reads\":2"), "{out}");
+        assert!(
+            out.contains(
+                "{\"id\":\"dacia\",\"display\":\"Dacia\",\"vehicles\":2,\"training\":0,\"matched_vehicles\":2"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "{\"id\":\"mercedes\",\"display\":\"Mercedes-Benz (Daimler)\",\"vehicles\":1,\"training\":0,\"matched_vehicles\":0"
+            ),
+            "{out}"
+        );
+        let out2 = run(&parsed).unwrap();
+        assert!(out2.contains("\"cache_hit\":true"), "{out2}");
+        assert!(out2.contains("\"cache_written\":false"), "{out2}");
+
+        // oem-search: project filter + kind request + DID.
+        parsed.oem_kind = Some("request".into());
+        parsed.oem_project = Some("X52".into());
+        parsed.args = vec!["oem-search".into(), d.clone(), "2001".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"command\":\"oem-search\""), "{out}");
+        assert!(out.contains("\"kind\":\"request\""), "{out}");
+        assert!(out.contains("\"count\":1"), "{out}");
+        assert!(out.contains("\"name\":\"ReadEngineSpeed\""), "{out}");
+        assert!(out.contains("\"did\":\"0x2001\""), "{out}");
+        assert!(out.contains("\"projects\":[\"X52\"]"), "{out}");
+        assert!(out.contains("\"truncated\":false"), "{out}");
+
+        // all + dpf -> request + data; limit 1 marks truncated.
+        parsed.oem_kind = None;
+        parsed.oem_project = None;
+        parsed.oem_limit = Some(20);
+        parsed.args = vec!["oem-search".into(), d.clone(), "dpf".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"name\":\"DpfRegeneration\""), "{out}");
+        assert!(out.contains("\"category\":\"dpf\""), "{out}");
+        assert!(out.contains("\"routine_id\":\"0x0201\""), "{out}");
+        assert!(out.contains("\"kind\":\"data\""), "{out}");
+        assert!(out.contains("\"name\":\"SootMass\""), "{out}");
+        parsed.oem_limit = Some(1);
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"count\":1"), "{out}");
+        assert!(out.contains("\"truncated\":true"), "{out}");
+        parsed.oem_limit = None;
+
+        // oem-vehicle: topology, linked ECU file summary, guided routine.
+        parsed.args = vec!["oem-vehicle".into(), d.clone(), "X52".into(), "10".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"command\":\"oem-vehicle\""), "{out}");
+        assert!(out.contains("\"code\":\"X52\""), "{out}");
+        assert!(out.contains("\"name\":\"Dacia Logan\""), "{out}");
+        assert!(out.contains("\"brand_pack\":\"renault\""), "{out}");
+        assert!(out.contains("\"ecu_file_count\":1"), "{out}");
+        assert!(out.contains("\"file\":\"X52_EMS.json\""), "{out}");
+        assert!(out.contains("\"guided_total\":1"), "{out}");
+        assert!(out.contains("\"routine_id\":\"0x0201\""), "{out}");
+        assert!(out.contains("\"ecus\":[{\"key\":\"0x02\""), "{out}");
+        parsed.args = vec!["oem-vehicle".into(), d.clone(), "Nope".into()];
+        assert!(run(&parsed).is_err());
+        parsed.args = vec!["oem-vehicle".into()];
+        assert!(run(&parsed).is_err());
+
+        // brands stays unchanged without --oem-dir; catalog appears with it.
+        parsed.args = vec!["brands".into()];
+        let plain = run(&parsed).unwrap();
+        assert!(!plain.contains("\"oem\""), "{plain}");
+        parsed.oem_dir = Some(d.clone());
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"brands\":["), "{out}");
+        assert!(out.contains("\"oem\":{"), "{out}");
+        assert!(out.contains("\"vehicles_total\":3"), "{out}");
+        assert!(out.contains("\"training_total\":1"), "{out}");
+        assert!(out.contains("\"matched_vehicles\":2"), "{out}");
+        assert!(out.contains("\"code\":\"X52\""), "{out}");
+
+        // identify renault --oem-dir: simulator part number matches the
+        // X52_EMS auto-ident supplier -> linked X52 vehicle.
+        parsed.args = vec!["identify".into(), "renault".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"matched\":true"), "{out}");
+        assert!(out.contains("\"brand_pack\":\"renault\""), "{out}");
+        assert!(out.contains("\"vehicle_count\":2"), "{out}");
+        assert!(out.contains("\"matched_ecu_files\":[\"X52_EMS.json\"]"), "{out}");
+        assert!(out.contains("\"matched_vehicles\":[{\"code\":\"X52\""), "{out}");
+
+        // health: explicit null OEM section without --oem-dir, populated with it.
+        parsed.oem_dir = None;
+        parsed.args = vec!["health".into(), "renault".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"oem\":null"), "{out}");
+        parsed.oem_dir = Some(d.clone());
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"oem\":{\"source\":\""), "{out}");
+        assert!(
+            out.contains(
+                "\"brand_pack\":\"renault\",\"vehicles_total\":2,\"matched_vehicles\":2,\"matched_ecu_files\":2"
+            ),
+            "{out}"
+        );
+        assert!(out.contains("\"vehicles\":[{\"code\":\"X52\""), "{out}");
+
+        // MCP: OEM commands are whitelisted and never write the cache.
+        let cache_file = dir.join(".oem-index.cache.json");
+        assert!(cache_file.exists());
+        std::fs::remove_file(&cache_file).unwrap();
+        let base = test_parsed(SafetyMode::Simulation);
+        let body = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"openlaunch\",\"arguments\":{{\"args\":[\"oem-stats\",\"{}\"]}}}}}}",
+            d.replace('\\', "\\\\")
+        );
+        let req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let (status, resp) = handle_http_request(req.as_bytes(), &base);
+        assert_eq!(status, 200, "{resp}");
+        assert!(resp.contains("\"isError\":false"), "{resp}");
+        assert!(resp.contains("oem-stats"), "{resp}");
+        assert!(!cache_file.exists(), "MCP must not write the OEM cache");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

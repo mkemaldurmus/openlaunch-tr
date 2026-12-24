@@ -707,7 +707,8 @@ pub struct ImportedServiceRequest<'a> {
     pub category: &'static str,
 }
 
-fn service_category(name: &str) -> &'static str {
+/// Coarse workshop category derived from a routine request name.
+pub fn service_category(name: &str) -> &'static str {
     let n = name.to_ascii_lowercase();
     if n.contains("dpf") || n.contains("regener") {
         "dpf"

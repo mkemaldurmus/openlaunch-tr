@@ -24,6 +24,7 @@ pub mod seedkey;
 pub mod obd;
 pub mod obdb;
 pub mod obdex;
+pub mod oem;
 pub mod odx;
 pub mod provenance;
 pub mod sa2;

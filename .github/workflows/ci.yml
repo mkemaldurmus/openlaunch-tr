@@ -140,6 +140,18 @@ jobs:
           ./target/release/openlaunch-cli automotive9 /tmp/auto9-fixture 00003 Volkswagen | grep -q '"description":"Brake control unit"'
           ./target/release/openlaunch-cli dtc-code --auto9 /tmp/auto9-fixture P1172 | grep -q '"dtc_source":"auto9:Fiat"'
           ./target/release/openlaunch-cli dtc-info fiat 0 --auto9 /tmp/auto9-fixture | grep -q '"dtc_source":"auto9:Fiat"'
+          mkdir -p /tmp/oem-fixture/ecu-json && printf '%s\n' '{"projects":{"All":{"code":"ALL","addressing":{},"snat":{},"dnat":{},"snat_ext":{},"dnat_ext":{},"DoIP":{}},"[X52] - Dacia Logan":{"code":"X52","addressing":{"02":["Injection","Engine"]},"snat":{"02":"7E0"},"dnat":{"02":"7E8"},"snat_ext":{},"dnat_ext":{},"DoIP":{}},"[XPIV_C1A] - Ddt_Training DDT-Training C1A":{"code":"XPIV_C1A","addressing":{"02":["Injection","Engine"]},"snat":{"02":"7E0"},"dnat":{"02":"7E8"},"snat_ext":{},"dnat_ext":{},"DoIP":{}}}}' > /tmp/oem-fixture/projects.json
+          printf '%s\n' '{"endian":"Big","ecuname":"EMS_X52","obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8","baudrate":500000},"autoidents":[{"diagversion":"68","supplier":"S300","soft":"SW01","version":"1000"}],"devices":[],"requests":[{"name":"ReadEngineSpeed","sentbytes":"22 20 01","receivebyte_dataitems":{"EngineSpeed":{"firstbyte":4}}},{"name":"DpfRegeneration","sentbytes":"31 01 02 01","receivebyte_dataitems":{"RegenStatus":{"firstbyte":5}}}],"data":{"EngineSpeed":{"bitscount":16,"bytescount":2,"scaled":true,"step":1,"offset":0,"divideby":4,"unit":"rpm","description":"Engine speed"},"SootMass":{"bitscount":16,"bytescount":2,"scaled":true,"step":1,"offset":0,"divideby":10,"unit":"g","description":"DPF soot mass"},"RegenStatus":{"bitscount":8,"bytescount":1,"lists":{"0":"idle","1":"active"}}}}' > /tmp/oem-fixture/ecu-json/X52_EMS.json
+          ./target/release/openlaunch-cli oem-stats /tmp/oem-fixture > /tmp/oem-stats1.json
+          grep -q '"projects_total":3,"has_all_project":true,"vehicles_total":1,"training_total":1' /tmp/oem-stats1.json
+          grep -q '"cache_hit":false' /tmp/oem-stats1.json
+          grep -q '"cache_written":true' /tmp/oem-stats1.json
+          ./target/release/openlaunch-cli oem-stats /tmp/oem-fixture | grep -q '"cache_hit":true'
+          ./target/release/openlaunch-cli oem-search /tmp/oem-fixture dpf | grep -q '"name":"DpfRegeneration"'
+          ./target/release/openlaunch-cli oem-search /tmp/oem-fixture 2001 --kind request --project X52 --limit 5 | grep -q '"did":"0x2001"'
+          ./target/release/openlaunch-cli oem-vehicle /tmp/oem-fixture X52 10 | grep -q '"guided_total":1'
+          ./target/release/openlaunch-cli brands --oem-dir /tmp/oem-fixture | grep -q '"brand_pack":"renault"'
+          ./target/release/openlaunch-cli health renault --oem-dir /tmp/oem-fixture | grep -q '"oem":{"source"'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":1,"dtc_source":"brand:renault"'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":2,"dtc_source":"family:dacia"'
           ./target/release/openlaunch-cli dtc-info renault 0 | grep -q '"dtc_tier":3,"dtc_source":"builtin"'
