@@ -1,6 +1,7 @@
 pub mod actuation;
 pub mod automotive9;
 pub mod battery;
+pub mod bmw_mb_extra;
 pub mod brands;
 pub mod correlate;
 pub mod dbc;
