@@ -467,6 +467,22 @@ jobs:
           ./target/release/openlaunch-cli read-vin renault 0 --elm /tmp/openlaunch-elm-pty
           ./target/release/openlaunch-cli obd-status renault --elm /tmp/openlaunch-elm-pty
 
+      - name: Smoke test WP12 CLI (ports / doctor / backup / rollback / unified)
+        run: |
+          rm -rf /tmp/wp12-backups && mkdir -p /tmp/wp12-backups
+          ./target/release/openlaunch-cli ports | grep -q '"command":"ports"'
+          ./target/release/openlaunch-cli doctor renault | grep -q '"cable_guide"'
+          ./target/release/openlaunch-cli doctor renault | grep -q '"vehicle_verified":false'
+          ./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF --backup-dir /tmp/wp12-backups | grep -q '"backup":"/tmp/wp12-backups/'
+          backup_file=$(ls /tmp/wp12-backups/*.json | head -1)
+          ./target/release/openlaunch-cli rollback "$backup_file" | grep -q '"command":"rollback"'
+          ! ./target/release/openlaunch-cli rollback "$backup_file" --mode real
+          ! ./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF --backup-dir /tmp/wp12-backups --mode real
+          if [ -f data/openlaunch_unified.sqlite ]; then
+            ./target/release/openlaunch-cli unified data/openlaunch_unified.sqlite stats | grep -q '"vehicle_verified":false'
+            ./target/release/openlaunch-cli unified data/openlaunch_unified.sqlite search P0100 2 | grep -q '"P0100"'
+          fi
+
       - uses: actions/upload-artifact@v4
         with:
           name: openlaunch-linux-x86_64
@@ -525,6 +541,25 @@ jobs:
           } finally {
             Stop-Process -Id $doip.Id -Force -ErrorAction SilentlyContinue
           }
+
+      - name: Smoke test WP12 CLI (ports / doctor / backup / rollback) (Windows)
+        shell: pwsh
+        run: |
+          $bk = Join-Path $env:RUNNER_TEMP "wp12-backups"
+          Remove-Item -Recurse -Force $bk -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path $bk | Out-Null
+          $out = & ./target/release/openlaunch-cli.exe ports
+          if ($LASTEXITCODE -ne 0 -or (($out | Out-String) -notmatch '"command":"ports"')) { throw "ports failed" }
+          $out = & ./target/release/openlaunch-cli.exe doctor renault
+          if ($LASTEXITCODE -ne 0 -or (($out | Out-String) -notmatch '"cable_guide"')) { throw "doctor failed" }
+          $out = & ./target/release/openlaunch-cli.exe write-did renault 0 F199 00112233445566778899AABBCCDDEEFF --backup-dir $bk
+          if ($LASTEXITCODE -ne 0 -or (($out | Out-String) -notmatch '"backup"')) { throw "write-did backup failed" }
+          $backup = Get-ChildItem $bk -Filter *.json | Select-Object -First 1
+          if (-not $backup) { throw "backup file missing" }
+          $out = & ./target/release/openlaunch-cli.exe rollback $backup.FullName
+          if ($LASTEXITCODE -ne 0 -or (($out | Out-String) -notmatch '"command":"rollback"')) { throw "rollback failed" }
+          $real = & ./target/release/openlaunch-cli.exe rollback $backup.FullName --mode real 2>&1
+          if ($LASTEXITCODE -eq 0) { throw "real-mode rollback should be blocked" }
 
       - name: Verify openlaunch-can-sim is Linux-only (Windows)
         shell: pwsh

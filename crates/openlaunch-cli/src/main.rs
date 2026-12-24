@@ -1,4 +1,9 @@
 use openlaunch_core::actuation::{self as actuation, run_actuation};
+use openlaunch_core::adapter_doctor::{
+    cable_guide, detect_security_gate, doctor_report_json, probe_adapter_default_clock,
+    probe_gate_uds, StreamProbeLink,
+};
+use openlaunch_core::backup_guard::{self, BackupMeta, BackupRecord};
 use openlaunch_core::brands::{by_id, BrandProfile, EcuProfile, BRANDS};
 use openlaunch_core::ddt4all::{Ddt4allDb, Ddt4allProject};
 use openlaunch_core::doip::DoipTransport;
@@ -15,7 +20,9 @@ use openlaunch_core::obd::{
     decode_pid, pid_meta, snapshot_entries, ObdClient, PidReading,
 };
 use openlaunch_core::oem::{OemCatalog, OemGroup, OemProject, OemSearchKind};
+use openlaunch_core::serial;
 use openlaunch_core::signals::{self as signals, BitSignalDef, SignalDef};
+use openlaunch_core::unified_db::UnifiedDb;
 use openlaunch_core::sim::{
     routine_name, routine_status_name, sim_key_for_seed, MockTransport, SESSION_EXTENDED,
 };
@@ -148,6 +155,10 @@ flags:\n\
   seedkey-db <dir> summary | lookup <ecu> | psa-keys [filter] | beemuu [filter]  UnlockECU db + PSA keys + Beemuu BMW signal/DTC reference index\n\
   manuals-kb <dir> summary | edc16 [code] | pq25 [filter] | reports [filter] | ssp [filter]  Fiat EDC16C39 / VAG PQ25 coding / diag reports / SSP manuals KB\n\
   mqb-extra <dir> summary | mdf [filter] [limit] | j533 [code]  VAG MQB MDF_VW XML + J533 DTC catalog + KW1281 reference inventory\n\
+  unified <sqlite_path> stats | search <q> [limit] | dtc <code> [brand] | vehicle <brand> | proxi [byte] | routines [brand] | seedkey <ecu> | wmi <vin>  read-only unified SQLite/FTS5 queries\n\
+  ports                                              list detected serial/USB diagnostic ports with VID/PID\n\
+  doctor [brand]                                     probe adapter class + SGW/SFD gate + Turkish cable guide\n\
+  rollback <backup.json>                             restore old DID value from a read-before-write backup (blocked in --mode real)\n\
   obdex <path> [code]    look up one OBDex entry, or summarize the database\n\
   odx <file|dir|pdx> [variant]                       summarize an ODX-D database or a flattened variant (inheritance/exclusions)\n\
   lbl <labels_dir> <part_number> [address]           resolve a VCDS .lbl label file (REDIRECT chains, blocks/fields)\n\
@@ -158,7 +169,9 @@ flags:\n\
   --ecu-file <path>      imported ddt4all ECU file merged into functions/function catalogs\n\
   --ecu-dir <dir>        ddt4all data directory for identify auto-matching\n\
   --watch-pending        poll pending DTCs (Mode 07) during obd-live/obd-log samples\n\
-  --interval-ms <n>      delay between obd-live samples (default 200)";
+  --interval-ms <n>      delay between obd-live samples (default 200)\n\
+  --backup-dir <dir>     read-before-write JSON backup dir for write-did/rollback (default backups)\n\
+  --unified-db <path>    override the unified SQLite DB path (default data/openlaunch_unified.sqlite)";
 
 #[derive(Clone)]
 struct Parsed {
@@ -187,6 +200,8 @@ struct Parsed {
     bus_auto: bool,
     interval_ms: u64,
     watch_pending: bool,
+    backup_dir: String,
+    unified_db: Option<String>,
     args: Vec<String>,
 }
 
@@ -216,6 +231,8 @@ fn parse_args() -> Result<Parsed> {
     let mut bus_auto = false;
     let mut interval_ms = 200u64;
     let mut watch_pending = false;
+    let mut backup_dir = "backups".to_string();
+    let mut unified_db: Option<String> = None;
     let mut args = Vec::new();
     let mut it = std::env::args().skip(1).peekable();
     while let Some(a) = it.next() {
@@ -244,6 +261,18 @@ fn parse_args() -> Result<Parsed> {
             "--fd" => fd = true,
             "--iso9141" => iso9141 = true,
             "--watch-pending" => watch_pending = true,
+            "--backup-dir" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --backup-dir".into()))?;
+                backup_dir = v;
+            }
+            "--unified-db" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --unified-db".into()))?;
+                unified_db = Some(v);
+            }
             "--obdex" => {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --obdex".into()))?;
                 obdex = Some(v);
@@ -386,7 +415,7 @@ fn parse_args() -> Result<Parsed> {
             "use only one transport: --elm, --can, --doip or --j2534".into(),
         ));
     }
-    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, args })
+    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, backup_dir, unified_db, args })
 }
 
 enum CliTransport {
@@ -1357,6 +1386,274 @@ fn oem_renault_external_json(ext_dir: &str) -> Result<Json> {
     ]))
 }
 
+fn unified_db_path(parsed: &Parsed) -> Option<std::path::PathBuf> {
+    if let Some(path) = &parsed.unified_db {
+        Some(std::path::PathBuf::from(path))
+    } else {
+        openlaunch_core::unified_db::default_db_path()
+    }
+}
+
+fn open_unified_auto(parsed: &Parsed) -> Option<UnifiedDb> {
+    unified_db_path(parsed).and_then(|path| UnifiedDb::open_read_only(&path).ok())
+}
+
+fn unified_wrap(action: &str, path: &str, result: Json) -> String {
+    json::stringify(&Json::Object(vec![
+        ("command".into(), Json::String("unified".into())),
+        ("action".into(), Json::String(action.into())),
+        ("path".into(), Json::String(path.into())),
+        ("vehicle_verified".into(), Json::Bool(false)),
+        ("result".into(), result),
+    ]))
+}
+
+fn run_unified_cmd(args: &[String]) -> Result<String> {
+    let path = args
+        .get(1)
+        .ok_or_else(|| Error::Protocol(format!("missing sqlite_path\n{USAGE}")))?;
+    let db = UnifiedDb::open_read_only(std::path::Path::new(path))?;
+    let action = args.get(2).map(String::as_str).unwrap_or("stats");
+    match action {
+        "stats" => {
+            let stats = db.stats()?;
+            Ok(unified_wrap("stats", path, stats.to_json()))
+        }
+        "search" => {
+            let q = args
+                .get(3)
+                .ok_or_else(|| Error::Protocol(format!("missing search query\n{USAGE}")))?;
+            let limit = match args.get(4) {
+                Some(raw) => raw.parse::<usize>().map_err(|_| {
+                    Error::Protocol(format!("bad search limit '{raw}'"))
+                })?,
+                None => 10,
+            };
+            let hits = db.search_fts(q, limit)?;
+            let rows: Vec<Json> = hits.iter().map(|h| h.to_json()).collect();
+            let count = rows.len();
+            Ok(unified_wrap(
+                "search",
+                path,
+                Json::Object(vec![
+                    ("count".into(), Json::Number(count as f64)),
+                    ("results".into(), Json::Array(rows)),
+                ]),
+            ))
+        }
+        "dtc" => {
+            let code = args
+                .get(3)
+                .ok_or_else(|| Error::Protocol(format!("missing DTC code\n{USAGE}")))?;
+            let brand_filter = args.get(4).map(String::as_str);
+            let rows = db.lookup_dtc(code, brand_filter)?;
+            let serialized: Vec<Json> = rows.iter().map(|r| r.to_json()).collect();
+            let count = serialized.len();
+            Ok(unified_wrap(
+                "dtc",
+                path,
+                Json::Object(vec![
+                    ("count".into(), Json::Number(count as f64)),
+                    ("results".into(), Json::Array(serialized)),
+                ]),
+            ))
+        }
+        "vehicle" => {
+            let brand = args
+                .get(3)
+                .ok_or_else(|| Error::Protocol(format!("missing brand\n{USAGE}")))?;
+            let summary = db.vehicle_summary(brand)?;
+            Ok(unified_wrap("vehicle", path, summary.to_json()))
+        }
+        "proxi" => {
+            let byte = match args.get(3) {
+                Some(raw) => {
+                    let parsed_byte = if let Some(hex) =
+                        raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X"))
+                    {
+                        u8::from_str_radix(hex, 16)
+                    } else if raw.chars().all(|c| c.is_ascii_digit()) {
+                        raw.parse::<u8>()
+                    } else {
+                        u8::from_str_radix(raw, 16)
+                    };
+                    Some(parsed_byte.map_err(|_| {
+                        Error::Protocol(format!("bad proxi byte '{raw}' (0..255 or 0x00..0xFF)"))
+                    })?)
+                }
+                None => None,
+            };
+            let rows = db.proxi_bytes(byte)?;
+            let serialized: Vec<Json> = rows.iter().map(|r| r.to_json()).collect();
+            let count = serialized.len();
+            Ok(unified_wrap(
+                "proxi",
+                path,
+                Json::Object(vec![
+                    ("count".into(), Json::Number(count as f64)),
+                    ("results".into(), Json::Array(serialized)),
+                ]),
+            ))
+        }
+        "routines" => {
+            let brand_filter = args.get(3).map(String::as_str);
+            let rows = db.routines_for(brand_filter)?;
+            let serialized: Vec<Json> = rows.iter().map(|r| r.to_json()).collect();
+            let count = serialized.len();
+            Ok(unified_wrap(
+                "routines",
+                path,
+                Json::Object(vec![
+                    ("count".into(), Json::Number(count as f64)),
+                    ("results".into(), Json::Array(serialized)),
+                ]),
+            ))
+        }
+        "seedkey" => {
+            let ecu = args
+                .get(3)
+                .ok_or_else(|| Error::Protocol(format!("missing seedkey ECU\n{USAGE}")))?;
+            let rows = db.seedkeys_for(ecu)?;
+            let serialized: Vec<Json> = rows.iter().map(|r| r.to_json()).collect();
+            let count = serialized.len();
+            Ok(unified_wrap(
+                "seedkey",
+                path,
+                Json::Object(vec![
+                    ("count".into(), Json::Number(count as f64)),
+                    ("results".into(), Json::Array(serialized)),
+                ]),
+            ))
+        }
+        "wmi" => {
+            let vin = args
+                .get(3)
+                .ok_or_else(|| Error::Protocol(format!("missing VIN/WMI\n{USAGE}")))?;
+            let row = db.wmi_lookup(vin)?;
+            let result = match row {
+                Some(r) => Json::Object(vec![
+                    ("found".into(), Json::Bool(true)),
+                    ("result".into(), r.to_json()),
+                ]),
+                None => Json::Object(vec![("found".into(), Json::Bool(false))]),
+            };
+            Ok(unified_wrap("wmi", path, result))
+        }
+        other => Err(Error::Protocol(format!(
+            "unknown unified action '{other}' (stats|search|dtc|vehicle|proxi|routines|seedkey|wmi)"
+        ))),
+    }
+}
+
+fn run_ports_cmd() -> Result<String> {
+    let ports = serial::list_diagnostic_ports()?;
+    let items: Vec<Json> = ports
+        .iter()
+        .map(|p| {
+            Json::Object(vec![
+                ("port".into(), Json::String(p.port_name.clone())),
+                ("type".into(), Json::String(p.port_type.as_str().into())),
+                (
+                    "vid".into(),
+                    p.vid.map(|v| Json::Number(v as f64)).unwrap_or(Json::Null),
+                ),
+                (
+                    "pid".into(),
+                    p.pid.map(|v| Json::Number(v as f64)).unwrap_or(Json::Null),
+                ),
+                (
+                    "vid_pid".into(),
+                    p.vid_pid_string()
+                        .map(Json::String)
+                        .unwrap_or(Json::Null),
+                ),
+                (
+                    "adapter_class".into(),
+                    Json::String(p.classify().label().into()),
+                ),
+                (
+                    "likely_diagnostic".into(),
+                    Json::Bool(p.is_likely_diagnostic()),
+                ),
+                (
+                    "serial_number".into(),
+                    p.serial_number
+                        .clone()
+                        .map(Json::String)
+                        .unwrap_or(Json::Null),
+                ),
+                (
+                    "manufacturer".into(),
+                    p.manufacturer.clone().map(Json::String).unwrap_or(Json::Null),
+                ),
+                (
+                    "product".into(),
+                    p.product.clone().map(Json::String).unwrap_or(Json::Null),
+                ),
+            ])
+        })
+        .collect();
+    let count = items.len();
+    Ok(json::stringify(&Json::Object(vec![
+        ("command".into(), Json::String("ports".into())),
+        ("count".into(), Json::Number(count as f64)),
+        ("vehicle_verified".into(), Json::Bool(false)),
+        ("ports".into(), Json::Array(items)),
+    ])))
+}
+
+fn run_doctor_cmd(parsed: &Parsed, args: &[String]) -> Result<String> {
+    let brand_arg = args.get(1).cloned();
+    let brand_profile = match &brand_arg {
+        Some(id) => Some(brand(Some(id))?),
+        None => None,
+    };
+
+    // Adapter probe is only possible on an ELM/STN text link (`--elm`).
+    let adapter = if let Some(raw) = &parsed.elm {
+        let (addr, baud) = split_elm_addr(raw, parsed.baud)?;
+        let stream = Elm327Stream::connect(&addr, baud)?;
+        let mut link = StreamProbeLink::new(stream);
+        Some(probe_adapter_default_clock(&mut link))
+    } else {
+        None
+    };
+
+    let gate = if let Some(bp) = brand_profile {
+        let mut transport = open_transport(parsed, bp)?;
+        let request_id = bp.ecus.first().map(|e| e.request_id).unwrap_or(0x7E0);
+        let results = probe_gate_uds(&mut transport, parsed.mode, request_id, 0xF190, 0x0201);
+        Some(detect_security_gate(bp.id, &results))
+    } else {
+        None
+    };
+
+    let guide = if let Some(id) = &brand_arg {
+        let module = args.get(2).map(String::as_str).unwrap_or("genel");
+        Some(cable_guide(id, module, gate.as_ref().map(|g| g.gate)))
+    } else {
+        None
+    };
+
+    let report = json::parse(&doctor_report_json(
+        adapter.as_ref(),
+        gate.as_ref(),
+        guide.as_ref(),
+    ))?;
+    Ok(json::stringify(&Json::Object(vec![
+        ("command".into(), Json::String("doctor".into())),
+        ("mode".into(), Json::String(parsed.mode.as_str().into())),
+        (
+            "brand".into(),
+            brand_arg
+                .map(Json::String)
+                .unwrap_or(Json::Null),
+        ),
+        ("vehicle_verified".into(), Json::Bool(false)),
+        ("report".into(), report),
+    ])))
+}
+
 fn run(parsed: &Parsed) -> Result<String> {
     let args = &parsed.args;
     let cmd = args
@@ -1375,6 +1672,38 @@ fn run(parsed: &Parsed) -> Result<String> {
                 entries.push(("oem".into(), oem_catalog_json(&cat)));
             }
             Ok(json::stringify(&Json::Object(entries)))
+        }
+        "unified" => run_unified_cmd(args),
+        "ports" => run_ports_cmd(),
+        "doctor" => run_doctor_cmd(parsed, args),
+        "rollback" => {
+            let path = args
+                .get(1)
+                .ok_or_else(|| Error::Protocol(format!("missing backup.json\n{USAGE}")))?;
+            let backup = BackupRecord::from_file(std::path::Path::new(path))?;
+            if parsed.mode == SafetyMode::RealReadOnly {
+                return Err(Error::Blocked(format!(
+                    "rollback is blocked in RealReadOnly mode; backup {path} not applied"
+                )));
+            }
+            let brand_profile = brand(Some(&backup.brand))?;
+            let mut transport = open_transport(parsed, brand_profile)?;
+            let mut client = make_client(&mut transport, parsed);
+            client.diagnostic_session_control(backup.request_id, SESSION_EXTENDED)?;
+            client.security_access_auto(backup.request_id, 0x01)?;
+            let restored = backup_guard::rollback_from_file(
+                &mut client,
+                std::path::Path::new(path),
+            )?;
+            Ok(json::stringify(&Json::Object(vec![
+                ("command".into(), Json::String("rollback".into())),
+                ("brand".into(), Json::String(restored.brand.clone())),
+                ("ecu".into(), Json::String(restored.ecu_name.clone())),
+                ("did".into(), Json::String(format!("0x{:04X}", restored.did))),
+                ("restored".into(), Json::String(restored.old_hex.clone())),
+                ("backup".into(), Json::String(path.clone())),
+                ("vehicle_verified".into(), Json::Bool(false)),
+            ])))
         }
         "delphi" => {
             let dir = args
@@ -5009,7 +5338,15 @@ fn run(parsed: &Parsed) -> Result<String> {
                 let cat = load_oem(parsed, dir)?;
                 report.oem = Some(cat.health_for_brand(brand.id));
             }
-            let text = report.to_json_string();
+            let mut text = report.to_json_string();
+            if let Some(db) = open_unified_auto(parsed) {
+                if let Ok(summary) = db.vehicle_summary(brand.id) {
+                    if let Ok(Json::Object(mut obj)) = json::parse(&text) {
+                        obj.push(("unified".into(), summary.to_json()));
+                        text = json::stringify(&Json::Object(obj));
+                    }
+                }
+            }
             if let Some(html_path) = &parsed.html {
                 std::fs::write(html_path, render_html_report(&report))
                     .map_err(|e| Error::Io(format!("write {html_path}: {e}")))?;
@@ -5567,7 +5904,10 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .map(|db| db.find_code(&code))
                 .unwrap_or_default();
             let builtin_known = describe(&code).is_some() || describe_tr(&code).is_some();
-            let known = builtin_known || !auto9_matches.is_empty();
+            let unified_rows = open_unified_auto(parsed)
+                .and_then(|db| db.lookup_dtc(&code, None).ok())
+                .unwrap_or_default();
+            let unified_best = unified_rows.first();
             let (source, description, description_tr) = if builtin_known {
                 (
                     "builtin".to_string(),
@@ -5580,6 +5920,19 @@ fn run(parsed: &Parsed) -> Result<String> {
                     desc.to_string(),
                     describe_tr_enriched(&code, None),
                 )
+            } else if let Some(row) = unified_best {
+                let desc = row
+                    .description
+                    .clone()
+                    .or_else(|| row.title.clone())
+                    .or_else(|| row.title_tr.clone())
+                    .unwrap_or_else(|| describe_or_generic(&code).to_string());
+                let desc_tr = row
+                    .description_tr
+                    .clone()
+                    .or_else(|| row.title_tr.clone())
+                    .unwrap_or_else(|| describe_or_generic_tr(&code).to_string());
+                (format!("unified:{}", row.brand), desc, desc_tr)
             } else {
                 (
                     "generic".to_string(),
@@ -5587,6 +5940,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                     describe_or_generic_tr(&code).to_string(),
                 )
             };
+            let known = builtin_known || !auto9_matches.is_empty() || unified_best.is_some();
             let matches_json: Vec<String> = auto9_matches
                 .iter()
                 .map(|(mfr, desc)| {
@@ -5597,14 +5951,30 @@ fn run(parsed: &Parsed) -> Result<String> {
                     )
                 })
                 .collect();
+            let unified_json = if unified_rows.is_empty() {
+                "null".to_string()
+            } else {
+                json::stringify(&Json::Object(vec![
+                    (
+                        "best".into(),
+                        unified_rows[0].to_json(),
+                    ),
+                    (
+                        "matches".into(),
+                        Json::Array(unified_rows.iter().map(|r| r.to_json()).collect()),
+                    ),
+                    ("vehicle_verified".into(), Json::Bool(false)),
+                ]))
+            };
             Ok(format!(
-                "{{\"command\":\"dtc-code\",\"code\":\"{}\",\"known\":{},\"description\":\"{}\",\"description_tr\":\"{}\",\"dtc_source\":\"{}\",\"auto9_matches\":[{}]}}",
+                "{{\"command\":\"dtc-code\",\"code\":\"{}\",\"known\":{},\"description\":\"{}\",\"description_tr\":\"{}\",\"dtc_source\":\"{}\",\"auto9_matches\":[{}],\"unified\":{},\"vehicle_verified\":false}}",
                 esc(&code),
                 known,
                 esc(&description),
                 esc(&description_tr),
                 esc(&source),
-                matches_json.join(",")
+                matches_json.join(","),
+                unified_json
             ))
         }
         "dtc-info" => {
@@ -5847,21 +6217,44 @@ fn run(parsed: &Parsed) -> Result<String> {
         "write-did" => {
             let brand = brand(args.get(1))?;
             let ecu = ecu_at(brand, args)?;
+            let ecu_index: u32 = args
+                .get(2)
+                .and_then(|s| s.parse::<u32>().ok())
+                .ok_or_else(|| Error::Protocol("bad ecu_index".to_string()))?;
             let did = parse_hex_u16(args, 3, "did")?;
             let data = parse_hex_bytes(args, 4, "data")?;
+            if parsed.mode == SafetyMode::RealReadOnly {
+                return Err(Error::Blocked(
+                    "write-did is blocked in RealReadOnly mode (read-before-write backup still requires explicit bench/sim mode)".into(),
+                ));
+            }
             let mut transport = open_transport(parsed, brand)?;
             let mut client = make_client(&mut transport, parsed);
             client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
             client.security_access_auto(ecu.request_id, 0x01)?;
-            client.write_did(ecu.request_id, did, &data)?;
-            let readback = client.read_did(ecu.request_id, did)?;
+            let meta = BackupMeta::new(brand.id, ecu.name, ecu_index, brand.vin);
+            let record = backup_guard::backup_write_did(
+                &mut client,
+                ecu.request_id,
+                did,
+                &data,
+                std::path::Path::new(&parsed.backup_dir),
+                meta,
+            )?;
+            let readback = record.new_bytes()?;
+            let backup_path = record
+                .backup_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
             Ok(format!(
-                "{{\"command\":\"write-did\",\"brand\":\"{}\",\"ecu\":\"{}\",\"did\":\"0x{:04X}\",\"written\":\"{}\",\"readback\":\"{}\"}}",
+                "{{\"command\":\"write-did\",\"brand\":\"{}\",\"ecu\":\"{}\",\"did\":\"0x{:04X}\",\"written\":\"{}\",\"readback\":\"{}\",\"backup\":\"{}\",\"vehicle_verified\":false}}",
                 esc(brand.id),
                 esc(ecu.name),
                 did,
                 hex(&data),
-                hex(&readback)
+                hex(&readback),
+                esc(&backup_path)
             ))
         }
         "routine" => {
@@ -8549,13 +8942,16 @@ const MCP_READ_ONLY_COMMANDS: &[&str] = &[
     "seedkey-db",
     "manuals-kb",
     "mqb-extra",
+    "unified",
+    "ports",
+    "doctor",
 ];
 
 /// Flags that could escape read-only mode or write files; rejected in
 /// MCP tool arguments (`--mode sim`, `--html path`, `--unsafe-write`).
 const MCP_BLOCKED_FLAGS: &[&str] = &["--mode", "--html", "--unsafe-write"];
 
-const MCP_TOOLS_JSON: &str = r#"{"tools":[{"name":"openlaunch","description":"Run a read-only openlaunch-cli diagnostic command. Writes, control actions, raw frames, --mode and --html file output are blocked.","inputSchema":{"type":"object","properties":{"args":{"type":"array","items":{"type":"string"},"description":"Command and arguments, e.g. [\"brands\"] or [\"health\",\"renault\"]"}},"required":["args"]}},{"name":"dtc_lookup","description":"Look up a DTC code in the built-in EN/TR description table (read-only).","inputSchema":{"type":"object","properties":{"code":{"type":"string","description":"DTC code such as P0301 or P033F"}},"required":["code"]}}]}"#;
+const MCP_TOOLS_JSON: &str = r#"{"tools":[{"name":"openlaunch","description":"Run a read-only openlaunch-cli diagnostic command. Writes, control actions, raw frames, --mode and --html file output are blocked.","inputSchema":{"type":"object","properties":{"args":{"type":"array","items":{"type":"string"},"description":"Command and arguments, e.g. [\"brands\"] or [\"health\",\"renault\"]"}},"required":["args"]}},{"name":"dtc_lookup","description":"Look up a DTC code in the built-in EN/TR description table (read-only).","inputSchema":{"type":"object","properties":{"code":{"type":"string","description":"DTC code such as P0301 or P033F"}},"required":["code"]}},{"name":"unified_search","description":"Full-text search the read-only unified SQLite/FTS5 index (vehicle_verified:false).","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Search text such as P0100 or oxygen sensor"},"limit":{"type":"integer","description":"Maximum results (default 10, max 100)"}},"required":["query"]}}]}"#;
 
 fn mcp_result_response(id: &str, result: &str) -> String {
     format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{result}}}")
@@ -8650,6 +9046,35 @@ fn mcp_tools_call(id: &str, request: &Json, base: &Parsed) -> String {
             };
             vec!["dtc-code".to_string(), code.to_string()]
         }
+        "unified_search" => {
+            let Some(query) = arguments
+                .and_then(|a| a.get("query"))
+                .and_then(Json::as_str)
+                .map(str::trim)
+                .filter(|q| !q.is_empty())
+            else {
+                return mcp_error_response(id, -32602, "arguments.query is required");
+            };
+            let limit = arguments
+                .and_then(|a| a.get("limit"))
+                .and_then(Json::as_f64)
+                .map(|v| v.clamp(1.0, 100.0) as usize)
+                .unwrap_or(10);
+            let Some(path) = unified_db_path(base) else {
+                return mcp_tool_result(
+                    id,
+                    "unified SQLite database not found (set --unified-db or place data/openlaunch_unified.sqlite)",
+                    true,
+                );
+            };
+            vec![
+                "unified".to_string(),
+                path.display().to_string(),
+                "search".to_string(),
+                query.to_string(),
+                limit.to_string(),
+            ]
+        }
         other => {
             return mcp_error_response(id, -32602, &format!("unknown tool '{other}'"));
         }
@@ -8738,6 +9163,35 @@ fn mcp_handle(body: &str, base: &Parsed) -> (u16, String) {
     }
 }
 
+fn url_decode_query(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                if let Ok(v) = u8::from_str_radix(hex, 16) {
+                    out.push(v);
+                    i += 3;
+                } else {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Pure HTTP request handling: returns `(status, body)`. `GET /` serves
 /// the embedded UI; `POST /api/run` dispatches `{args, mode?}` through
 /// the normal command runner on top of the launch-time base flags;
@@ -8757,6 +9211,66 @@ fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
     let path = parts.next().unwrap_or("");
     match (method, path) {
         ("GET", "/") => (200, WEB_HTML.to_string()),
+        ("GET", p) if p.starts_with("/api/unified/search") => {
+            let raw_query = p.split_once('?').map(|(_, q)| q).unwrap_or("");
+            let mut query = String::new();
+            let mut limit = 10usize;
+            for part in raw_query.split('&') {
+                if let Some((k, v)) = part.split_once('=') {
+                    let decoded = url_decode_query(v);
+                    if k == "q" || k == "query" {
+                        query = decoded;
+                    } else if k == "limit" {
+                        if let Ok(v) = decoded.parse::<usize>() {
+                            limit = v.clamp(1, 100);
+                        }
+                    }
+                }
+            }
+            if query.trim().is_empty() {
+                return (
+                    400,
+                    "{\"ok\":false,\"error\":\"missing q query parameter\"}".to_string(),
+                );
+            }
+            let Some(path) = unified_db_path(base) else {
+                return (
+                    404,
+                    "{\"ok\":false,\"error\":\"unified SQLite database not found\"}".to_string(),
+                );
+            };
+            let db = match UnifiedDb::open_read_only(&path) {
+                Ok(db) => db,
+                Err(e) => {
+                    return (
+                        500,
+                        format!(
+                            "{{\"ok\":false,\"error\":\"{}\"}}",
+                            esc(&e.to_string())
+                        ),
+                    )
+                }
+            };
+            match db.search_fts(query.trim(), limit) {
+                Ok(hits) => {
+                    let rows: Vec<Json> = hits.iter().map(|h| h.to_json()).collect();
+                    (
+                        200,
+                        json::stringify(&Json::Object(vec![
+                            ("ok".into(), Json::Bool(true)),
+                            ("query".into(), Json::String(query.trim().to_string())),
+                            ("count".into(), Json::Number(rows.len() as f64)),
+                            ("vehicle_verified".into(), Json::Bool(false)),
+                            ("results".into(), Json::Array(rows)),
+                        ])),
+                    )
+                }
+                Err(e) => (
+                    500,
+                    format!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&e.to_string())),
+                ),
+            }
+        }
         ("POST", "/api/run") => {
             let value = match openlaunch_core::json::parse(body) {
                 Ok(v) => v,
@@ -8973,6 +9487,8 @@ mod tests {
             bus_auto: false,
             interval_ms: 200,
             watch_pending: false,
+            backup_dir: "backups".to_string(),
+            unified_db: None,
             args: Vec::new(),
         }
     }
@@ -12949,6 +13465,183 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
         ];
         assert!(run(&parsed).is_err());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn wp12_cli_modes() {
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+
+        parsed.args = vec!["ports".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"command\":\"ports\""), "{out}");
+        assert!(out.contains("\"vehicle_verified\":false"), "{out}");
+
+        parsed.args = vec!["doctor".into(), "renault".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"command\":\"doctor\""), "{out}");
+        assert!(out.contains("\"cable_guide\":"), "{out}");
+        assert!(out.contains("\"vehicle_verified\":false"), "{out}");
+
+        let mut db_path: Option<String> = None;
+        for base in ["data", "../../data"] {
+            let p = std::path::Path::new(base).join("openlaunch_unified.sqlite");
+            if p.is_file() {
+                db_path = Some(p.to_string_lossy().to_string());
+                break;
+            }
+        }
+        if let Some(db) = db_path.clone() {
+            parsed.unified_db = Some(db.clone());
+            parsed.args = vec!["unified".into(), db.clone(), "stats".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"total_rows\":177963"), "{out}");
+            assert!(out.contains("\"all_vehicle_verified_false\":true"), "{out}");
+
+            parsed.args = vec![
+                "unified".into(),
+                db.clone(),
+                "search".into(),
+                "P0100".into(),
+                "2".into(),
+            ];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"action\":\"search\""), "{out}");
+            assert!(out.contains("\"P0100\""), "{out}");
+            assert!(out.contains("\"vehicle_verified\":false"), "{out}");
+
+            parsed.args = vec![
+                "unified".into(),
+                db.clone(),
+                "dtc".into(),
+                "P0100".into(),
+                "fiat".into(),
+            ];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"action\":\"dtc\""), "{out}");
+            assert!(out.contains("\"brand\":\"fiat\""), "{out}");
+
+            parsed.args = vec!["unified".into(), db.clone(), "proxi".into(), "157".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("BYTE_157"), "{out}");
+            assert!(out.contains("\"byte_index\":157"), "{out}");
+
+            parsed.args = vec!["unified".into(), db.clone(), "routines".into(), "fiat".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("FIAT_EDC16C39_SERVICE_COMMANDS"), "{out}");
+
+            parsed.args = vec!["unified".into(), db.clone(), "seedkey".into(), "UnlockECU".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"action\":\"seedkey\""), "{out}");
+
+            parsed.args = vec![
+                "unified".into(),
+                db.clone(),
+                "wmi".into(),
+                "WBA8A9108K1234567".into(),
+            ];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"found\":true"), "{out}");
+            assert!(out.contains("BMW"), "{out}");
+
+            parsed.args = vec!["dtc-code".into(), "P0100".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"unified\":{\"best\":"), "{out}");
+            assert!(out.contains("\"vehicle_verified\":false"), "{out}");
+
+            parsed.args = vec!["health".into(), "renault".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"unified\":{\"brand\":\"renault\""), "{out}");
+            assert!(out.contains("\"vehicle_verified\":false"), "{out}");
+
+            let req = "GET /api/unified/search?q=P0100&limit=2 HTTP/1.1\r\nHost: x\r\n\r\n";
+            let (status, body) = handle_http_request(req.as_bytes(), &parsed);
+            assert_eq!(status, 200, "{body}");
+            assert!(body.contains("\"ok\":true"), "{body}");
+            assert!(body.contains("\"P0100\""), "{body}");
+            assert!(body.contains("\"vehicle_verified\":false"), "{body}");
+
+            let (status, body) = handle_http_request(
+                b"GET /api/unified/search HTTP/1.1\r\nHost: x\r\n\r\n",
+                &parsed,
+            );
+            assert_eq!(status, 400, "{body}");
+
+            let mcp_body = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"unified_search","arguments":{"query":"P0100","limit":2}}}"#;
+            let req = format!(
+                "POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
+                mcp_body.len(),
+                mcp_body
+            );
+            let (status, body) = handle_http_request(req.as_bytes(), &parsed);
+            assert_eq!(status, 200, "{body}");
+            assert!(body.contains("P0100"), "{body}");
+            assert!(body.contains("\"isError\":false"), "{body}");
+        }
+
+        parsed.unified_db = Some("/nonexistent-wp12-unified.sqlite".into());
+        parsed.args = vec![
+            "unified".into(),
+            "/nonexistent-wp12-unified.sqlite".into(),
+            "stats".into(),
+        ];
+        assert!(run(&parsed).is_err());
+        parsed.unified_db = None;
+
+        // Mandatory read-before-write backup + rollback and real-mode gates.
+        let backup_dir = std::env::temp_dir().join(format!(
+            "openlaunch-wp12-backups-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&backup_dir);
+        parsed.backup_dir = backup_dir.to_string_lossy().to_string();
+        let new_hex = "00112233445566778899AABBCCDDEEFF";
+        parsed.args = vec![
+            "write-did".into(),
+            "renault".into(),
+            "0".into(),
+            "F199".into(),
+            new_hex.into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"readback\":\"00112233445566778899AABBCCDDEEFF\""), "{out}");
+        assert!(out.contains("\"vehicle_verified\":false"), "{out}");
+        assert!(out.contains("\"backup\":"), "{out}");
+        let entries: Vec<_> = std::fs::read_dir(&backup_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+            .collect();
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        let backup_file = entries[0].clone();
+
+        parsed.args = vec!["rollback".into(), backup_file.to_string_lossy().to_string()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"command\":\"rollback\""), "{out}");
+        assert!(out.contains("\"restored\":"), "{out}");
+        assert!(out.contains("\"vehicle_verified\":false"), "{out}");
+
+        parsed.mode = SafetyMode::RealReadOnly;
+        parsed.args = vec![
+            "write-did".into(),
+            "renault".into(),
+            "0".into(),
+            "F199".into(),
+            new_hex.into(),
+        ];
+        assert!(matches!(run(&parsed), Err(Error::Blocked(_))));
+        parsed.args = vec!["rollback".into(), backup_file.to_string_lossy().to_string()];
+        assert!(matches!(run(&parsed), Err(Error::Blocked(_))));
+        assert_eq!(
+            std::fs::read_dir(&backup_dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
+                .count(),
+            1,
+            "RealReadOnly must not create a new backup"
+        );
+        let _ = std::fs::remove_dir_all(&backup_dir);
     }
 
     #[test]

@@ -506,3 +506,65 @@ proptest! {
         exchange_with_doip_server(server_bytes);
     }
 }
+
+// ---------------------------------------------------------------------------
+// backup_guard JSON round-trip / tamper rejection (WP12)
+// ---------------------------------------------------------------------------
+
+fn encode_hex_bytes(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn backup_guard_record_json_roundtrip_and_checksum(
+        old_data in prop::collection::vec(any::<u8>(), 1..=32),
+        new_data in prop::collection::vec(any::<u8>(), 1..=32),
+        did in any::<u16>(),
+        request_id in 1u32..=0x1FFF_FFFF,
+        ecu_index in any::<u32>(),
+        created_utc in 0u64..=4_000_000_000,
+    ) {
+        use openlaunch_core::backup_guard::{BackupRecord, BACKUP_VERSION, SOURCE_READ_BEFORE_WRITE};
+
+        let mut record = BackupRecord {
+            version: BACKUP_VERSION,
+            created_utc,
+            brand: "renault".to_string(),
+            ecu_name: "Engine".to_string(),
+            ecu_index,
+            request_id,
+            vin: "VF112345678901234".to_string(),
+            did,
+            old_hex: encode_hex_bytes(&old_data),
+            new_hex: encode_hex_bytes(&new_data),
+            sha256: String::new(),
+            vehicle_verified: false,
+            source: SOURCE_READ_BEFORE_WRITE.to_string(),
+            backup_path: None,
+        };
+        record.sha256 = record.compute_checksum();
+        prop_assert!(!record.vehicle_verified);
+        prop_assert_eq!(record.old_bytes().unwrap(), old_data.clone());
+        prop_assert_eq!(record.new_bytes().unwrap(), new_data.clone());
+
+        let json_text = record.to_json();
+        let parsed = BackupRecord::from_json(&json_text).expect("valid backup JSON parses");
+        prop_assert_eq!(&parsed, &record);
+        prop_assert!(parsed.validate().is_ok());
+
+        // Tampering with old_hex must invalidate the SHA-256 checksum.
+        let mut tampered = json_text.clone();
+        if let Some(pos) = tampered.find("\"old_hex\":\"") {
+            let hex_start = pos + "\"old_hex\":\"".len();
+            let ch = tampered.as_bytes()[hex_start];
+            let replacement = if ch == b'0' { '1' } else { '0' };
+            tampered.replace_range(hex_start..hex_start + 1, &replacement.to_string());
+            prop_assert!(BackupRecord::from_json(&tampered).is_err());
+        }
+        // Malformed / truncated JSON never panics.
+        let _ = BackupRecord::from_json(&json_text[..json_text.len() / 2]);
+    }
+}

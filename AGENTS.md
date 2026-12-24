@@ -17,7 +17,7 @@ This file captures permanent hard rules learned from past review rounds so futur
 - Never bypass authentication, paywalls, or anti-bot/CAPTCHA checks.
 
 ## 3. Repository Guardrails
-- `crates/openlaunch-core` stays **`std-only`** (no external crates in `Cargo.toml`; offline `--locked` builds must pass). Auxiliary indexing/tooling (e.g. unified SQLite FTS5) lives in Python 3 stdlib scripts under `tools/`.
+- **Controlled high-impact crate policy (WP12):** `crates/openlaunch-core` is std-first and allows only approved, documented crates that solve a real hardware/safety gap: `rusqlite` (`bundled`, FTS5 built-in) for the 146 MB unified SQLite index, `serialport` (`default-features = false` — no `libudev` system dependency) for timeout/DTR/RTS/break/10400-baud serial + K-Line, `aes`/`cmac`/`sha2` for RFC/NIST-vector-tested `0x27` crypto helpers, and `proptest` as a dev-only dependency for `0 panic` fuzzing. No other crates without an explicit plan entry + vector tests + Linux/Windows CI proof; `Cargo.lock` is committed and all builds/tests must pass with `--offline --locked` (`data/` and generated SQLite stay gitignored; Python stdlib tooling remains under `tools/`).
 - **Mobile data rule:** do **NOT** `git push` or run large unapproved network downloads without explicit permission.
 - **`data/` is gitignored** and physically lives at `/home/kemal/Desktop/openlaunch-tr/data/` (symlink into parallel git worktrees).
 - When acting in analyst/planner mode, **do not edit `.rs` source files**; edit markdown docs only.

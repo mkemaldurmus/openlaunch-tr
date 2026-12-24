@@ -1,6 +1,6 @@
 # OpenLaunch-TR (Türkçe)
 
-**Çok markalı araçlar için açık, std-only Rust diyagnostik platformu — önce simülatör, güvenlik kontrollü, Launch X-431 PAD9 LINK özellik setine yaklaşmayı hedefliyor.**
+**Çok markalı araçlar için açık, std-first Rust diyagnostik platformu — önce simülatör, güvenlik kontrollü, Launch X-431 PAD9 LINK özellik setine yaklaşmayı hedefliyor.** Core, kontrollü ve kilitli yüksek etkili crate'ler kullanır (`rusqlite`, `serialport`, `aes`/`cmac`/`sha2`, dev `proptest`).
 
 > Kişisel, ticari olmayan proje. Simülatör, protokoller ve veri importer'ları geniş ve testli; gerçek araç donanım doğrulaması henüz bekliyor. Bu README rehber turu: şu an ne var, hangi araçlar kapsanıyor, nasıl tasarlandı ve nereye gidiyor.
 
@@ -207,7 +207,10 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
 ✅ WP11 testbed  3 ISO hatası düzeltildi (DTC count byte, DoIP Table 24, TCP announcement yok), fault_sim 45 test, Zephyr 18/18, IC204 16/16,
                  HyundaiSIMK 6/6, SA2 4/4, EDC15 Lvl41 40/40, EDC15 checksum 12/12, KWP2000 addressing/stale + SensorValue + VDO/Marelli SKC/keyfinder/dump/part-number vektörleri,
                  çapraz pipeline opsiyonel araçlarla 61 PASS/0 FAIL/0 SKIP (10 marka + ELM327 TCP/PTY 0+DTC + çift yönlü DoIP + replay + xaloqi/udslib/gallia/can-replay/can-utils), CI Linux vcan/29-bit/CAN-FD/PTY + Windows TCP
-✅ Kalite        TDD, son yeşil commit'te 599 core + 57 CLI testi (+1 ignored), Linux + Windows CI, çevrimdışı test/build
+✅ WP12 hazır     rusqlite FTS5 unified CLI/Web/MCP (177.963 satır, P0100 median ~71 µs), serialport + K-Line fast/5-baud HAL,
+                 zorunlu read-before-write JSON yedek/rollback kalkanı, adapter doctor + SGW/SFD + Türkçe kablo rehberi, RFC/NIST kripto +
+                 31 proptest 0-panic testi; 18 seed-key algoritması; RealReadOnly sıfır-yazma kapıları
+✅ Kalite        TDD, son yeşil commit'te 687 core + 31 proptest_fuzz + 58 CLI testi (+1 ignored), Linux + Windows CI, çevrimdışı test/build
 ```
 
 **Henüz bitmeyenler (dürüst liste):**
@@ -231,7 +234,7 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
                          └──────────────────────────┬────────────────────────────┘
                                                     │  run()  → JSON çıktısı
         ┌───────────────────────────────────────────▼───────────────────────────────────────────┐
-        │                          openlaunch-core (std-only Rust)                              │
+        │                       openlaunch-core (kontrollü Rust crate'leri)                    │
         ├────────────────────────────────────────────────────────────────────────────────────────┤
         │ Teşhis       │ UDS client · KWP2000 · KWP1281(sim) · OBD-II J1979 · DTC resolver        │
         │ Atölye       │ 21 rehberli fonksiyon · 10 aktüatör · akü testi · makro runner           │
@@ -283,7 +286,7 @@ CLI / Web / MCP
 
 | Karar | Neden |
 | :--- | :--- |
-| **std-only Rust (sıfır crate)** | Çevrimdışı derleme/test, bağımlılık indirmesi yok, Linux/Windows'ta tekrarlanabilir, küçük ikililer, protokol baytları üzerinde tam kontrol. Kendi JSON/XML/YAML-altküme parser'larımız derlemeyi kendi kendine yeterli tutar. |
+| **Kontrollü Rust bağımlılıkları** | 177.963 satırlık birleşik SQLite indeksi için `rusqlite` (`bundled`, FTS5), timeout/DTR/RTS/break/10400 baud/K-Line için `serialport` (`default-features = false`, libudev yok), NIST/RFC vektörlü `0x27` yardımcıları için `aes`/`cmac`/`sha2`, yalnız dev `proptest`. `Cargo.lock` commit'li; `--offline --locked` Linux/Windows derleme/testleri tekrarlanabilir; kalan tüm mantık std-only. |
 | **Simülatör-öncelikli** | Araç veya adaptör olmadan tüm teşhis akışlarını geliştirip test etmeyi sağlar: deterministik ECU yanıtları, oturum/güvenlik kapıları, canlı sinyaller, rutinler, OBD PID'leri. Tüm taşımalar aynı `Transport` trait'ini uygular; gerçek donanım aynı kodun altına takılır. |
 | **Güvenlik kapısı çekirdekte** | Gerçek mod **tasarım gereği salt-okunurdur** (UDS `0x19/0x21/0x22/0x3E`, OBD `01/02/03/06/07/09/0A`). Yazma/silme/kontrol servisleri çerçeve gönderilmeden engellenir. MCP ayrıca whitelist-only ve zorunlu salt-okunurdur. |
 | **Veri odaklı importer'lar, sabit OEM verisi değil** | OEM kapsamı devasa ve farklı formatlarda gelir (ddt4all JSON/XML, OBDb JSON, OBDex YAML, ODX XML, VCDS `.lbl`, `.x431` binary, DBC). Parser'lar Rust'ta; veri `data/` altında; kapsam kod yazmadan veri ekleyerek büyür. |
@@ -297,7 +300,7 @@ CLI / Web / MCP
 
 ### Ana hedef (kuzey yıldızı)
 
-> **OpenLaunch-TR'yi Launch X-431 PAD9 LINK özellik setine ve kapasitesine olabildiğince yaklaştırmak** — çok markalı teşhis, rehberli atölye fonksiyonları, canlı veri, veri importu — proje kişisel, çevrimdışı-öncelikli, std-only ve güvenlik kontrollü kalarak.
+> **OpenLaunch-TR'yi Launch X-431 PAD9 LINK özellik setine ve kapasitesine olabildiğince yaklaştırmak** — çok markalı teşhis, rehberli atölye fonksiyonları, canlı veri, veri importu — proje kişisel, çevrimdışı-öncelikli, kontrollü bağımlılıklı ve güvenlik kontrollü kalarak.
 
 ### Ana hedefler (H1–H5)
 
@@ -429,7 +432,7 @@ Ayrıntılı plan ve araç takibi: **[PLAN.md](PLAN.md) §10–§11** · **[VEHI
 ## 10. Proje düzeni
 
 ```text
-crates/openlaunch-core/   std-only kütüphane: protokoller, istemciler, importer'lar, simülatör, sağlık, güvenlik
+crates/openlaunch-core/   kontrollü crate kütüphanesi: protokoller, istemciler, importer'lar, simülatör, sağlık, güvenlik, SQLite/serial/crypto
 crates/openlaunch-cli/    openlaunch-cli + openlaunch-sim + openlaunch-can-sim + openlaunch-doip-sim
 data/                     lokal veriler (ddt4all, OBDb, OBDex, Automotive-9, …; gitignored — asla pushlanmaz)
 docs/                     ayrıntılı dokümantasyon (docs/README_DETAILED.md)

@@ -1,6 +1,6 @@
 # OpenLaunch-TR
 
-**An open, std-only Rust diagnostic platform for multi-brand vehicles — simulator-first, safety-gated, built toward the feature set of professional scan tools such as the Launch X-431 PAD9 LINK.**
+**An open, std-first Rust diagnostic platform for multi-brand vehicles — simulator-first, safety-gated, built toward the feature set of professional scan tools such as the Launch X-431 PAD9 LINK.** Core uses a controlled, locked set of high-impact crates (`rusqlite`, `serialport`, `aes`/`cmac`/`sha2`, dev `proptest`).
 
 > Personal, non-commercial project. The simulator, protocols and data importers are broad and tested; real-vehicle hardware validation is still pending. This README is the guided tour: what exists today, which vehicles are covered, how it is designed and where it is going.
 
@@ -72,6 +72,11 @@ export PATH="$HOME/.cargo/bin:$PATH"
 ./target/release/openlaunch-cli bmw-extra data bimmercode 102613                           # BimmerCode + MS4x + Mercedes W203/W204
 ./target/release/openlaunch-cli renault-wp9 data/renault spring                            # Spring/K9K/R5 PIDs + DF/P-code map
 ./target/release/openlaunch-cli community-sheets data gmlan CHIME                          # GMLAN/Ford/Nissan + PID sheets
+./target/release/openlaunch-cli unified data/openlaunch_unified.sqlite search P0100 5      # WP12 rusqlite FTS5 unified search (vehicle_verified:false)
+./target/release/openlaunch-cli ports                                                        # WP12 serial/USB diagnostic ports (VID/PID)
+./target/release/openlaunch-cli doctor fiat                                                  # WP12 adapter + SGW/SFD + Turkish cable guide
+./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF --backup-dir backups   # mandatory read-before-write backup
+./target/release/openlaunch-cli rollback backups/<backup>.json                               # restore old DID (blocked in --mode real)
 ./target/release/openlaunch-cli fiat-tr data/stellantis/fiat_tr summary                     # WP10 Fiat TR UDS/PROXI/Ducato/Marelli
 ./target/release/openlaunch-cli seedkey-db data/staged/seedkey_and_routines summary         # UnlockECU/PSA/Beemuu (vehicle_verified:false)
 ./target/release/openlaunch-cli manuals-kb data/staged/manuals_pipeline summary             # EDC16/PQ25/diag reports/SSP
@@ -230,7 +235,10 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
 ✅ WP11 testbed   3 ISO bugs fixed (DTC count byte, DoIP Table 24, no TCP announcement), fault_sim 45 tests, Zephyr 18/18, IC204 16/16,
                  HyundaiSIMK 6/6, SA2 4/4, EDC15 Lvl41 40/40, EDC15 checksum 12/12, KWP2000 addressing/stale + SensorValue + VDO/Marelli SKC/keyfinder/dump/part-number vectors,
                  cross pipeline 61 PASS/0 FAIL/0 SKIP with optional tools (10 brands + ELM327 TCP/PTY 0+DTC + bidirectional DoIP + trace replay + xaloqi/udslib/gallia/can-replay/can-utils), CI Linux vcan/29-bit/CAN-FD/PTY + Windows TCP
-✅ Quality       TDD, 599 core + 57 CLI tests passed (+1 ignored) at last green commit, Linux + Windows CI, offline tests/build
+✅ WP12 ready      rusqlite FTS5 unified query CLI/Web/MCP (177,963 rows, P0100 median ~71 µs), serialport + K-Line fast/5-baud HAL,
+                 mandatory read-before-write JSON backup/rollback guard, adapter doctor + SGW/SFD + Turkish cable guide, RFC/NIST crypto +
+                 31 proptest 0-panic tests; 18 seed-key algorithms; RealReadOnly zero-write gates
+✅ Quality       TDD, 687 core + 31 proptest_fuzz + 58 CLI tests passed (+1 ignored) at last green commit, Linux + Windows CI, offline tests/build
 ```
 
 **Not done yet (honest list):**
@@ -254,7 +262,7 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
                          └──────────────────────────┬────────────────────────────┘
                                                     │  run()  → JSON output
         ┌───────────────────────────────────────────▼───────────────────────────────────────────┐
-        │                          openlaunch-core (std-only Rust)                              │
+        │                       openlaunch-core (controlled Rust crates)                       │
         ├────────────────────────────────────────────────────────────────────────────────────────┤
         │ Diagnostics   │ UDS client · KWP2000 · KWP1281(sim) · OBD-II J1979 · DTC resolver         │
         │ Workshop      │ 21 guided functions · 10 actuators · battery test · macro runner       │
@@ -306,7 +314,7 @@ CLI / Web / MCP
 
 | Decision | Why |
 | :--- | :--- |
-| **std-only Rust (zero crates)** | Offline builds/tests, no dependency downloads, reproducible on Linux/Windows, small binaries, full control over protocol bytes. Custom JSON/XML/YAML-subset parsers keep the build self-contained. |
+| **Controlled Rust dependencies** | `rusqlite` (`bundled`, FTS5) for the 177,963-row unified SQLite index, `serialport` (`default-features = false`, no libudev) for timeouts/DTR/RTS/break/10400-baud/K-Line, `aes`/`cmac`/`sha2` for NIST/RFC-vector-tested `0x27` helpers, dev-only `proptest`. `Cargo.lock` committed; offline `--locked` builds/tests remain reproducible on Linux/Windows; all other logic is std-only. |
 | **Simulator-first** | Lets us build and test every diagnostic flow before owning a car or adapter: deterministic ECU responses, session/security gating, live signals, routines, OBD PIDs. Every transport implements the same `Transport` trait, so real hardware plugs in beneath the same code. |
 | **Safety gate in the core** | Real mode is **read-only by construction** (UDS `0x19/0x21/0x22/0x3E`, OBD `01/02/03/06/07/09/0A`). Write/clear/control services are blocked before any frame is sent. MCP is additionally whitelist-only and forced into read-only mode. |
 | **Data-driven importers instead of hardcoded OEM data** | OEM coverage is huge and comes from different formats (ddt4all JSON/XML, OBDb JSON, OBDex YAML, ODX XML, VCDS `.lbl`, `.x431` binary, DBC). Parsers live in Rust; data stays in `data/`, so coverage can grow by adding datasets, not rewriting code. |
@@ -320,7 +328,7 @@ CLI / Web / MCP
 
 ### Main goal (north star)
 
-> **Bring OpenLaunch-TR as close as practical to the Launch X-431 PAD9 LINK feature set and capacity** — multi-brand diagnostics, guided workshop functions, live data, data import — while keeping the project personal, offline-first, std-only and safety-gated.
+> **Bring OpenLaunch-TR as close as practical to the Launch X-431 PAD9 LINK feature set and capacity** — multi-brand diagnostics, guided workshop functions, live data, data import — while keeping the project personal, offline-first, controlled-dependency and safety-gated.
 
 ### Main objectives (H1–H5)
 
@@ -452,7 +460,7 @@ Detailed plan and vehicle tracker: **[PLAN.md](PLAN.md) §10–§11** · **[VEHI
 ## 10. Project layout
 
 ```text
-crates/openlaunch-core/   std-only library: protocols, clients, importers, simulator, health, security
+crates/openlaunch-core/   controlled-crate library: protocols, clients, importers, simulator, health, security, SQLite/serial/crypto
 crates/openlaunch-cli/    openlaunch-cli + openlaunch-sim + openlaunch-can-sim + openlaunch-doip-sim
 data/                     local data (ddt4all, OBDb, OBDex, Automotive-9, …; gitignored — never pushed)
 docs/                     detailed documentation (docs/README_DETAILED.md)
