@@ -85,7 +85,9 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- write-did renault 0 F199 DEA
 ### Vehicle health report and live-data logging
 
 `health <brand> [out.json]` is a read-only full-vehicle scan: every brand-pack
-module is probed for UDS DTC records and VIN, and the OBD-II layer adds Mode 09
+module is probed for UDS DTC records (each enriched with its snapshot/freeze
+record and extended data when the module supports `0x19 0x04/0x06`) and VIN,
+and the OBD-II layer adds Mode 09
 vehicle info, Mode 01 monitor status/readiness, Mode 03/07/0A DTCs, Mode 02
 freeze frame, Mode $06 monitor test results and a set of live Mode 01 PIDs. The report is compact JSON with a
 top-level rating (`faults`, `attention`, `healthy`) and summary counts; saving

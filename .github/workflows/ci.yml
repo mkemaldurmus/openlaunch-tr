@@ -64,6 +64,8 @@ jobs:
           test "$(wc -l < /tmp/live.jsonl)" -eq 2
           ./target/release/openlaunch-cli health renault /tmp/health.json
           grep -q '"mode06":' /tmp/health.json
+          grep -q '"snapshot":{' /tmp/health.json
+          grep -q '"occurrence_counter":3' /tmp/health.json
           ./target/release/openlaunch-cli health renault --mode real
           ./target/release/openlaunch-cli raw renault 0 22F190
           ./target/release/openlaunch-cli obd-raw renault 010C

@@ -324,8 +324,27 @@ pub fn build_health_report_with_imported<T: Transport>(
                 error: None,
             };
             match uds.read_dtc_records(ecu.request_id) {
-                Ok(records) => {
+                Ok(mut records) => {
                     module.online = true;
+                    // Enrich each DTC with snapshot + extended data
+                    // (best-effort: modules without 0x19 0x04/0x06 keep None).
+                    for record in records.iter_mut() {
+                        let code = record.code.clone();
+                        if record.snapshot.is_none() {
+                            if let Ok(snap) =
+                                uds.read_dtc_snapshot(ecu.request_id, &code, 0x01)
+                            {
+                                record.snapshot = Some(snap);
+                            }
+                        }
+                        if record.extended.is_none() {
+                            if let Ok(ext) =
+                                uds.read_dtc_extended_data(ecu.request_id, &code, 0x01)
+                            {
+                                record.extended = Some(ext);
+                            }
+                        }
+                    }
                     module.dtcs = records;
                     // VIN can be unsupported on some modules; leave None.
                     if let Ok(vin) = uds.read_vin(ecu.request_id) {
@@ -446,6 +465,89 @@ fn dtc_entry(code: &str) -> Json {
     ])
 }
 
+fn snapshot_json(record: &crate::uds::DtcSnapshotRecord) -> Json {
+    let entries = match crate::obd::snapshot_entries(&record.data) {
+        Some(entries) => Json::Array(
+            entries
+                .iter()
+                .map(|(did, bytes)| {
+                    let pid = (*did & 0xFF) as u8;
+                    match crate::obd::decode_pid(pid, bytes) {
+                        Ok(r) => Json::Object(vec![
+                            ("did".into(), Json::String(format!("0x{did:04X}"))),
+                            ("pid".into(), Json::String(format!("0x{pid:02X}"))),
+                            ("name".into(), Json::String(r.name.to_string())),
+                            (
+                                "value".into(),
+                                match r.value {
+                                    Some(v) if v.is_finite() => Json::Number(v),
+                                    _ => Json::Null,
+                                },
+                            ),
+                            ("unit".into(), Json::String(r.unit.to_string())),
+                            ("text".into(), Json::String(r.text.clone())),
+                            ("raw".into(), Json::String(hex(bytes))),
+                        ]),
+                        Err(_) => Json::Object(vec![
+                            ("did".into(), Json::String(format!("0x{did:04X}"))),
+                            ("raw".into(), Json::String(hex(bytes))),
+                        ]),
+                    }
+                })
+                .collect(),
+        ),
+        None => Json::Null,
+    };
+    Json::Object(vec![
+        ("record".into(), Json::Number(record.record as f64)),
+        (
+            "status".into(),
+            Json::String(format!("0x{:02X}", record.status)),
+        ),
+        ("entries".into(), entries),
+        ("raw".into(), Json::String(hex(&record.data))),
+    ])
+}
+
+fn extended_json(record: &crate::uds::DtcExtendedDataRecord) -> Json {
+    let num = |i: usize| -> Json {
+        record
+            .data
+            .get(i)
+            .map(|b| Json::Number(*b as f64))
+            .unwrap_or(Json::Null)
+    };
+    let u32_at = |i: usize| -> Json {
+        if record.data.len() >= i + 4 {
+            Json::Number(
+                u32::from_be_bytes([
+                    record.data[i],
+                    record.data[i + 1],
+                    record.data[i + 2],
+                    record.data[i + 3],
+                ]) as f64,
+            )
+        } else {
+            Json::Null
+        }
+    };
+    let u16_at = |i: usize| -> Json {
+        if record.data.len() >= i + 2 {
+            Json::Number(u16::from_be_bytes([record.data[i], record.data[i + 1]]) as f64)
+        } else {
+            Json::Null
+        }
+    };
+    Json::Object(vec![
+        ("record".into(), Json::Number(record.record as f64)),
+        ("raw".into(), Json::String(hex(&record.data))),
+        ("occurrence_counter".into(), num(0)),
+        ("aging_counter".into(), num(1)),
+        ("odometer_km".into(), u32_at(2)),
+        ("battery_mv".into(), u16_at(6)),
+    ])
+}
+
 fn uds_dtc_json(record: &DtcRecord) -> Json {
     Json::Object(vec![
         ("code".into(), Json::String(record.code.clone())),
@@ -464,6 +566,20 @@ fn uds_dtc_json(record: &DtcRecord) -> Json {
         (
             "status".into(),
             Json::String(format!("0x{:02X}", record.status)),
+        ),
+        (
+            "snapshot".into(),
+            match &record.snapshot {
+                Some(snap) => snapshot_json(snap),
+                None => Json::Null,
+            },
+        ),
+        (
+            "extended".into(),
+            match &record.extended {
+                Some(ext) => extended_json(ext),
+                None => Json::Null,
+            },
         ),
     ])
 }
@@ -971,6 +1087,29 @@ mod tests {
         let text = report.to_json_string();
         assert!(text.contains("\"mode06\":["), "mode06 missing in JSON");
         assert!(text.contains("\"pass\":true"));
+    }
+
+    #[test]
+    fn health_report_includes_dtc_snapshot_and_extended() {
+        let brand = by_id("renault").unwrap();
+        let mut mock = MockTransport::new(brand);
+        let report = build_health_report(&mut mock, brand, SafetyMode::Simulation);
+        let first = &report.modules[0].dtcs[0];
+        assert_eq!(first.code, brand.dtcs[0].0);
+        let snap = first.snapshot.as_ref().expect("snapshot enriched");
+        assert_eq!(snap.record, 0x01);
+        let entries = crate::obd::snapshot_entries(&snap.data).expect("snapshot layout");
+        assert_eq!(entries.len(), 4);
+        let ext = first.extended.as_ref().expect("extended enriched");
+        assert_eq!(ext.record, 0x01);
+        assert_eq!(ext.data[0], 3); // occurrence counter
+        let text = report.to_json_string();
+        assert!(text.contains("\"snapshot\":{"), "snapshot missing in JSON");
+        assert!(
+            text.contains("\"occurrence_counter\":3"),
+            "extended missing in JSON"
+        );
+        assert!(text.contains("1450"), "snapshot rpm missing in JSON");
     }
 
     #[test]

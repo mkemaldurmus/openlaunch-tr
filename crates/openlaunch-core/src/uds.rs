@@ -315,6 +315,8 @@ impl<'a, T: Transport> UdsClient<'a, T> {
                 code,
                 status: chunk[3],
                 failure_type: chunk[2],
+                snapshot: None,
+                extended: None,
             });
         }
         Ok(out)
@@ -493,17 +495,23 @@ fn parse_dtc_list(data: &[u8], sub: u8) -> Result<Vec<DtcRecord>> {
             code,
             status: chunk[3],
             failure_type: chunk[2],
+            snapshot: None,
+            extended: None,
         });
     }
     Ok(out)
 }
 
 /// One UDS DTC record returned by ReadDTCInformation (0x19 0x02 / 0x0A).
+/// `snapshot`/`extended` stay `None` unless explicitly enriched via
+/// `read_dtc_snapshot`/`read_dtc_extended_data` (0x19 0x04/0x06).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DtcRecord {
     pub code: String,
     pub status: u8,
     pub failure_type: u8,
+    pub snapshot: Option<DtcSnapshotRecord>,
+    pub extended: Option<DtcExtendedDataRecord>,
 }
 
 /// Result of ReadDTCInformation 0x19 0x01 (number of DTCs by status mask).
