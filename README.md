@@ -20,8 +20,8 @@ Workshop functions & actuation    ███████████████�
 Data importers & analysis         ██████████████████░░░  ✅ ddt4all/OBDb/OBDex/ODX/.lbl/.x431/DBC
 CLI · REPL · Web GUI · MCP        ████████████████░░░░░  ✅ web GUI + live chart + read-only MCP
 OEM vehicle/model depth           ██████████████░░░░░░░░  🟡 Renault/Dacia Tier A 23/23 sim-verified;
-                                                          VW 36, Stellantis 50, GM 30, Hyundai/Kia 37, Toyota/Lexus 28, Ford/Mazda 22 catalogs;
-                                                          next groups (Mercedes, BMW, …)
+                                                          VW 36, Stellantis 50, GM 30, Hyundai/Kia 37, Toyota/Lexus 28, Mercedes/Smart 22, Ford/Mazda 22;
+                                                          next groups (BMW, Nissan, …)
 Real hardware validation          ░░░░░░░░░░░░░░░░░░░░░  🔴 no real vehicle/ELM/J2534/KKL run yet
 Native tablet/desktop UI          ░░░░░░░░░░░░░░░░░░░░░  ⬜ deferred — web GUI is the front end
 ```
@@ -56,6 +56,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 ./target/release/openlaunch-cli oem-gm data/gm                             # GM/Opel 30-model catalog + scan
 ./target/release/openlaunch-cli oem-hyundai data/hyundai                   # Hyundai/Kia/Genesis 37-model catalog + scan
 ./target/release/openlaunch-cli oem-toyota data/toyota                     # Toyota/Lexus/Daihatsu 28-model catalog + scan
+./target/release/openlaunch-cli oem-mercedes data/ddt4all all data/mercedes # Mercedes/Smart/Maybach 22-model catalog + sim verification
 ./target/release/openlaunch-cli web 127.0.0.1:8080   # open http://127.0.0.1:8080/
 ```
 
@@ -118,6 +119,7 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
 - **Renault / Dacia / Alpine / RSM / Mobilize (priority #1):** `oem-renault data/ddt4all all data/renault` reports **23/23 Tier A model families verified in the imported-ECU simulator** (one live `0x22` read + one `0x31` routine each, `ImportedTransport`); 149 projects mapped to 78 model entries (23 Tier A + 55 Tier B, 135/149 linked to ECU files). Local external data (`data/renault/`, ~1.0 MB): OBDb 6 repos (ZOE 215 commands/367 signals/190 converted; Clio 746/1,238/655; Megane E-Tech 22/34/12; Kadjar 1/1/1), CanZE 4 vehicles (82 ECUs, 1,065 fields, 3,456 DTCs; `oem-renault dtc <code>`), Caruspex 4 CSV (MIT/CC BY-SA notes). Remaining: 14 new/EV projects (`BLOCKED-USER-SEARCH`) and Renault/Dacia ICE OEM DTC dictionaries — see **[docs/gaps_renault.md](docs/gaps_renault.md)**.
 - **Volkswagen Group (priority #2):** `oem-vag data/vag` scans **36 model families** (28 Tier A + 8 Tier B, 6 brands), **521 VCDS `.lbl` files** (497 parsed, 7,070 blocks), **7 DBC files** (618 messages / 7,274 signals), 6 Caruspex files and 3 VW DTC sources; Automotive-9 `Volkswagen` **9,137 DTC** lookup wired (`oem-vag data/vag dtc P0301 data/automotive9`). Shared parsers improved: `dbc.rs` now skips `BO_TX_BU_`/`SG_MUL_VAL_`, `lbl.rs` reads CP1252 labels lossily. ECU JSON/ODX/PDX definitions are still missing (`BLOCKED-USER-SEARCH`) — see **[docs/gaps_vag.md](docs/gaps_vag.md)**.
 - **Fiat / Stellantis (priority #3):** `oem-stellantis data/stellantis` scans **50 model families** (30 Tier A + 20 Tier B; 13 brands: Fiat, Alfa Romeo, Lancia, Jeep, Chrysler, Dodge, RAM, Maserati, Peugeot, Citroën, DS, Opel, Vauxhall), **9 DBC files** (273 messages / 1,200 signals), **111 OBDb repos** (16,774 commands / 28,581 signals), 12 Caruspex files and 37 DTC JSON sources (incl. PyPSADiag PSA DTC/ECU exports, Pacifica, Esco e-CMP); Automotive-9 `Fiat` 246 / `AlfaRomeo` 29 / `Chrysler` 665 / `GM` (Opel) 5,323 DTC lookup wired (`oem-stellantis data/stellantis dtc P1172 data/automotive9` → 4 manufacturers); local data 555 files / 14.4 MiB; PSA seed-key table already in core. No ECU JSON/ODX/PDX → `BLOCKED-USER-SEARCH` — see **[docs/gaps_stellantis.md](docs/gaps_stellantis.md)**.
+- **Mercedes-Benz / Smart / Maybach (priority #8):** `oem-mercedes data/ddt4all all data/mercedes` reports **22 model families** (11 Tier A + 11 Tier B; mercedes-benz 19, smart 1, maybach 2), **6/6 ddt4all projects linked** (737 assignments / 724 distinct ECU files) and **5/5 linked models verified in the imported-ECU simulator** (A-Class W176, C-Class W205, Citan/Citan II VS10+VS11, Smart 453 EDISON, X60B/Andrew); 7 Tier A families without ddt4all fixtures are listed as gaps. External data (`data/mercedes/`, 1.64 MiB / 221 files): 1 DBC (16 messages / 97 signals), 48 OBDb repos (699 commands / 1,461 signals), 3 Caruspex files, 4 DTC JSON sources plus openStar/MBLink/W246/Sprinter notes. Automotive-9 has no Mercedes/Smart/Maybach dictionary yet (`oem-mercedes ... dtc` returns 0 until added; `mercedes_dtc_lookup` wired). No ECU JSON/ODX/PDX → `BLOCKED-USER-SEARCH` — see **[docs/gaps_mercedes.md](docs/gaps_mercedes.md)**.
 - **Toyota / Lexus / Daihatsu (priority #7):** `oem-toyota data/toyota` scans **28 model families** (14 Tier A + 14 Tier B; Toyota 16, Lexus 9, Daihatsu 3), **13 DBC files** (368 messages / 2,447 signals), **92 OBDb repos** (17,289 commands / 43,356 signals), 10 Caruspex files, 5 DTC JSON sources (plus non-JSON Prius/RAV4 PID CSVs and DTC TSV/TXT) in **local data 454 files / 13.95 MiB**; Automotive-9 has no Toyota/Lexus/Daihatsu dictionary yet (`oem-toyota ... dtc` returns 0 until added; `toyota_dtc_lookup` wired). No ECU JSON/ODX/PDX → `BLOCKED-USER-SEARCH` — see **[docs/gaps_toyota.md](docs/gaps_toyota.md)**.
 - **Hyundai / Kia / Genesis (priority #6):** `oem-hyundai data/hyundai` scans **37 model families** (22 Tier A + 15 Tier B; Hyundai 16, Kia 13, Genesis 8), **15 DBC files** (856 messages / 6,427 signals), **72 OBDb repos** (5,392 commands / 33,420 signals), 15 Caruspex files, 6 DTC JSON sources and 60+ community PID CSVs (JejuSoul HKMC-EV, Elantra CN7, IONIQ 5 Torque, Kia e-Niro/EV) in **local data 415 files / 10.37 MiB**; Automotive-9 has no Hyundai/Kia/Genesis dictionary yet (`oem-hyundai ... dtc` returns 0 until added; `hyundai_dtc_lookup` wired). No ECU JSON/ODX/PDX → `BLOCKED-USER-SEARCH` — see **[docs/gaps_hyundai.md](docs/gaps_hyundai.md)**.
 - **GM / Opel (priority #5):** `oem-gm data/gm` scans **30 model families** (11 Tier A + 19 Tier B; Opel, Vauxhall, Chevrolet, Cadillac, GMC, Buick), **12 DBC files** (855 messages / 6,894 signals), **65 OBDb repos** (11,209 commands / 12,919 signals), 8 Caruspex files and 6 DTC JSON sources (6,488 raw records); Automotive-9 `GM` **5,323 DTC** lookup wired (`oem-gm data/gm dtc P1172 data/automotive9`); local data 289 files / 6.09 MiB. No ECU JSON/ODX/PDX → `BLOCKED-USER-SEARCH` — see **[docs/gaps_gm.md](docs/gaps_gm.md)**.
@@ -136,7 +138,7 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
 | 5 | GM (Opel, Chevrolet, Cadillac, GMC, Buick) | **30 model catalog** (11 Tier A) + 12 DBC + 65 OBDb + 6 DTC JSON | ECU JSON/ODX/PDX deep search (`BLOCKED-USER-SEARCH`) | Automotive-9 GM, opendbc `gm`/`cadillac`, Caruspex, OBDb 65 repos, obd2-core |
 | 6 | Hyundai / Kia / Genesis | **37 model catalog** (22 Tier A) + 15 DBC + 72 OBDb + 6 DTC JSON + PID CSVs | ECU JSON/ODX/PDX deep search + DTC dictionary (`BLOCKED-USER-SEARCH`) | opendbc `hyundai`, Caruspex, OBDb 72 repos, JejuSoul/OBD-PIDs-for-HKMC-EVs, DTC JSONs |
 | 7 | Toyota / Lexus / Daihatsu | **28 model catalog** (14 Tier A) + 13 DBC + 92 OBDb + 5 DTC JSON + Prius PID CSVs | ECU JSON/ODX/PDX deep search + DTC dictionary (`BLOCKED-USER-SEARCH`) | opendbc `toyota`, Caruspex, OBDb 92 repos, Prius/RAV4 PID CSVs, DTC JSONs |
-| 8 | Mercedes-Benz / Smart / Maybach | 6 ddt4all | ≥10 models | ddt4all, openStar, ediabaslib, ODX/odxtools |
+| 8 | Mercedes-Benz / Smart / Maybach | **22 model catalog** (11 Tier A) + 6 ddt4all projects (5/5 linked models sim-verified) + 1 DBC + 48 OBDb + 4 DTC JSON | ECU JSON/ODX/PDX deep search + DTC dictionary (`BLOCKED-USER-SEARCH`) | ddt4all 6 projects, openStar, MBLink, Caruspex, OBDb 48 repos, W246/Sprinter notes |
 | 9 | BMW / MINI / Rolls-Royce | 0 | ≥10 models | ediabaslib, BimmerDis, Caruspex, opendbc BMW DBC, ODX |
 | 10 | Nissan / Infiniti | 20 ddt4all | ≥25 models | ddt4all, opendbc `nissan`, Automotive-9 Nissan |
 | 11 | Honda / Acura | 0 | ≥6 models | Automotive-9 Honda, opendbc `honda` |
@@ -173,19 +175,20 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
                  oem-stellantis (50 models, 9 DBC / 273 messages / 1,200 signals, 111 OBDb repos),
                  oem-gm (30 GM/Opel models, 12 DBC / 855 messages / 6,894 signals, 65 OBDb repos),
                  oem-hyundai (37 models, 15 DBC / 856 messages / 6,427 signals, 72 OBDb repos),
-                 oem-toyota (28 models, 13 DBC / 368 messages / 2,447 signals, 92 OBDb repos), gaps reports
+                 oem-toyota (28 models, 13 DBC / 368 messages / 2,447 signals, 92 OBDb repos),
+                 oem-mercedes (22 models, 6 ddt4all projects, 5/5 linked models sim-verified, 48 OBDb repos), gaps reports
 ✅ Analysis      JSON + printable HTML health report · live-data JSONL logs · Pearson correlation across logs
 ✅ Security      16 seed-key algorithms (UnlockECU ports, PSA, VW/Audi SA2 bytecode VM) · read-only gate
 ✅ Interfaces    CLI · REPL · Web GUI with live chart · read-only MCP endpoint (POST /mcp) · launcher script
-✅ Quality       TDD, 311 core + 37 CLI tests at last green commit, Linux + Windows CI, offline tests/build
+✅ Quality       TDD, 319 core + 38 CLI tests at last green commit, Linux + Windows CI, offline tests/build
 ```
 
 **Not done yet (honest list):**
 
 ```text
-🟡 WP4  Renault/Dacia Tier A + VW + Stellantis + GM/Opel + Hyundai/Kia + Toyota/Lexus + Ford/Mazda done;
+🟡 WP4  Renault/Dacia Tier A + VW + Stellantis + GM/Opel + Hyundai/Kia + Toyota/Lexus + Mercedes/Smart + Ford/Mazda done;
         remaining: 14 Renault Tier B projects + ICE OEM DTC + ECU JSON/ODX (user deep-search prompts in docs/gaps_*.md);
-        next brand groups: Mercedes → BMW/MINI → Nissan → …
+        next brand groups: BMW/MINI → Nissan → Honda → …
 ⬜ Real hardware validation: ELM/STN adapter, J2534 DLL, KKL serial link, real cars
 ⬜ Native desktop/tablet/Android UI (web GUI exists; Tauri needs download approval)
 ⬜ --unsafe-write / safe write engine in real mode (needs explicit policy decision)
@@ -274,7 +277,7 @@ CLI / Web / MCP
 
 | ID | Main objective | What it means | Status |
 | :---: | :--- | :--- | :--- |
-| **H1** | **OEM content depth** | Expand brand → model → ECU → request → DTC/guided-function coverage group by group | 🟡 **active main goal** — 179 ddt4all vehicles (90.9%); Renault Tier A 23/23 sim-verified; VW 36 + Stellantis 50 + GM 30 + Hyundai/Kia 37 + Toyota/Lexus 28 + Ford/Mazda 22 model catalogs; next groups |
+| **H1** | **OEM content depth** | Expand brand → model → ECU → request → DTC/guided-function coverage group by group | 🟡 **active main goal** — 179 ddt4all vehicles (90.9%); Renault Tier A 23/23 sim-verified; VW 36 + Stellantis 50 + GM 30 + Hyundai/Kia 37 + Toyota/Lexus 28 + Mercedes/Smart 22 + Ford/Mazda 22 model catalogs; next groups |
 | **H2** | **Feature breadth & workshop capability** | Protocols, diagnostics, 21 guided functions, 10 actuators, battery test, macros, simulation | ✅ broad on simulator; grows with OEM imports |
 | **H3** | **Hardware-validated reliability** | Real ELM/STN, J2534 DLL, KKL serial link, real vehicles | 🔴 blocked — hardware/vehicle required |
 | **H4** | **Usable interfaces & native UI** | CLI, REPL, Web GUI, MCP → native desktop/tablet/Android UI | 🟡 CLI/Web/MCP done; native UI deferred (download approval) |
@@ -312,7 +315,7 @@ Scoring rubric (per vehicle/brand): inventory+topology 20 · ECU definition 25 �
 | **WP1** | Collect local OEM data — ✅ Automotive-9 done | `data/automotive9/` (10 brands, 31.272 raw / 31.268 unique); VCDS labels/Nexon/opendbc next |
 | **WP2** | Automotive-9 importer — ✅ done | `automotive9.rs` + CLI `automotive9` + DTC resolver (`--auto9`, `dtc_source:"auto9:<Manufacturer>"`) |
 | **WP3** | ddt4all OEM engine — ✅ done | `oem-stats`/`oem-search`/`oem-vehicle`, cached index (7.5 MB), 179-vehicle catalog in `brands`/`identify`/`health`, guided OEM functions + sim test, `db.json` manifest linking (165/179 vehicles) |
-| **WP4** | Brand-by-brand deep search & import — 🟡 Renault/VW/Stellantis/GM/Hyundai/Toyota/Ford done | `oem-renault.rs` (23 Tier A sim-verified, 78 model entries, CanZE parser) + `oem-vag.rs` (36 models, `.lbl`/DBC scanner, VW DTC) + `oem_stellantis.rs` (50 models) + `oem_gm.rs` (30 models) + `oem_hyundai.rs` (37 models) + `oem_toyota.rs` (28 models, DBC/OBDb/Caruspex/DTC scanner) + `oem_ford.rs` (22 models) + `docs/gaps_*.md`; next: Mercedes → … |
+| **WP4** | Brand-by-brand deep search & import — 🟡 Renault/VW/Stellantis/GM/Hyundai/Toyota/Mercedes/Ford done | `oem-renault.rs` (23 Tier A sim-verified, 78 model entries, CanZE parser) + `oem-vag.rs` (36 models, `.lbl`/DBC scanner, VW DTC) + `oem_stellantis.rs` (50 models) + `oem_gm.rs` (30 models) + `oem_hyundai.rs` (37 models) + `oem_toyota.rs` (28 models, DBC/OBDb/Caruspex/DTC scanner) + `oem_mercedes.rs` (22 models, ddt4all coverage + simulator verification + external scanner) + `oem_ford.rs` (22 models) + `docs/gaps_*.md`; next: BMW/MINI → … |
 | **WP5** | Verification & docs | TDD, offline tests, release build, fixture CI smoke, README/PLAN/ledger updates, both-OS CI |
 | **WP6** | Hardware/UI decisions | Real adapter/vehicle/DLL/KKL, native UI approval, `--unsafe-write` policy |
 
@@ -324,7 +327,7 @@ Scoring rubric (per vehicle/brand): inventory+topology 20 · ECU definition 25 �
 | **M1** | ✅ Automotive-9 importer + DTC resolver working on 31.268 unique codes (31.272 raw) |
 | **M2** | ✅ ddt4all OEM engine: 185 projects / 5,673 ECUs + 5,673-entry `db.json` manifest / 4.14M requests searchable; 179-model catalog; 165/179 vehicles linked; coverage 44.3% → 90.9% |
 | **M3** | 🟡 VW Group + VCDS `.lbl` corpus: 36 model families (28 Tier A), 521 `.lbl` (497 parsed/7,070 blocks), 7 DBC (618 messages/7,274 signals), 9,137 VW DTC; ECU JSON/ODX missing (`BLOCKED-USER-SEARCH`) |
-| **M4** | 🟡 Other brand groups: ✅ Ford/Mazda (22 models) + ✅ Fiat/Stellantis (50 models) + ✅ GM/Opel (30 models) + ✅ Hyundai/Kia/Genesis (37 models, 15 DBC/856 messages, 72 OBDb repos, 6 DTC JSON) + ✅ Toyota/Lexus/Daihatsu (28 models, 13 DBC/368 messages, 92 OBDb repos, 5 DTC JSON); remaining: Mercedes, BMW, Nissan/Honda/Mitsubishi, EV |
+| **M4** | 🟡 Other brand groups: ✅ Ford/Mazda (22 models) + ✅ Fiat/Stellantis (50 models) + ✅ GM/Opel (30 models) + ✅ Hyundai/Kia/Genesis (37 models) + ✅ Toyota/Lexus/Daihatsu (28 models, 13 DBC/368 messages, 92 OBDb repos, 5 DTC JSON) + ✅ Mercedes-Benz/Smart/Maybach (22 models, 6 ddt4all projects, 5/5 linked models sim-verified, 48 OBDb repos, 4 DTC JSON); remaining: BMW, Nissan/Honda/Mitsubishi, EV |
 | **M5** | Hardware validation (when provided) + high OEM coverage across all major groups |
 
 ### Parallel work & sub-agents
@@ -384,6 +387,7 @@ Detailed plan and vehicle tracker: **[PLAN.md](PLAN.md) §10–§11** · **[VEHI
 | [docs/gaps_gm.md](docs/gaps_gm.md) | GM/Opel WP4 gap report: 30-model catalog, 65 OBDb repo/DBC/DTC ledger, deep-search prompt |
 | [docs/gaps_hyundai.md](docs/gaps_hyundai.md) | Hyundai/Kia/Genesis WP4 gap report: 37-model catalog, 72 OBDb repo/DBC/PID/DTC ledger, deep-search prompt |
 | [docs/gaps_toyota.md](docs/gaps_toyota.md) | Toyota/Lexus/Daihatsu WP4 gap report: 28-model catalog, 92 OBDb repo/DBC/PID/DTC ledger, deep-search prompt |
+| [docs/gaps_mercedes.md](docs/gaps_mercedes.md) | Mercedes/Smart/Maybach WP4 gap report: 22-model catalog, 6 ddt4all projects/sim verification, 48 OBDb repo ledger, deep-search prompt |
 | [OpenLaunch_TR_Implementation_Guide.md](OpenLaunch_TR_Implementation_Guide.md) | Original hardware kit and brand-by-brand engineering blueprint |
 | [README.tr.md](README.tr.md) | Turkish version of this README |
 | [LICENSE](LICENSE) | GPL-3.0 |

@@ -183,6 +183,19 @@ jobs:
           ./target/release/openlaunch-cli oem-toyota /tmp/toyota-fixture | grep -q '"models_total":28'
           ./target/release/openlaunch-cli oem-toyota /tmp/toyota-fixture | grep -q '"dbc_messages":1,"dbc_signals":1'
           ./target/release/openlaunch-cli oem-toyota /tmp/toyota-fixture dtc P0301 /tmp/toyota-auto9 | grep -q '"count":0'
+          mkdir -p /tmp/mercedes-oem/ecu-json /tmp/mercedes-fixture/opendbc /tmp/mercedes-fixture/caruspex /tmp/mercedes-fixture/obdb/Mercedes-C /tmp/mercedes-fixture/dtc /tmp/mercedes-auto9
+          printf '%s\n' '{"projects":{"All":{"code":"ALL","addressing":{},"snat":{},"dnat":{},"snat_ext":{},"dnat_ext":{},"DoIP":{}},"[W176] - Daimler w176":{"code":"W176","addressing":{"02":["Injection","Engine management"]},"snat":{"02":"7E0"},"dnat":{"02":"7E8"},"snat_ext":{},"dnat_ext":{},"DoIP":{}}}}' > /tmp/mercedes-oem/projects.json
+          printf '%s\n' '{"endian":"Big","ecuname":"EMS_W176","obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8","baudrate":500000},"autoidents":[],"devices":[],"requests":[{"name":"ReadEngineSpeed","sentbytes":"22 20 01","receivebyte_dataitems":{"EngineSpeed":{"firstbyte":4}}},{"name":"DpfRegeneration","sentbytes":"31 01 02 01","receivebyte_dataitems":{"RegenStatus":{"firstbyte":5}}}],"data":{"EngineSpeed":{"bitscount":16,"bytescount":2,"scaled":true,"step":1,"offset":0,"divideby":4,"unit":"rpm"},"RegenStatus":{"bitscount":8,"bytescount":1,"lists":{"0":"idle","1":"active"}}}}' > /tmp/mercedes-oem/ecu-json/W176_EMS.json
+          printf '%s\n' '{"W176_EMS.json":{"projects":["w176"]}}' > /tmp/mercedes-oem/ecu-json/db.json
+          printf '%s\n' 'BO_ 256 ECU: 8 ECU' ' SG_ Rpm : 0|16@1+ (0.25,0) [0|16383.75] "rpm" ECU' > /tmp/mercedes-fixture/opendbc/sample.dbc
+          printf '%s\n' '# header' > /tmp/mercedes-fixture/caruspex/mercedes.csv
+          printf '%s\n' '{"commands":[{"hdr":"7E0","cmd":{"22":"2001"},"signals":[{"id":"RPM","name":"Engine speed","fmt":{"len":16,"div":4,"unit":"rpm"}}]}]}' > /tmp/mercedes-fixture/obdb/Mercedes-C/default.json
+          printf '%s\n' '{}' > /tmp/mercedes-fixture/dtc/mercedes.json
+          printf '%s\n' '{"P0301":"GM misfire"}' > /tmp/mercedes-auto9/GM.json
+          ./target/release/openlaunch-cli oem-mercedes /tmp/mercedes-oem | grep -q '"models_total":22'
+          ./target/release/openlaunch-cli oem-mercedes /tmp/mercedes-oem | grep -q '"verified_models":1'
+          ./target/release/openlaunch-cli oem-mercedes /tmp/mercedes-oem all /tmp/mercedes-fixture | grep -q '"dbc_messages":1,"dbc_signals":1'
+          ./target/release/openlaunch-cli oem-mercedes /tmp/mercedes-oem dtc P0301 /tmp/mercedes-auto9 | grep -q '"count":0'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":1,"dtc_source":"brand:renault"'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":2,"dtc_source":"family:dacia"'
           ./target/release/openlaunch-cli dtc-info renault 0 | grep -q '"dtc_tier":3,"dtc_source":"builtin"'

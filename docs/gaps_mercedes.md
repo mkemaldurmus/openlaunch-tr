@@ -578,3 +578,12 @@ PLAN §10.3 sırasına göre sıradaki marka **#9 BMW / MINI / Rolls-Royce**:
   (lisanssız, 1.7 MB), `SenseiIssei/Caruspex`, `commaai/opendbc` `bmw_e9x_e8x.dbc`, ODX.
 - Bu worktree'de BMW/MINI dosyalarına dokunulmadı; sıradaki oturum `feat/bmw` benzeri worktree'de
   `oem_bmw.rs` + `docs/gaps_bmw.md` + `data/bmw/` üretmelidir.
+
+## Ana ajan entegrasyonu (2026-12-24, main)
+
+- Worktree branch `feat/mercedes` -> `main` merge (`lib.rs` çakışması `oem_toyota` + `oem_mercedes` birlikte çözüldü); ana ajan CLI/MCP entegrasyonu: `oem-mercedes <oem_dir> [all|model_id|dtc_code] [mercedes_dir]` (`main.rs`; `dtc <code> [auto9_dir]` ayrı mod), MCP whitelist'e `oem-mercedes` eklendi; CI fixture smoke satırları (`.github/workflows/ci.yml`).
+- Ana dal gerçek smoke:
+  - `oem-mercedes data/ddt4all all data/mercedes` -> `models_total=22` (11 Tier A + 11 Tier B; mercedes-benz 19, smart 1, maybach 2), `linked_models=5`, `verified_models=5`; `sources`: 1 DBC -> 16 mesaj / 97 sinyal, 3 Caruspex, 48 OBDb repo -> 699 komut / 1.461 sinyal, 4 DTC JSON, 165 diğer (221 dosya / 1,64 MiB).
+  - Bağlı 5 model simülatörde doğrulandı: A-Class W176 (16 dosya), C-Class W205 (4 dosya; `oem-mercedes data/ddt4all W205` -> live `0x2C20`, routine `0x0000`), Citan/Citan II VS10+VS11 (548 dosya), Smart 453 EDISON (28 dosya), X60B/Andrew (141 dosya); ddt4all dosyası olmayan 7 Tier A model (B-Class, E-Class, CLA, GLA, GLB, GLC, Vito/Sprinter) gap olarak raporlanıyor (`BLOCKED-USER-SEARCH`).
+  - `oem-mercedes data/ddt4all dtc P0301 data/automotive9` -> `count=0` (Automotive-9'da Mercedes/Smart/Maybach sözlüğü yok; `mercedes_dtc_lookup` eşleme eklenince otomatik çalışır).
+- Toplam ana dal testleri: **319 core + 38 CLI** yeşil.
