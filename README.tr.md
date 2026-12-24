@@ -205,9 +205,9 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
 ✅ Güvenlik      18 seed-key algoritması (IC204 dahil UnlockECU portları, vag-kw1281test EDC15 Lvl41, PSA, VW/Audi SA2 VM) · salt-okunur kapı
 ✅ Arayüzler     CLI · REPL · canlı grafikli Web GUI · salt-okunur MCP endpoint (POST /mcp) · başlatıcı
 ✅ WP11 testbed  3 ISO hatası düzeltildi (DTC count byte, DoIP Table 24, TCP announcement yok), fault_sim 45 test, Zephyr 18/18, IC204 16/16,
-                 HyundaiSIMK 6/6, SA2 4/4, EDC15 Lvl41 40/40, EDC15 checksum 12/12, KWP2000 addressing/stale + SensorValue vektörleri,
-                 çapraz pipeline 55 PASS/0 FAIL/6 SKIP (10 marka + ELM327 TCP/PTY 0+DTC + çift yönlü DoIP + replay), CI Linux vcan/29-bit/CAN-FD/PTY + Windows TCP
-✅ Kalite        TDD, son yeşil commit'te 592 core + 57 CLI testi (+1 ignored), Linux + Windows CI, çevrimdışı test/build
+                 HyundaiSIMK 6/6, SA2 4/4, EDC15 Lvl41 40/40, EDC15 checksum 12/12, KWP2000 addressing/stale + SensorValue + VDO/Marelli SKC/keyfinder/dump/part-number vektörleri,
+                 çapraz pipeline opsiyonel araçlarla 61 PASS/0 FAIL/0 SKIP (10 marka + ELM327 TCP/PTY 0+DTC + çift yönlü DoIP + replay + xaloqi/udslib/gallia/can-replay/can-utils), CI Linux vcan/29-bit/CAN-FD/PTY + Windows TCP
+✅ Kalite        TDD, son yeşil commit'te 599 core + 57 CLI testi (+1 ignored), Linux + Windows CI, çevrimdışı test/build
 ```
 
 **Henüz bitmeyenler (dürüst liste):**

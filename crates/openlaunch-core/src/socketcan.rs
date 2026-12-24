@@ -373,7 +373,11 @@ impl SocketCanTransport {
 
 impl Transport for SocketCanTransport {
     fn send(&mut self, frame: &Frame) -> Result<()> {
-        if self.fd_enabled {
+        // Keep small payloads in classic `can_frame` form even when the
+        // socket accepts CAN FD: CAN FD frame structures with <=8 data bytes
+        // are ignored by Linux kernel ISO-TP sockets and by classic CAN
+        // listeners. Only payloads that need >8 bytes use `canfd_frame`.
+        if self.fd_enabled && frame.data.len() > 8 {
             let raw = CanFdFrameRaw::from_frame(frame)?;
             self.write_raw(&raw.as_bytes())
         } else {

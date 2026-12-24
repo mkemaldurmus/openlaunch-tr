@@ -77,7 +77,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 ./target/release/openlaunch-cli manuals-kb data/staged/manuals_pipeline summary             # EDC16/PQ25/diag reports/SSP
 ./target/release/openlaunch-cli mqb-extra data/staged/seedkey_and_routines summary          # MDF_VW + J533 DTC + KW1281 refs
 python3 tools/build_unified_sqlite.py && python3 tools/test_unified_sqlite.py               # WP10 unified SQLite/FTS5 (146 MB, 177,963 rows)
-data/test_tools/.venv/bin/python tools/run_cross_tests.py                                 # WP11 independent cross pipeline (55 PASS / 6 SKIP)
+data/test_tools/.venv/bin/python tools/run_cross_tests.py                                 # WP11 independent cross pipeline (61 PASS / 0 SKIP when optional tools installed)
 python3 tools/replay_ecu.py --selftest                                                    # WP11 replay parser selftest
 ./target/release/openlaunch-cli web 127.0.0.1:8080   # open http://127.0.0.1:8080/
 ```
@@ -228,9 +228,9 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
 ✅ Security      18 seed-key algorithms (UnlockECU ports incl. IC204, vag-kw1281test EDC15 Lvl41, PSA, VW/Audi SA2 bytecode VM) · read-only gate
 ✅ Interfaces    CLI · REPL · Web GUI with live chart · read-only MCP endpoint (POST /mcp) · launcher script
 ✅ WP11 testbed   3 ISO bugs fixed (DTC count byte, DoIP Table 24, no TCP announcement), fault_sim 45 tests, Zephyr 18/18, IC204 16/16,
-                 HyundaiSIMK 6/6, SA2 4/4, EDC15 Lvl41 40/40, EDC15 checksum 12/12, KWP2000 addressing/stale + SensorValue vectors,
-                 cross pipeline 55 PASS/0 FAIL/6 SKIP (10 brands + ELM327 TCP/PTY 0+DTC + bidirectional DoIP + trace replay), CI Linux vcan/29-bit/CAN-FD/PTY + Windows TCP
-✅ Quality       TDD, 592 core + 57 CLI tests passed (+1 ignored) at last green commit, Linux + Windows CI, offline tests/build
+                 HyundaiSIMK 6/6, SA2 4/4, EDC15 Lvl41 40/40, EDC15 checksum 12/12, KWP2000 addressing/stale + SensorValue + VDO/Marelli SKC/keyfinder/dump/part-number vectors,
+                 cross pipeline 61 PASS/0 FAIL/0 SKIP with optional tools (10 brands + ELM327 TCP/PTY 0+DTC + bidirectional DoIP + trace replay + xaloqi/udslib/gallia/can-replay/can-utils), CI Linux vcan/29-bit/CAN-FD/PTY + Windows TCP
+✅ Quality       TDD, 599 core + 57 CLI tests passed (+1 ignored) at last green commit, Linux + Windows CI, offline tests/build
 ```
 
 **Not done yet (honest list):**

@@ -39,6 +39,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import socket
 import struct
@@ -60,6 +61,7 @@ EXE = ".exe" if os.name == "nt" else ""
 CLI = TARGET / f"openlaunch-cli{EXE}"
 SIM = TARGET / f"openlaunch-sim{EXE}"
 DOIP_SIM = TARGET / f"openlaunch-doip-sim{EXE}"
+CAN_SIM = TARGET / f"openlaunch-can-sim{EXE}"
 PYTHON = sys.executable
 TMP_BASE = "/tmp/opencode" if Path("/tmp/opencode").is_dir() else None
 
@@ -238,7 +240,7 @@ def parse_json_output(out: str) -> tuple[dict[str, Any] | None, str]:
 # ---------------------------------------------------------------------------
 def ensure_binaries() -> bool:
     suite = "Build"
-    required = [CLI, SIM, DOIP_SIM]
+    required = [CLI, SIM, DOIP_SIM, CAN_SIM]
     sources: list[Path] = []
     for base in (ROOT / "Cargo.toml", ROOT / "Cargo.lock"):
         if base.exists():
@@ -1386,71 +1388,388 @@ def suite_replay(td: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Suite E: Optional external tools (explicit SKIP with reason)
+# Suite E: Optional external tools (real cross-tests when available, SKIP when absent)
 # ---------------------------------------------------------------------------
-def suite_optional_tools() -> None:
+def _module_available(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except Exception:
+        return False
+
+
+def _venv_bin() -> Path:
+    return Path(sys.executable).parent
+
+
+def _find_optional_tool(name: str, fallback: Path | None = None) -> str | None:
+    hit = shutil.which(name)
+    if hit:
+        return hit
+    candidates = [_venv_bin() / name]
+    if fallback is not None:
+        candidates.insert(0, fallback)
+    for cand in candidates:
+        if cand.exists() and os.access(cand, os.X_OK):
+            return str(cand)
+    return None
+
+
+def _unshare_vcan_available() -> bool:
+    if not shutil.which("unshare") or not shutil.which("ip") or not shutil.which("bash"):
+        return False
+    try:
+        probe = subprocess.run(
+            [
+                "unshare",
+                "-Urn",
+                "bash",
+                "-c",
+                "ip link set lo up && ip link add dev vcan0 type vcan && ip link set vcan0 up",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+        return probe.returncode == 0
+    except Exception:
+        return False
+
+
+def _run_in_vcan(td: Path, stem: str, body: str, timeout: float = 30.0) -> tuple[int, str, str, float]:
+    script = td / f"{stem}.sh"
+    script.write_text(
+        "#!/bin/bash\n"
+        "set -u\n"
+        "ip link set lo up 2>/dev/null || exit 91\n"
+        "ip link add dev vcan0 type vcan 2>/dev/null || exit 92\n"
+        "ip link set vcan0 mtu 72 2>/dev/null || exit 93\n"
+        "ip link set vcan0 up 2>/dev/null || exit 94\n"
+        f"cd {shlex.quote(str(ROOT))}\n"
+        f"export PATH={shlex.quote(str(_venv_bin()))}:$PATH\n"
+        "cleanup() { jobs -p | xargs -r kill 2>/dev/null || true; }\n"
+        "trap cleanup EXIT\n"
+        + body
+        + "\n",
+        encoding="utf-8",
+    )
+    return run_cmd(["unshare", "-Urn", "bash", str(script)], timeout=timeout, cwd=ROOT)
+
+
+def suite_optional_tools(td: Path) -> None:
     suite = "Optional-Tools"
+    vcan_ok = _unshare_vcan_available()
+    vcan_skip_reason = "Linux unprivileged user+net namespace (unshare -Urn) with vcan unavailable"
 
-    def module_available(name: str) -> bool:
-        try:
-            return importlib.util.find_spec(name) is not None
-        except Exception:
-            return False
-
-    # xaloqi-testlab-core
-    if shutil.which("xaloqi") or module_available("xaloqi"):
-        skip(suite, "xaloqi-testlab-core", "optional xaloqi executable/module found but no cross-test hook is configured")
-    else:
+    # xaloqi-tester (independent UDS client) -> openlaunch-can-sim over vcan0
+    if not _module_available("xaloqi"):
         present = (DATA / "test_tools" / "uds_emulators" / "xaloqi-testlab-core").exists()
         skip(
             suite,
             "xaloqi-testlab-core",
-            "xaloqi not installed in venv/PATH "
-            + ("(source checkout present; no pip/network)" if present else "(checkout missing)"),
+            "xaloqi not installed in venv/PATH"
+            + (" (source checkout present; install xaloqi-tester to run)" if present else ""),
         )
+    elif not vcan_ok:
+        skip(suite, "xaloqi-testlab-core", vcan_skip_reason)
+    else:
+        helper = td / "xaloqi_vcan_check.py"
+        helper.write_text(
+            "import asyncio, json\n"
+            "from xaloqi.tester import UdsTester\n"
+            "from xaloqi.tester.conformance.python_can_bus import PythonCanBus\n"
+            "async def main():\n"
+            "    bus = PythonCanBus(channel='vcan0')\n"
+            "    try:\n"
+            "        async with UdsTester(interface=bus, rx_id=0x7E8, tx_id=0x7E0, keepalive=False) as t:\n"
+            "            vin = await t.raw_exchange(bytes.fromhex('22f190'))\n"
+            "            tp = await t.raw_exchange(bytes.fromhex('3e00'))\n"
+            "            print(json.dumps({'vin_resp': vin.hex(), 'tp_resp': tp.hex()}))\n"
+            "    finally:\n"
+            "        await bus.close()\n"
+            "asyncio.run(main())\n",
+            encoding="utf-8",
+        )
+        sim_log = td / "xaloqi-can-sim.log"
+        out_file = td / "xaloqi-out.txt"
+        body = f"""
+{CAN_SIM} renault vcan0 > {shlex.quote(str(sim_log))} 2>&1 &
+SIM=$!
+sleep 0.4
+{PYTHON} {helper} > {out_file} 2>&1
+RC=$?
+kill $SIM 2>/dev/null || true
+wait $SIM 2>/dev/null || true
+cat {out_file}
+exit $RC
+"""
+        try:
+            rc, out, err, ms = _run_in_vcan(td, "xaloqi_vcan", body, timeout=30.0)
+            data = None
+            for line in out.splitlines():
+                try:
+                    parsed = json.loads(line)
+                    if isinstance(parsed, dict) and "vin_resp" in parsed:
+                        data = parsed
+                except json.JSONDecodeError:
+                    pass
+            ok = (
+                rc == 0
+                and data is not None
+                and data.get("vin_resp") == "62f1905646313132333435363738393031323334"
+                and data.get("tp_resp") == "7e00"
+            )
+            record(
+                suite,
+                "xaloqi-testlab-core",
+                ok,
+                f"UdsTester over vcan0 -> openlaunch-can-sim renault: vin={data.get('vin_resp') if data else None} tp={data.get('tp_resp') if data else None}"
+                if ok
+                else err_detail(rc, out, err),
+                ms,
+            )
+        except subprocess.TimeoutExpired:
+            record(suite, "xaloqi-testlab-core", False, "timeout (30s)")
 
-    # udslib iso14229_server
+    # udslib iso14229_server (C server) <- openlaunch-cli raw over vcan0
     udslib_bin = DATA / "test_tools" / "uds_emulators" / "udslib" / "iso14229_server"
-    if udslib_bin.exists():
-        skip(
-            suite,
-            "udslib-iso14229-server",
-            "ELF present but requires SocketCAN vcan/ISO-TP socket (vcan0 interface absent; unprivileged run); optional",
-        )
+    if not udslib_bin.exists():
+        skip(suite, "udslib-iso14229-server", "udslib iso14229_server binary not built/found")
+    elif not vcan_ok:
+        skip(suite, "udslib-iso14229-server", vcan_skip_reason)
     else:
-        skip(suite, "udslib-iso14229-server", "udslib iso14229_server binary not built/found; optional")
+        srv_log = td / "udslib-server.log"
+        body = f"""
+{shlex.quote(str(udslib_bin))} vcan0 0x7E0 0x7E8 > {shlex.quote(str(srv_log))} 2>&1 &
+SRV=$!
+sleep 0.4
+OUT1=$(./target/release/openlaunch-cli raw renault 0 3E00 --can vcan0 2>&1); RC1=$?
+OUT2=$(./target/release/openlaunch-cli raw renault 0 22F190 --can vcan0 2>&1); RC2=$?
+kill $SRV 2>/dev/null || true
+wait $SRV 2>/dev/null || true
+echo "$OUT1"
+echo "$OUT2"
+[ $RC1 -eq 0 ] || exit 1
+echo "$OUT1" | grep -q '"response":"7E 00"' || exit 1
+echo "$OUT2" | grep -q 'NRC 0x11 for service 0x22' || exit 1
+exit 0
+"""
+        try:
+            rc, out, err, ms = _run_in_vcan(td, "udslib_vcan", body, timeout=30.0)
+            ok = rc == 0 and "7E 00" in out and "NRC 0x11" in out
+            record(
+                suite,
+                "udslib-iso14229-server",
+                ok,
+                "openlaunch-cli raw 3E00 -> 7E 00; raw 22F190 -> NRC 0x11 (expected unsupported service)"
+                if ok
+                else err_detail(rc, out, err),
+                ms,
+            )
+        except subprocess.TimeoutExpired:
+            record(suite, "udslib-iso14229-server", False, "timeout (30s)")
 
-    # gallia
-    gallia_src = DATA / "test_tools" / "fuzz_replay" / "gallia"
-    if shutil.which("gallia") or module_available("gallia"):
-        skip(suite, "gallia", "optional gallia found but no cross-test hook is configured")
-    else:
+    # gallia UDS client -> openlaunch-doip-sim over loopback DoIP
+    gallia_bin = _find_optional_tool("gallia")
+    if not gallia_bin:
+        gallia_src = DATA / "test_tools" / "fuzz_replay" / "gallia"
         skip(
             suite,
             "gallia",
-            "gallia not installed in venv/PATH "
-            + ("(source checkout present; needs CAN/vcan interface)" if gallia_src.exists() else "(checkout missing)"),
-        )
-
-    # can-replay
-    can_replay_bin = DATA / "test_tools" / "fuzz_replay" / "can-replay" / "can-replay"
-    if can_replay_bin.exists():
-        skip(
-            suite,
-            "can-replay",
-            "checkout script present but replay needs SocketCAN vcan0 PF_CAN ISO-TP "
-            "(vcan0 interface absent; not installed on PATH); optional",
+            "gallia not installed in venv/PATH"
+            + (" (source checkout present)" if gallia_src.exists() else ""),
         )
     else:
-        skip(suite, "can-replay", "can-replay checkout/script not found; optional")
+        port = free_port()
+        sim_log = td / "gallia-doip-sim.log"
+        sim = subprocess.Popen(
+            [str(DOIP_SIM), "renault", f"127.0.0.1:{port}"],
+            stdin=subprocess.DEVNULL,
+            stdout=sim_log.open("w", encoding="utf-8"),
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        try:
+            if not wait_port("127.0.0.1", port, timeout=5.0):
+                record(suite, "gallia", False, f"openlaunch-doip-sim did not open 127.0.0.1:{port}")
+            else:
+                art = td / "gallia-artifacts"
+                art.mkdir(exist_ok=True)
+                target = f"doip://127.0.0.1:{port}?src_addr=0x0e00&target_addr=0x0100&protocol_version=2"
+                rc, out, err, ms = run_cmd(
+                    [
+                        gallia_bin,
+                        "primitive",
+                        "uds",
+                        "vin",
+                        "-v",
+                        "1",
+                        "--target",
+                        target,
+                        "--no-dumpcap",
+                        "--no-tester-present",
+                        "--artifacts-base",
+                        str(art),
+                    ],
+                    timeout=30.0,
+                    cwd=ROOT,
+                )
+                vin_hex = "5646313132333435363738393031323334"
+                combined = (out + "\n" + err).replace(" ", "").lower()
+                ok = rc == 0 and vin_hex in combined
+                record(
+                    suite,
+                    "gallia",
+                    ok,
+                    "gallia primitive uds vin --target doip://... -> VIN decoded (56 46 31 ...)" if ok else err_detail(rc, out, err),
+                    ms,
+                )
+        except subprocess.TimeoutExpired:
+            record(suite, "gallia", False, "timeout (30s)")
+        finally:
+            sim.terminate()
+            try:
+                sim.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                sim.kill()
 
-    # can-utils (candump/canplayer)
-    for tool in ("candump", "canplayer"):
-        if shutil.which(tool):
-            skip(suite, f"can-utils-{tool}", f"optional {tool} found on PATH but no SocketCAN replay hook is configured")
+    # can-replay ISO-TP responder <- openlaunch-cli raw over vcan0
+    can_replay_script = DATA / "test_tools" / "fuzz_replay" / "can-replay" / "can-replay"
+    if not (can_replay_script.exists() or _module_available("can_replay")):
+        skip(suite, "can-replay", "can-replay checkout/script not found")
+    elif not vcan_ok:
+        skip(suite, "can-replay", vcan_skip_reason)
+    else:
+        log_path = td / "can-replay.log"
+        map_path = td / "can-replay-mapping.json"
+        log_path.write_text(
+            "1700000000.000000 can0 7E0#023E00\n"
+            "1700000000.100000 can0 7E8#027E00\n",
+            encoding="utf-8",
+        )
+        env = os.environ.copy()
+        env["PYTHONPATH"] = str(can_replay_script.parent) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        rc_b, out_b, err_b, _ = run_cmd(
+            [
+                PYTHON,
+                str(can_replay_script),
+                "build-index",
+                "--format",
+                "candump_basic",
+                "--log",
+                str(log_path),
+                "--pair",
+                "7E0:7E8",
+                "-o",
+                str(map_path),
+            ],
+            timeout=20.0,
+            cwd=can_replay_script.parent,
+            env=env,
+        )
+        if rc_b != 0 or not map_path.exists():
+            record(suite, "can-replay", False, err_detail(rc_b, out_b, err_b))
         else:
-            skip(suite, f"can-utils-{tool}", f"optional {tool} not installed on PATH (can-utils absent)")
+            srv_log = td / "can-replay-server.log"
+            body = f"""
+{PYTHON} {shlex.quote(str(can_replay_script))} replay -i vcan0 --mapping {shlex.quote(str(map_path))} --exhaust --no-color > {shlex.quote(str(srv_log))} 2>&1 &
+RP=$!
+sleep 0.5
+OUT=$(./target/release/openlaunch-cli raw renault 0 3E00 --can vcan0 2>&1); RC=$?
+kill $RP 2>/dev/null || true
+wait $RP 2>/dev/null || true
+echo "$OUT"
+[ $RC -eq 0 ] || exit 1
+echo "$OUT" | grep -q '"response":"7E 00"' || exit 1
+exit 0
+"""
+            try:
+                rc, out, err, ms = _run_in_vcan(td, "can_replay_vcan", body, timeout=30.0)
+                ok = rc == 0 and "7E 00" in out
+                record(
+                    suite,
+                    "can-replay",
+                    ok,
+                    "openlaunch-cli raw 3E00 -> can-replay ISO-TP mapping reply 7E 00" if ok else err_detail(rc, out, err),
+                    ms,
+                )
+            except subprocess.TimeoutExpired:
+                record(suite, "can-replay", False, "timeout (30s)")
 
+    # can-utils candump / canplayer (checkout-built or PATH)
+    candump = _find_optional_tool("candump", DATA / "test_tools" / "can-utils" / "candump")
+    canplayer = _find_optional_tool("canplayer", DATA / "test_tools" / "can-utils" / "canplayer")
+    capture = td / "can-utils-capture.log"
+    if not candump:
+        skip(suite, "can-utils-candump", "candump not installed on PATH or data/test_tools/can-utils")
+    elif not vcan_ok:
+        skip(suite, "can-utils-candump", vcan_skip_reason)
+    else:
+        body = f"""
+./target/release/openlaunch-can-sim renault vcan0 > {shlex.quote(str(td / 'candump-sim.log'))} 2>&1 &
+SIM=$!
+{shlex.quote(candump)} -L vcan0 > {shlex.quote(str(capture))} 2>{shlex.quote(str(td / 'candump.err'))} &
+DUMP=$!
+sleep 0.3
+./target/release/openlaunch-cli read-vin renault 0 --can vcan0 > {shlex.quote(str(td / 'candump-cli.out'))} 2>&1
+RC=$?
+sleep 0.2
+kill $DUMP 2>/dev/null || true
+wait $DUMP 2>/dev/null || true
+kill $SIM 2>/dev/null || true
+wait $SIM 2>/dev/null || true
+cat {shlex.quote(str(td / 'candump-cli.out'))}
+[ $RC -eq 0 ] || exit 1
+grep -q '7E0#' {shlex.quote(str(capture))} || exit 1
+grep -q '7E8#' {shlex.quote(str(capture))} || exit 1
+exit 0
+"""
+        try:
+            rc, out, err, ms = _run_in_vcan(td, "candump_vcan", body, timeout=30.0)
+            ok = rc == 0 and "VF112345678901234" in out
+            record(
+                suite,
+                "can-utils-candump",
+                ok,
+                "candump -L vcan0 captured 7E0 request + 7E8 VIN response during openlaunch-cli read-vin" if ok else err_detail(rc, out, err),
+                ms,
+            )
+        except subprocess.TimeoutExpired:
+            record(suite, "can-utils-candump", False, "timeout (30s)")
+
+    if not canplayer:
+        skip(suite, "can-utils-canplayer", "canplayer not installed on PATH or data/test_tools/can-utils")
+    elif not vcan_ok:
+        skip(suite, "can-utils-canplayer", vcan_skip_reason)
+    elif not (candump and capture.exists() and capture.stat().st_size > 0):
+        skip(suite, "can-utils-canplayer", "requires candump capture from the previous can-utils check")
+    else:
+        replay_capture = td / "can-utils-replayed.log"
+        body = f"""
+{shlex.quote(candump)} -L vcan0 > {shlex.quote(str(replay_capture))} 2>/dev/null &
+DUMP=$!
+sleep 0.25
+{shlex.quote(canplayer)} -I {shlex.quote(str(capture))} -t > {shlex.quote(str(td / 'canplayer.out'))} 2>&1
+RC=$?
+sleep 0.25
+kill $DUMP 2>/dev/null || true
+wait $DUMP 2>/dev/null || true
+[ $RC -eq 0 ] || exit 1
+grep -q '7E0#' {shlex.quote(str(replay_capture))} || exit 1
+grep -q '7E8#' {shlex.quote(str(replay_capture))} || exit 1
+exit 0
+"""
+        try:
+            rc, out, err, ms = _run_in_vcan(td, "canplayer_vcan", body, timeout=30.0)
+            ok = rc == 0
+            record(
+                suite,
+                "can-utils-canplayer",
+                ok,
+                "canplayer -I captured.log -t vcan0 replayed 7E0/7E8 frames (observed by candump)" if ok else err_detail(rc, out, err),
+                ms,
+            )
+        except subprocess.TimeoutExpired:
+            record(suite, "can-utils-canplayer", False, "timeout (30s)")
 
 # ---------------------------------------------------------------------------
 # Main
@@ -1521,7 +1840,7 @@ def main() -> int:
             suite_doip_cross_client(td)
             suite_doip_cli_to_simulator(td)
             suite_replay(td)
-            suite_optional_tools()
+            suite_optional_tools(td)
         finally:
             pass
 
