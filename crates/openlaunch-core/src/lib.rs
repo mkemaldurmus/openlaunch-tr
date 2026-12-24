@@ -17,6 +17,7 @@ pub mod dtc_resolver;
 pub mod elm327;
 pub mod equation;
 pub mod fault_sim;
+pub mod vag_cluster;
 pub mod edc15;
 pub mod fiat_tr_extra;
 pub mod functions;
