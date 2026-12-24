@@ -54,5 +54,6 @@ pub mod socketcan;
 pub mod transport;
 pub mod uds;
 pub mod vin;
+pub mod wican_profiles;
 pub mod xml;
 pub mod x431;
