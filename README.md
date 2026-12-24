@@ -768,6 +768,33 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp1281-clear vag           
 cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp1281-clear vag --mode real # blocked
 ```
 
+### 3-tier DTC resolver (brand → corporate family → generic)
+
+`dtc_resolver.rs` resolves a DTC description in three tiers and always
+reports where the text came from (`dtc_tier`, `dtc_source`):
+
+1. **Tier 1 — brand table** (`brand:<id>`): `--dtc-table <file.json>`
+   `{"tables": {"opel": {"P1234": "EN text" | {"description": "...",
+   "description_tr": "..."}}}}` (aliases `en` / `tr` accepted).
+2. **Tier 2 — corporate family chain** (`family:<scope>`): Opel → `gm`,
+   `chevrolet`, `oldsmobile`, `saturn`; Fiat → `stellantis`, `psa`,
+   `peugeot`, `citroen`; VAG → `vw`, `volkswagen`, `audi`, `seat`, `skoda`;
+   Hyundai → `hyundai-kia`, `kia` (and back); Renault → `dacia` (and back).
+3. **Tier 3 — generic**: OBDex title (`obdex`; prefers a `tr` title when
+   the local YAML has one, else its EN title), else the builtin EN/TR
+   tables (`builtin`), else generic category text (`generic`).
+
+A row without `description_tr` falls back to the builtin TR translation
+(257 codes), then the OBDex title, then generic TR. `read-dtc`,
+`dtc-info` and `kwp-dtc` emit `dtc_tier` and `dtc_source` next to
+`description` / `description_tr`; `obdex.rs` now parses optional `de`
+and `tr` title (and `tr` description) keys.
+
+```sh
+openlaunch-cli read-dtc renault 0 --dtc-table path/to/dtc-tables.json
+openlaunch-cli dtc-info renault 0            # no table: dtc_tier 3, builtin
+```
+
 ### OBDex enriched DTC database
 
 [OBDex](https://github.com/foerbsnavi/OBDex) (CC0-1.0 data) provides
@@ -778,7 +805,8 @@ causes, symptoms and repair difficulty in per-family
 YAML parser); `read-dtc` then enriches each detail with an `obdex`
 object (title, description, causes, symptoms, difficulty, related
 codes), and the `obdex` command looks a single code up directly.
-Descriptions are English (upstream EN/DE). The built-in tables now
+Descriptions are English (upstream EN/DE; a local file may add `tr`
+title/description keys, parsed when present). The built-in tables now
 cover 257 codes with Turkish translations (the original ~111 plus 40
 common powertrain codes from the first batch and 106 more from a second
 batch translated using OBDex EN+DE context — fuel/boost, EGR, EVAP,

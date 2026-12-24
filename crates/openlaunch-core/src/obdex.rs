@@ -28,7 +28,10 @@ pub struct ObdexEntry {
     pub code: String,
     pub category: String,
     pub title_en: String,
+    pub title_de: String,
+    pub title_tr: String,
     pub description_en: String,
+    pub description_tr: String,
     pub affected_components: Vec<String>,
     pub causes: Vec<ObdexCause>,
     pub symptoms: Vec<String>,
@@ -149,16 +152,17 @@ impl ObdexDb {
                         .unwrap_or("")
                         .trim();
                     match section {
-                        Section::Title => {
-                            if key == "en" {
-                                entry.title_en = parse_scalar(value);
-                            }
-                        }
-                        Section::Description => {
-                            if key == "en" {
-                                entry.description_en = parse_scalar(value);
-                            }
-                        }
+                        Section::Title => match key.as_str() {
+                            "en" => entry.title_en = parse_scalar(value),
+                            "de" => entry.title_de = parse_scalar(value),
+                            "tr" => entry.title_tr = parse_scalar(value),
+                            _ => {}
+                        },
+                        Section::Description => match key.as_str() {
+                            "en" => entry.description_en = parse_scalar(value),
+                            "tr" => entry.description_tr = parse_scalar(value),
+                            _ => {}
+                        },
                         Section::Components => {
                             if let Some(item) = trimmed.strip_prefix("- ") {
                                 entry.affected_components.push(parse_scalar(item));

@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 229 core + 19 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 233 core + 20 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 
@@ -78,6 +78,7 @@ milestone and keep the numbers honest.
 | `sa2.rs` | VW/Audi SA2 seed-key bytecode VM (bri3d/sa2_seed_key MIT port): RSL/RSR/ADD/SUB/EOR/FOR/NEXT/BCC/BRA/FINISH, carry semantics, runaway guard; upstream vectors 0x1a1b1c1d→0x6a37f02e, 0xa04eb1ed→0x3c7876d8 |
 | `equation.rs` | Torque-style OBD equation evaluator (A–D, decimal/hex, unary/binary precedence, f64 arithmetic + i64 bitwise/shift, depth/length guards, div-by-zero errors) |
 | `dbc.rs` | Minimal read-only DBC parser/decoder (BO_/SG_, extended id bit, mux tokens skipped, scale/offset/unit, Intel/Motorola bit extraction, sign extension); no TX path |
+| `dtc_resolver.rs` | 3-tier DTC resolver: brand table (`--dtc-table` JSON) → corporate-family chain (gm/stellantis/vag/hyundai-kia/renault-dacia) → generic (OBDex title with optional `tr` → builtin EN/TR → generic); output carries `dtc_tier` + `dtc_source` |
 | `ddt4all.rs` | ddt4all `projects.json` importer |
 | `ddt4all_ecu.rs` | ddt4all XML/JSON ECU importer, `ImportedTransport` simulator, `EcuIndex` auto-ident (5,674 files in ~39 s), guided `run_service_request` |
 | `obdb.rs` | OBDb signalset importer (Mode $22 + any-mode `request_payload`/`read_live_command`, bit signals, `battery_signals`, `live_command_matching`) |
@@ -110,7 +111,8 @@ milestone and keep the numbers honest.
 - Transports: `--elm host:port|/dev/ttyUSB0[@baud]`, `--baud`, `--bus hs|ms|auto`,
   `--can iface`, `--doip host:port`, `--j2534 dll` (Windows only), `--fd`.
 - Other flags: `--mode sim|real`, `--seedkey algo[:hex]`, `--html path`,
-  `--obdex path|dir`, `--ecu-dir dir`, `--ecu-file path` (ddt4all/OBDb/ODX
+  `--obdex path|dir`, `--dtc-table file.json` (3-tier resolver brand/family
+  tables), `--ecu-dir dir`, `--ecu-file path` (ddt4all/OBDb/ODX
   auto-detect), `--interval-ms`.
 
 ---
@@ -158,6 +160,15 @@ milestone and keep the numbers honest.
       (first Mode 07 poll = baseline, later polls report newly appeared
       codes) wired to `obd-live`/`obd-log` via `--watch-pending`
       (`pending:{codes,new}` per sample, `new_pending` summary).
+- [x] 3-tier DTC resolver (`dtc_resolver.rs` + `--dtc-table` JSON, TDD):
+      tier 1 exact brand table → tier 2 corporate-family chain (Opel→gm/
+      chevrolet/oldsmobile/saturn, Fiat→stellantis/psa/peugeot/citroen,
+      VAG→vw/volkswagen/audi/seat/skoda, Hyundai↔Kia, Renault↔Dacia) →
+      tier 3 generic OBDex title (optional `tr` title parsed by `obdex.rs`,
+      EN fallback) → builtin EN/TR → generic; `read-dtc`/`dtc-info`/`kwp-dtc`
+      emit `dtc_tier` + `dtc_source`. Verified: brand row → `brand:renault`
+      tier 1, family row → `family:dacia` tier 2 with builtin TR fallback,
+      no table → `builtin` tier 3, malformed/missing JSON errors.
 - [x] UDS robustness (`uds.rs`, TDD): NRC 0x78 (ResponsePending) replies are
       awaited until the final response (bounded by `MAX_RESPONSE_PENDING` =
       64, then a clear error); a request failing with NRC 0x7F
@@ -381,13 +392,13 @@ Caruspex patterns (unconfirmed marks, pending-DTC monitor), the web live
 chart, the second TR DTC batch (257 codes), ODX-D depth (TEXTTABLE + `.pdx`
 dir/archive), the health imported OBDb any-mode support, the KWP1281
 simulator subset, the VW/Audi SA2 seed-key VM, the Torque equation
-evaluator, the read-only DBC decoder and the UDS robustness work (NRC 0x78
-pending, session/SecurityAccess restore after reset) are done. Next from
-§9/P0: **3-tier DTC family resolver**, **ODX variant inheritance /
-truncation**, **TR batches**, then hidden-signal byte correlation; each
-with TDD red → green, simulator/fixture smoke, README + CI updates,
-commit+push, and both-OS CI verification. Everything P1 waits on physical
-hardware.
+evaluator, the read-only DBC decoder, the UDS robustness work (NRC 0x78
+pending, session/SecurityAccess restore after reset) and the 3-tier DTC
+resolver are done. Next from §9/P0: **ODX variant inheritance / truncation**,
+**TR batches** (257 builtin codes), **.lbl parser**, then hidden-signal byte
+correlation; each with TDD red → green, simulator/fixture smoke, README + CI
+updates, commit+push, and both-OS CI verification. Everything P1 waits on
+physical hardware.
 
 ---
 
@@ -408,9 +419,9 @@ was downloaded this session.
 | Faz 1: profile evidence rule (calibration ID/VIN/live signature before custom offsets) | ❌ open | `identify` matches WMI/part number but does not gate offsets |
 | Faz 1: Offline identify order Mode 09 VIN → UDS F190 → cache | 🟡 partial | `identify` sweeps UDS F190; OBD Mode 09 VIN used in `obd-info`/health; no unified order/cache |
 | Faz 1: OBDb CC BY-SA attribution + contact notice | ✅ done | README + PLAN data ledger; OBDb notice preserved in `obdb` output |
-| Faz 2: 3-tier corporate-family DTC resolver (brand → family → OBDex) with source label | ❌ open | current: builtin 257 EN/TR → OBDex EN title → generic |
+| Faz 2: 3-tier corporate-family DTC resolver (brand → family → OBDex) with source label | ✅ done | `dtc_resolver.rs` + `--dtc-table`; family chains; `dtc_tier`/`dtc_source` in `read-dtc`/`dtc-info`/`kwp-dtc` |
 | Faz 2: OBDex causes/symptoms/flags in CLI/web | ✅ done | `obdex` JSON object in `read-dtc`/`dtc-info`, health guide lines |
-| Faz 2: OBDex `tr` key with EN+DE context | 🟡 partial | 257 builtin TR codes; OBDex YAMLs local (EN/DE) not modified |
+| Faz 2: OBDex `tr` key with EN+DE context | 🟡 partial | `obdex.rs` parses optional `tr` title/description and the resolver prefers it; 257 builtin TR codes translated so far |
 | Faz 2: Automotive-9/dtc-codes or kierandrewett/obd data | ❌ open | licenses unverified → do not import until checked |
 | Faz 3: UDS robustness — NRC 0x78 pending, session restore after reset, hooks | ✅ done | `uds.rs`: 0x78 awaited (max 64), 0x7F/0x33 → restore remembered session + SecurityAccess → one retry; reset→write flow verified on simulator |
 | Faz 3: SAE J1979-2 (OBD on UDS) auto-detect | ❌ open | OBDb Mode-$22 importer is partial groundwork |

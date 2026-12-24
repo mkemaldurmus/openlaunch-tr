@@ -3,7 +3,7 @@ use openlaunch_core::brands::{by_id, BrandProfile, EcuProfile, BRANDS};
 use openlaunch_core::ddt4all::{Ddt4allDb, Ddt4allProject};
 use openlaunch_core::doip::DoipTransport;
 use openlaunch_core::dtc::{
-    describe_or_generic, describe_tr_enriched, failure_type_name, failure_type_name_tr,
+    describe_or_generic, failure_type_name, failure_type_name_tr,
 };
 use openlaunch_core::elm327::{CanBus, Elm327Stream, Elm327Transport};
 use openlaunch_core::functions::{self as functions, FunctionAction};
@@ -102,6 +102,7 @@ flags:\n\
   --seedkey <algo[:hex]> seed-key algorithm for guided SecurityAccess (see: seedkeys)\n\
   --html <path>          also write a printable HTML health report to path (with health)\n\
   --obdex <path|dir>     OBDex enriched DTC database (file or directory) for read-dtc/obdex\n\
+  --dtc-table <file>     brand/family DTC table JSON for the 3-tier resolver (read-dtc/dtc-info/kwp-dtc)\n\
   obdex <path> [code]    look up one OBDex entry, or summarize the database\n\
   odx <file.odx-d>                                   summarize an ODX-D database (objects/requests/services/routines)\n\
   live-odx <file> <brand> <ecu_index> [service] [samples]  live-read ODX service signals via batch 0x22\n\
@@ -123,6 +124,7 @@ struct Parsed {
     seedkey: Option<(String, Vec<u8>)>,
     html: Option<String>,
     obdex: Option<String>,
+    dtc_table: Option<String>,
     iso9141: bool,
     ecu_dir: Option<String>,
     ecu_file: Option<String>,
@@ -144,6 +146,7 @@ fn parse_args() -> Result<Parsed> {
     let mut seedkey: Option<(String, Vec<u8>)> = None;
     let mut html: Option<String> = None;
     let mut obdex: Option<String> = None;
+    let mut dtc_table: Option<String> = None;
     let mut iso9141 = false;
     let mut ecu_dir: Option<String> = None;
     let mut ecu_file = None;
@@ -183,6 +186,12 @@ fn parse_args() -> Result<Parsed> {
             "--obdex" => {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --obdex".into()))?;
                 obdex = Some(v);
+            }
+            "--dtc-table" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --dtc-table".into()))?;
+                dtc_table = Some(v);
             }
             "--seedkey" => {
                 let v = it
@@ -276,7 +285,7 @@ fn parse_args() -> Result<Parsed> {
             "use only one transport: --elm, --can, --doip or --j2534".into(),
         ));
     }
-    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, html, obdex, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, args })
+    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, html, obdex, dtc_table, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, args })
 }
 
 enum CliTransport {
@@ -358,6 +367,21 @@ fn is_odx(input: &str) -> bool {
 
 /// Load an OBDex database from a YAML file or a directory of
 /// `*_enriched.yaml` files.
+/// Load brand/family DTC tables from `--dtc-table` JSON, if configured.
+fn load_dtc_tables(
+    parsed: &Parsed,
+) -> Result<openlaunch_core::dtc_resolver::DtcTables> {
+    match &parsed.dtc_table {
+        None => Ok(openlaunch_core::dtc_resolver::DtcTables::new()),
+        Some(path) => {
+            let input = std::fs::read_to_string(path)
+                .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+            openlaunch_core::dtc_resolver::DtcTables::parse_json(&input)
+                .map_err(|e| Error::Protocol(format!("{path}: {e}")))
+        }
+    }
+}
+
 fn load_obdex(path: &str) -> Result<openlaunch_core::obdex::ObdexDb> {
     let meta = std::fs::metadata(path)
         .map_err(|e| Error::Io(format!("stat {path}: {e}")))?;
@@ -1099,15 +1123,24 @@ fn run(parsed: &Parsed) -> Result<String> {
                         Some(p) => Some(load_obdex(p)?),
                         None => None,
                     };
+                    let tables = load_dtc_tables(parsed)?;
                     let dtcs = client.read_dtcs()?;
                     let list: Vec<String> = dtcs
                         .iter()
                         .map(|d| {
+                            let res = openlaunch_core::dtc_resolver::resolve(
+                                brand.id,
+                                &d.code,
+                                &tables,
+                                obdex_db.as_ref(),
+                            );
                             format!(
-                                "{{\"code\":\"{}\",\"description\":\"{}\",\"description_tr\":\"{}\",\"status\":\"0x{:02X}\"}}",
+                                "{{\"code\":\"{}\",\"description\":\"{}\",\"description_tr\":\"{}\",\"dtc_tier\":{},\"dtc_source\":\"{}\",\"status\":\"0x{:02X}\"}}",
                                 esc(&d.code),
-                                esc(describe_or_generic(&d.code)),
-                                esc(&describe_tr_enriched(&d.code, obdex_db.as_ref())),
+                                esc(&res.description),
+                                esc(&res.description_tr),
+                                res.tier,
+                                esc(&res.source),
                                 d.status
                             )
                         })
@@ -1949,14 +1982,23 @@ fn run(parsed: &Parsed) -> Result<String> {
                 Some(p) => Some(load_obdex(p)?),
                 None => None,
             };
+            let tables = load_dtc_tables(parsed)?;
             let list: Vec<String> = supported
                 .iter()
                 .map(|d| {
+                    let res = openlaunch_core::dtc_resolver::resolve(
+                        brand.id,
+                        &d.code,
+                        &tables,
+                        obdex_db.as_ref(),
+                    );
                     format!(
-                        "{{\"code\":\"{}\",\"description\":\"{}\",\"description_tr\":\"{}\",\"status\":\"0x{:02X}\",\"failure_type\":\"0x{:02X}\",\"failure_type_name\":\"{}\",\"failure_type_name_tr\":\"{}\"}}",
+                        "{{\"code\":\"{}\",\"description\":\"{}\",\"description_tr\":\"{}\",\"dtc_tier\":{},\"dtc_source\":\"{}\",\"status\":\"0x{:02X}\",\"failure_type\":\"0x{:02X}\",\"failure_type_name\":\"{}\",\"failure_type_name_tr\":\"{}\"}}",
                         esc(&d.code),
-                        esc(describe_or_generic(&d.code)),
-                        esc(&describe_tr_enriched(&d.code, obdex_db.as_ref())),
+                        esc(&res.description),
+                        esc(&res.description_tr),
+                        res.tier,
+                        esc(&res.source),
                         d.status,
                         d.failure_type,
                         esc(failure_type_name(d.failure_type)),
@@ -2226,14 +2268,23 @@ fn run(parsed: &Parsed) -> Result<String> {
                 Some(p) => Some(load_obdex(p)?),
                 None => None,
             };
+            let tables = load_dtc_tables(parsed)?;
             let details: Vec<String> = records
                 .iter()
                 .map(|d| {
+                    let res = openlaunch_core::dtc_resolver::resolve(
+                        brand.id,
+                        &d.code,
+                        &tables,
+                        obdex_db.as_ref(),
+                    );
                     let mut s = format!(
-                        "{{\"code\":\"{}\",\"description\":\"{}\",\"description_tr\":\"{}\",\"failure_type\":\"0x{:02X}\",\"failure_type_name\":\"{}\",\"failure_type_name_tr\":\"{}\",\"status\":\"0x{:02X}\"}}",
+                        "{{\"code\":\"{}\",\"description\":\"{}\",\"description_tr\":\"{}\",\"dtc_tier\":{},\"dtc_source\":\"{}\",\"failure_type\":\"0x{:02X}\",\"failure_type_name\":\"{}\",\"failure_type_name_tr\":\"{}\",\"status\":\"0x{:02X}\"}}",
                         esc(&d.code),
-                        esc(describe_or_generic(&d.code)),
-                        esc(&describe_tr_enriched(&d.code, obdex_db.as_ref())),
+                        esc(&res.description),
+                        esc(&res.description_tr),
+                        res.tier,
+                        esc(&res.source),
                         d.failure_type,
                         esc(failure_type_name(d.failure_type)),
                         esc(failure_type_name_tr(d.failure_type)),
@@ -4637,6 +4688,7 @@ mod tests {
             seedkey: None,
             html: None,
             obdex: None,
+            dtc_table: None,
             iso9141: false,
             ecu_dir: None,
             ecu_file: None,
@@ -4937,6 +4989,77 @@ mod tests {
         assert!(out.contains("\"raw\":4660"), "{out}");
 
         parsed.args = vec!["dbc".into(), p.clone(), "NoSuchMsg".into(), "00".into()];
+        assert!(run(&parsed).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn dtc_resolver_cli_reports_tier_and_source() {
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("openlaunch-cli-dtc-table-{}.json", std::process::id()));
+        std::fs::write(
+            &path,
+            r#"{"tables":{
+                "renault":{"P0301":{"description":"Renault brand misfire","description_tr":"Renault marka ateşleme"}},
+                "dacia":{"P0171":"Dacia family lean"},
+                "gm":{"P1234":"GM family code"}
+            }}"#,
+        )
+        .unwrap();
+        let p = path.to_string_lossy().to_string();
+
+        // Tier 1 (brand:renault) + tier 2 (family:dacia via renault chain).
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.dtc_table = Some(p.clone());
+        parsed.args = vec!["read-dtc".into(), "renault".into(), "0".into()];
+        let out = run(&parsed).unwrap();
+        assert!(
+            out.contains("\"description\":\"Renault brand misfire\""),
+            "{out}"
+        );
+        assert!(out.contains("\"dtc_tier\":1"), "{out}");
+        assert!(out.contains("\"dtc_source\":\"brand:renault\""), "{out}");
+        assert!(out.contains("\"description\":\"Dacia family lean\""), "{out}");
+        assert!(out.contains("\"dtc_tier\":2"), "{out}");
+        assert!(out.contains("\"dtc_source\":\"family:dacia\""), "{out}");
+        assert!(
+            out.contains("\"description_tr\":\"Sistem çok fakir"),
+            "{out}"
+        );
+
+        // Tier 3 without a table: builtin source.
+        let mut plain = test_parsed(SafetyMode::Simulation);
+        plain.args = vec!["dtc-info".into(), "renault".into(), "0".into()];
+        let out = run(&plain).unwrap();
+        assert!(out.contains("\"dtc_tier\":3"), "{out}");
+        assert!(out.contains("\"dtc_source\":\"builtin\""), "{out}");
+
+        // dtc-info uses the table as well.
+        parsed.args = vec!["dtc-info".into(), "renault".into(), "0".into()];
+        let out = run(&parsed).unwrap();
+        assert!(
+            out.contains("\"description\":\"Renault brand misfire\""),
+            "{out}"
+        );
+        assert!(out.contains("\"dtc_tier\":1"), "{out}");
+
+        // kwp-dtc (fiat pack) also resolves through the table.
+        std::fs::write(
+            &path,
+            r#"{"tables":{"fiat":{"P0401":"Fiat EGR brand code"}}}"#,
+        )
+        .unwrap();
+        parsed.dtc_table = Some(p.clone());
+        parsed.args = vec!["kwp-dtc".into(), "fiat".into()];
+        let out = run(&parsed).unwrap();
+        assert!(
+            out.contains("\"description\":\"Fiat EGR brand code\""),
+            "{out}"
+        );
+        assert!(out.contains("\"dtc_source\":\"brand:fiat\""), "{out}");
+
+        // Missing table file is a clean error.
+        parsed.dtc_table = Some("/nonexistent/dtc-table.json".into());
         assert!(run(&parsed).is_err());
         let _ = std::fs::remove_file(&path);
     }
