@@ -10,30 +10,34 @@
 //!   cases from
 //!   `data/test_tools/conformance/zephyr-isotp-conformance/tests/subsys/canbus/isotp/conformance/src/main.c`
 //!   with the shared payload from `src/random_data.h` and the TX_DL 32/64
-//!   configurations from `tests.yaml`. `test_send_timeouts` and
-//!   `test_receive_timeouts` are genuinely timing/driver-state cases and are
-//!   `#[ignore]`d (isotp.rs is a frame codec + reassembler with no timers or
-//!   TX state machine). Other cases verify every protocol frame/byte vector
-//!   our API exposes and document the Zephyr-side features isotp.rs does not
-//!   implement (CAN-FD DLC padding, RX_DL validation, extended/fixed CAN-ID
-//!   filtering, sender FC reactions, RX-buffer overflow FC).
+//!   configurations from `tests.yaml`. All 18 cases are active: the two
+//!   timeout cases (`test_send_timeouts`, `test_receive_timeouts`) run against
+//!   `isotp::TimedSender` / `isotp::TimedReassembler` with a clock-injected
+//!   millisecond timeline instead of sleeping. Other cases verify every
+//!   protocol frame/byte vector our API exposes and document the Zephyr-side
+//!   features isotp.rs does not implement (CAN-FD DLC padding, RX_DL
+//!   validation, extended/fixed CAN-ID filtering, RX-buffer overflow FC).
 //! * `UnlockECU` — `HyundaiSIMKTests.cs` (6 vectors, params `K=9360` from
 //!   `db.json` `SIMK4x` level 1) run through `seedkey::unlock`.
-//!   `IC204Tests.cs` holds 16 vectors for the C# `IC204` provider, which is
-//!   **not ported** into `seedkey.rs` (and this lane must not modify
-//!   `seedkey.rs`); that gap is documented and guarded explicitly below.
+//!   `IC204Tests.cs` (16 vectors across 2049022600/2049022903/2049028902/
+//!   2129026108, levels 1/3/9/13) run through the ported `seedkey::ic204`
+//!   provider with each SW/level's `Salt` from `db.json`.
 //! * VAG SA2 — `vag-sa2-seed-key/tests/test_sa2_seed_key.py` (2 vectors) and
 //!   `vag-sa2go/sa2_test.go` (`TestSA2_Execute` 3 + `ExecuteByteSeed` 1; 4
 //!   unique tapes/seeds total) against `sa2::execute` and
 //!   `seedkey::unlock("vw-sa2", ...)`.
-//! * `vag-kw1281test/Tests/` — applicable vector: `SensorValueTests.cs`
-//!   formula 34. The remaining files require components not ported into
-//!   `kwp1281.rs`/`kwp.rs`: `Edc15Checksum`/C166 decoder,
-//!   `Edc15KeyAlgorithms.ComputeLvl41Key`, `VdoCluster`/`VdoKeyFinder`,
-//!   `MarelliCluster.GetSkc`, `Kwp2000Addressing.Candidates`,
-//!   serial stale-byte dropping, `DumpMixedContent`, `FindAndParsePartNumber`
-//!   and sensor formulas 58/67..=70/78/81/83/99/116/127/171 (kwp1281.rs
-//!   decodes types 1..=56 only).
+//! * `vag-kw1281test/Tests/` — `SensorValueTests.cs` (all formula rows:
+//!   34, 58, 67..=70, 78, 81, 83, 99, 116, 127, 171 + unknown fallback);
+//!   `Lvl41AuthTests.cs` (40 golden rows + determinism) against
+//!   `seedkey::edc15_lvl41_key`/`unlock("edc15-lvl41")`;
+//!   `Kwp2000AddressingTests.cs` (4 `Candidates` rows) against
+//!   `kwp::kwp2000_header_candidates`; `Kwp2000StaleBytesTests.cs` wire vector
+//!   (`81 28 F1 3E D8` / `81 F1 28 7E 18`) against `KwpClient` + `KwpLink`;
+//!   `Edc15ChecksumTests.cs` (12 tests: classic V4.1 header/body checks,
+//!   correction words, refusal/audit, standalone high half, shared-tail chain,
+//!   C166 decoder idioms) against `kwp::edc15`. Cluster/VDO/Marelli key-finder,
+//!   DumpMixedContent/FindAndParsePartNumber and the late-PD driver variant
+//!   remain documented unported pieces.
 //! * Parser boundary/malformed regression corpus for `xml`, `json`, `dbc`,
 //!   `lbl`, `odx` and `ddt4all_ecu` (truncation prefixes, malformed
 //!   markup/escapes, BOM handling, deep nesting, oversized fields and
@@ -45,8 +49,11 @@ mod tests {
     use crate::ddt4all_ecu::EcuDatabase;
     use crate::isotp::{
         decode_flow_control, decode_single_frame, encode_flow_control, encode_frames,
-        encode_frames_fd, encode_single_frame, FlowControl, Reassembler,
+        encode_frames_fd, encode_single_frame, FlowControl, Reassembler, SenderState,
+        TimedReassembler, TimedSender, DEFAULT_N_BS_MS, DEFAULT_N_CR_MS,
     };
+    use crate::kwp::{KwpClient, KwpLink};
+    use crate::transport::SafetyMode;
     use crate::json::{self, Json};
     use crate::kwp1281::SensorValue;
     use crate::odx::OdxDatabase;
@@ -381,26 +388,61 @@ mod tests {
     }
 
     /// ZTEST(isotp_conformance, test_send_timeouts), main.c lines 751-807.
+    /// Driven with a simulated millisecond clock so the 1000-1100 ms bounds
+    /// are asserted without wall-clock sleeps.
     #[test]
-    #[ignore = "Zephyr BS timeout (1000-1100 ms) timing requires a TX state machine/timers absent from isotp.rs (frame codec + reassembler only)"]
     fn zephyr_test_send_timeouts() {
-        // Source expectations:
-        // 1) no FC within ~1 s -> ISOTP_N_TIMEOUT_BS;
-        // 2) one CTS FC then silence -> ISOTP_N_TIMEOUT_BS;
-        // 3) WAIT (0x31) resets the timeout until CTS or overrun limit.
-        // isotp.rs exposes encode/decode_flow_control only and no sender
-        // state machine, timers or WAIT handling, so this timing case is
-        // intentionally skipped instead of faking a pass.
+        let cts = FlowControl { status: 0, block_size: 8, st_min: 0 };
+
+        // 1) no FC within ~1 s -> N_Bs timeout (1000<=dt<=1100).
+        let mut sender = TimedSender::new(272, 0, DEFAULT_N_BS_MS);
+        assert_eq!(sender.state(), SenderState::WaitingFc);
+        assert_eq!(sender.poll(999).unwrap(), SenderState::WaitingFc);
+        assert_eq!(sender.poll(1000), Err(Error::Timeout));
+        assert!((1000..=1100).contains(&DEFAULT_N_BS_MS));
+
+        // 2) one CTS FC, send the block, then no next FC -> N_Bs timeout.
+        let mut sender = TimedSender::new(272, 0, DEFAULT_N_BS_MS);
+        sender.on_flow_control(&cts, 0).unwrap();
+        for _ in 0..8 {
+            sender.on_consecutive_frame_sent(0).unwrap();
+        }
+        assert_eq!(sender.state(), SenderState::WaitingFc);
+        assert_eq!(sender.poll(999).unwrap(), SenderState::WaitingFc);
+        assert_eq!(sender.poll(1000), Err(Error::Timeout));
+
+        // 3) WAIT (0x31) resets the timeout deadline until CTS/overrun limit.
+        let mut sender = TimedSender::new(272, 0, DEFAULT_N_BS_MS);
+        let wait = FlowControl { status: 1, block_size: 0, st_min: 0 };
+        sender.on_flow_control(&wait, 800).unwrap();
+        assert_eq!(sender.poll(1100).unwrap(), SenderState::WaitingFc);
+        sender.on_flow_control(&wait, 1500).unwrap();
+        assert_eq!(sender.poll(1799).unwrap(), SenderState::WaitingFc);
+        sender.on_flow_control(&cts, 1800).unwrap();
+        assert_eq!(sender.state(), SenderState::SendingBlock);
+        assert_eq!(sender.poll(5000).unwrap(), SenderState::SendingBlock);
+        // FC overflow is rejected and never treated as CTS.
+        let overflow = FlowControl { status: 2, block_size: 0, st_min: 0 };
+        let mut sender = TimedSender::new(34, 0, DEFAULT_N_BS_MS);
+        assert!(sender.on_flow_control(&overflow, 10).is_err());
     }
 
     /// ZTEST(isotp_conformance, test_receive_timeouts), main.c lines 809-841.
+    /// The FF chunk is returned immediately; a missing CF raises N_Cr timeout
+    /// in the 1000-1100 ms window.
     #[test]
-    #[ignore = "Zephyr receive inter-frame timeout (1000-1100 ms) requires RX timers absent from isotp.rs"]
     fn zephyr_test_receive_timeouts() {
-        // Source sends an FF for 272 bytes with no CF and expects the first
-        // isotp_recv to return the FF chunk (6 bytes) and the next to return
-        // ISOTP_N_TIMEOUT_CR after ~1 s. isotp.rs has no receive timers or
-        // chunked FF delivery, so this timing case is honestly skipped.
+        let ff_len = CLASSIC_DATA_SIZE_FF + CLASSIC_DATA_SIZE_CF * 4;
+        let frames = encode_frames(&ZEPHYR_RANDOM_DATA[..ff_len]).unwrap();
+        let mut rx = TimedReassembler::new(DEFAULT_N_CR_MS);
+        assert!(rx.push_frame(&frames[0], 0).unwrap().is_none());
+        assert_eq!(rx.first_chunk(), &ZEPHYR_RANDOM_DATA[..CLASSIC_DATA_SIZE_FF]);
+        assert_eq!(rx.first_chunk().len(), 6);
+        assert!(rx.is_receiving());
+        assert_eq!(rx.poll_timeout(999), Ok(()));
+        assert_eq!(rx.poll_timeout(1000), Err(Error::Timeout));
+        assert!(!rx.is_receiving());
+        assert!((1000..=1100).contains(&DEFAULT_N_CR_MS));
     }
 
     /// ZTEST(isotp_conformance, test_stmin), main.c lines 843-903.
@@ -645,15 +687,42 @@ mod tests {
         assert_eq!(seedkey::by_id("hyundai-simk").unwrap().seed_len, 2);
     }
 
-    /// `UnlockECUTests/IC204Tests.cs` lines 29-44 define 16 vectors (SW
-    /// versions 2049022600, 2049022903, 2049028902, 2129026108; access levels
-    /// 1/3/9/13) that need UnlockECU's `IC204` provider plus each SW's 8-byte
-    /// `Salt` from `db.json`. `seedkey.rs` does not contain an IC204 port and
-    /// this task must not modify `seedkey.rs`, so the 16 vectors are skipped
-    /// honestly rather than approximated; this guard keeps the gap explicit.
+    /// `UnlockECUTests/IC204Tests.cs` lines 29-44 (16 vectors; SW versions
+    /// 2049022600/2049022903/2049028902/2129026108, levels 1/3/9/13) with
+    /// each SW/level's 8-byte `Salt` from `db.json` `IC204_<sw>` rows.
     #[test]
-    fn unlock_ecu_ic204_vectors_are_unported() {
-        assert!(seedkey::by_id("ic204").is_none());
+    fn unlock_ecu_ic204_vectors() {
+        let vectors = [
+            ("2049022600", 13, "4E8DDF573CCCD3BA", "AABBCCDD11223344", "78FB61DFBB7AEE66"),
+            ("2049022600", 9, "12C02C7EF9CB1464", "0000000000000000", "7FE64EA513E37FD5"),
+            ("2049022600", 9, "12C02C7EF9CB1464", "1122334455667788", "621AC552C1968E5D"),
+            ("2049022600", 9, "12C02C7EF9CB1464", "FEEDFACE0BAD1DEA", "6DFC86ECD8288A30"),
+            ("2049022903", 13, "C11583E4DCA97474", "C1EBF4F94CA0A7A6", "49D4BE45A0B6DFF3"),
+            ("2049022903", 9, "E1C937B1F12B7168", "5C97A0A552FB0205", "D8F169D68D5D17B6"),
+            ("2049028902", 13, "8DB147F744F1B272", "AABBCCDD11223344", "DF47B87060F6DDBD"),
+            ("2049028902", 9, "FD17F36E68685588", "0000000000000000", "9B61CBED072F82E9"),
+            ("2129026108", 1, "9F851B6356C585DE", "0000000000000000", "D632404B132FE12B"),
+            ("2129026108", 13, "91D3DFFBED234215", "0000000000000000", "162FA93147161D00"),
+            ("2129026108", 13, "91D3DFFBED234215", "28C1050F7B52C7CE", "AC12805D446FDF54"),
+            ("2129026108", 13, "91D3DFFBED234215", "537C818A537C818A", "7FD7DCB083DCFB46"),
+            ("2129026108", 3, "212BB9C9245A4CA7", "0000000000000000", "6552C46251393265"),
+            ("2129026108", 9, "C17C39EBDFD219C4", "0000000000000000", "B83B5E73528197D3"),
+            ("2129026108", 9, "C17C39EBDFD219C4", "05E8242E8011F8FF", "B73353CD123F6837"),
+            ("2129026108", 9, "C17C39EBDFD219C4", "212A2F38F98A8BD7", "775588C8850CF244"),
+        ];
+        for (sw, level, salt_hex, seed_hex, key_hex) in vectors {
+            let mut params = vec![level];
+            params.extend_from_slice(&hex(salt_hex));
+            let seed = hex(seed_hex);
+            let key = seedkey::unlock("ic204", &seed, &params)
+                .unwrap_or_else(|| panic!("ic204 rejected SW {sw} level {level}"));
+            assert_eq!(key, hex(key_hex), "IC204 SW {sw} level {level} seed {seed_hex}");
+            assert_eq!(key.len(), 8);
+        }
+        assert_eq!(seedkey::by_id("ic204").unwrap().seed_len, 8);
+        // Malformed lengths are rejected cleanly.
+        assert!(seedkey::unlock("ic204", &hex("00"), &[1, 2, 3]).is_none());
+        assert!(seedkey::unlock("ic204", &hex("0000000000000000"), &[0]).is_none());
     }
 
     // -----------------------------------------------------------------
@@ -716,24 +785,454 @@ mod tests {
         assert!((reading.value.unwrap() - 1.5).abs() < 1e-9);
     }
 
-    /// `SensorValueTests.cs` `UnknownFormulaShowsRawBytes`: upstream
-    /// F(250, 1, 2) prints "(250 1 2)". kwp1281.rs only ports types 1..=56
-    /// and prints `type 250 (1 2)` for unknown formulas; assert the fallback
-    /// stays panic-free while documenting the formatting/range difference.
-    /// The signed/unsigned formula vectors for types 58, 67, 68, 69, 70, 78,
-    /// 81, 83, 99, 116, 127 and 171 are skipped because those formulas are
-    /// not ported in kwp1281.rs.
+    /// All rows of `vag-kw1281test/Tests/SensorValueTests.cs`
+    /// (`SteeringAndYawRateFormulasKeepTheSign`, `Formula34IsCrankAngleNotPower`,
+    /// `EspBrakePressureFormula83IsSigned16BitHundredths`,
+    /// `NewFormulasAreDecodedInsteadOfRawBytes`, `Signed16BitValueHandlesWidthBoundaries`,
+    /// `Signed8BitValueHandlesSignBoundaries`, `UnknownFormulaShowsRawBytes`).
     #[test]
-    fn vag_kw1281test_unknown_sensor_formula_fallback() {
-        let reading = SensorValue {
-            sensor_type: 250,
-            a: 1,
-            b: 2,
+    fn vag_kw1281test_sensor_value_vectors() {
+        let cases: &[(u8, u8, u8, &str)] = &[
+            (67, 0xFF, 0xFF, "-2.5 Deg"),
+            (68, 0xFF, 0xFF, "-0.1 deg/s"),
+            (69, 0xFF, 0xFF, "-0.3 bar"),
+            (70, 0x00, 0x0A, "1.9 m/s²"),
+            (34, 10, 143, "1.5 Deg k/w"),
+            (83, 0x00, 0x42, "0.66 bar"),
+            (83, 0xFF, 0xF6, "-0.10 bar"),
+            (81, 0xFF, 0xF6, "-0.4 Deg"),
+            (116, 0x04, 0xD2, "1234 rpm"),
+            (127, 0xAD, 0x9A, "2026.11.21"),
+            (171, 16, 160, "1.00 g"),
+            (99, 0x00, 0x00, "0"),
+            (99, 0x00, 0x01, "1"),
+            (99, 0x7F, 0xFF, "32767"),
+            (99, 0x80, 0x00, "-32768"),
+            (99, 0xFF, 0xFF, "-1"),
+            (58, 0x00, 0x00, "0.0 /s"),
+            (58, 0x00, 0x7F, "129.9 /s"),
+            (58, 0x00, 0x80, "-130.9 /s"),
+            (58, 0x00, 0xFF, "-1.0 /s"),
+            (78, 0x00, 0x00, "0.0 /s"),
+            (78, 0x00, 0x7F, "231.0 /s"),
+            (78, 0x00, 0x80, "-232.8 /s"),
+            (78, 0x00, 0xFF, "-1.8 /s"),
+            (250, 1, 2, "(250 1 2)"),
+        ];
+        for &(sensor_type, a, b, expected) in cases {
+            let reading = SensorValue { sensor_type, a, b }.decode();
+            assert_eq!(
+                reading.text, expected,
+                "SensorValue({sensor_type}, {a:#04X}, {b:#04X})"
+            );
+            if sensor_type == 250 || sensor_type == 127 {
+                assert!(reading.value.is_none());
+            } else {
+                assert!(reading.value.is_some(), "type {sensor_type} should decode numerically");
+            }
         }
-        .decode();
-        assert!(reading.value.is_none());
-        assert!(reading.text.contains("250"));
-        assert!(reading.text.contains('1') && reading.text.contains('2'));
+    }
+
+    /// `vag-kw1281test/Tests/EDC15/Lvl41AuthTests.cs` `MatchesGoldenRow`
+    /// (40 rows), `AlwaysReturnsFourBytes` and `IsDeterministic`: fixed auth
+    /// key 0x508DA647 and control word 0x03800000, seed/key big-endian words.
+    #[test]
+    fn vag_kw1281test_edc15_lvl41_vectors() {
+        let rows = [
+            ("00000000", "00000000"),
+            ("01020304", "20406080"),
+            ("00000001", "00000020"),
+            ("FFFFFFFF", "4E191408"),
+            ("80000000", "69159E1C"),
+            ("00800000", "10000000"),
+            ("00008000", "00100000"),
+            ("12345678", "AC433E94"),
+            ("01070D13", "20E1A260"),
+            ("020E1A26", "41C344C0"),
+            ("03152739", "62A4E720"),
+            ("041C344C", "83868980"),
+            ("0523415F", "A4682BE0"),
+            ("062A4E72", "C549CE40"),
+            ("07315B85", "E62B70A0"),
+            ("08386898", "A14A438C"),
+            ("093F75AB", "81A9E5EC"),
+            ("0A4682BE", "EE97074C"),
+            ("0B4D8FD1", "CFF6AAAC"),
+            ("0C549CE4", "2CD4CC0C"),
+            ("0D5BA9F7", "0D326E6C"),
+            ("0E62B60A", "6A1191CC"),
+            ("0F69C31D", "4B7F332C"),
+            ("1070D030", "E4D3F794"),
+            ("1177DD43", "C43259F4"),
+            ("127EEA56", "A514BB54"),
+            ("1385F769", "9A771CB4"),
+            ("148C047C", "7B497E14"),
+            ("1593118F", "58ABC074"),
+            ("169A1EA2", "398A25D4"),
+            ("17A12BB5", "1EEC8734"),
+            ("18A838C8", "5989B818"),
+            ("19AF45DB", "79661A78"),
+            ("1AB652EE", "1A44FCD8"),
+            ("1BBD5F01", "3B254138"),
+            ("1CC46C14", "D4032398"),
+            ("1DCB7927", "F5E185F8"),
+            ("1ED2863A", "96DE6658"),
+            ("1FD9934D", "B7BCC8B8"),
+            ("20E0A060", "6FC0BFA4"),
+        ];
+        let auth_key = 0x508DA647u32;
+        let control_word = 0x03800000u32;
+        let mut params = auth_key.to_be_bytes().to_vec();
+        params.extend_from_slice(&control_word.to_be_bytes());
+        for (seed_hex, key_hex) in rows {
+            let seed_vec = hex(seed_hex);
+            let seed: [u8; 4] = seed_vec.clone().try_into().unwrap();
+            let expected = hex(key_hex);
+            let direct = seedkey::edc15_lvl41_key(auth_key, control_word, &seed);
+            assert_eq!(direct.to_vec(), expected, "Lvl41 seed {seed_hex}");
+            assert_eq!(direct.len(), 4);
+            let again = seedkey::unlock("edc15-lvl41", &seed_vec, &params).unwrap();
+            assert_eq!(again, expected, "seedkey::unlock Lvl41 seed {seed_hex}");
+            assert_eq!(again, direct.to_vec(), "determinism seed {seed_hex}");
+        }
+        assert!(seedkey::unlock("edc15-lvl41", &hex("010203"), &params).is_none());
+        assert!(seedkey::unlock("edc15-lvl41", &hex("01020304"), &hex("AABB")).is_none());
+    }
+
+    /// `vag-kw1281test/Tests/Kwp2000AddressingTests.cs`:
+    /// ABS 0x03/KW2027 -> [0x03, 0x28]; EDC16 0x01/2031 -> [0x10];
+    /// EDC15 0x01/2027 -> [0x01]; unknown 0x17/2027 -> [0x17].
+    #[test]
+    fn vag_kw1281test_kwp2000_addressing_vectors() {
+        assert_eq!(crate::kwp::kwp2000_header_candidates(0x03, 2027), vec![0x03, 0x28]);
+        assert_eq!(crate::kwp::kwp2000_header_candidates(0x01, 2031), vec![0x10]);
+        assert_eq!(crate::kwp::kwp2000_header_candidates(0x01, 2027), vec![0x01]);
+        assert_eq!(crate::kwp::kwp2000_header_candidates(0x17, 2027), vec![0x17]);
+        assert_eq!(crate::kwp::kwp2000_header_address(0x01, 2031), 0x10);
+        assert_eq!(crate::kwp::kwp2000_header_address(0x03, 2027), 0x03);
+    }
+
+    /// `vag-kw1281test/Tests/Kwp2000StaleBytesTests.cs`
+    /// `BytesLeftFromThePreviousReplyAreDroppedBeforeTheRequest`:
+    /// stale `83 F1 28` bytes must be drained before the exact KWP2000 frame
+    /// `81 28 F1 3E D8`; reply `81 F1 28 7E 18` parses as service 0x7E.
+    #[test]
+    fn vag_kw1281test_kwp2000_stale_bytes_vector() {
+        struct FakeKLine {
+            pending: std::collections::VecDeque<Vec<u8>>,
+            sent: Vec<u8>,
+            clear_count: usize,
+        }
+        impl KwpLink for FakeKLine {
+            fn clear_receive_buffer(&mut self) -> Result<()> {
+                self.pending.clear();
+                self.clear_count += 1;
+                Ok(())
+            }
+            fn send_bytes(&mut self, bytes: &[u8]) -> Result<()> {
+                self.sent.extend_from_slice(bytes);
+                if self.sent == [0x81, 0x28, 0xF1, 0x3E, 0xD8] {
+                    self.pending.push_back(vec![0x81, 0xF1, 0x28, 0x7E, 0x18]);
+                }
+                Ok(())
+            }
+            fn recv_bytes(&mut self) -> Result<Vec<u8>> {
+                self.pending.pop_front().ok_or(Error::Timeout)
+            }
+        }
+        let mut link = FakeKLine {
+            pending: std::collections::VecDeque::from(vec![
+                vec![0x83],
+                vec![0xF1],
+                vec![0x28],
+            ]),
+            sent: Vec::new(),
+            clear_count: 0,
+        };
+        let mut client = KwpClient::with_addresses(&mut link, SafetyMode::Simulation, 0xF1, 0x28);
+        client.tester_present().unwrap();
+        assert_eq!(link.clear_count, 1, "stale receive buffer must be cleared");
+        assert_eq!(link.sent, vec![0x81, 0x28, 0xF1, 0x3E, 0xD8]);
+        assert!(link.pending.is_empty());
+    }
+
+    // -----------------------------------------------------------------
+    // 4b. EDC15 checksum/model vectors (vag-kw1281test Edc15ChecksumTests)
+    // -----------------------------------------------------------------
+
+    const EDC15_SIZE: usize = 0x80000;
+    const EDC15_DRIVER: usize = 0x10000;
+    const EDC15_DATASET_SIGNATURE: [u8; 12] = [
+        0xF9, 0x67, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, b'V', b'4', b'.', b'1',
+    ];
+    const EDC15_CLASSIC_DRIVER: [u8; 36] = [
+        0xE6, 0xF1, 0x31, 0x86, 0xE6, 0xF6, 0xCD, 0xEF, 0xE0, 0x03, 0xE6, 0xF0, 0x80, 0x0B,
+        0xDA, 0x00, 0x84, 0x15, 0xE6, 0xF0, 0xFE, 0xBF, 0xDA, 0x00, 0x84, 0x15, 0x26, 0xF1,
+        0x31, 0x86, 0x36, 0xF6, 0xCD, 0xEF, 0xDB, 0x00,
+    ];
+    const EDC15_STANDALONE_HIGH_HALF: [u8; 42] = [
+        0xC6, 0x00, 0x22, 0x00, 0xC6, 0x01, 0x23, 0x00, 0xEC, 0xF1, 0xC6, 0xF3, 0x00, 0x00,
+        0xC6, 0xF0, 0xFE, 0x7F, 0xEC, 0xF6, 0xD4, 0x13, 0x00, 0x00, 0xD4, 0x63, 0x02, 0x00,
+        0xDA, 0x00, 0x84, 0x15, 0x26, 0xF1, 0x34, 0x12, 0x36, 0xF6, 0x78, 0x56, 0xDB, 0x00,
+    ];
+    const EDC15_CODE_CHAIN_DRIVER: [u8; 62] = [
+        0xE6, 0xF1, 0x31, 0x86, 0xE6, 0xF6, 0xCD, 0xEF, 0xC6, 0x00, 0x20, 0x00, 0xC6, 0x01,
+        0x21, 0x00, 0xE0, 0x03, 0xE6, 0xF0, 0x00, 0x80, 0xDA, 0x00, 0x84, 0x15, 0xC6, 0x00,
+        0x22, 0x00, 0xC6, 0x01, 0x23, 0x00, 0xE0, 0x03, 0xE6, 0xF0, 0xFE, 0x7F, 0xDA, 0x00,
+        0x84, 0x15, 0x06, 0xF1, 0xFD, 0x73, 0x06, 0xF6, 0x55, 0x99, 0x26, 0xF1, 0x31, 0x86,
+        0x36, 0xF6, 0xCD, 0xEF, 0xDB, 0x00,
+    ];
+
+    /// Deterministic equivalent of `Edc15ChecksumTests.SyntheticImage` (the
+    /// upstream test uses `Random(1234)`; its assertions depend only on the
+    /// synthetic structure, not the random bytes).
+    fn edc15_synthetic_image(datasets: &[usize]) -> Vec<u8> {
+        let mut image = vec![0u8; EDC15_SIZE];
+        let mut state = 0x1234_5678u32;
+        for byte in &mut image {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            *byte = (state >> 24) as u8;
+        }
+        for i in (EDC15_DRIVER..EDC15_DRIVER + 0x200).step_by(2) {
+            image[i] = 0xCC;
+            image[i + 1] = 0x00;
+        }
+        image[EDC15_DRIVER..EDC15_DRIVER + EDC15_CLASSIC_DRIVER.len()]
+            .copy_from_slice(&EDC15_CLASSIC_DRIVER);
+        for &base in datasets {
+            image[base..base + 12].copy_from_slice(&EDC15_DATASET_SIGNATURE);
+        }
+        image
+    }
+
+    fn edc15_corrected_image(datasets: &[usize]) -> Vec<u8> {
+        let mut image = edc15_synthetic_image(datasets);
+        let result = crate::edc15::verify_and_correct(&mut image);
+        assert!(result.corrected, "refused: {}", result.refused_reason);
+        image
+    }
+
+    #[test]
+    fn edc15_header_and_body_are_checked_for_every_dataset() {
+        let result = crate::edc15::verify(&edc15_synthetic_image(&[0x50000, 0x60000]));
+        assert!(result.supported);
+        assert_eq!(result.checks_total(), 4);
+        assert_eq!(result.datasets, vec![0x50000, 0x60000]);
+        assert!(!result.valid);
+        assert_eq!(result.checks_failed(), 4);
+    }
+
+    #[test]
+    fn edc15_correction_words_are_where_the_worker_last_consumes() {
+        let result = crate::edc15::verify(&edc15_synthetic_image(&[0x50000]));
+        let mut fixes: Vec<usize> = result.checks.iter().filter_map(|c| c.fix_at).collect();
+        fixes.sort_unstable();
+        assert_eq!(fixes, vec![0x50B7C, 0x5BFFC]);
+        let body = result
+            .checks
+            .iter()
+            .find(|c| c.fix_at == Some(0x5BFFC))
+            .expect("body check");
+        assert_eq!(
+            body.ranges,
+            vec![crate::edc15::Range {
+                start: 0x50B80,
+                end: 0x5BFFE,
+                stop: 0x5C000,
+            }]
+        );
+    }
+
+    #[test]
+    fn edc15_correct_writes_only_correction_words_and_verifies() {
+        let original = edc15_synthetic_image(&[0x50000, 0x60000]);
+        let mut image = original.clone();
+        let result = crate::edc15::verify_and_correct(&mut image);
+        assert!(result.corrected, "refused: {}", result.refused_reason);
+        assert_eq!(result.words_corrected, 4);
+        assert!(crate::edc15::verify(&image).valid);
+        let words = [0x50B7Cusize, 0x5BFFC, 0x60B7C, 0x6BFFC];
+        for i in 0..EDC15_SIZE {
+            if image[i] != original[i] {
+                assert!(
+                    words.iter().any(|w| *w <= i && i < *w + 4),
+                    "changed byte 0x{i:05X}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn edc15_an_edit_is_detected_and_only_its_check_is_repaired() {
+        let good = edc15_corrected_image(&[0x50000, 0x60000]);
+        let mut image = good.clone();
+        image[0x62345] ^= 0x5A;
+        let before = crate::edc15::verify(&image);
+        assert!(!before.valid);
+        assert_eq!(before.checks_failed(), 1);
+        let result = crate::edc15::verify_and_correct(&mut image);
+        assert!(result.corrected, "refused: {}", result.refused_reason);
+        assert_eq!(result.words_corrected, 1);
+        assert!(crate::edc15::verify(&image).valid);
+        for i in 0..EDC15_SIZE {
+            if image[i] != good[i] {
+                assert!(
+                    i == 0x62345 || (0x6BFFC..0x6C000).contains(&i),
+                    "changed 0x{i:05X}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn edc15_valid_image_is_left_alone() {
+        let good = edc15_corrected_image(&[0x50000]);
+        let mut image = good.clone();
+        let result = crate::edc15::verify_and_correct(&mut image);
+        assert!(result.valid);
+        assert!(!result.corrected);
+        assert_eq!(image, good);
+    }
+
+    #[test]
+    fn edc15_unexplained_worker_call_refuses_correction() {
+        let mut image = edc15_synthetic_image(&[0x50000]);
+        image[0x30000..0x30004].copy_from_slice(&[0xDA, 0x00, 0x84, 0x15]);
+        let before = image.clone();
+        let result = crate::edc15::verify_and_correct(&mut image);
+        assert!(result.supported);
+        assert!(!result.corrected);
+        assert!(result.refused_reason.contains("0x30000"), "{}", result.refused_reason);
+        assert_eq!(image, before);
+    }
+
+    #[test]
+    fn edc15_image_without_driver_is_unsupported_and_untouched() {
+        let mut image = edc15_synthetic_image(&[0x50000]);
+        image[EDC15_DRIVER] ^= 0xFF;
+        let before = image.clone();
+        let result = crate::edc15::verify_and_correct(&mut image);
+        assert!(!result.supported);
+        assert!(!result.valid);
+        assert!(!result.reason.is_empty());
+        assert_eq!(image, before);
+    }
+
+    #[test]
+    fn edc15_non_edc15_buffers_are_not_supported() {
+        assert!(!crate::edc15::verify(&vec![0u8; 0x40000]).supported);
+        let mut blank = vec![0xFFu8; EDC15_SIZE];
+        let before = blank.clone();
+        let result = crate::edc15::verify_and_correct(&mut blank);
+        assert!(!result.supported);
+        assert_eq!(blank, before);
+    }
+
+    #[test]
+    fn edc15_standalone_high_half_check_is_verified_and_corrected() {
+        let mut image = edc15_synthetic_image(&[0x50000]);
+        image[0x20000..0x20000 + EDC15_STANDALONE_HIGH_HALF.len()]
+            .copy_from_slice(&EDC15_STANDALONE_HIGH_HALF);
+        assert!(crate::edc15::verify(&image)
+            .checks
+            .iter()
+            .any(|c| c.label == "code high half"));
+        let before = image.clone();
+        let result = crate::edc15::verify_and_correct(&mut image);
+        assert!(result.corrected, "refused: {}", result.refused_reason);
+        assert!(crate::edc15::verify(&image).valid);
+        assert_ne!(image[0xFFFC..0x10000], before[0xFFFC..0x10000]);
+
+        let mut edited = image.clone();
+        edited[0x9234] ^= 0x01;
+        let check_edit = crate::edc15::verify(&edited);
+        assert!(!check_edit.valid);
+        let corr = crate::edc15::verify_and_correct(&mut edited);
+        assert!(corr.corrected, "refused: {}", corr.refused_reason);
+        assert!(crate::edc15::verify(&edited).valid);
+        for i in 0..EDC15_SIZE {
+            if edited[i] != image[i] {
+                assert!(
+                    i == 0x9234 || (0xFFFC..0x10000).contains(&i),
+                    "changed 0x{i:05X}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn edc15_two_checks_wanting_different_bytes_refuse() {
+        let mut image = edc15_synthetic_image(&[0x50000]);
+        image[0x20000..0x20000 + EDC15_STANDALONE_HIGH_HALF.len()]
+            .copy_from_slice(&EDC15_STANDALONE_HIGH_HALF);
+        let mut other = EDC15_STANDALONE_HIGH_HALF;
+        other[34] = 0x11;
+        other[35] = 0x11;
+        other[38] = 0x22;
+        other[39] = 0x22;
+        image[0x20100..0x20100 + other.len()].copy_from_slice(&other);
+        let before = image.clone();
+        let check = crate::edc15::verify(&image);
+        assert_eq!(
+            check.checks.iter().filter(|c| c.label == "code high half").count(),
+            2
+        );
+        let result = crate::edc15::verify_and_correct(&mut image);
+        assert!(!result.corrected);
+        assert!(result.refused_reason.contains("0x0FFFC"), "{}", result.refused_reason);
+        assert_eq!(image, before);
+    }
+
+    #[test]
+    fn edc15_chain_and_standalone_sharing_one_word_solve_together() {
+        let mut image = edc15_synthetic_image(&[0x50000]);
+        image[0x20000..0x20000 + EDC15_STANDALONE_HIGH_HALF.len()]
+            .copy_from_slice(&EDC15_STANDALONE_HIGH_HALF);
+        let chain_driver = 0x10400usize;
+        for i in (chain_driver..chain_driver + 0x200).step_by(2) {
+            image[i] = 0xCC;
+            image[i + 1] = 0x00;
+        }
+        image[chain_driver..chain_driver + EDC15_CODE_CHAIN_DRIVER.len()]
+            .copy_from_slice(&EDC15_CODE_CHAIN_DRIVER);
+        let before = image.clone();
+        let result = crate::edc15::verify_and_correct(&mut image);
+        assert!(result.corrected, "refused: {}", result.refused_reason);
+        assert!(crate::edc15::verify(&image).valid);
+        assert_eq!(result.words_corrected, 4);
+        let words = [0x50B7Cusize, 0x5BFFC, 0xFFFC, 0x7FFC];
+        for i in 0..EDC15_SIZE {
+            if image[i] != before[i] {
+                assert!(
+                    words.iter().any(|w| *w <= i && i < *w + 4),
+                    "changed 0x{i:05X}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn edc15_decoder_renders_driver_idioms() {
+        let rows: [(&[u8], &str, &str); 12] = [
+            (&[0xC6, 0x02, 0x24, 0x00], "SCXT", "DPP2, #24H"),
+            (&[0xFC, 0x02], "POP", "DPP2"),
+            (&[0xF2, 0xF1, 0x00, 0xFE], "MOV", "R1, DPP0"),
+            (&[0xF6, 0xF1, 0x04, 0xFE], "MOV", "DPP2, R1"),
+            (&[0x16, 0x02, 0x00, 0x00], "ADDC", "DPP2, #0H"),
+            (&[0xEE, 0xF3], "BCLR", "R3.14"),
+            (&[0xDA, 0x00, 0x84, 0x15], "CALLS", "00H, 1584H"),
+            (&[0xE6, 0xF1, 0x31, 0x86], "MOV", "R1, #8631H"),
+            (&[0x36, 0xF6, 0xCD, 0xEF], "SUBC", "R6, #0EFCDH"),
+            (&[0x22, 0xF0, 0xC4, 0xF8], "SUB", "R0, 0F8C4H"),
+            (&[0x04, 0xF3, 0xC0, 0xF8], "ADD", "0F8C0H, R3"),
+            (&[0xE0, 0x03], "MOV", "R3, #0H"),
+        ];
+        for (code, mnemonic, operands) in rows {
+            let (mn, ops, len) = crate::edc15::decode_c166(code);
+            assert_eq!(len, code.len(), "decoded len for {mn} {ops}");
+            assert_eq!(mn, mnemonic);
+            assert_eq!(ops, operands);
+        }
     }
 
     // -----------------------------------------------------------------

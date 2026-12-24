@@ -14,6 +14,8 @@
 //! [`SafetyMode`] gate is KWP-specific: real mode allows
 //! StartCommunication/ReadDTC/ReadData/TesterPresent and blocks writes.
 
+pub use crate::edc15;
+
 use crate::brands::BrandProfile;
 use crate::dtc;
 use crate::sim::sim_signal_raw;
@@ -100,10 +102,45 @@ pub fn decode_kwp_frame(frame: &[u8]) -> Result<(u8, u8, Vec<u8>)> {
     Ok((target, source, payload))
 }
 
+/// KWP2000 physical header address after a 5-baud wake-up.
+///
+/// Most VAG KWP2000 controllers use the same byte for wake-up and framed
+/// messages; EDC16 is the confirmed exception (wake-up `0x01`, keyword 2031,
+/// header `0x10`). Port of `vag-kw1281test/Kwp2000/Kwp2000Addressing.cs`
+/// (`HeaderAddress`).
+pub fn kwp2000_header_address(wakeup_address: u8, keyword: u16) -> u8 {
+    match (wakeup_address, keyword) {
+        (0x01, 2031) => 0x10, // EDC16
+        (0x01, 2027) => 0x01, // EDC15
+        _ => wakeup_address,
+    }
+}
+
+/// Header addresses to probe, in order, after a 5-baud wake-up.
+///
+/// Confirmed or unknown pairs return one address; otherwise the wake-up
+/// address is tried first followed by the SAE J2178 fallback (`0x03 -> 0x28`,
+/// port of `Kwp2000Addressing.Candidates`).
+pub fn kwp2000_header_candidates(wakeup_address: u8, keyword: u16) -> Vec<u8> {
+    if matches!((wakeup_address, keyword), (0x01, 2031) | (0x01, 2027))
+        || wakeup_address != 0x03
+    {
+        return vec![kwp2000_header_address(wakeup_address, keyword)];
+    }
+    vec![wakeup_address, 0x28]
+}
+
 /// Byte-stream link underneath the KWP client (K-line, ELM, simulator...).
 pub trait KwpLink {
     fn send_bytes(&mut self, bytes: &[u8]) -> Result<()>;
     fn recv_bytes(&mut self) -> Result<Vec<u8>>;
+    /// Drop stale bytes left from a previous reply before sending the next
+    /// request (ports the pre-request stale-byte draining of
+    /// `KW2000Dialog.DrainForP3`). Default is a no-op for links that cannot
+    /// inspect their receive buffer cheaply.
+    fn clear_receive_buffer(&mut self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// One KWP DTC record (2-byte SAE code + status byte).
@@ -173,6 +210,7 @@ impl<'a, L: KwpLink> KwpClient<'a, L> {
             )));
         }
         let frame = encode_kwp_frame(self.ecu, self.tester, payload)?;
+        self.link.clear_receive_buffer()?;
         self.link.send_bytes(&frame)?;
         let response_frame = self.link.recv_bytes()?;
         let (target, source, response) = decode_kwp_frame(&response_frame)?;
@@ -250,9 +288,10 @@ impl<'a, L: KwpLink> KwpClient<'a, L> {
         Ok(())
     }
 
-    /// TesterPresent (`0x3E 0x00`).
+    /// TesterPresent (`0x3E`, no optional test-mode body, matching
+    /// `vag-kw1281test`'s KWP2000 wire vector `81 28 F1 3E D8`).
     pub fn tester_present(&mut self) -> Result<()> {
-        self.request(&[0x3E, 0x00])?;
+        self.request(&[0x3E])?;
         Ok(())
     }
 }
@@ -347,6 +386,11 @@ impl KwpSimLink {
 }
 
 impl KwpLink for KwpSimLink {
+    fn clear_receive_buffer(&mut self) -> Result<()> {
+        self.inbox.clear();
+        Ok(())
+    }
+
     fn send_bytes(&mut self, bytes: &[u8]) -> Result<()> {
         let (target, source, payload) = decode_kwp_frame(bytes)?;
         if target != DEFAULT_ECU_ADDRESS || payload.is_empty() {
@@ -476,6 +520,11 @@ impl<S: std::io::Read + std::io::Write> ElmKwpLink<S> {
 }
 
 impl<S: std::io::Read + std::io::Write> KwpLink for ElmKwpLink<S> {
+    fn clear_receive_buffer(&mut self) -> Result<()> {
+        self.rx_buf.clear();
+        Ok(())
+    }
+
     fn send_bytes(&mut self, bytes: &[u8]) -> Result<()> {
         let (_, _, payload) = decode_kwp_frame(bytes)?;
         let hex: String = payload.iter().map(|b| format!("{b:02X}")).collect();
@@ -514,6 +563,10 @@ impl<S: std::io::Read + std::io::Write> KwpLink for ElmKwpLink<S> {
 }
 
 impl KwpLink for Box<dyn KwpLink> {
+    fn clear_receive_buffer(&mut self) -> Result<()> {
+        (**self).clear_receive_buffer()
+    }
+
     fn send_bytes(&mut self, bytes: &[u8]) -> Result<()> {
         (**self).send_bytes(bytes)
     }

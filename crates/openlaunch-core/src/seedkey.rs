@@ -117,6 +117,22 @@ pub static SEEDKEY_ALGOS: &[SeedKeyAlgo] = &[
         description: "Hyundai SIMK: 36x (key = (key<<1) ^ seed)",
     },
     SeedKeyAlgo {
+        id: "edc15-lvl41",
+        name: "Edc15KeyAlgorithms",
+        seed_len: 4,
+        key_len: 4,
+        param_desc: "authKey u32BE | controlWord u32BE (8 bytes)",
+        description: "VAG EDC15 level 0x41 5-round key mixer (vag-kw1281test port)",
+    },
+    SeedKeyAlgo {
+        id: "ic204",
+        name: "IC204",
+        seed_len: 8,
+        key_len: 8,
+        param_desc: "access level u8 | Salt 8 bytes (9 bytes)",
+        description: "Mercedes W204 IC204 cluster: salt transform + LFSR + 2-round Feistel",
+    },
+    SeedKeyAlgo {
         id: "marquardt",
         name: "MarquardtSecurityAlgo",
         seed_len: 4,
@@ -190,6 +206,233 @@ fn be32(bytes: &[u8]) -> u32 {
 
 fn get_bit(byte: u8, pos: usize) -> u32 {
     ((byte >> pos) & 1) as u32
+}
+
+/// Right-rotate a byte range (treated as one big-endian bitfield) by 1 bit.
+fn ic204_rotate_right_array(buf: &mut [u8], offset: usize, length: usize) {
+    if length == 0 || length > 8 {
+        return;
+    }
+    let mut carries = [0u8; 8];
+    for i in 0..length {
+        carries[i] = buf[offset + i] & 1;
+    }
+    for i in 0..length {
+        let carry_idx = if i == 0 { length - 1 } else { i - 1 };
+        let mut shifted = (buf[offset + i] >> 1) & 0x7F;
+        if carries[carry_idx] != 0 {
+            shifted |= 0x80;
+        }
+        buf[offset + i] = shifted;
+    }
+}
+
+/// FUN_00180bd2 of the UnlockECU IC204 provider: derive the 8-byte LFSR state
+/// from the 8-byte per-ECU salt.
+fn ic204_salt_transform(salt: &[u8], output: &mut [u8; 8]) {
+    let mut local = [0u8; 0x14];
+    local[0x0C..0x14].copy_from_slice(salt);
+    for i in 0..4 {
+        local[i] = local[0x10 + i];
+    }
+    for i in 0..4 {
+        local[0x04 + i] = local[0x0C + i];
+    }
+    for i in 0..4 {
+        local[0x08 + i] = local[i];
+    }
+    let (t0, t1, t2, t3) = (local[0x08], local[0x09], local[0x0A], local[0x0B]);
+    local[0x02] = t0;
+    local[0x00] = t1;
+    local[0x01] = t3;
+    local[0x03] = t2;
+    let rotate_count = (t2 & 0x0F) + 1;
+    for _ in 0..rotate_count {
+        ic204_rotate_right_array(&mut local, 0, 4);
+    }
+    let rotate_count = (local[0x0B] & 0x0F) + 1;
+    for _ in 0..rotate_count {
+        ic204_rotate_right_array(&mut local, 0x08, 4);
+    }
+    for i in 0..4 {
+        local[i] ^= local[0x08 + i];
+    }
+    for i in 0..4 {
+        local[0x08 + i] = local[0x04 + i];
+    }
+    let (t0, t1, t2, t3) = (local[0x08], local[0x09], local[0x0A], local[0x0B]);
+    local[0x06] = t0;
+    local[0x04] = t1;
+    local[0x05] = t3;
+    local[0x07] = t2;
+    let rotate_count = (local[0x0A] & 0x0F) + 1;
+    for _ in 0..rotate_count {
+        ic204_rotate_right_array(&mut local, 0x04, 4);
+    }
+    let rotate_count = (local[0x0B] & 0x0F) + 1;
+    for _ in 0..rotate_count {
+        ic204_rotate_right_array(&mut local, 0x08, 4);
+    }
+    for i in 0..4 {
+        local[0x04 + i] ^= local[0x08 + i];
+    }
+    for i in 0..4 {
+        local[0x10 + i] = local[i];
+    }
+    for i in 0..4 {
+        local[0x0C + i] = local[0x04 + i];
+    }
+    output.copy_from_slice(&local[0x0C..0x14]);
+}
+
+fn ic204_lfsr_feedback(ws: &mut [u8]) {
+    let mut fb = (ws[0x08] >> 3) & 1;
+    fb ^= ws[0x09] & 1;
+    fb ^= (ws[0x0A] >> 1) & 1;
+    fb ^= (ws[0x0B] >> 7) & 1;
+    fb ^= (ws[0x0C] >> 5) & 1;
+    fb ^= (ws[0x0D] >> 2) & 1;
+    fb ^= (ws[0x0E] >> 6) & 1;
+    fb ^= (ws[0x0F] >> 4) & 1;
+    ws[0x0F] = (ws[0x0F] & 0x7F) | ((fb & 1) << 7);
+}
+
+fn ic204_le32_load(buf: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes([
+        buf[offset],
+        buf[offset + 1],
+        buf[offset + 2],
+        buf[offset + 3],
+    ])
+}
+
+fn ic204_le32_store(buf: &mut [u8], offset: usize, val: u32) {
+    buf[offset..offset + 4].copy_from_slice(&val.to_le_bytes());
+}
+
+/// Port of `vag-kw1281test/EDC15/Edc15KeyAlgorithms.cs`
+/// (`ComputeLvl41Key`, MIT): derive the 4-byte EDC15 level 0x41 security key
+/// from the 4-byte seed, fixed auth key and mutable control word. Returns the
+/// key as two big-endian 16-bit words.
+pub fn edc15_lvl41_key(auth_key: u32, control_word: u32, seed: &[u8; 4]) -> [u8; 4] {
+    let mask: u32 = 0xFFFF;
+    let mut low_word = ((seed[0] as u32) << 8) + seed[1] as u32;
+    let mut high_word = ((seed[2] as u32) << 8) + seed[3] as u32;
+    let key_hi = auth_key >> 16;
+    let key_lo = auth_key & mask;
+    let mut control_word = control_word;
+    for _ in 0..5 {
+        let top_bit = low_word & 0x8000;
+        low_word <<= 1;
+        if top_bit == 0 {
+            low_word &= 0xFFFE;
+            low_word |= (high_word & 0x8000) >> 15;
+            high_word <<= 1;
+        } else {
+            let double_high = high_word.wrapping_add(high_word);
+            low_word &= 0xFFFE;
+            control_word = ((double_high & 0xFF) | 1).wrapping_add(control_word & 0xFFFFFF00);
+            control_word = (control_word & 0xFFFF00FF) | double_high;
+            let folded_high = (high_word & mask).wrapping_add(double_high & 0xFFFF_0000);
+            let new_low_word = (folded_high & 0xFFFF_0000)
+                .wrapping_add((folded_high & mask) >> 15)
+                | low_word;
+            control_word ^= key_hi;
+            let new_low_word = new_low_word ^ key_lo;
+            high_word = control_word;
+            low_word = new_low_word;
+        }
+    }
+    low_word &= mask;
+    high_word &= mask;
+    [
+        (low_word >> 8) as u8,
+        low_word as u8,
+        (high_word >> 8) as u8,
+        high_word as u8,
+    ]
+}
+
+/// Port of UnlockECU `Security/IC204.cs` (`GenerateKey`). `params` layout is
+/// the UDS SecurityAccess level byte followed by the 8-byte `Salt` value from
+/// `db.json`.
+fn ic204_generate_key(seed: &[u8], salt: &[u8], access_level: u8) -> Option<Vec<u8>> {
+    if seed.len() != 8 || salt.len() != 8 {
+        return None;
+    }
+    let level: usize = match access_level {
+        0x01 => 1,
+        0x03 => 3,
+        0x09 => 5,
+        0x0D => 7,
+        other => (other as usize).div_ceil(2),
+    };
+    if !(1..=7).contains(&level) {
+        return None;
+    }
+    let mut ws = [0u8; 0x20];
+    ws[0x10] = seed[7];
+    ws[0x11] = seed[4];
+    ws[0x12] = seed[3];
+    ws[0x13] = seed[6];
+    ws[0x14] = seed[5];
+    ws[0x15] = seed[1];
+    ws[0x16] = seed[0];
+    ws[0x17] = seed[2];
+
+    let lfsr_count = (ws[0x10 + level] & 0x07) as usize + 2;
+    let mut lfsr_state = [0u8; 8];
+    ic204_salt_transform(salt, &mut lfsr_state);
+    ws[0x08..0x10].copy_from_slice(&lfsr_state);
+    for _ in 0..lfsr_count {
+        ic204_lfsr_feedback(&mut ws);
+        ic204_rotate_right_array(&mut ws, 0x08, 8);
+    }
+    let seed_snapshot = ws[0x10..0x18].to_vec();
+    ws[0x00..0x08].copy_from_slice(&seed_snapshot);
+
+    for _ in 0..2 {
+        for i in 0..4 {
+            ws[0x10 + i] ^= ws[0x14 + i];
+        }
+        let rot_count = (ws[level] & 0x03) as usize + 1;
+        for _ in 0..rot_count {
+            ic204_rotate_right_array(&mut ws, 0x10, 4);
+        }
+        let val_a = ic204_le32_load(&ws, 0x10);
+        let val_b = ic204_le32_load(&ws, 0x08);
+        ic204_le32_store(&mut ws, 0x10, val_a.wrapping_add(val_b));
+        let tmp = ws[0x00..0x04].to_vec();
+        ws[0x14..0x18].copy_from_slice(&tmp);
+        let tmp = ws[0x10..0x18].to_vec();
+        ws[0x00..0x08].copy_from_slice(&tmp);
+
+        for i in 0..4 {
+            ws[0x10 + i] ^= ws[0x14 + i];
+        }
+        let rot_count = (ws[level] & 0x03) as usize + 1;
+        for _ in 0..rot_count {
+            ic204_rotate_right_array(&mut ws, 0x10, 4);
+        }
+        let val_a = ic204_le32_load(&ws, 0x10);
+        let val_b = ic204_le32_load(&ws, 0x0C);
+        ic204_le32_store(&mut ws, 0x10, val_a.wrapping_add(val_b));
+        let tmp = ws[0x00..0x04].to_vec();
+        ws[0x14..0x18].copy_from_slice(&tmp);
+        let tmp = ws[0x10..0x18].to_vec();
+        ws[0x00..0x08].copy_from_slice(&tmp);
+    }
+
+    let mut out = vec![0u8; 8];
+    out[0] = ws[3];
+    out[1] = ws[5];
+    out[2] = ws[6];
+    out[3] = ws[1];
+    out[4] = ws[0];
+    out[5] = ws[7];
+    out[6] = ws[4];
+    out[7] = ws[2];
+    Some(out)
 }
 
 /// Derive a key from `seed` with algorithm `algo` and definition
@@ -279,6 +522,19 @@ pub fn unlock(algo: &str, seed: &[u8], params: &[u8]) -> Option<Vec<u8>> {
                 key = ((key << 1) ^ seed_value) & 0xFFFF;
             }
             Some((key as u16).to_be_bytes().to_vec())
+        }
+        "edc15-lvl41" => {
+            if params.len() != 8 {
+                return None;
+            }
+            let seed: [u8; 4] = seed.try_into().ok()?;
+            Some(edc15_lvl41_key(be32(&params[0..4]), be32(&params[4..8]), &seed).to_vec())
+        }
+        "ic204" => {
+            if params.len() != 9 {
+                return None;
+            }
+            ic204_generate_key(seed, &params[1..9], params[0])
         }
         "marquardt" => {
             if params.len() < 12 {

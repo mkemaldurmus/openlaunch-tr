@@ -220,14 +220,30 @@ fn label(text: String) -> SensorReading {
     }
 }
 
+fn fixed(value: f64, decimals: usize, unit: &'static str) -> SensorReading {
+    let text = if unit.is_empty() {
+        format!("{value:.decimals$}")
+    } else {
+        format!("{value:.decimals$} {unit}")
+    };
+    SensorReading {
+        value: Some(value),
+        unit,
+        text,
+    }
+}
+
 impl SensorValue {
-    /// Decode the value by sensor type (types 1..=56 ported; anything
-    /// else is reported as `type N (A B)`).
+    /// Decode the value by sensor type (types 1..=56 plus EDC15/KWP2000
+    /// signed formulas 58/67..=70/78/81/83/99/116/127/171; anything else is
+    /// reported as `(N A B)` like upstream `SensorValue.ToString`).
     pub fn decode(&self) -> SensorReading {
         let a = self.a as f64;
         let b = self.b as f64;
         let ai = self.a as i32;
         let bi = self.b as i32;
+        let u16 = ((self.a as i32) << 8) | self.b as i32;
+        let s16 = if u16 >= 0x8000 { u16 - 0x10000 } else { u16 };
         match self.sensor_type {
             1 => num(0.2 * a * b, "rpm"),
             2 => num(a * 0.002 * b, "%"),
@@ -312,7 +328,30 @@ impl SensorValue {
             54 => num(a * 256.0 + b, ""),
             55 => num(a * b / 200.0, "s"),
             56 => num(a * 256.0 + b, "WSC"),
-            other => label(format!("type {other} ({} {})", self.a, self.b)),
+            58 => {
+                let v = ((self.b as i32 - if self.b >= 0x80 { 0x100 } else { 0 }) as f64) * 1.023;
+                fixed(v, 1, "/s")
+            }
+            67 => fixed(s16 as f64 * 2.5, 1, "Deg"),
+            68 => fixed(s16 as f64 * 0.1358, 1, "deg/s"),
+            69 => fixed(s16 as f64 * 0.3255, 1, "bar"),
+            70 => fixed(s16 as f64 * 0.192, 1, "m/s²"),
+            78 => {
+                let v = ((self.b as i32 - if self.b >= 0x80 { 0x100 } else { 0 }) as f64) * 1.819;
+                fixed(v, 1, "/s")
+            }
+            81 => fixed(s16 as f64 * 0.04375, 1, "Deg"),
+            83 => fixed(s16 as f64 * 0.01, 2, "bar"),
+            99 => fixed(s16 as f64, 0, ""),
+            116 => fixed(s16 as f64, 0, "rpm"),
+            127 => label(format!(
+                "{:04}.{:02}.{:02}",
+                2000u32 + (self.b & 0x7F) as u32,
+                (((self.a & 7) << 1) | (self.b >> 7)) as u32,
+                (self.a >> 3) as u32
+            )),
+            171 => fixed(a * b / 2560.0, 2, "g"),
+            other => label(format!("({other} {} {})", self.a, self.b)),
         }
     }
 }

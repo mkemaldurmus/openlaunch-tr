@@ -142,7 +142,7 @@ pub fn decode_flow_control(payload: &[u8]) -> Result<FlowControl> {
 
 /// Minimal ISO-TP reassembler for SF/FF/CF (receiver side).
 /// Flow-control frames are not produced here; they belong to transports.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Reassembler {
     total: Option<usize>,
     buf: Vec<u8>,
@@ -322,5 +322,227 @@ mod tests {
         assert_eq!(fc, FlowControl { status: 0, block_size: 4, st_min: 0 });
         assert!(decode_flow_control(&[0x21, 0, 0]).is_err());
         assert!(decode_flow_control(&[0x30, 0]).is_err());
+    }
+}
+
+/// ISO 15765-2 default N_Bs timeout in milliseconds (sender waits for a
+/// FlowControl frame; Zephyr conformance bounds the reply at 1000-1100 ms).
+pub const DEFAULT_N_BS_MS: u64 = 1000;
+
+/// ISO 15765-2 default N_Cr timeout in milliseconds (receiver waits for the
+/// next ConsecutiveFrame after an FF/CF).
+pub const DEFAULT_N_CR_MS: u64 = 1000;
+
+/// Decode a FlowControl STmin byte to milliseconds.
+///
+/// `0x00..=0x7F` are milliseconds, `0xF1..=0xF9` are 100..900 microseconds
+/// (rounded up to 1 ms here), and reserved values return `None`.
+pub fn st_min_ms(st_min: u8) -> Option<u64> {
+    match st_min {
+        0x00..=0x7F => Some(st_min as u64),
+        0xF1..=0xF9 => Some(1),
+        _ => None,
+    }
+}
+
+/// State of the timeout-aware ISO-TP sender helper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SenderState {
+    /// Initial single-frame path needs no FlowControl (or payload empty).
+    Complete,
+    /// Waiting for the first or next FlowControl frame.
+    WaitingFc,
+    /// Allowed to emit ConsecutiveFrames for the current block.
+    SendingBlock,
+}
+
+/// Pure, clock-injected sender state machine for the ISO-TP timeout rules
+/// (`test_send_timeouts` in Zephyr's conformance suite): first-FC timeout,
+/// per-block FC timeout, and FC WAIT (0x31) resetting the deadline.
+#[derive(Clone, Debug)]
+pub struct TimedSender {
+    timeout_ms: u64,
+    total_bytes: usize,
+    sent_bytes: usize,
+    state: SenderState,
+    block_size: u8,
+    block_sent: u8,
+    deadline_ms: Option<u64>,
+    wait_count: u32,
+    st_min_ms: u64,
+}
+
+impl TimedSender {
+    /// Start a multi-frame send at `now_ms` (single-frame payloads are
+    /// already complete and never wait for FC).
+    pub fn new(payload_len: usize, now_ms: u64, timeout_ms: u64) -> Self {
+        let complete = payload_len <= MAX_SINGLE;
+        TimedSender {
+            timeout_ms,
+            total_bytes: payload_len,
+            sent_bytes: if complete { payload_len } else { 6 },
+            state: if complete {
+                SenderState::Complete
+            } else {
+                SenderState::WaitingFc
+            },
+            block_size: 0,
+            block_sent: 0,
+            deadline_ms: if complete {
+                None
+            } else {
+                Some(now_ms.saturating_add(timeout_ms))
+            },
+            wait_count: 0,
+            st_min_ms: 0,
+        }
+    }
+
+    pub fn state(&self) -> SenderState {
+        self.state
+    }
+
+    pub fn deadline_ms(&self) -> Option<u64> {
+        self.deadline_ms
+    }
+
+    pub fn st_min_ms(&self) -> u64 {
+        self.st_min_ms
+    }
+
+    /// Process an incoming FlowControl frame at `now_ms`.
+    pub fn on_flow_control(&mut self, fc: &FlowControl, now_ms: u64) -> Result<()> {
+        if self.state != SenderState::WaitingFc {
+            return Err(Error::Protocol(
+                "ISO-TP flow control received while not waiting for FC".into(),
+            ));
+        }
+        match fc.status {
+            0 => {
+                if let Some(ms) = st_min_ms(fc.st_min) {
+                    self.st_min_ms = ms;
+                } else {
+                    return Err(Error::Protocol(format!(
+                        "reserved ISO-TP STmin value 0x{:02X}",
+                        fc.st_min
+                    )));
+                }
+                self.block_size = fc.block_size;
+                self.block_sent = 0;
+                self.deadline_ms = None;
+                self.state = SenderState::SendingBlock;
+                Ok(())
+            }
+            1 => {
+                self.wait_count = self.wait_count.saturating_add(1);
+                if self.wait_count > 16 {
+                    return Err(Error::Protocol(
+                        "too many ISO-TP FlowControl WAIT frames".into(),
+                    ));
+                }
+                self.deadline_ms = Some(now_ms.saturating_add(self.timeout_ms));
+                Ok(())
+            }
+            2 => Err(Error::Protocol("ISO-TP flow control overflow".into())),
+            other => Err(Error::Protocol(format!(
+                "unknown ISO-TP flow control status {other}"
+            ))),
+        }
+    }
+
+    /// Record that one ConsecutiveFrame was sent at `now_ms`.
+    pub fn on_consecutive_frame_sent(&mut self, now_ms: u64) -> Result<()> {
+        if self.state != SenderState::SendingBlock {
+            return Err(Error::Protocol(
+                "ISO-TP consecutive frame sent without CTS flow control".into(),
+            ));
+        }
+        self.sent_bytes = self.sent_bytes.saturating_add(MAX_SINGLE);
+        self.block_sent = self.block_sent.saturating_add(1);
+        if self.sent_bytes >= self.total_bytes {
+            self.state = SenderState::Complete;
+            self.deadline_ms = None;
+        } else if self.block_size != 0 && self.block_sent >= self.block_size {
+            self.state = SenderState::WaitingFc;
+            self.deadline_ms = Some(now_ms.saturating_add(self.timeout_ms));
+        }
+        Ok(())
+    }
+
+    /// Poll the deadline at simulated time `now_ms`.
+    pub fn poll(&mut self, now_ms: u64) -> Result<SenderState> {
+        if self.state == SenderState::WaitingFc
+            && self.deadline_ms.is_some_and(|deadline| now_ms >= deadline)
+        {
+            return Err(Error::Timeout);
+        }
+        Ok(self.state)
+    }
+}
+
+/// Timeout-aware ISO-TP receiver wrapper (clock-injected, no OS timers).
+///
+/// Mirrors Zephyr's `test_receive_timeouts`: an FF exposes its first data
+/// chunk immediately, and if no ConsecutiveFrame arrives before the deadline
+/// `poll_timeout` returns `Error::Timeout`.
+#[derive(Clone, Debug)]
+pub struct TimedReassembler {
+    timeout_ms: u64,
+    reassembler: Reassembler,
+    active: bool,
+    deadline_ms: Option<u64>,
+    first_chunk: Vec<u8>,
+}
+
+impl TimedReassembler {
+    pub fn new(timeout_ms: u64) -> Self {
+        TimedReassembler {
+            timeout_ms,
+            reassembler: Reassembler::new(),
+            active: false,
+            deadline_ms: None,
+            first_chunk: Vec::new(),
+        }
+    }
+
+    pub fn is_receiving(&self) -> bool {
+        self.active
+    }
+
+    /// First data chunk carried by the FF (6 bytes for classical CAN),
+    /// matching Zephyr's first `isotp_recv` return.
+    pub fn first_chunk(&self) -> &[u8] {
+        &self.first_chunk
+    }
+
+    /// Feed one frame at simulated time `now_ms`.
+    pub fn push_frame(&mut self, payload: &[u8], now_ms: u64) -> Result<Option<Vec<u8>>> {
+        let is_ff = payload.first().is_some_and(|b| b >> 4 == 1);
+        let result = self.reassembler.push(payload)?;
+        if result.is_some() {
+            self.active = false;
+            self.deadline_ms = None;
+            self.first_chunk.clear();
+        } else if is_ff && payload.len() >= 2 && payload[0] >> 4 == 1 {
+            self.active = true;
+            self.deadline_ms = Some(now_ms.saturating_add(self.timeout_ms));
+            self.first_chunk = payload[2..].to_vec();
+        } else if self.active {
+            self.deadline_ms = Some(now_ms.saturating_add(self.timeout_ms));
+        }
+        Ok(result)
+    }
+
+    /// Check the N_Cr deadline at simulated time `now_ms`; on expiry the
+    /// partial message is discarded and `Error::Timeout` is returned.
+    pub fn poll_timeout(&mut self, now_ms: u64) -> Result<()> {
+        if self.active && self.deadline_ms.is_some_and(|deadline| now_ms >= deadline) {
+            self.reassembler = Reassembler::new();
+            self.active = false;
+            self.deadline_ms = None;
+            self.first_chunk.clear();
+            return Err(Error::Timeout);
+        }
+        Ok(())
     }
 }
