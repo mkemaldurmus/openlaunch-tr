@@ -214,6 +214,14 @@ curl -s -X POST -H 'Content-Type: application/json' \
   -d '{"args":["health","renault"],"mode":"real"}' http://127.0.0.1:8080/api/run
 ```
 
+**Launcher (window stays open):** `./openlaunch.sh` runs the web GUI, or
+pass any CLI command (`./openlaunch.sh brands`, `./openlaunch.sh repl`,
+`./openlaunch.sh kwp1281-dtc vag`). When run from a terminal (or a
+double-clicked desktop launcher) it prints `Press Enter to close...` after
+the command finishes so the window does not disappear; set
+`OPENLAUNCH_NO_PAUSE=1` to skip the pause (e.g. in scripts/CI). It uses
+`target/release/openlaunch-cli` when built, otherwise `target/debug`.
+
 ### Actuation tests and advanced UDS services
 
 `actuators <brand>` lists the bi-directional controls available for a brand;
