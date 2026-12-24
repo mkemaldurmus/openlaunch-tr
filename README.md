@@ -831,7 +831,7 @@ reports where the text came from (`dtc_tier`, `dtc_source`):
    tables (`builtin`), else generic category text (`generic`).
 
 A row without `description_tr` falls back to the builtin TR translation
-(353 codes), then the OBDex title, then generic TR. `read-dtc`,
+(449 codes), then the OBDex title, then generic TR. `read-dtc`,
 `dtc-info` and `kwp-dtc` emit `dtc_tier` and `dtc_source` next to
 `description` / `description_tr`; `obdex.rs` now parses optional `de`
 and `tr` title (and `tr` description) keys.
@@ -839,6 +839,7 @@ and `tr` title (and `tr` description) keys.
 ```sh
 openlaunch-cli read-dtc renault 0 --dtc-table path/to/dtc-tables.json
 openlaunch-cli dtc-info renault 0            # no table: dtc_tier 3, builtin
+openlaunch-cli dtc-code P0313               # builtin EN/TR lookup (no ECU session)
 ```
 
 ### OBDex enriched DTC database
@@ -853,16 +854,20 @@ object (title, description, causes, symptoms, difficulty, related
 codes), and the `obdex` command looks a single code up directly.
 Descriptions are English (upstream EN/DE; a local file may add `tr`
 title/description keys, parsed when present). The built-in tables now
-cover 353 codes with Turkish translations (the original ~111 plus 40
-from a first batch, 106 from a second and 96 from a third batch
-translated using OBDex EN+DE context — fuel/boost, EGR, EVAP, sensors,
-charging/transmission, O2 sensors, fuel trim/temperature/rail pressure,
-injectors, throttle/pedal and turbo boost/wastegate codes);
-`describe_tr_enriched` falls
+cover 449 codes with Turkish translations (the original ~111 plus 40
+from a first batch, 106 from a second, 96 from a third and 96 from a
+fourth batch translated using OBDex EN+DE context — fuel/boost, EGR,
+EVAP, sensors, charging/transmission, O2 sensors, fuel trim/temperature/
+rail pressure, injectors, throttle/pedal, turbo boost/wastegate, charge
+air cooler bypass/fan, injection pump metering, cylinder contribution/
+balance, injection quantity, cold-start, thermostat, misfire and
+ignition A/B control signal codes); `describe_tr_enriched` falls
 back to the OBDex English title when no Turkish translation exists yet,
 and that fallback is what `read-dtc`, `dtc-info`, KWP DTC output and the
 health report emit in their `description_tr` fields when `--obdex` is
-supplied.
+supplied. `dtc-code <code>` looks a code up in the built-in EN/TR tables
+directly (`known` plus `description`/`description_tr`; generic category
+text when unknown).
 
 ```sh
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obdex data/obdex

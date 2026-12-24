@@ -240,7 +240,92 @@ const DTC_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P0247", "Turbocharger/Supercharger Wastegate Actuator B"),
     ("P0248", "Turbocharger/Supercharger Wastegate Actuator B Range/Performance"),
     ("P0249", "Turbocharger/Supercharger Wastegate Actuator B Low"),
+    ("P024A", "Charge Air Cooler Bypass Control A Range/Performance"),
+    ("P024B", "Charge Air Cooler Bypass Control A Stuck"),
+    ("P024C", "Charge Air Cooler Bypass Position Sensor A Circuit"),
+    ("P024D", "Charge Air Cooler Bypass Position Sensor A Circuit Range/Performance"),
+    ("P024E", "Charge Air Cooler Bypass Position Sensor A Circuit Low"),
+    ("P024F", "Charge Air Cooler Bypass Position Sensor A Circuit High"),
+    ("P0250", "Turbocharger/Supercharger Wastegate Actuator B High"),
+    ("P0251", "Injection Pump Fuel Metering Control A (Cam/Rotor/Injector)"),
+    ("P0252", "Injection Pump Fuel Metering Control A Range/Performance (Cam/Rotor/Injector)"),
+    ("P0253", "Injection Pump Fuel Metering Control A Low (Cam/Rotor/Injector)"),
+    ("P0254", "Injection Pump Fuel Metering Control A High (Cam/Rotor/Injector)"),
+    ("P0255", "Injection Pump Fuel Metering Control A Intermittent (Cam/Rotor/Injector)"),
+    ("P0256", "Injection Pump Fuel Metering Control B (Cam/Rotor/Injector)"),
+    ("P0257", "Injection Pump Fuel Metering Control B Range/Performance (Cam/Rotor/Injector)"),
+    ("P0258", "Injection Pump Fuel Metering Control B Low (Cam/Rotor/Injector)"),
+    ("P0259", "Injection Pump Fuel Metering Control B High (Cam/Rotor/Injector)"),
+    ("P025A", "Fuel Pump Module A Control Circuit/Open"),
+    ("P025B", "Fuel Pump Module A Control Circuit Range/Performance"),
+    ("P025C", "Fuel Pump Module A Control Circuit Low"),
+    ("P025D", "Fuel Pump Module A Control Circuit High"),
+    ("P025E", "Turbocharger/Supercharger Boost Sensor A Intermittent/Erratic"),
+    ("P025F", "Turbocharger/Supercharger Boost Sensor B Intermittent/Erratic"),
+    ("P0260", "Injection Pump Fuel Metering Control B Intermittent (Cam/Rotor/Injector)"),
+    ("P0261", "Cylinder 1 Injector A Circuit Low"),
+    ("P0262", "Cylinder 1 Injector A Circuit High"),
+    ("P0263", "Cylinder 1 Contribution/Balance"),
+    ("P0264", "Cylinder 2 Injector A Circuit Low"),
+    ("P0265", "Cylinder 2 Injector A Circuit High"),
+    ("P0266", "Cylinder 2 Contribution/Balance"),
+    ("P0267", "Cylinder 3 Injector A Circuit Low"),
+    ("P0268", "Cylinder 3 Injector A Circuit High"),
+    ("P0269", "Cylinder 3 Contribution/Balance"),
+    ("P026A", "Charge Air Cooler Efficiency Below Threshold"),
+    ("P026B", "Injection Timing Performance"),
+    ("P026C", "Fuel Injection Quantity A Lower Than Expected"),
+    ("P026D", "Fuel Injection Quantity A Higher Than Expected"),
+    ("P026E", "Charge Air Cooler Coolant Pump A Performance"),
+    ("P026F", "Coolant Thermostat Performance"),
+    ("P0270", "Cylinder 4 Injector A Circuit Low"),
+    ("P0271", "Cylinder 4 Injector A Circuit High"),
+    ("P0272", "Cylinder 4 Contribution/Balance"),
+    ("P0273", "Cylinder 5 Injector A Circuit Low"),
+    ("P0274", "Cylinder 5 Injector A Circuit High"),
+    ("P0275", "Cylinder 5 Contribution/Balance"),
+    ("P0276", "Cylinder 6 Injector A Circuit Low"),
+    ("P0277", "Cylinder 6 Injector A Circuit High"),
+    ("P0278", "Cylinder 6 Contribution/Balance"),
+    ("P0279", "Cylinder 7 Injector A Circuit Low"),
+    ("P027A", "Fuel Pump Module B Control Circuit/Open"),
+    ("P027B", "Fuel Pump Module B Control Circuit Range/Performance"),
+    ("P027C", "Fuel Pump Module B Control Circuit Low"),
+    ("P027D", "Fuel Pump Module B Control Circuit High"),
+    ("P027E", "Cold Start Fuel Injection Quantity A Lower Than Expected"),
+    ("P027F", "Cold Start Fuel Injection Quantity A Higher Than Expected"),
+    ("P0280", "Cylinder 7 Injector A Circuit High"),
+    ("P0281", "Cylinder 7 Contribution/Balance"),
+    ("P0282", "Cylinder 8 Injector A Circuit Low"),
+    ("P0283", "Cylinder 8 Injector A Circuit High"),
+    ("P0284", "Cylinder 8 Contribution/Balance"),
+    ("P0285", "Cylinder 9 Injector A Circuit Low"),
+    ("P0286", "Cylinder 9 Injector A Circuit High"),
+    ("P0287", "Cylinder 9 Contribution/Balance"),
+    ("P0288", "Cylinder 10 Injector A Circuit Low"),
+    ("P0289", "Cylinder 10 Injector A Circuit High"),
+    ("P028A", "Charge Air Cooler Cooling Fan Control Circuit/Open"),
+    ("P028B", "Charge Air Cooler Cooling Fan Performance/Stuck Off"),
+    ("P028C", "Charge Air Cooler Cooling Fan Stuck On"),
+    ("P028D", "Charge Air Cooler Cooling Fan Control Circuit Low"),
+    ("P028E", "Charge Air Cooler Cooling Fan Control Circuit High"),
+    ("P028F", "Charge Air Cooler Cooling Fan Control Circuit Driver Performance"),
+    ("P0290", "Cylinder 10 Contribution/Balance"),
+    ("P0291", "Cylinder 11 Injector A Circuit Low"),
+    ("P0292", "Cylinder 11 Injector A Circuit High"),
+    ("P0293", "Cylinder 11 Contribution/Balance"),
+    ("P0294", "Cylinder 12 Injector A Circuit Low"),
+    ("P0295", "Cylinder 12 Injector A Circuit High"),
+    ("P0296", "Cylinder 12 Contribution/Balance"),
+    ("P0297", "Vehicle Overspeed Condition"),
+    ("P0298", "Engine Oil Over Temperature"),
     ("P0299", "Turbocharger/supercharger underboost condition"),
+    ("P029A", "Cylinder 1 - Fuel Trim at Max Limit"),
+    ("P029B", "Cylinder 1 - Fuel Trim at Min Limit"),
+    ("P029C", "Cylinder 1 - Injector Restricted"),
+    ("P029D", "Cylinder 1 - Injector Leaking"),
+    ("P029E", "Cylinder 2 - Fuel Trim at Max Limit"),
+    ("P029F", "Cylinder 2 - Fuel Trim at Min Limit"),
     ("P0300", "Random or multiple cylinder misfire detected"),
     ("P0301", "Cylinder 1 misfire detected"),
     ("P0302", "Cylinder 2 misfire detected"),
@@ -250,6 +335,17 @@ const DTC_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P0306", "Cylinder 6 misfire detected"),
     ("P0307", "Cylinder 7 misfire detected"),
     ("P0308", "Cylinder 8 misfire detected"),
+    ("P0309", "Cylinder 9 Misfire Detected"),
+    ("P030A", "Ignition A Control Signal Circuit/Open"),
+    ("P030B", "Ignition A Control Signal Circuit Low"),
+    ("P030C", "Ignition A Control Signal Circuit High"),
+    ("P030D", "Ignition B Control Signal Circuit/Open"),
+    ("P030E", "Ignition B Control Signal Circuit Low"),
+    ("P030F", "Ignition B Control Signal Circuit High"),
+    ("P0310", "Cylinder 10 Misfire Detected"),
+    ("P0311", "Cylinder 11 Misfire Detected"),
+    ("P0312", "Cylinder 12 Misfire Detected"),
+    ("P0313", "Misfire Detected with Low Fuel"),
     ("P0325", "Knock sensor 1 circuit malfunction (bank 1 or single sensor)"),
     ("P0335", "Crankshaft position sensor A circuit malfunction"),
     ("P0340", "Camshaft position sensor A circuit malfunction (bank 1 or single sensor)"),
@@ -638,7 +734,92 @@ const DTC_TR_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P0247", "Turbo/Süperşarj Wastegate Aktüatörü B"),
     ("P0248", "Turbo/Süperşarj Wastegate Aktüatörü B Aralık/Performans"),
     ("P0249", "Turbo/Süperşarj Wastegate Aktüatörü B Düşük"),
+    ("P024A", "Şarj Havası Soğutucusu Baypas Kontrolü A Aralık/Performans"),
+    ("P024B", "Şarj Havası Soğutucusu Baypas Kontrolü A Takılı Kaldı"),
+    ("P024C", "Şarj Havası Soğutucusu Baypas Konum Sensörü A Devresi"),
+    ("P024D", "Şarj Havası Soğutucusu Baypas Konum Sensörü A Devresi Aralık/Performans"),
+    ("P024E", "Şarj Havası Soğutucusu Baypas Konum Sensörü A Devresi Düşük"),
+    ("P024F", "Şarj Havası Soğutucusu Baypas Konum Sensörü A Devresi Yüksek"),
+    ("P0250", "Turbo/Süperşarj Wastegate Aktüatörü B Yüksek"),
+    ("P0251", "Enjeksiyon Pompası Yakıt Ölçüm Kontrolü A (Kam/Rotor/Enjektör)"),
+    ("P0252", "Enjeksiyon Pompası Yakıt Ölçüm Kontrolü A Aralık/Performans (Kam/Rotor/Enjektör)"),
+    ("P0253", "Enjeksiyon Pompası Yakıt Ölçüm Kontrolü A Düşük (Kam/Rotor/Enjektör)"),
+    ("P0254", "Enjeksiyon Pompası Yakıt Ölçüm Kontrolü A Yüksek (Kam/Rotor/Enjektör)"),
+    ("P0255", "Enjeksiyon Pompası Yakıt Ölçüm Kontrolü A Aralıklı (Kam/Rotor/Enjektör)"),
+    ("P0256", "Enjeksiyon Pompası Yakıt Ölçüm Kontrolü B (Kam/Rotor/Enjektör)"),
+    ("P0257", "Enjeksiyon Pompası Yakıt Ölçüm Kontrolü B Aralık/Performans (Kam/Rotor/Enjektör)"),
+    ("P0258", "Enjeksiyon Pompası Yakıt Ölçüm Kontrolü B Düşük (Kam/Rotor/Enjektör)"),
+    ("P0259", "Enjeksiyon Pompası Yakıt Ölçüm Kontrolü B Yüksek (Kam/Rotor/Enjektör)"),
+    ("P025A", "Yakıt Pompası Modülü A Kontrol Devresi/Açık Devre"),
+    ("P025B", "Yakıt Pompası Modülü A Kontrol Devresi Aralık/Performans"),
+    ("P025C", "Yakıt Pompası Modülü A Kontrol Devresi Düşük"),
+    ("P025D", "Yakıt Pompası Modülü A Kontrol Devresi Yüksek"),
+    ("P025E", "Turbo/Süperşarj Basınç Sensörü A Aralıklı/Düzensiz"),
+    ("P025F", "Turbo/Süperşarj Basınç Sensörü B Aralıklı/Düzensiz"),
+    ("P0260", "Enjeksiyon Pompası Yakıt Ölçüm Kontrolü B Aralıklı (Kam/Rotor/Enjektör)"),
+    ("P0261", "Silindir 1 Enjektör A Devresi Düşük"),
+    ("P0262", "Silindir 1 Enjektör A Devresi Yüksek"),
+    ("P0263", "Silindir 1 Katkı/Denge"),
+    ("P0264", "Silindir 2 Enjektör A Devresi Düşük"),
+    ("P0265", "Silindir 2 Enjektör A Devresi Yüksek"),
+    ("P0266", "Silindir 2 Katkı/Denge"),
+    ("P0267", "Silindir 3 Enjektör A Devresi Düşük"),
+    ("P0268", "Silindir 3 Enjektör A Devresi Yüksek"),
+    ("P0269", "Silindir 3 Katkı/Denge"),
+    ("P026A", "Şarj Havası Soğutucusu Verimi Eşik Değerin Altında"),
+    ("P026B", "Enjeksiyon Zamanlaması Performansı"),
+    ("P026C", "Yakıt Enjeksiyon Miktarı A Beklenenden Düşük"),
+    ("P026D", "Yakıt Enjeksiyon Miktarı A Beklenenden Yüksek"),
+    ("P026E", "Şarj Havası Soğutucusu Soğutma Sıvısı Pompası A Performansı"),
+    ("P026F", "Soğutma Sıvısı Termostatı Performansı"),
+    ("P0270", "Silindir 4 Enjektör A Devresi Düşük"),
+    ("P0271", "Silindir 4 Enjektör A Devresi Yüksek"),
+    ("P0272", "Silindir 4 Katkı/Denge"),
+    ("P0273", "Silindir 5 Enjektör A Devresi Düşük"),
+    ("P0274", "Silindir 5 Enjektör A Devresi Yüksek"),
+    ("P0275", "Silindir 5 Katkı/Denge"),
+    ("P0276", "Silindir 6 Enjektör A Devresi Düşük"),
+    ("P0277", "Silindir 6 Enjektör A Devresi Yüksek"),
+    ("P0278", "Silindir 6 Katkı/Denge"),
+    ("P0279", "Silindir 7 Enjektör A Devresi Düşük"),
+    ("P027A", "Yakıt Pompası Modülü B Kontrol Devresi/Açık Devre"),
+    ("P027B", "Yakıt Pompası Modülü B Kontrol Devresi Aralık/Performans"),
+    ("P027C", "Yakıt Pompası Modülü B Kontrol Devresi Düşük"),
+    ("P027D", "Yakıt Pompası Modülü B Kontrol Devresi Yüksek"),
+    ("P027E", "Soğuk Başlatma Yakıt Enjeksiyon Miktarı A Beklenenden Düşük"),
+    ("P027F", "Soğuk Başlatma Yakıt Enjeksiyon Miktarı A Beklenenden Yüksek"),
+    ("P0280", "Silindir 7 Enjektör A Devresi Yüksek"),
+    ("P0281", "Silindir 7 Katkı/Denge"),
+    ("P0282", "Silindir 8 Enjektör A Devresi Düşük"),
+    ("P0283", "Silindir 8 Enjektör A Devresi Yüksek"),
+    ("P0284", "Silindir 8 Katkı/Denge"),
+    ("P0285", "Silindir 9 Enjektör A Devresi Düşük"),
+    ("P0286", "Silindir 9 Enjektör A Devresi Yüksek"),
+    ("P0287", "Silindir 9 Katkı/Denge"),
+    ("P0288", "Silindir 10 Enjektör A Devresi Düşük"),
+    ("P0289", "Silindir 10 Enjektör A Devresi Yüksek"),
+    ("P028A", "Şarj Havası Soğutucusu Soğutma Fanı Kontrol Devresi/Açık Devre"),
+    ("P028B", "Şarj Havası Soğutucusu Soğutma Fanı Performansı/Kapalı Takılı Kaldı"),
+    ("P028C", "Şarj Havası Soğutucusu Soğutma Fanı Açık Takılı Kaldı"),
+    ("P028D", "Şarj Havası Soğutucusu Soğutma Fanı Kontrol Devresi Düşük"),
+    ("P028E", "Şarj Havası Soğutucusu Soğutma Fanı Kontrol Devresi Yüksek"),
+    ("P028F", "Şarj Havası Soğutucusu Soğutma Fanı Kontrol Devresi Sürücüsü Performansı"),
+    ("P0290", "Silindir 10 Katkı/Denge"),
+    ("P0291", "Silindir 11 Enjektör A Devresi Düşük"),
+    ("P0292", "Silindir 11 Enjektör A Devresi Yüksek"),
+    ("P0293", "Silindir 11 Katkı/Denge"),
+    ("P0294", "Silindir 12 Enjektör A Devresi Düşük"),
+    ("P0295", "Silindir 12 Enjektör A Devresi Yüksek"),
+    ("P0296", "Silindir 12 Katkı/Denge"),
+    ("P0297", "Araç Aşırı Hız Durumu"),
+    ("P0298", "Motor Yağı Aşırı Sıcaklık"),
     ("P0299", "Turbo düşük basınç durumu"),
+    ("P029A", "Silindir 1 - Yakıt Trim Üst Limitte"),
+    ("P029B", "Silindir 1 - Yakıt Trim Alt Limitte"),
+    ("P029C", "Silindir 1 - Enjektör Kısıtlı"),
+    ("P029D", "Silindir 1 - Enjektör Sızıntısı"),
+    ("P029E", "Silindir 2 - Yakıt Trim Üst Limitte"),
+    ("P029F", "Silindir 2 - Yakıt Trim Alt Limitte"),
     ("P0300", "Rastgele/çoklu silindir ateşleme hatası algılandı"),
     ("P0301", "Silindir 1 ateşleme hatası algılandı"),
     ("P0302", "Silindir 2 ateşleme hatası algılandı"),
@@ -648,6 +829,17 @@ const DTC_TR_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P0306", "Silindir 6 ateşleme hatası algılandı"),
     ("P0307", "Silindir 7 ateşleme hatası algılandı"),
     ("P0308", "Silindir 8 ateşleme hatası algılandı"),
+    ("P0309", "Silindir 9 Ateşleme Hatası Algılandı"),
+    ("P030A", "Ateşleme A Kontrol Sinyali Devresi/Açık Devre"),
+    ("P030B", "Ateşleme A Kontrol Sinyali Devresi Düşük"),
+    ("P030C", "Ateşleme A Kontrol Sinyali Devresi Yüksek"),
+    ("P030D", "Ateşleme B Kontrol Sinyali Devresi/Açık Devre"),
+    ("P030E", "Ateşleme B Kontrol Sinyali Devresi Düşük"),
+    ("P030F", "Ateşleme B Kontrol Sinyali Devresi Yüksek"),
+    ("P0310", "Silindir 10 Ateşleme Hatası Algılandı"),
+    ("P0311", "Silindir 11 Ateşleme Hatası Algılandı"),
+    ("P0312", "Silindir 12 Ateşleme Hatası Algılandı"),
+    ("P0313", "Düşük Yakıtla Ateşleme Hatası Algılandı"),
     ("P0325", "Vuruntu sensörü 1 devresi arızası (bank 1 veya tek sensör)"),
     ("P0335", "Krank mili konum sensörü A devresi arızası"),
     ("P0340", "Eksantrik mili konum sensörü A devresi arızası (bank 1 veya tek sensör)"),
@@ -975,6 +1167,66 @@ mod tests {
         assert!(describe_tr("P0244").unwrap().contains("Wastegate"));
         for code in [
             "P0148", "P0155", "P017A", "P0185", "P020A", "P023F", "P0249",
+        ] {
+            assert!(describe(code).is_some(), "EN missing {code}");
+            assert!(describe_tr(code).is_some(), "TR missing {code}");
+        }
+    }
+
+    #[test]
+    fn turkish_covers_fourth_batch_from_obdex() {
+        // Fourth batch translated from OBDex (CC0) EN+DE titles.
+        assert!(describe_tr("P024A")
+            .unwrap()
+            .contains("Şarj Havası Soğutucusu Baypas Kontrolü A Aralık/Performans"));
+        assert!(describe("P024B")
+            .unwrap()
+            .contains("Charge Air Cooler Bypass Control A Stuck"));
+        assert!(describe_tr("P024E")
+            .unwrap()
+            .contains("Baypas Konum Sensörü A Devresi Düşük"));
+        assert!(describe_tr("P0250")
+            .unwrap()
+            .contains("Wastegate Aktüatörü B Yüksek"));
+        assert!(describe_tr("P0251")
+            .unwrap()
+            .contains("Enjeksiyon Pompası Yakıt Ölçüm Kontrolü A"));
+        assert!(describe_tr("P025A")
+            .unwrap()
+            .contains("Yakıt Pompası Modülü A Kontrol Devresi/Açık Devre"));
+        assert!(describe_tr("P0263").unwrap().contains("Silindir 1 Katkı/Denge"));
+        assert!(describe_tr("P026C")
+            .unwrap()
+            .contains("Yakıt Enjeksiyon Miktarı A Beklenenden Düşük"));
+        assert!(describe_tr("P026F")
+            .unwrap()
+            .contains("Soğutma Sıvısı Termostatı Performansı"));
+        assert!(describe_tr("P027E")
+            .unwrap()
+            .contains("Soğuk Başlatma Yakıt Enjeksiyon Miktarı A Beklenenden Düşük"));
+        assert!(describe_tr("P028C")
+            .unwrap()
+            .contains("Soğutma Fanı Açık Takılı Kaldı"));
+        assert!(describe_tr("P0297").unwrap().contains("Araç Aşırı Hız Durumu"));
+        assert!(describe_tr("P0298").unwrap().contains("Motor Yağı Aşırı Sıcaklık"));
+        assert!(describe_tr("P029A")
+            .unwrap()
+            .contains("Silindir 1 - Yakıt Trim Üst Limitte"));
+        assert!(describe_tr("P029D")
+            .unwrap()
+            .contains("Silindir 1 - Enjektör Sızıntısı"));
+        assert!(describe_tr("P0309")
+            .unwrap()
+            .contains("Silindir 9 Ateşleme Hatası Algılandı"));
+        assert!(describe_tr("P030A")
+            .unwrap()
+            .contains("Ateşleme A Kontrol Sinyali Devresi/Açık Devre"));
+        assert!(describe_tr("P0313")
+            .unwrap()
+            .contains("Düşük Yakıtla Ateşleme Hatası Algılandı"));
+        for code in [
+            "P024D", "P024F", "P0257", "P0260", "P026E", "P027C", "P028F", "P0295",
+            "P029B", "P030F", "P0312",
         ] {
             assert!(describe(code).is_some(), "EN missing {code}");
             assert!(describe_tr(code).is_some(), "TR missing {code}");

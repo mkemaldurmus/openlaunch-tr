@@ -113,6 +113,9 @@ jobs:
           ./target/release/openlaunch-cli read-dtc renault 0 --obdex /tmp/obdex-fixture.yaml | grep -q '"obdex"'
           ./target/release/openlaunch-cli health renault --obdex /tmp/obdex-fixture.yaml | grep -q 'obdex_title'
           printf '%s' '{"tables":{"renault":{"P0301":"Renault brand misfire"},"dacia":{"P0171":"Dacia family lean"}}}' > /tmp/dtc-table.json
+          ./target/release/openlaunch-cli dtc-code P0313 | grep -q '"description_tr":"Düşük Yakıtla Ateşleme Hatası Algılandı"'
+          ./target/release/openlaunch-cli dtc-code P029A | grep -q '"description":"Cylinder 1 - Fuel Trim at Max Limit"'
+          ./target/release/openlaunch-cli dtc-code P9999 | grep -q '"known":false'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":1,"dtc_source":"brand:renault"'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":2,"dtc_source":"family:dacia"'
           ./target/release/openlaunch-cli dtc-info renault 0 | grep -q '"dtc_tier":3,"dtc_source":"builtin"'

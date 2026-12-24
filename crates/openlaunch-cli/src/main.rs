@@ -3,7 +3,8 @@ use openlaunch_core::brands::{by_id, BrandProfile, EcuProfile, BRANDS};
 use openlaunch_core::ddt4all::{Ddt4allDb, Ddt4allProject};
 use openlaunch_core::doip::DoipTransport;
 use openlaunch_core::dtc::{
-    describe_or_generic, failure_type_name, failure_type_name_tr,
+    describe, describe_or_generic, describe_or_generic_tr, describe_tr, failure_type_name,
+    failure_type_name_tr,
 };
 use openlaunch_core::elm327::{CanBus, Elm327Stream, Elm327Transport};
 use openlaunch_core::functions::{self as functions, FunctionAction};
@@ -55,6 +56,7 @@ commands:\n\
   ecu-reset <brand> <ecu_index> [hard|key-off-on|soft]\n\
   control-dtc <brand> <ecu_index> <on|off>           ControlDTCSetting (0x85)\n\
   dtc-info <brand> <ecu_index> [status_mask_hex]     DTC count + supported DTC list\n\
+  dtc-code <code>                                    builtin EN/TR DTC description lookup (e.g. P0313)\n\
   dtc-detail <brand> <ecu_index> <dtc_code>          snapshot + extended data records\n\
   scan <brand>\n\
   sweep <brand>\n\
@@ -1965,6 +1967,20 @@ fn run(parsed: &Parsed) -> Result<String> {
                 esc(ecu.name),
                 name,
                 setting
+            ))
+        }
+        "dtc-code" => {
+            let raw = args
+                .get(1)
+                .ok_or_else(|| Error::Protocol(format!("missing DTC code\n{USAGE}")))?;
+            let code = raw.to_ascii_uppercase();
+            let known = describe(&code).is_some() || describe_tr(&code).is_some();
+            Ok(format!(
+                "{{\"command\":\"dtc-code\",\"code\":\"{}\",\"known\":{},\"description\":\"{}\",\"description_tr\":\"{}\"}}",
+                esc(&code),
+                known,
+                esc(describe_or_generic(&code)),
+                esc(describe_or_generic_tr(&code))
             ))
         }
         "dtc-info" => {
@@ -5643,6 +5659,39 @@ mod tests {
         assert!(html.contains("<!DOCTYPE html"));
         assert!(html.contains("Silindir 1"));
         let _ = std::fs::remove_file(&out_path);
+    }
+
+    #[test]
+    fn dtc_code_lookup_cli() {
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec!["dtc-code".into(), "p029a".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"command\":\"dtc-code\""), "{out}");
+        assert!(out.contains("\"code\":\"P029A\""), "{out}");
+        assert!(out.contains("\"known\":true"), "{out}");
+        assert!(
+            out.contains("\"description\":\"Cylinder 1 - Fuel Trim at Max Limit\""),
+            "{out}"
+        );
+        assert!(
+            out.contains("\"description_tr\":\"Silindir 1 - Yakıt Trim Üst Limitte\""),
+            "{out}"
+        );
+
+        parsed.args = vec!["dtc-code".into(), "P0313".into()];
+        let out = run(&parsed).unwrap();
+        assert!(
+            out.contains("\"description_tr\":\"Düşük Yakıtla Ateşleme Hatası Algılandı\""),
+            "{out}"
+        );
+
+        parsed.args = vec!["dtc-code".into(), "P9999".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"known\":false"), "{out}");
+        assert!(out.contains("Güç aktarma organı kodu"), "{out}");
+
+        parsed.args = vec!["dtc-code".into()];
+        assert!(run(&parsed).is_err());
     }
 
     #[test]
