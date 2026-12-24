@@ -22,9 +22,10 @@
 
 use crate::automotive9::Auto9Db;
 use crate::dbc::DbcDatabase;
-use crate::json::Json;
+use crate::json::{self, Json};
 use crate::obdb::ObdbFile;
 use crate::transport::{Error, Result};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Priority tier: A = mainstream Turkey-market families (brand-gate
@@ -1176,6 +1177,1294 @@ pub fn load_ecmp_dataset(dir: &str) -> Result<EcmpDataset> {
     let text = std::fs::read_to_string(&path)
         .map_err(|e| Error::Io(format!("read {}: {e}", path.display())))?;
     parse_ecmp_json(&text)
+}
+
+fn read_text_file(path: &Path) -> Result<String> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| Error::Io(format!("read {}: {e}", path.display())))?;
+    Ok(match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+    })
+}
+
+fn json_text(item: &Json, key: &str) -> String {
+    item.get(key)
+        .and_then(Json::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+fn json_usize(item: &Json, key: &str) -> usize {
+    item.get(key)
+        .and_then(Json::as_f64)
+        .filter(|v| *v >= 0.0)
+        .map(|v| v as usize)
+        .unwrap_or(0)
+}
+
+fn json_i64(item: &Json, key: &str) -> i64 {
+    item.get(key).and_then(Json::as_f64).map(|v| v as i64).unwrap_or(0)
+}
+
+/// One field inside a `stellantis-config-messer/zones.json` zone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MesserZoneField {
+    pub en: String,
+    pub fi: String,
+    pub byte_start: usize,
+    pub mask: String,
+    pub kind: String,
+    pub options: usize,
+}
+
+impl MesserZoneField {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("en".into(), Json::String(self.en.clone())),
+            ("fi".into(), Json::String(self.fi.clone())),
+            ("byte_start".into(), Json::Number(self.byte_start as f64)),
+            ("mask".into(), Json::String(self.mask.clone())),
+            ("type".into(), Json::String(self.kind.clone())),
+            ("options".into(), Json::Number(self.options as f64)),
+        ])
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MesserZone {
+    pub id: String,
+    pub name: String,
+    pub fields: Vec<MesserZoneField>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MesserModule {
+    pub id: String,
+    pub name: String,
+    pub tx: String,
+    pub rx: String,
+    pub key: String,
+    pub traceability: String,
+    pub byte_offset: i64,
+    pub zones: Vec<MesserZone>,
+}
+
+impl MesserModule {
+    pub fn field_count(&self) -> usize {
+        self.zones.iter().map(|z| z.fields.len()).sum()
+    }
+
+    pub fn summary_json(&self) -> Json {
+        Json::Object(vec![
+            ("id".into(), Json::String(self.id.clone())),
+            ("name".into(), Json::String(self.name.clone())),
+            ("tx".into(), Json::String(self.tx.clone())),
+            ("rx".into(), Json::String(self.rx.clone())),
+            ("key".into(), Json::String(self.key.clone())),
+            (
+                "traceability".into(),
+                Json::String(self.traceability.clone()),
+            ),
+            ("byte_offset".into(), Json::Number(self.byte_offset as f64)),
+            ("zones".into(), Json::Number(self.zones.len() as f64)),
+            ("fields".into(), Json::Number(self.field_count() as f64)),
+        ])
+    }
+}
+
+/// Parsed `stellantis-config-messer/zones.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MesserZones {
+    pub info: String,
+    pub seedkeys: Vec<(String, Vec<u8>)>,
+    pub modules: Vec<MesserModule>,
+}
+
+impl MesserZones {
+    pub fn zone_count(&self) -> usize {
+        self.modules.iter().map(|m| m.zones.len()).sum()
+    }
+
+    pub fn field_count(&self) -> usize {
+        self.modules.iter().map(|m| m.field_count()).sum()
+    }
+
+    pub fn option_count(&self) -> usize {
+        self.modules
+            .iter()
+            .flat_map(|m| m.zones.iter())
+            .flat_map(|z| z.fields.iter())
+            .map(|f| f.options)
+            .sum()
+    }
+
+    pub fn summary_json(&self) -> Json {
+        Json::Object(vec![
+            ("modules".into(), Json::Number(self.modules.len() as f64)),
+            ("zones".into(), Json::Number(self.zone_count() as f64)),
+            ("fields".into(), Json::Number(self.field_count() as f64)),
+            ("options".into(), Json::Number(self.option_count() as f64)),
+            (
+                "seedkeys".into(),
+                Json::Number(self.seedkeys.len() as f64),
+            ),
+        ])
+    }
+
+    pub fn find_module(&self, id: &str) -> Option<&MesserModule> {
+        self.modules
+            .iter()
+            .find(|m| m.id.eq_ignore_ascii_case(id.trim()))
+    }
+
+    pub fn find_zone(&self, module: &str, zone: &str) -> Option<&MesserZone> {
+        self.find_module(module)?
+            .zones
+            .iter()
+            .find(|z| z.id.eq_ignore_ascii_case(zone.trim()))
+    }
+
+    /// Case-insensitive field search across modules/zones (module id/name,
+    /// zone id/name, field en/fi). Limit 0 means unlimited.
+    pub fn search_fields(&self, query: &str, limit: usize) -> Vec<Json> {
+        let q = query.trim().to_ascii_lowercase();
+        let mut out = Vec::new();
+        for module in &self.modules {
+            for zone in &module.zones {
+                let context_hit = q.is_empty()
+                    || module.id.to_ascii_lowercase().contains(&q)
+                    || module.name.to_ascii_lowercase().contains(&q)
+                    || zone.id.to_ascii_lowercase().contains(&q)
+                    || zone.name.to_ascii_lowercase().contains(&q);
+                for field in &zone.fields {
+                    if context_hit
+                        || field.en.to_ascii_lowercase().contains(&q)
+                        || field.fi.to_ascii_lowercase().contains(&q)
+                    {
+                        let mut obj = vec![
+                            ("module".into(), Json::String(module.id.clone())),
+                            ("module_name".into(), Json::String(module.name.clone())),
+                            ("zone".into(), Json::String(zone.id.clone())),
+                            ("zone_name".into(), Json::String(zone.name.clone())),
+                        ];
+                        if let Json::Object(fields) = field.to_json() {
+                            obj.extend(fields);
+                        }
+                        out.push(Json::Object(obj));
+                        if limit > 0 && out.len() >= limit {
+                            return out;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Parse `stellantis-config-messer/zones.json`.
+pub fn parse_messer_zones_json(text: &str) -> Result<MesserZones> {
+    let root = json::parse(text)?;
+    let info = json_text(&root, "_info");
+    let mut seedkeys = Vec::new();
+    if let Some(Json::Object(entries)) = root.get("seedkey") {
+        for (name, value) in entries {
+            let bytes: Vec<u8> = value
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Json::as_f64)
+                        .map(|n| n as u8)
+                        .collect()
+                })
+                .unwrap_or_default();
+            seedkeys.push((name.clone(), bytes));
+        }
+    }
+    let modules_json = root
+        .get("modules")
+        .and_then(Json::as_array)
+        .ok_or_else(|| Error::Protocol("messer zones: missing modules array".into()))?;
+    let mut modules = Vec::new();
+    for module in modules_json {
+        if module.as_object().is_none() {
+            continue;
+        }
+        let mut zones = Vec::new();
+        for zone in module
+            .get("zones")
+            .and_then(Json::as_array)
+            .unwrap_or(&[])
+        {
+            if zone.as_object().is_none() {
+                continue;
+            }
+            let mut fields = Vec::new();
+            for field in zone
+                .get("fields")
+                .and_then(Json::as_array)
+                .unwrap_or(&[])
+            {
+                if field.as_object().is_none() {
+                    continue;
+                }
+                fields.push(MesserZoneField {
+                    en: json_text(field, "en"),
+                    fi: json_text(field, "fi"),
+                    byte_start: json_usize(field, "byteStart"),
+                    mask: json_text(field, "mask"),
+                    kind: json_text(field, "type"),
+                    options: field
+                        .get("options")
+                        .and_then(Json::as_array)
+                        .map(|a| a.len())
+                        .unwrap_or(0),
+                });
+            }
+            zones.push(MesserZone {
+                id: json_text(zone, "id"),
+                name: json_text(zone, "name"),
+                fields,
+            });
+        }
+        modules.push(MesserModule {
+            id: json_text(module, "id"),
+            name: json_text(module, "name"),
+            tx: json_text(module, "tx"),
+            rx: json_text(module, "rx"),
+            key: json_text(module, "key"),
+            traceability: json_text(module, "traceability"),
+            byte_offset: json_i64(module, "byteOffset"),
+            zones,
+        });
+    }
+    Ok(MesserZones {
+        info,
+        seedkeys,
+        modules,
+    })
+}
+
+/// One parameter from `bsi-mapped-params.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BsiMappedParam {
+    pub zone: String,
+    pub index: usize,
+    pub len: usize,
+    pub kind: String,
+    pub label: String,
+    pub values: Vec<(String, String)>,
+}
+
+impl BsiMappedParam {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("zone".into(), Json::String(self.zone.clone())),
+            ("index".into(), Json::Number(self.index as f64)),
+            ("len".into(), Json::Number(self.len as f64)),
+            ("type".into(), Json::String(self.kind.clone())),
+            ("label".into(), Json::String(self.label.clone())),
+            (
+                "values".into(),
+                Json::Array(
+                    self.values
+                        .iter()
+                        .map(|(val, en)| {
+                            Json::Object(vec![
+                                ("val".into(), Json::String(val.clone())),
+                                ("en".into(), Json::String(en.clone())),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+        ])
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BsiMappedDataset {
+    pub note: String,
+    pub root_read: String,
+    pub params: Vec<BsiMappedParam>,
+}
+
+impl BsiMappedDataset {
+    pub fn zone_count(&self) -> usize {
+        self.params
+            .iter()
+            .map(|p| p.zone.as_str())
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
+
+    pub fn value_count(&self) -> usize {
+        self.params.iter().map(|p| p.values.len()).sum()
+    }
+
+    pub fn summary_json(&self) -> Json {
+        Json::Object(vec![
+            ("zones".into(), Json::Number(self.zone_count() as f64)),
+            ("params".into(), Json::Number(self.params.len() as f64)),
+            ("values".into(), Json::Number(self.value_count() as f64)),
+        ])
+    }
+
+    pub fn params_for_zone(&self, zone: &str) -> Vec<&BsiMappedParam> {
+        let wanted = zone.trim().to_ascii_uppercase();
+        self.params
+            .iter()
+            .filter(|p| p.zone.eq_ignore_ascii_case(&wanted))
+            .collect()
+    }
+
+    pub fn search(&self, query: &str, limit: usize) -> Vec<&BsiMappedParam> {
+        let q = query.trim().to_ascii_lowercase();
+        self.params
+            .iter()
+            .filter(|p| {
+                q.is_empty()
+                    || p.zone.to_ascii_lowercase().contains(&q)
+                    || p.label.to_ascii_lowercase().contains(&q)
+                    || p.kind.to_ascii_lowercase().contains(&q)
+                    || p.values
+                        .iter()
+                        .any(|(_, en)| en.to_ascii_lowercase().contains(&q))
+            })
+            .take(if limit == 0 { usize::MAX } else { limit })
+            .collect()
+    }
+}
+
+/// Parse `stellantis-config-messer/bsi-mapped-params.json`.
+pub fn parse_bsi_mapped_json(text: &str) -> Result<BsiMappedDataset> {
+    let root = json::parse(text)?;
+    let zones = root
+        .get("zones")
+        .and_then(Json::as_object)
+        .ok_or_else(|| Error::Protocol("bsi mapped: missing zones object".into()))?;
+    let mut params = Vec::new();
+    for (zone, items) in zones {
+        for item in items.as_array().unwrap_or(&[]) {
+            if item.as_object().is_none() {
+                continue;
+            }
+            let values = item
+                .get("values")
+                .and_then(Json::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| {
+                            v.as_object().map(|_| {
+                                (json_text(v, "val"), json_text(v, "en"))
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            params.push(BsiMappedParam {
+                zone: zone.clone(),
+                index: json_usize(item, "index"),
+                len: json_usize(item, "len"),
+                kind: json_text(item, "type"),
+                label: json_text(item, "label"),
+                values,
+            });
+        }
+    }
+    Ok(BsiMappedDataset {
+        note: json_text(&root, "note"),
+        root_read: json_text(&root, "root_read"),
+        params,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BsiOpenField {
+    pub en: String,
+    pub fi: String,
+    pub byte_start: usize,
+    pub mask: String,
+    pub kind: String,
+    pub options: usize,
+}
+
+impl BsiOpenField {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("en".into(), Json::String(self.en.clone())),
+            ("fi".into(), Json::String(self.fi.clone())),
+            ("byte_start".into(), Json::Number(self.byte_start as f64)),
+            ("mask".into(), Json::String(self.mask.clone())),
+            ("type".into(), Json::String(self.kind.clone())),
+            ("options".into(), Json::Number(self.options as f64)),
+        ])
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BsiOpenZone {
+    pub id: String,
+    pub name: String,
+    pub read: String,
+    pub write: String,
+    pub fields: Vec<BsiOpenField>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BsiOpenPlatform {
+    pub key: String,
+    pub car: String,
+    pub bus: String,
+    pub zones: Vec<BsiOpenZone>,
+}
+
+impl BsiOpenPlatform {
+    pub fn field_count(&self) -> usize {
+        self.zones.iter().map(|z| z.fields.len()).sum()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BsiOpenDataset {
+    pub note: String,
+    pub platforms: Vec<BsiOpenPlatform>,
+}
+
+impl BsiOpenDataset {
+    pub fn zone_count(&self) -> usize {
+        self.platforms.iter().map(|p| p.zones.len()).sum()
+    }
+
+    pub fn field_count(&self) -> usize {
+        self.platforms.iter().map(|p| p.field_count()).sum()
+    }
+
+    pub fn option_count(&self) -> usize {
+        self.platforms
+            .iter()
+            .flat_map(|p| p.zones.iter())
+            .flat_map(|z| z.fields.iter())
+            .map(|f| f.options)
+            .sum()
+    }
+
+    pub fn summary_json(&self) -> Json {
+        Json::Object(vec![
+            (
+                "platforms".into(),
+                Json::Number(self.platforms.len() as f64),
+            ),
+            ("zones".into(), Json::Number(self.zone_count() as f64)),
+            ("fields".into(), Json::Number(self.field_count() as f64)),
+            ("options".into(), Json::Number(self.option_count() as f64)),
+        ])
+    }
+
+    pub fn search_fields(&self, query: &str, limit: usize) -> Vec<Json> {
+        let q = query.trim().to_ascii_lowercase();
+        let mut out = Vec::new();
+        for platform in &self.platforms {
+            for zone in &platform.zones {
+                let context_hit = q.is_empty()
+                    || platform.key.to_ascii_lowercase().contains(&q)
+                    || platform.car.to_ascii_lowercase().contains(&q)
+                    || zone.id.to_ascii_lowercase().contains(&q)
+                    || zone.name.to_ascii_lowercase().contains(&q);
+                for field in &zone.fields {
+                    if context_hit
+                        || field.en.to_ascii_lowercase().contains(&q)
+                        || field.fi.to_ascii_lowercase().contains(&q)
+                    {
+                        let mut obj = vec![
+                            ("platform".into(), Json::String(platform.key.clone())),
+                            ("car".into(), Json::String(platform.car.clone())),
+                            ("zone".into(), Json::String(zone.id.clone())),
+                            ("zone_name".into(), Json::String(zone.name.clone())),
+                            ("read".into(), Json::String(zone.read.clone())),
+                            ("write".into(), Json::String(zone.write.clone())),
+                        ];
+                        if let Json::Object(fields) = field.to_json() {
+                            obj.extend(fields);
+                        }
+                        out.push(Json::Object(obj));
+                        if limit > 0 && out.len() >= limit {
+                            return out;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Parse `stellantis-config-messer/bsi-open-zones.json`.
+pub fn parse_bsi_open_zones_json(text: &str) -> Result<BsiOpenDataset> {
+    let root = json::parse(text)?;
+    let platforms = root
+        .get("platforms")
+        .and_then(Json::as_object)
+        .ok_or_else(|| Error::Protocol("bsi open: missing platforms object".into()))?;
+    let mut out = Vec::new();
+    for (key, platform) in platforms {
+        if platform.as_object().is_none() {
+            continue;
+        }
+        let mut zones = Vec::new();
+        for zone in platform
+            .get("zones")
+            .and_then(Json::as_array)
+            .unwrap_or(&[])
+        {
+            if zone.as_object().is_none() {
+                continue;
+            }
+            let fields = zone
+                .get("fields")
+                .and_then(Json::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|f| f.as_object().is_some())
+                        .map(|f| BsiOpenField {
+                            en: json_text(f, "en"),
+                            fi: json_text(f, "fi"),
+                            byte_start: json_usize(f, "byteStart"),
+                            mask: json_text(f, "mask"),
+                            kind: json_text(f, "type"),
+                            options: f
+                                .get("options")
+                                .and_then(Json::as_array)
+                                .map(|a| a.len())
+                                .unwrap_or(0),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            zones.push(BsiOpenZone {
+                id: json_text(zone, "id"),
+                name: json_text(zone, "name"),
+                read: json_text(zone, "read"),
+                write: json_text(zone, "write"),
+                fields,
+            });
+        }
+        out.push(BsiOpenPlatform {
+            key: key.clone(),
+            car: json_text(platform, "car"),
+            bus: json_text(platform, "bus"),
+            zones,
+        });
+    }
+    Ok(BsiOpenDataset {
+        note: json_text(&root, "note"),
+        platforms: out,
+    })
+}
+
+/// Parsed `stellantis-config-messer/dtc.json` (code → description).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MesserDtcDataset {
+    pub entries: BTreeMap<String, String>,
+}
+
+impl MesserDtcDataset {
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn summary_json(&self) -> Json {
+        Json::Object(vec![(
+            "codes".into(),
+            Json::Number(self.entries.len() as f64),
+        )])
+    }
+
+    pub fn lookup(&self, code: &str) -> Option<&str> {
+        let key = code.trim().to_ascii_uppercase();
+        self.entries.get(&key).map(String::as_str)
+    }
+
+    pub fn search(&self, query: &str, limit: usize) -> Vec<(&str, &str)> {
+        let q = query.trim().to_ascii_lowercase();
+        self.entries
+            .iter()
+            .filter(|(code, desc)| {
+                q.is_empty()
+                    || code.to_ascii_lowercase().contains(&q)
+                    || desc.to_ascii_lowercase().contains(&q)
+            })
+            .take(if limit == 0 { usize::MAX } else { limit })
+            .map(|(code, desc)| (code.as_str(), desc.as_str()))
+            .collect()
+    }
+}
+
+/// Parse `stellantis-config-messer/dtc.json`.
+pub fn parse_messer_dtc_json(text: &str) -> Result<MesserDtcDataset> {
+    let root = json::parse(text)?;
+    let object = root
+        .as_object()
+        .ok_or_else(|| Error::Protocol("messer dtc: expected JSON object".into()))?;
+    let mut entries = BTreeMap::new();
+    for (code, value) in object {
+        if let Some(desc) = value.as_str() {
+            entries.insert(code.trim().to_ascii_uppercase(), desc.to_string());
+        }
+    }
+    Ok(MesserDtcDataset { entries })
+}
+
+/// Combined `stellantis-config-messer` datasets loaded from a directory tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MesserConfigBundle {
+    pub zones: MesserZones,
+    pub bsi_mapped: BsiMappedDataset,
+    pub bsi_open: BsiOpenDataset,
+    pub dtc: MesserDtcDataset,
+}
+
+impl MesserConfigBundle {
+    pub fn summary_json(&self) -> Json {
+        Json::Object(vec![
+            ("zones".into(), self.zones.summary_json()),
+            ("bsi_mapped".into(), self.bsi_mapped.summary_json()),
+            ("bsi_open".into(), self.bsi_open.summary_json()),
+            ("dtc".into(), self.dtc.summary_json()),
+        ])
+    }
+}
+
+fn load_named_json_under<T>(
+    root: &str,
+    filename: &str,
+    parse: fn(&str) -> Result<T>,
+) -> Result<T> {
+    let base = Path::new(root);
+    if !base.is_dir() {
+        return Err(Error::Io(format!("stat {root}: not a directory")));
+    }
+    let path = find_named_json_file(base, filename)?;
+    parse(&read_text_file(&path)?)
+}
+
+pub fn load_messer_zones(root: &str) -> Result<MesserZones> {
+    load_named_json_under(root, "zones.json", parse_messer_zones_json)
+}
+
+pub fn load_bsi_mapped(root: &str) -> Result<BsiMappedDataset> {
+    load_named_json_under(root, "bsi-mapped-params.json", parse_bsi_mapped_json)
+}
+
+pub fn load_bsi_open(root: &str) -> Result<BsiOpenDataset> {
+    load_named_json_under(root, "bsi-open-zones.json", parse_bsi_open_zones_json)
+}
+
+pub fn load_messer_dtc(root: &str) -> Result<MesserDtcDataset> {
+    load_named_json_under(root, "dtc.json", parse_messer_dtc_json)
+}
+
+pub fn load_messer_bundle(root: &str) -> Result<MesserConfigBundle> {
+    Ok(MesserConfigBundle {
+        zones: load_messer_zones(root)?,
+        bsi_mapped: load_bsi_mapped(root)?,
+        bsi_open: load_bsi_open(root)?,
+        dtc: load_messer_dtc(root)?,
+    })
+}
+
+/// One row from `arduino-psa-diag/actuators/*.md`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PsaActuator {
+    pub file: String,
+    pub section: String,
+    pub command: String,
+    pub description: String,
+}
+
+impl PsaActuator {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("file".into(), Json::String(self.file.clone())),
+            ("section".into(), Json::String(self.section.clone())),
+            ("command".into(), Json::String(self.command.clone())),
+            ("description".into(), Json::String(self.description.clone())),
+        ])
+    }
+}
+
+/// One row from `arduino-psa-diag/dtc/*.md`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PsaDtc {
+    pub ecu: String,
+    pub code: String,
+    pub detail: String,
+}
+
+impl PsaDtc {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("ecu".into(), Json::String(self.ecu.clone())),
+            ("code".into(), Json::String(self.code.clone())),
+            ("detail".into(), Json::String(self.detail.clone())),
+        ])
+    }
+}
+
+fn markdown_table_cells(line: &str) -> Option<Vec<String>> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('|') || !trimmed.ends_with('|') || trimmed.len() < 2 {
+        return None;
+    }
+    let inner = &trimmed[1..trimmed.len() - 1];
+    let cells: Vec<String> = inner.split('|').map(|c| c.trim().to_string()).collect();
+    if cells.len() >= 2
+        && cells
+            .iter()
+            .all(|c| c.chars().all(|ch| ch == '-' || ch == ':' || ch.is_whitespace()))
+    {
+        return None;
+    }
+    Some(cells)
+}
+
+/// Parse one actuator markdown file (`##` headings become sections; table
+/// rows whose first cell is a hex command of at least 2 chars).
+pub fn parse_psa_actuator_md(file: &str, text: &str) -> Vec<PsaActuator> {
+    let mut out = Vec::new();
+    let mut section = String::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix('#') {
+            let heading = rest.trim_start_matches('#').trim();
+            if !heading.is_empty() {
+                section = heading.to_string();
+            }
+            continue;
+        }
+        let Some(cells) = markdown_table_cells(trimmed) else {
+            continue;
+        };
+        let command = cells[0].trim();
+        let description = cells[1].trim();
+        let lower = command.to_ascii_lowercase();
+        if command.is_empty()
+            || description.is_empty()
+            || lower == "command"
+            || description.eq_ignore_ascii_case("description")
+        {
+            continue;
+        }
+        if command.len() < 2
+            || !command
+                .chars()
+                .all(|c| c.is_ascii_digit() || ('A'..='F').contains(&c) || c == 'X')
+            || !command.chars().any(|c| c.is_ascii_digit())
+        {
+            continue;
+        }
+        out.push(PsaActuator {
+            file: file.to_string(),
+            section: section.clone(),
+            command: command.to_string(),
+            description: description.to_string(),
+        });
+    }
+    out
+}
+
+/// Parse one DTC markdown file (table rows with a 3–5 char uppercase code
+/// starting with a letter and a non-empty detail column).
+pub fn parse_psa_dtc_md(ecu: &str, text: &str) -> Vec<PsaDtc> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let Some(cells) = markdown_table_cells(trimmed) else {
+            continue;
+        };
+        let code = cells[0].trim();
+        let detail = cells[1].trim();
+        if code.is_empty() || detail.is_empty() {
+            continue;
+        }
+        let lower = code.to_ascii_lowercase();
+        if lower == "code" || lower == "dtc" {
+            continue;
+        }
+        let bytes = code.as_bytes();
+        if !(3..=5).contains(&bytes.len()) {
+            continue;
+        }
+        if !bytes[0].is_ascii_uppercase()
+            || !bytes
+                .iter()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        {
+            continue;
+        }
+        out.push(PsaDtc {
+            ecu: ecu.to_string(),
+            code: code.to_string(),
+            detail: detail.to_string(),
+        });
+    }
+    out
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PsaArduinoDataset {
+    pub files: usize,
+    pub actuator_files: usize,
+    pub dtc_files: usize,
+    pub actuator_sections: usize,
+    pub actuators: Vec<PsaActuator>,
+    pub dtcs: Vec<PsaDtc>,
+}
+
+impl PsaArduinoDataset {
+    pub fn summary_json(&self) -> Json {
+        Json::Object(vec![
+            ("files".into(), Json::Number(self.files as f64)),
+            (
+                "actuator_files".into(),
+                Json::Number(self.actuator_files as f64),
+            ),
+            ("dtc_files".into(), Json::Number(self.dtc_files as f64)),
+            (
+                "actuator_sections".into(),
+                Json::Number(self.actuator_sections as f64),
+            ),
+            ("actuators".into(), Json::Number(self.actuators.len() as f64)),
+            ("dtcs".into(), Json::Number(self.dtcs.len() as f64)),
+        ])
+    }
+
+    pub fn search_actuators(&self, query: &str, limit: usize) -> Vec<&PsaActuator> {
+        let q = query.trim().to_ascii_lowercase();
+        self.actuators
+            .iter()
+            .filter(|a| {
+                q.is_empty()
+                    || a.command.to_ascii_lowercase().contains(&q)
+                    || a.description.to_ascii_lowercase().contains(&q)
+                    || a.section.to_ascii_lowercase().contains(&q)
+                    || a.file.to_ascii_lowercase().contains(&q)
+            })
+            .take(if limit == 0 { usize::MAX } else { limit })
+            .collect()
+    }
+
+    pub fn search_dtcs(&self, query: &str, limit: usize) -> Vec<&PsaDtc> {
+        let q = query.trim().to_ascii_lowercase();
+        self.dtcs
+            .iter()
+            .filter(|d| {
+                q.is_empty()
+                    || d.code.to_ascii_lowercase().contains(&q)
+                    || d.detail.to_ascii_lowercase().contains(&q)
+                    || d.ecu.to_ascii_lowercase().contains(&q)
+            })
+            .take(if limit == 0 { usize::MAX } else { limit })
+            .collect()
+    }
+
+    pub fn dtc_lookup(&self, code: &str) -> Vec<&PsaDtc> {
+        let wanted = code.trim().to_ascii_uppercase();
+        if wanted.is_empty() {
+            return Vec::new();
+        }
+        self.dtcs
+            .iter()
+            .filter(|d| d.code.eq_ignore_ascii_case(&wanted))
+            .collect()
+    }
+}
+
+fn find_dir_ci(root: &Path, name: &str) -> Option<PathBuf> {
+    if root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+    {
+        return Some(root.to_path_buf());
+    }
+    let entries = std::fs::read_dir(root).ok()?;
+    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    paths.sort();
+    for path in &paths {
+        if path.is_dir() {
+            if let Some(found) = find_dir_ci(path, name) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// Load `arduino-psa-diag/{actuators,dtc}/*.md` under `root` (recursively
+/// finds the `arduino-psa-diag` directory, or treats `root` itself as it).
+pub fn load_arduino_psa_diag(root: &str) -> Result<PsaArduinoDataset> {
+    let base = Path::new(root);
+    if !base.is_dir() {
+        return Err(Error::Io(format!("stat {root}: not a directory")));
+    }
+    let dir = find_dir_ci(base, "arduino-psa-diag")
+        .ok_or_else(|| Error::Io(format!("arduino-psa-diag directory not found under {root}")))?;
+    let mut files = 0usize;
+    let mut actuator_files = 0usize;
+    let mut dtc_files = 0usize;
+    let mut actuators = Vec::new();
+    let mut dtcs = Vec::new();
+    let mut sections: BTreeSet<String> = BTreeSet::new();
+    for (sub, is_actuator) in [("actuators", true), ("dtc", false)] {
+        let sub_dir = dir.join(sub);
+        if !sub_dir.is_dir() {
+            continue;
+        }
+        let mut md_files: Vec<PathBuf> = std::fs::read_dir(&sub_dir)
+            .map_err(|e| Error::Io(format!("read_dir {}: {e}", sub_dir.display())))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+            })
+            .collect();
+        md_files.sort();
+        for path in md_files {
+            files += 1;
+            let file_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string();
+            let text = read_text_file(&path)?;
+            if is_actuator {
+                actuator_files += 1;
+                for item in parse_psa_actuator_md(&file_name, &text) {
+                    if !item.section.is_empty() {
+                        sections.insert(item.section.clone());
+                    }
+                    actuators.push(item);
+                }
+            } else {
+                dtc_files += 1;
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&file_name)
+                    .to_string();
+                dtcs.extend(parse_psa_dtc_md(&stem, &text));
+            }
+        }
+    }
+    Ok(PsaArduinoDataset {
+        files,
+        actuator_files,
+        dtc_files,
+        actuator_sections: sections.len(),
+        actuators,
+        dtcs,
+    })
+}
+
+/// One ECU entry of a MultiECUScan supported vehicle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MultiecuscanEcu {
+    pub name: String,
+    pub flags: Vec<String>,
+    pub adapters: Vec<String>,
+}
+
+impl MultiecuscanEcu {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("name".into(), Json::String(self.name.clone())),
+            (
+                "flags".into(),
+                Json::Array(
+                    self.flags
+                        .iter()
+                        .map(|f| Json::String(f.clone()))
+                        .collect(),
+                ),
+            ),
+            (
+                "adapters".into(),
+                Json::Array(
+                    self.adapters
+                        .iter()
+                        .map(|a| Json::String(a.clone()))
+                        .collect(),
+                ),
+            ),
+        ])
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MultiecuscanVehicle {
+    pub vehicle: String,
+    pub ecus: Vec<MultiecuscanEcu>,
+}
+
+impl MultiecuscanVehicle {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("vehicle".into(), Json::String(self.vehicle.clone())),
+            (
+                "ecus".into(),
+                Json::Array(self.ecus.iter().map(MultiecuscanEcu::to_json).collect()),
+            ),
+        ])
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MultiecuscanDataset {
+    pub source: String,
+    pub vehicles: Vec<MultiecuscanVehicle>,
+}
+
+impl MultiecuscanDataset {
+    pub fn ecu_count(&self) -> usize {
+        self.vehicles.iter().map(|v| v.ecus.len()).sum()
+    }
+
+    pub fn vehicles_with_ecus(&self) -> usize {
+        self.vehicles
+            .iter()
+            .filter(|v| !v.ecus.is_empty())
+            .count()
+    }
+
+    pub fn flag_counts(&self) -> BTreeMap<String, usize> {
+        let mut counts = BTreeMap::new();
+        for vehicle in &self.vehicles {
+            for ecu in &vehicle.ecus {
+                for flag in &ecu.flags {
+                    *counts.entry(flag.clone()).or_insert(0) += 1;
+                }
+            }
+        }
+        counts
+    }
+
+    pub fn adapter_counts(&self) -> BTreeMap<String, usize> {
+        let mut counts = BTreeMap::new();
+        for vehicle in &self.vehicles {
+            for ecu in &vehicle.ecus {
+                for adapter in &ecu.adapters {
+                    let key = adapter.to_ascii_uppercase();
+                    *counts.entry(key).or_insert(0) += 1;
+                }
+            }
+        }
+        counts
+    }
+
+    pub fn summary_json(&self) -> Json {
+        let flags = self
+            .flag_counts()
+            .into_iter()
+            .map(|(k, v)| (k, Json::Number(v as f64)))
+            .collect();
+        let adapters = self
+            .adapter_counts()
+            .into_iter()
+            .map(|(k, v)| (k, Json::Number(v as f64)))
+            .collect();
+        Json::Object(vec![
+            ("source".into(), Json::String(self.source.clone())),
+            ("vehicles".into(), Json::Number(self.vehicles.len() as f64)),
+            (
+                "vehicles_with_ecus".into(),
+                Json::Number(self.vehicles_with_ecus() as f64),
+            ),
+            ("ecus".into(), Json::Number(self.ecu_count() as f64)),
+            ("flags".into(), Json::Object(flags)),
+            ("adapters".into(), Json::Object(adapters)),
+        ])
+    }
+
+    pub fn find_vehicle(&self, name: &str) -> Option<&MultiecuscanVehicle> {
+        self.vehicles
+            .iter()
+            .find(|v| v.vehicle.eq_ignore_ascii_case(name.trim()))
+    }
+
+    pub fn search(&self, query: &str, limit: usize) -> Vec<&MultiecuscanVehicle> {
+        let q = query.trim().to_ascii_lowercase();
+        self.vehicles
+            .iter()
+            .filter(|v| {
+                q.is_empty()
+                    || v.vehicle.to_ascii_lowercase().contains(&q)
+                    || v.ecus
+                        .iter()
+                        .any(|e| e.name.to_ascii_lowercase().contains(&q))
+            })
+            .take(if limit == 0 { usize::MAX } else { limit })
+            .collect()
+    }
+
+    pub fn vehicles_with_adapter(&self, adapter: &str, limit: usize) -> Vec<&MultiecuscanVehicle> {
+        let wanted = adapter.trim().to_ascii_uppercase();
+        self.vehicles
+            .iter()
+            .filter(|v| {
+                v.ecus.iter().any(|e| {
+                    e.adapters
+                        .iter()
+                        .any(|a| a.to_ascii_uppercase() == wanted)
+                })
+            })
+            .take(if limit == 0 { usize::MAX } else { limit })
+            .collect()
+    }
+}
+
+fn is_multiecuscan_adapter(token: &str) -> bool {
+    let upper = token.trim().to_ascii_uppercase();
+    if matches!(upper.as_str(), "KL" | "ELM" | "3-PIN" | "BLUETOOTH") {
+        return true;
+    }
+    let bytes = upper.as_bytes();
+    if bytes.len() >= 2 && (bytes[0] == b'A' || bytes[0] == b'P') {
+        if let Ok(n) = upper[1..].parse::<u8>() {
+            return (1..=19).contains(&n);
+        }
+    }
+    false
+}
+
+fn split_adapters_prefix(tail: &str) -> (Vec<String>, String) {
+    let mut rest = tail.trim_start();
+    let mut adapters = Vec::new();
+    loop {
+        let Some(split) = rest.find(char::is_whitespace) else {
+            if is_multiecuscan_adapter(rest) && !rest.is_empty() {
+                adapters.push(rest.to_string());
+                rest = "";
+            }
+            break;
+        };
+        let token = &rest[..split];
+        if token.is_empty() {
+            rest = rest.trim_start();
+            continue;
+        }
+        if is_multiecuscan_adapter(token) {
+            adapters.push(token.to_string());
+            rest = rest[split..].trim_start();
+        } else {
+            break;
+        }
+    }
+    (adapters, rest.trim().to_string())
+}
+
+/// Split one scraped MultiECUScan `ecus_raw` cell into ECU rows.
+///
+/// Each row is `name |INFO|FLAGS…| adapters`, concatenated across rows; a
+/// few rows omit `|INFO|` (flags still delimit the row). Unknown/empty
+/// segments are tolerated.
+pub fn parse_multiecuscan_ecus_raw(raw: &str) -> Vec<MultiecuscanEcu> {
+    const FLAGS: [&str; 5] = ["DTC EX", "DTC", "PRM", "ACT", "ADJ"];
+    let parts: Vec<&str> = raw.split('|').collect();
+    if parts.len() == 1 {
+        return Vec::new();
+    }
+    let mut name = parts[0].trim().to_string();
+    let mut out = Vec::new();
+    let mut i = 1usize;
+    while i < parts.len() {
+        let mut flags = Vec::new();
+        if parts[i].trim() == "INFO" {
+            i += 1;
+            while i < parts.len() {
+                let token = parts[i].trim();
+                if FLAGS.contains(&token) {
+                    flags.push(token.to_string());
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+        } else if FLAGS.contains(&parts[i].trim()) {
+            while i < parts.len() {
+                let token = parts[i].trim();
+                if FLAGS.contains(&token) {
+                    flags.push(token.to_string());
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+        } else if parts[i].trim().is_empty() && parts[i..].iter().all(|p| p.trim().is_empty()) {
+            break;
+        } else {
+            break;
+        }
+        if i >= parts.len() {
+            if !name.is_empty() {
+                out.push(MultiecuscanEcu {
+                    name,
+                    flags,
+                    adapters: Vec::new(),
+                });
+            }
+            break;
+        }
+        let (adapters, next_name) = split_adapters_prefix(parts[i]);
+        i += 1;
+        if !name.is_empty() {
+            out.push(MultiecuscanEcu {
+                name,
+                flags,
+                adapters,
+            });
+        }
+        name = next_name;
+    }
+    out
+}
+
+/// Parse `stellantis/multiecuscan/supported_vehicles.json`.
+pub fn parse_multiecuscan_json(text: &str) -> Result<MultiecuscanDataset> {
+    let root = json::parse(text)?;
+    let items = root
+        .get("vehicles")
+        .and_then(Json::as_array)
+        .ok_or_else(|| Error::Protocol("multiecuscan: missing vehicles array".into()))?;
+    let mut vehicles = Vec::new();
+    for item in items {
+        if item.as_object().is_none() {
+            continue;
+        }
+        let vehicle = json_text(item, "vehicle");
+        let raw = json_text(item, "ecus_raw");
+        vehicles.push(MultiecuscanVehicle {
+            vehicle,
+            ecus: parse_multiecuscan_ecus_raw(&raw),
+        });
+    }
+    Ok(MultiecuscanDataset {
+        source: json_text(&root, "source"),
+        vehicles,
+    })
+}
+
+/// Locate and parse `supported_vehicles.json` under `root`.
+pub fn load_multiecuscan(root: &str) -> Result<MultiecuscanDataset> {
+    load_named_json_under(root, "supported_vehicles.json", parse_multiecuscan_json)
 }
 
 /// Aggregated counts for a local Stellantis source directory tree.
@@ -2369,6 +3658,316 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
                 ecmp.dids.len(),
                 ecmp.live.len(),
                 sim2.len()
+            );
+            break;
+        }
+    }
+
+    #[test]
+    fn messer_config_parsers_and_search() {
+        let zones = parse_messer_zones_json(
+            r#"{"_info":"test","seedkey":{"sec1":[1,2,3]},
+               "modules":[{"id":"BSI","name":"Body","tx":"752","rx":"652","key":"B4E0",
+                 "traceability":"yes","byteOffset":0,
+                 "zones":[{"id":"2200","name":"Fuel","fields":[
+                   {"en":"Fuel mode","fi":"Poltto","byteStart":2,"mask":"FF","type":"enum",
+                    "options":[{"en":"A","fi":"","val":"00"}]}]}]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(zones.modules.len(), 1);
+        assert_eq!(zones.zone_count(), 1);
+        assert_eq!(zones.field_count(), 1);
+        assert_eq!(zones.option_count(), 1);
+        assert_eq!(zones.seedkeys, vec![("sec1".to_string(), vec![1, 2, 3])]);
+        assert_eq!(zones.find_module("bsi").unwrap().name, "Body");
+        assert_eq!(zones.find_zone("BSI", "2200").unwrap().fields[0].en, "Fuel mode");
+        assert_eq!(zones.search_fields("poltto", 0).len(), 1);
+        assert_eq!(zones.search_fields("", 1).len(), 1);
+        assert!(parse_messer_zones_json("{}").is_err());
+
+        let mapped = parse_bsi_mapped_json(
+            r#"{"note":"n","root_read":"35","zones":{"84":[
+                {"index":0,"len":1,"type":"bool","label":"Flag","values":[]}],
+                "B2":[{"index":1,"len":1,"type":"bool","label":"Factory mode",
+                       "values":[{"val":"00","en":"Inactive"},{"val":"01","en":"Active"}]}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(mapped.zone_count(), 2);
+        assert_eq!(mapped.params.len(), 2);
+        assert_eq!(mapped.value_count(), 2);
+        assert_eq!(mapped.params_for_zone("b2").len(), 1);
+        assert_eq!(mapped.search("factory", 0).len(), 1);
+        assert_eq!(mapped.search("active", 0).len(), 1);
+        assert!(parse_bsi_mapped_json(r#"{"zones":[]}"#).is_err());
+
+        let open = parse_bsi_open_zones_json(
+            r#"{"note":"n","platforms":{"OPEN":{"car":"BSI","bus":"KWP","zones":[
+                {"id":"80","name":"Telecoding","read":"2180","write":"3B80","fields":[
+                  {"en":"Diagnostic version","fi":"Diag","byteStart":16,"mask":"FF",
+                   "type":"enum","options":[{"en":"v1","val":"01"}]}]}]}}}"#,
+        )
+        .unwrap();
+        assert_eq!(open.platforms.len(), 1);
+        assert_eq!(open.zone_count(), 1);
+        assert_eq!(open.field_count(), 1);
+        assert_eq!(open.option_count(), 1);
+        assert_eq!(open.search_fields("diagnostic", 0).len(), 1);
+        assert!(parse_bsi_open_zones_json(r#"{"platforms":[]}"#).is_err());
+
+        let dtc = parse_messer_dtc_json(r#"{"8D0E":"vasemman sulkupainikkeen virtapiiri\\*2."}"#).unwrap();
+        assert_eq!(dtc.len(), 1);
+        assert!(dtc.lookup("8d0e").unwrap().contains("sulkupainikkeen"));
+        assert_eq!(dtc.search("sulku", 0).len(), 1);
+        assert!(parse_messer_dtc_json("[]").is_err());
+
+        for base in ["data/stellantis", "../../data/stellantis"] {
+            let dir = Path::new(base);
+            if !dir.is_dir() {
+                continue;
+            }
+            let root = base;
+            let bundle = load_messer_bundle(root).unwrap();
+            assert_eq!(bundle.zones.modules.len(), 14);
+            assert_eq!(bundle.zones.zone_count(), 614);
+            assert_eq!(bundle.zones.field_count(), 3692);
+            assert_eq!(bundle.zones.option_count(), 8800);
+            assert_eq!(bundle.zones.seedkeys.len(), 2);
+            assert!(bundle.zones.seedkeys.iter().all(|(_, bytes)| bytes.len() == 3));
+            assert_eq!(bundle.zones.find_module("BSI").unwrap().zones.len(), 514);
+            assert_eq!(
+                bundle.zones.find_zone("BSI", "2200").unwrap().fields[0].en,
+                "Fuel level measurement algorithm"
+            );
+            assert!(!bundle.zones.search_fields("fuel level", 0).is_empty());
+            assert_eq!(bundle.bsi_mapped.zone_count(), 26);
+            assert_eq!(bundle.bsi_mapped.params.len(), 1658);
+            assert_eq!(bundle.bsi_mapped.value_count(), 1593);
+            assert!(!bundle.bsi_mapped.search("Factory mode", 0).is_empty());
+            assert!(!bundle.bsi_mapped.params_for_zone("B2").is_empty());
+            assert_eq!(bundle.bsi_open.platforms.len(), 1);
+            assert_eq!(bundle.bsi_open.zone_count(), 6);
+            assert_eq!(bundle.bsi_open.field_count(), 113);
+            assert_eq!(bundle.bsi_open.option_count(), 192);
+            assert!(!bundle.bsi_open.search_fields("Diagnostic version", 0).is_empty());
+            assert_eq!(bundle.dtc.len(), 3872);
+            assert!(bundle.dtc.lookup("8d0e").unwrap().contains("sulkupainikkeen"));
+            assert!(bundle.dtc.lookup("01B").unwrap().contains("tiedonsiirtoyhteytt"));
+            assert!(!bundle.dtc.search("kaksoisanturimoduuli", 0).is_empty());
+            eprintln!(
+                "messer smoke: modules={} zones={} fields={} options={}; bsi mapped zones={} params={} values={}; open platforms={} zones={} fields={}; dtc={}",
+                bundle.zones.modules.len(),
+                bundle.zones.zone_count(),
+                bundle.zones.field_count(),
+                bundle.zones.option_count(),
+                bundle.bsi_mapped.zone_count(),
+                bundle.bsi_mapped.params.len(),
+                bundle.bsi_mapped.value_count(),
+                bundle.bsi_open.platforms.len(),
+                bundle.bsi_open.zone_count(),
+                bundle.bsi_open.field_count(),
+                bundle.dtc.len()
+            );
+            break;
+        }
+        assert!(load_messer_bundle("/no-such-stellantis-dir").is_err());
+        let empty = std::env::temp_dir().join(format!(
+            "openlaunch-messer-missing-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&empty);
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(load_messer_zones(&empty.to_string_lossy()).is_err());
+        let _ = std::fs::remove_dir_all(&empty);
+    }
+
+    #[test]
+    fn psa_arduino_markdown_parsers() {
+        let actuators = parse_psa_actuator_md(
+            "TEST.md",
+            "## Commands A\n| Command | Description |\n|--|--|\n| 22D4XX | Measures |\n| 3101DF07 | Tactile Test |\n\n## Commands B\n| Command | Description |\n| - | - |\n| 308300 | Black screen |\n",
+        );
+        assert_eq!(actuators.len(), 3);
+        assert_eq!(actuators[0].section, "Commands A");
+        assert_eq!(actuators[1].command, "3101DF07");
+        assert_eq!(actuators[2].section, "Commands B");
+        assert_eq!(actuators[2].description, "Black screen");
+
+        let dtcs = parse_psa_dtc_md(
+            "TEST_ECU",
+            "# TEST DTC - Diagnostic Trouble Codes List\n\n| Code | Detail |\n| - | - |\n| B2526 | Exterior front right sensor fault |\n| F03Z | Hazard warnings |\n| invalid | lowercase header skipped |\n| P2181 |   |\n",
+        );
+        assert_eq!(dtcs.len(), 2);
+        assert_eq!(dtcs[0].ecu, "TEST_ECU");
+        assert_eq!(dtcs[0].code, "B2526");
+        assert_eq!(dtcs[1].code, "F03Z");
+
+        let tmp = std::env::temp_dir().join(format!(
+            "openlaunch-arduino-psa-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("arduino-psa-diag").join("actuators")).unwrap();
+        std::fs::create_dir_all(tmp.join("arduino-psa-diag").join("dtc")).unwrap();
+        std::fs::write(
+            tmp.join("arduino-psa-diag").join("actuators").join("A.md"),
+            "## S\n| Command | Description |\n|--|--|\n| 22D405 | Visible satellites |\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.join("arduino-psa-diag").join("dtc").join("ECU_1.md"),
+            "| Code | Detail |\n| - | - |\n| B2526 | Sensor fault |\n",
+        )
+        .unwrap();
+        let loaded = load_arduino_psa_diag(&tmp.to_string_lossy()).unwrap();
+        assert_eq!(loaded.files, 2);
+        assert_eq!(loaded.actuator_files, 1);
+        assert_eq!(loaded.dtc_files, 1);
+        assert_eq!(loaded.actuators.len(), 1);
+        assert_eq!(loaded.dtcs.len(), 1);
+        assert_eq!(loaded.dtc_lookup("b2526").len(), 1);
+        assert_eq!(loaded.search_actuators("satellites", 0).len(), 1);
+        assert_eq!(loaded.search_dtcs("sensor", 0).len(), 1);
+        assert!(load_arduino_psa_diag("/no-such-arduino-dir").is_err());
+
+        for base in ["data/stellantis", "../../data/stellantis"] {
+            let dir = Path::new(base);
+            if !dir.is_dir() {
+                continue;
+            }
+            let data = load_arduino_psa_diag(base).unwrap();
+            assert_eq!(data.files, 380);
+            assert_eq!(data.actuator_files, 1);
+            assert_eq!(data.dtc_files, 379);
+            assert_eq!(data.actuator_sections, 2);
+            assert_eq!(data.actuators.len(), 38);
+            assert_eq!(data.dtcs.len(), 43026);
+            assert_eq!(
+                data.dtc_lookup("B2526")[0].detail,
+                "Exterior front right sensor fault"
+            );
+            assert_eq!(data.dtc_lookup("F03Z")[0].detail, "Hazard warnings");
+            assert_eq!(data.dtc_lookup("F03Z")[0].ecu, "JDD_VAN");
+            assert!(!data.search_actuators("Visible satellites", 0).is_empty());
+            assert!(!data.search_dtcs("Built-in Systems Interface", 0).is_empty());
+            eprintln!(
+                "arduino psa smoke: files={} actuators={} sections={} dtcs={}",
+                data.files,
+                data.actuators.len(),
+                data.actuator_sections,
+                data.dtcs.len()
+            );
+            break;
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn multiecuscan_vehicle_matrix_parser() {
+        let ecus = parse_multiecuscan_ecus_raw(
+            "Bosch ABS 5.7 |INFO|DTC|DTC EX|PRM|ACT|ADJ| KL ELM A1 P1 Bosch ABS 5.7 ASR |INFO|DTC|PRM| KL 3-Pin CAN Monitor / Vehicle Settings |DTC|PRM|ADJ| CAN Setup / PROXI Alignment Procedure |INFO|ADJ| ELM",
+        );
+        assert_eq!(ecus.len(), 4);
+        assert_eq!(ecus[0].name, "Bosch ABS 5.7");
+        assert_eq!(ecus[0].flags, vec!["DTC", "DTC EX", "PRM", "ACT", "ADJ"]);
+        assert_eq!(ecus[0].adapters, vec!["KL", "ELM", "A1", "P1"]);
+        assert_eq!(ecus[2].name, "CAN Monitor / Vehicle Settings");
+        assert_eq!(ecus[2].flags, vec!["DTC", "PRM", "ADJ"]);
+        assert!(ecus[2].adapters.is_empty());
+        assert_eq!(ecus[3].name, "CAN Setup / PROXI Alignment Procedure");
+        assert_eq!(ecus[3].adapters, vec!["ELM"]);
+        assert!(parse_multiecuscan_ecus_raw("Forum").is_empty());
+
+        let parsed = parse_multiecuscan_json(
+            r#"{"source":"https://multiecuscan.net","count":2,"vehicles":[
+              {"vehicle":"Home","ecus_raw":"Forum"},
+              {"vehicle":"Test Car","ecus_raw":"ECU A |INFO|DTC|PRM| KL 3-Pin ECU B |INFO|ACT| ELM A3"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.vehicles.len(), 2);
+        assert_eq!(parsed.vehicles_with_ecus(), 1);
+        assert_eq!(parsed.ecu_count(), 2);
+        assert_eq!(parsed.find_vehicle("test car").unwrap().ecus[0].name, "ECU A");
+        assert_eq!(parsed.vehicles_with_adapter("a3", 0).len(), 1);
+        assert_eq!(parsed.search("ECU B", 0).len(), 1);
+        assert_eq!(parsed.search("", 1).len(), 1);
+        assert!(parse_multiecuscan_json("{}").is_err());
+
+        for base in ["data/stellantis", "../../data/stellantis"] {
+            let dir = Path::new(base);
+            if !dir.is_dir() {
+                continue;
+            }
+            let data = load_multiecuscan(base).unwrap();
+            assert_eq!(data.vehicles.len(), 520);
+            assert_eq!(data.vehicles_with_ecus(), 519);
+            assert_eq!(data.ecu_count(), 7203);
+            let flags = data.flag_counts();
+            assert_eq!(flags.get("DTC").copied(), Some(6316));
+            assert_eq!(flags.get("PRM").copied(), Some(5770));
+            assert_eq!(flags.get("ACT").copied(), Some(4333));
+            assert_eq!(flags.get("DTC EX").copied(), Some(3283));
+            assert_eq!(flags.get("ADJ").copied(), Some(4804));
+            let adapters = data.adapter_counts();
+            assert_eq!(adapters.get("ELM").copied(), Some(6323));
+            assert_eq!(adapters.get("KL").copied(), Some(2141));
+            assert_eq!(adapters.get("A3").copied(), Some(1323));
+            assert_eq!(adapters.get("A1").copied(), Some(808));
+            assert_eq!(adapters.get("P1").copied(), Some(493));
+            assert_eq!(adapters.get("3-PIN").copied(), Some(392));
+            let sx4 = data.find_vehicle("Suzuki SX4 2.0 DDiS").unwrap();
+            assert_eq!(sx4.ecus.len(), 8);
+            assert!(data.search("PROXI", 0).len() > 0);
+            assert!(!data.vehicles_with_adapter("A3", 0).is_empty());
+            assert_eq!(data.search("SX4", 0).len(), 2);
+            eprintln!(
+                "multiecuscan smoke: vehicles={} with_ecus={} ecus={} elm={} kl={}",
+                data.vehicles.len(),
+                data.vehicles_with_ecus(),
+                data.ecu_count(),
+                adapters.get("ELM").copied().unwrap_or(0),
+                adapters.get("KL").copied().unwrap_or(0)
+            );
+            break;
+        }
+        assert!(load_multiecuscan("/no-such-multiecuscan-dir").is_err());
+    }
+
+    #[test]
+    fn stellantis_obdb_new_models_and_simulator_smoke() {
+        for base in ["data/stellantis", "../../data/stellantis"] {
+            let dir = Path::new(base);
+            if !dir.is_dir() {
+                continue;
+            }
+            let repos = crate::obdb::load_obdb_repo_index(base).unwrap();
+            assert_eq!(repos.len(), 112);
+            let expected = [
+                ("FIAT-500", 65usize, 70usize),
+                ("FIAT-500e", 43, 280),
+                ("FIAT-Panda", 53, 58),
+                ("Opel-Corsa", 325, 557),
+            ];
+            for (name, commands, signals) in expected {
+                let repo = repos
+                    .iter()
+                    .find(|r| r.repo == name)
+                    .unwrap_or_else(|| panic!("missing OBDb repo {name}"));
+                assert_eq!(repo.file, "signalsets/v3/default.json");
+                assert_eq!(repo.commands, commands, "{name}");
+                assert_eq!(repo.signals, signals, "{name}");
+            }
+            let corsa = repos.iter().find(|r| r.repo == "Opel-Corsa").unwrap();
+            assert!(corsa.dids.contains(&"0xD402".to_string()));
+            let sim = crate::ddt4all_ecu::simulate_read_did(0x6A2, 0x682, 0xD402).unwrap();
+            assert!(!sim.is_empty());
+            let p500e = repos.iter().find(|r| r.repo == "FIAT-500e").unwrap();
+            assert!(p500e.dids.contains(&"0x1004".to_string()));
+            eprintln!(
+                "stellantis obdb smoke: repos={} corsa_cmds={} corsa_sigs={} sim={}B",
+                repos.len(),
+                corsa.commands,
+                corsa.signals,
+                sim.len()
             );
             break;
         }

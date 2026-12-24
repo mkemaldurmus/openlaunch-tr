@@ -124,7 +124,7 @@ flags:\n\
   oem-renault <oem_dir> obdb [renault_data_dir] [filter]  OBDb model signalsets (nested signalsets/v3 + legacy default.json)\n\
   oem-vag <vag_dir> [dtc <code> [auto9_dir] | obdb [filter] | ross-tech [filter] [limit] | community [filter] [limit] | flash [filter]]  VW Group catalog + VCDS/OBDb/Ross-Tech/VW-Flash scan (+ Automotive-9 VW DTC lookup)\n\
   oem-ford <ford_dir> [dtc <code> [auto9_dir]]       Ford/Mazda catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 Ford DTC lookup)\n\
-  oem-stellantis <dir> [dtc <code> [auto9_dir] | psa-ecu]  Fiat/Stellantis catalog + DBC/OBDb/Caruspex/DTC/PSA-ECU scan (+ Automotive-9 Fiat/Alfa/Chrysler/GM DTC lookup or PyPSADiag PSA ECU summaries)\n\
+  oem-stellantis <dir> [dtc <code> [auto9_dir] | psa-ecu | pacifica [filter] | ecmp [filter] | obdb [filter] | config-messer [filter] | arduino [filter] [limit] | multiecuscan [filter] [limit]]  Fiat/Stellantis catalog + OBDb/Messer/Arduino PSA/MultiECUScan/Pacifica/e-CMP/PSA-ECU scan (+ Automotive-9 DTC lookup)\n\
   oem-gm <gm_dir> [dtc <code> [auto9_dir]]          GM/Opel catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 GM DTC lookup)\n\
   oem-hyundai <dir> [dtc <code> [auto9_dir]]        Hyundai/Kia/Genesis catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 lookup when dictionary exists)\n\
   oem-toyota <dir> [dtc <code> [auto9_dir]]         Toyota/Lexus/Daihatsu catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 lookup when dictionary exists)\n\
@@ -2101,6 +2101,175 @@ fn run(parsed: &Parsed) -> Result<String> {
                     ("live".into(), Json::Array(live)),
                     ("filter".into(), Json::String(filter.to_string())),
                     ("dids".into(), Json::Array(dids)),
+                ])));
+            }
+            if args
+                .get(2)
+                .map(String::as_str)
+                .is_some_and(|a| a.eq_ignore_ascii_case("obdb"))
+            {
+                let filter = args
+                    .get(3)
+                    .map(String::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                let repos = openlaunch_core::obdb::load_obdb_repo_index(dir)?;
+                let matched: Vec<Json> = repos
+                    .iter()
+                    .filter(|r| filter.is_empty() || r.repo.to_ascii_lowercase().contains(&filter))
+                    .map(|r| r.to_json())
+                    .collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-stellantis".into())),
+                    ("mode".into(), Json::String("obdb".into())),
+                    ("root".into(), Json::String(dir.to_string())),
+                    ("filter".into(), Json::String(filter.clone())),
+                    ("repos_total".into(), Json::Number(repos.len() as f64)),
+                    ("count".into(), Json::Number(matched.len() as f64)),
+                    ("repos".into(), Json::Array(matched)),
+                ])));
+            }
+            if args
+                .get(2)
+                .map(String::as_str)
+                .is_some_and(|a| a.eq_ignore_ascii_case("config-messer"))
+            {
+                let filter = args.get(3).map(String::as_str).unwrap_or("");
+                let bundle = openlaunch_core::oem_stellantis::load_messer_bundle(dir)?;
+                let modules: Vec<Json> = bundle
+                    .zones
+                    .modules
+                    .iter()
+                    .map(|m| m.summary_json())
+                    .collect();
+                let platforms: Vec<Json> = bundle
+                    .bsi_open
+                    .platforms
+                    .iter()
+                    .map(|p| {
+                        Json::Object(vec![
+                            ("key".into(), Json::String(p.key.clone())),
+                            ("car".into(), Json::String(p.car.clone())),
+                            ("bus".into(), Json::String(p.bus.clone())),
+                            ("zones".into(), Json::Number(p.zones.len() as f64)),
+                            ("fields".into(), Json::Number(p.field_count() as f64)),
+                        ])
+                    })
+                    .collect();
+                let zone_matches = if filter.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    bundle.zones.search_fields(filter, 10)
+                };
+                let bsi_mapped_matches: Vec<Json> = if filter.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    bundle
+                        .bsi_mapped
+                        .search(filter, 10)
+                        .into_iter()
+                        .map(|p| p.to_json())
+                        .collect()
+                };
+                let bsi_open_matches = if filter.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    bundle.bsi_open.search_fields(filter, 10)
+                };
+                let dtc_matches: Vec<Json> = if filter.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    bundle
+                        .dtc
+                        .search(filter, 10)
+                        .into_iter()
+                        .map(|(code, desc)| {
+                            Json::Object(vec![
+                                ("code".into(), Json::String(code.to_string())),
+                                ("description".into(), Json::String(desc.to_string())),
+                            ])
+                        })
+                        .collect()
+                };
+                let dtc_detail = bundle
+                    .dtc
+                    .lookup(filter)
+                    .map(|s| Json::String(s.to_string()))
+                    .unwrap_or(Json::Null);
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-stellantis".into())),
+                    ("mode".into(), Json::String("config-messer".into())),
+                    ("root".into(), Json::String(dir.to_string())),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("summary".into(), bundle.summary_json()),
+                    ("modules".into(), Json::Array(modules)),
+                    ("platforms".into(), Json::Array(platforms)),
+                    ("zone_matches".into(), Json::Array(zone_matches)),
+                    ("bsi_mapped_matches".into(), Json::Array(bsi_mapped_matches)),
+                    ("bsi_open_matches".into(), Json::Array(bsi_open_matches)),
+                    ("dtc_matches".into(), Json::Array(dtc_matches)),
+                    ("dtc_detail".into(), dtc_detail),
+                ])));
+            }
+            if args
+                .get(2)
+                .map(String::as_str)
+                .is_some_and(|a| a.eq_ignore_ascii_case("arduino"))
+            {
+                let filter = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(20);
+                let dataset = openlaunch_core::oem_stellantis::load_arduino_psa_diag(dir)?;
+                let actuators: Vec<Json> = dataset
+                    .search_actuators(filter, limit)
+                    .into_iter()
+                    .map(|a| a.to_json())
+                    .collect();
+                let dtcs: Vec<Json> = dataset
+                    .search_dtcs(filter, limit)
+                    .into_iter()
+                    .map(|d| d.to_json())
+                    .collect();
+                let exact: Vec<Json> = dataset
+                    .dtc_lookup(filter)
+                    .into_iter()
+                    .map(|d| d.to_json())
+                    .collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-stellantis".into())),
+                    ("mode".into(), Json::String("arduino".into())),
+                    ("root".into(), Json::String(dir.to_string())),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("summary".into(), dataset.summary_json()),
+                    ("actuators".into(), Json::Array(actuators)),
+                    ("dtcs".into(), Json::Array(dtcs)),
+                    ("dtc_exact".into(), Json::Array(exact)),
+                ])));
+            }
+            if args
+                .get(2)
+                .map(String::as_str)
+                .is_some_and(|a| a.eq_ignore_ascii_case("multiecuscan"))
+            {
+                let filter = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(10);
+                let dataset = openlaunch_core::oem_stellantis::load_multiecuscan(dir)?;
+                let matched = dataset.search(filter, limit);
+                let vehicles: Vec<Json> = matched.iter().map(|v| v.to_json()).collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-stellantis".into())),
+                    ("mode".into(), Json::String("multiecuscan".into())),
+                    ("root".into(), Json::String(dir.to_string())),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("summary".into(), dataset.summary_json()),
+                    ("count".into(), Json::Number(vehicles.len() as f64)),
+                    ("vehicles".into(), Json::Array(vehicles)),
                 ])));
             }
             if args
@@ -9201,6 +9370,164 @@ mod tests {
             "oem-vag".into(),
             empty.to_string_lossy().to_string(),
             "flash".into(),
+        ];
+        assert!(run(&parsed).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn oem_stellantis_local_sources_cli() {
+        let tmp = std::env::temp_dir().join(format!(
+            "openlaunch-stellantis-sources-cli-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let root = tmp.join("stellantis");
+        let messer = root.join("stellantis-config-messer");
+        std::fs::create_dir_all(&messer).unwrap();
+        std::fs::create_dir_all(root.join("arduino-psa-diag").join("actuators")).unwrap();
+        std::fs::create_dir_all(root.join("arduino-psa-diag").join("dtc")).unwrap();
+        std::fs::create_dir_all(root.join("multiecuscan")).unwrap();
+        std::fs::create_dir_all(
+            root.join("obdb")
+                .join("Fiat-500")
+                .join("signalsets")
+                .join("v3"),
+        )
+        .unwrap();
+        std::fs::write(
+            messer.join("zones.json"),
+            r#"{"_info":"fixture","seedkey":{"sec1":[1,2,3]},
+               "modules":[{"id":"BSI","name":"Body","tx":"752","rx":"652","key":"B4E0",
+                 "traceability":"yes","byteOffset":0,
+                 "zones":[{"id":"2200","name":"Fuel","fields":[
+                   {"en":"Fuel mode","fi":"Poltto","byteStart":2,"mask":"FF","type":"enum",
+                    "options":[{"en":"A","fi":"","val":"00"}]}]}]}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            messer.join("bsi-mapped-params.json"),
+            r#"{"note":"n","root_read":"35","zones":{"B2":[
+               {"index":1,"len":1,"type":"bool","label":"Factory mode",
+                "values":[{"val":"00","en":"Inactive"},{"val":"01","en":"Active"}]}]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            messer.join("bsi-open-zones.json"),
+            r#"{"note":"n","platforms":{"OPEN":{"car":"BSI","bus":"KWP","zones":[
+               {"id":"80","name":"Telecoding","read":"2180","write":"3B80","fields":[
+                 {"en":"Diagnostic version","fi":"Diag","byteStart":16,"mask":"FF",
+                  "type":"enum","options":[]}]}]}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            messer.join("dtc.json"),
+            r#"{"8D0E":"sulkupainikkeen virtapiiri","01B":"tiedonsiirtoyhteys"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("arduino-psa-diag").join("actuators").join("TEST.md"),
+            "## Commands A\n| Command | Description |\n|--|--|\n| 22D4XX | Measures |\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("arduino-psa-diag").join("dtc").join("AAS_MMC.md"),
+            "# AAS DTC\n\n| Code | Detail |\n| - | - |\n| B2526 | Exterior front right sensor fault |\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("multiecuscan").join("supported_vehicles.json"),
+            r#"{"source":"https://multiecuscan.net","count":2,"vehicles":[
+              {"vehicle":"Home","ecus_raw":"Forum"},
+              {"vehicle":"Test Car","ecus_raw":"ECU A |INFO|DTC|PRM| KL 3-Pin ECU B |INFO|ACT| ELM A3"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("obdb")
+                .join("Fiat-500")
+                .join("signalsets")
+                .join("v3")
+                .join("default.json"),
+            r#"{"commands":[{"hdr":"7E0","cmd":{"22":"2001"},"signals":[{"id":"RPM","fmt":{"len":16,"div":4,"unit":"rpm"}}]}]}"#,
+        )
+        .unwrap();
+        let r = root.to_string_lossy().to_string();
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+
+        parsed.args = vec!["oem-stellantis".into(), r.clone(), "obdb".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"obdb\""), "{out}");
+        assert!(out.contains("\"repos_total\":1"), "{out}");
+        assert!(out.contains("\"repo\":\"Fiat-500\""), "{out}");
+        assert!(out.contains("\"commands\":1"), "{out}");
+        parsed.args = vec!["oem-stellantis".into(), r.clone(), "obdb".into(), "nope".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"count\":0"), "{out}");
+
+        parsed.args = vec!["oem-stellantis".into(), r.clone(), "config-messer".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"config-messer\""), "{out}");
+        assert!(out.contains("\"modules\":1"), "{out}");
+        assert!(out.contains("\"zones\":1"), "{out}");
+        assert!(out.contains("\"dtc\":{\"codes\":2}"), "{out}");
+        parsed.args = vec![
+            "oem-stellantis".into(),
+            r.clone(),
+            "config-messer".into(),
+            "fuel".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"zone_matches\":[{\"module\":\"BSI\""), "{out}");
+        assert!(out.contains("Fuel mode"), "{out}");
+        parsed.args = vec![
+            "oem-stellantis".into(),
+            r.clone(),
+            "config-messer".into(),
+            "8d0e".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"dtc_detail\":\"sulkupainikkeen virtapiiri\""), "{out}");
+        assert!(out.contains("\"code\":\"8D0E\""), "{out}");
+
+        parsed.args = vec![
+            "oem-stellantis".into(),
+            r.clone(),
+            "arduino".into(),
+            "measures".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"arduino\""), "{out}");
+        assert!(out.contains("\"actuators\":1"), "{out}");
+        assert!(out.contains("\"dtcs\":1"), "{out}");
+        assert!(out.contains("22D4XX"), "{out}");
+        parsed.args = vec![
+            "oem-stellantis".into(),
+            r.clone(),
+            "arduino".into(),
+            "b2526".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"dtc_exact\":[{\"ecu\":\"AAS_MMC\""), "{out}");
+        assert!(out.contains("Exterior front right sensor fault"), "{out}");
+
+        parsed.args = vec![
+            "oem-stellantis".into(),
+            r.clone(),
+            "multiecuscan".into(),
+            "test car".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"multiecuscan\""), "{out}");
+        assert!(out.contains("\"vehicles\":2"), "{out}");
+        assert!(out.contains("\"ecus\":2"), "{out}");
+        assert!(out.contains("\"count\":1"), "{out}");
+        assert!(out.contains("\"name\":\"ECU A\""), "{out}");
+        assert!(out.contains("\"adapters\":[\"ELM\",\"A3\"]"), "{out}");
+
+        parsed.args = vec![
+            "oem-stellantis".into(),
+            "/nonexistent-stellantis-sources".into(),
+            "obdb".into(),
         ];
         assert!(run(&parsed).is_err());
         let _ = std::fs::remove_dir_all(&tmp);

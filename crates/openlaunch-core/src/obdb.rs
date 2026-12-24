@@ -15,6 +15,8 @@ use crate::json::{self, Json};
 use crate::signals::{BitSignalDef, Endian, SignalDef};
 use crate::transport::{Error, Result, Transport};
 use crate::uds::UdsClient;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 /// One signal definition inside an OBDb command.
 #[derive(Clone, Debug, PartialEq)]
@@ -450,6 +452,151 @@ impl ObdbFile {
                     }))
         })
     }
+}
+
+/// One indexed OBDb model repository found under an `obdb/` tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObdbRepoEntry {
+    pub repo: String,
+    /// Repository-relative path of the parsed signalset file.
+    pub file: String,
+    pub commands: usize,
+    pub signals: usize,
+    /// Signals convertible to byte-aligned [`SignalDef`]s.
+    pub converted: usize,
+    pub mode22: usize,
+    /// Unique Mode-`0x22` DIDs in first-seen order (`0xXXXX`).
+    pub dids: Vec<String>,
+}
+
+impl ObdbRepoEntry {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("repo".into(), Json::String(self.repo.clone())),
+            ("file".into(), Json::String(self.file.clone())),
+            ("commands".into(), Json::Number(self.commands as f64)),
+            ("signals".into(), Json::Number(self.signals as f64)),
+            ("converted".into(), Json::Number(self.converted as f64)),
+            ("mode22".into(), Json::Number(self.mode22 as f64)),
+            ("dids".into(), Json::Number(self.dids.len() as f64)),
+        ])
+    }
+}
+
+/// Find the lexicographically first `default.json` under one repo dir.
+fn find_repo_default_json(dir: &Path) -> Option<PathBuf> {
+    let mut found = Vec::new();
+    fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        paths.sort();
+        for path in paths {
+            if path.is_file() {
+                if path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("default.json"))
+                {
+                    found.push(path);
+                }
+            } else if path.is_dir() {
+                walk(&path, found);
+            }
+        }
+    }
+    walk(dir, &mut found);
+    found.sort();
+    found.into_iter().next()
+}
+
+/// Index all OBDb model repositories under `root` (finds an `obdb`
+/// subdirectory, or treats `root` as the `obdb` directory when it is named
+/// `obdb`). Each immediate subdirectory is one model repo; its sorted first
+/// `default.json` (nested `signalsets/v3/` or legacy top level) is parsed
+/// with [`ObdbFile::parse`]. Malformed files yield zero counts but keep the
+/// repo entry. Missing directory is `Error::Io`.
+pub fn load_obdb_repo_index(root: &str) -> Result<Vec<ObdbRepoEntry>> {
+    let base = Path::new(root);
+    if !base.is_dir() {
+        return Err(Error::Io(format!("stat {root}: not a directory")));
+    }
+    let obdb_dir = if base.join("obdb").is_dir() {
+        base.join("obdb")
+    } else if base
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("obdb"))
+    {
+        base.to_path_buf()
+    } else {
+        return Err(Error::Io(format!("obdb directory not found under {root}")));
+    };
+    let entries = fs::read_dir(&obdb_dir)
+        .map_err(|e| Error::Io(format!("read_dir {}: {e}", obdb_dir.display())))?;
+    let mut dirs: Vec<(String, PathBuf)> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir())
+        .map(|p| {
+            (
+                p.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                p,
+            )
+        })
+        .collect();
+    dirs.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out = Vec::new();
+    for (repo, dir) in dirs {
+        let Some(default_json) = find_repo_default_json(&dir) else {
+            continue;
+        };
+        let rel = default_json
+            .strip_prefix(&dir)
+            .unwrap_or(&default_json)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let parsed = fs::read(&default_json).ok().and_then(|bytes| {
+            let text = match String::from_utf8(bytes) {
+                Ok(text) => text,
+                Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+            };
+            ObdbFile::parse(&text).ok()
+        });
+        let mut commands = 0usize;
+        let mut signals = 0usize;
+        let mut converted = 0usize;
+        let mut mode22 = 0usize;
+        let mut dids: Vec<String> = Vec::new();
+        if let Some(file) = parsed {
+            commands = file.commands.len();
+            for command in &file.commands {
+                signals += command.signals.len();
+                converted += command.to_signal_defs().len();
+                if command.mode == 0x22 {
+                    mode22 += 1;
+                    if let Some(did) = command.did() {
+                        let hex = format!("0x{did:04X}");
+                        if !dids.contains(&hex) {
+                            dids.push(hex);
+                        }
+                    }
+                }
+            }
+        }
+        out.push(ObdbRepoEntry {
+            repo,
+            file: rel,
+            commands,
+            signals,
+            converted,
+            mode22,
+            dids,
+        });
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
