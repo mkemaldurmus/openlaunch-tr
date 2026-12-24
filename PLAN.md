@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **HEAD:** `b5282ce` · **Tests:** 161 core + 12 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 163 core + 13 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 
@@ -22,10 +22,12 @@ milestone and keep the numbers honest.
   downloads. Large data (`ddt4all` `ecu.zip`, OBDex YAMLs) stays local under
   `data/` (gitignored) and is never redistributed.
 - **Safety:** `--mode sim` allows write tests (DTC clear, write DID, routines).
-  `--mode real` is read-only, enforced in core: UDS `0x19/0x22/0x3E` and OBD
-  modes `01/02/03/06/07/09/0A` allowed; everything else blocked (including OBD
-  Mode 04 clear and all UDS write/control services). Unsafe-write stays an open
-  user decision, not implemented.
+  `--mode real` is read-only, enforced in core: UDS `0x19/0x21/0x22/0x3E` and
+  OBD modes `01/02/03/06/07/09/0A` allowed (`0x21` = ReadDataByLocalIdentifier,
+  read-only by definition, used by legacy KWP ECUs and OBDb Leaf records);
+  everything else blocked (including OBD Mode 04 clear and all UDS
+  write/control services). Unsafe-write stays an open user decision, not
+  implemented.
 - **Working loop:** verify previous step (tests + CI + smoke) → TDD red →
   implement → green → simulator smoke → README/CI → commit+push → verify CI on
   both Linux and Windows.
@@ -50,10 +52,10 @@ milestone and keep the numbers honest.
 | Module | Role |
 | :--- | :--- |
 | `brands.rs` | 10 brand packs, 8–9 ECUs each (Renault/Dacia, Fiat/Stellantis, Ford, VAG, Hyundai, Kia, Toyota, Opel, BMW, Mercedes); indices 0–2 stable |
-| `transport.rs` | `Transport` trait, `Frame`, `SafetyMode`, `Error` |
+| `transport.rs` | `Transport` trait, `Frame`, `SafetyMode` (real-mode read list incl. `0x21`), `Error` |
 | `isotp.rs` | ISO 15765-2 classic + CAN FD (escape SF, 62/63-byte FF/CF, >4095 escape); `Reassembler` |
 | `uds.rs` | `UdsClient` (used by every command/scanner), sessions, SecurityAccess + custom key deriver, DID read/write, DTC records, routines; `DtcRecord` with snapshot/extended + OBDex fields |
-| `sim.rs` | `MockTransport`: 10 brands × 8–9 ECUs, session/security gating (seed `12 34 56 78`, key `B7 6E F3 22`), writable DID `F199`, 21 routines, 12 signal DIDs with tick drift, OBD handler (39 Mode 01 PIDs, Mode 06 table) |
+| `sim.rs` | `MockTransport`: 10 brands × 8–9 ECUs, session/security gating (seed `12 34 56 78`, key `B7 6E F3 22`), writable DID `F199`, 21 routines, 12 signal DIDs with tick drift, OBD handler (39 Mode 01 PIDs, Mode 06 table), synthetic `0x21 61` record (79.95 %) |
 | `obd.rs` | SAE J1979 client: Modes 01/02/03/04/07/09/0A, PID table/decoders, supported-PID bitmap walk, readiness, freeze frame, VIN/CalID/CVN; Mode $06 fixed-point codec |
 | `dtc.rs` | SAE J2012 + UDS 3-byte DTC codecs; EN table (151 codes) + TR table (151 codes, set-equality tested); `describe_tr_enriched` (builtin TR → OBDex EN title → generic TR); FTB names EN/TR |
 | `actuation.rs` | 10 actuators via UDS `0x2F` IO control |
@@ -72,7 +74,7 @@ milestone and keep the numbers honest.
 | `seedkey.rs` + `psa_keys.inc` | 15 seed-key algos (13 UnlockECU MIT ports, PSA transform GPL-3.0, internal `sim`); 139-entry PSA per-ECU app-key table |
 | `ddt4all.rs` | ddt4all `projects.json` importer |
 | `ddt4all_ecu.rs` | ddt4all XML/JSON ECU importer, `ImportedTransport` simulator, `EcuIndex` auto-ident (5,674 files in ~39 s), guided `run_service_request` |
-| `obdb.rs` | OBDb signalset importer (Mode $22, bit signals, `battery_signals`) |
+| `obdb.rs` | OBDb signalset importer (Mode $22 + any-mode `request_payload`/`read_live_command`, bit signals, `battery_signals`, `live_command_matching`) |
 | `obdex.rs` | OBDex enriched YAML importer + lookup (9,533 entries) |
 | `odx.rs` | ODX-D importer skeleton: base-variant, DATA-OBJECT-PROP (LINEAR compu, units), requests/responses/services, payload builder, `run_service` guided execution, routine extraction |
 
@@ -146,6 +148,13 @@ milestone and keep the numbers honest.
 - [x] OBDb importer (verified on real Chevrolet Bolt file: 317 commands,
       318 signals) + `battery_signals` (verified on OBDb/Nissan-Leaf:
       130 commands, 309 signals, 111 converted, `LEAF_HVBAT_SOH` found).
+- [x] OBDb live read for any service mode: `obdb::read_live_command` sends
+      the command payload (`22 …`, `21 61`, …), checks the positive SID
+      echo and decodes after the echoed header; `live-obdb` picks the
+      command from a signal filter (falling back to the command's own
+      `hdr` when it is not a pack ECU id), Mode `0x21 61` Leaf SOH decodes
+      to 79.95 % (real Leaf test-case payload; simulator answers a
+      synthetic record); Mode `0x21` added to the real-mode read allowlist.
 - [x] OBDex YAML importer (9,533 codes) + DTC enrichment + health/HTML guide
       lines.
 - [x] ODX-D importer skeleton (grounded in `mercedes-benz/odxtools` somersault
@@ -160,8 +169,9 @@ milestone and keep the numbers honest.
 - [x] Linux job: tests + CLI/web/DoIP/ELM/vcan smokes + artifacts.
 - [x] Windows job: tests + release build + CLI smoke (includes cfg(windows)
       serial and J2534 FFI compile coverage).
-- [x] Latest verified run: commit `b5282ce` → run `51476300993` success
-      (Linux + Windows).
+- [x] Every pushed milestone verified green on Linux + Windows
+      (`gh run watch <id> --exit-status`), most recently the OBDb Mode `0x21`
+      live-read milestone.
 
 ---
 
@@ -210,7 +220,7 @@ v04.04 headers, filter format cross-checked against MIT-licensed
 | Actuator tests (bi-directional) | ✅ have | 10 actuators via `0x2F` |
 | ECU coding / write DID | ✅ sim | real mode read-only by design |
 | Imported brand data (ddt4all / OBDb / ODX) | ✅ have | ddt4all huge local DB, OBDb EV profile, ODX skeleton |
-| EV battery health (SOH) | 🟡 partial | Leaf profile imported + `battery_signals` summary; Mode `0x21` SOH not live-readable yet |
+| EV battery health (SOH) | 🟡 partial | Leaf profile imported + `battery_signals`; Mode `0x21` SOH live-readable via `live-obdb` (sim answers synthetic 79.95 %). Other EVs not imported (Nexon unlicensed, CanZE stale/unclear) |
 | J2534 Pass-Thru | 🟡 code-complete, **unproven** | never run against a real DLL/vehicle; classic 04.04 only (no v05 pointer-buffer ABI) |
 | ELM/STN real adapter | 🟡 code-complete, **unproven** | serial + TCP; KWP/ISO9141 paths fake-ELM tested only |
 | DoIP | ✅ have | plain TCP ISO 13400; TLS + UDS `0x29` consciously out of std-only scope |
@@ -224,12 +234,7 @@ v04.04 headers, filter format cross-checked against MIT-licensed
 ## 6. Prioritized backlog (next steps)
 
 ### P0 — simulator-side, no hardware, no big downloads
-1. **EV SOH reading: OBDb Mode `0x21` support** (small)
-   - Generalize `ObdbCommand` live read beyond `0x22` (Leaf `LEAF_HVBAT_SOH`
-     is `cmd {"21":"61"}`, currently catalogued only). Needs: payload builder
-     for the command's mode/bytes, response offset handling, and a fixture
-     test. Simulator response can be a scripted fake transport in tests.
-2. **Caruspex engineering patterns** (small, report priority #4)
+1. **Caruspex engineering patterns** (small, report priority #4)
    - Unconfirmed/provenance marks for data not verified against a real car
      (JSON field + HTML badge + web display).
    - Optional pending-DTC monitor during `obd-live` (poll Mode 07 every N
@@ -237,20 +242,25 @@ v04.04 headers, filter format cross-checked against MIT-licensed
    - 4-step guided battery/alternator test (resting, cranking dip, idle
      charging, loaded charging) using Mode 01 PID `0x42` control-module
      voltage, simulator-backed with deterministic voltage steps.
-3. **Web live chart** (small-medium)
+2. **Web live chart** (small-medium)
    - Canvas sparkline for `live`/`obd-live` sample arrays in the embedded web
      UI (parity with PAD9 live-data graphs); pure JS, no deps.
-4. **OBDex Turkish expansion** (medium, incremental)
+3. **OBDex Turkish expansion** (medium, incremental)
    - Grow builtin TR table in batches (already 151 codes); use OBDex EN+DE
      context; keep EN/TR set-equality tests. Optional `tr` field in OBDex
      importer when local YAML has one.
-5. **ODX-D depth** (medium)
+4. **ODX-D depth** (medium)
    - TEXTTABLE compu-methods, response parameter truncation rules,
      variant inheritance, reading an unpacked `.pdx` directory (and optionally
      invoking system `unzip` for `.pdx` — no Rust crate).
-6. **KWP1281 (legacy VAG)** (medium-large)
+5. **KWP1281 (legacy VAG)** (medium-large)
    - Blueprint Step 7 (KKL 409.1 cable). Needs research/verification before
      coding; mark clearly as unverified protocol implementation until tested.
+6. **Health imported OBDb for non-$22 commands** (small)
+   - `health --ecu-file` still picks the first Mode-$22 command only; thread
+     `read_live_command` through `read_imported_obdb_live` so profiles whose
+     matching command is `0x21` (Leaf SOH on 0x79B) show up in the imported
+     health section too.
 
 ### P1 — hardware validation (blocked until adapter/DLL/vehicle exists)
 - Run `--elm /dev/ttyUSB0@115200` against a real vLinker FS/OBDLink adapter;
@@ -301,7 +311,8 @@ next backlog item.
 
 ## 8. Immediate next move
 
-Start at **P0 #1** (OBDb Mode `0x21` live support for Leaf SOH), then
-**P0 #2** (Caruspex patterns), **P0 #3** (web live chart), each with TDD red →
-green, simulator/fixture smoke, README + CI updates, commit+push, and both-OS
-CI verification. Everything P1 waits on physical hardware.
+OBDb Mode `0x21` live support is done. Next: **Caruspex patterns** (P0 #1:
+unconfirmed marks, pending-DTC monitor, 4-step battery/alternator test), then
+**web live chart** (P0 #2), each with TDD red → green, simulator/fixture
+smoke, README + CI updates, commit+push, and both-OS CI verification.
+Everything P1 waits on physical hardware.
