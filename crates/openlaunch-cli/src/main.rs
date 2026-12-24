@@ -121,6 +121,7 @@ flags:\n\
   oem-vehicle <dir> <code|name> [max_functions]      OEM vehicle detail: ECUs, linked ECU files, guided OEM routines\n\
   oem-renault <oem_dir> [all|model_id|code] [renault_data_dir]  Renault/Dacia Tier A catalog + simulator verification (+ external data summary)\n\
   oem-renault <oem_dir> dtc <code> [canze_dir]       CanZE EV DTC lookup (Renault Zoe/Twingo/Twizy)\n\
+  oem-renault <oem_dir> obdb [renault_data_dir] [filter]  OBDb model signalsets (nested signalsets/v3 + legacy default.json)\n\
   oem-vag <vag_dir> [dtc <code> [auto9_dir] | obdb [filter] | ross-tech [filter] [limit] | community [filter] [limit] | flash [filter]]  VW Group catalog + VCDS/OBDb/Ross-Tech/VW-Flash scan (+ Automotive-9 VW DTC lookup)\n\
   oem-ford <ford_dir> [dtc <code> [auto9_dir]]       Ford/Mazda catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 Ford DTC lookup)\n\
   oem-stellantis <dir> [dtc <code> [auto9_dir] | psa-ecu]  Fiat/Stellantis catalog + DBC/OBDb/Caruspex/DTC/PSA-ECU scan (+ Automotive-9 Fiat/Alfa/Chrysler/GM DTC lookup or PyPSADiag PSA ECU summaries)\n\
@@ -1234,39 +1235,13 @@ fn oem_renault_external_json(ext_dir: &str) -> Result<Json> {
     } else {
         Json::Null
     };
-    let mut obdb: Vec<Json> = Vec::new();
-    let obdb_dir = root.join("obdb");
-    if let Ok(entries) = std::fs::read_dir(&obdb_dir) {
-        let mut dirs: Vec<std::path::PathBuf> = entries
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.is_dir())
-            .collect();
-        dirs.sort();
-        for dir in dirs {
-            let Some(repo) = dir.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            let Ok(text) = std::fs::read_to_string(dir.join("default.json")) else {
-                continue;
-            };
-            let Ok(file) = openlaunch_core::obdb::ObdbFile::parse(&text) else {
-                continue;
-            };
-            let commands = file.commands.len();
-            let signals: usize = file.commands.iter().map(|c| c.signals.len()).sum();
-            let converted: usize = file
-                .commands
-                .iter()
-                .map(|c| c.to_signal_defs().len())
-                .sum();
-            obdb.push(Json::Object(vec![
-                ("repo".into(), Json::String(repo.to_string())),
-                ("commands".into(), Json::Number(commands as f64)),
-                ("signals".into(), Json::Number(signals as f64)),
-                ("converted".into(), Json::Number(converted as f64)),
-            ]));
-        }
-    }
+    let obdb: Vec<Json> = root
+        .join("obdb")
+        .is_dir()
+        .then(|| openlaunch_core::oem_renault::load_renault_obdb(&root.to_string_lossy()))
+        .transpose()?
+        .map(|repos| repos.iter().map(|r| r.to_json()).collect())
+        .unwrap_or_default();
     let caruspex_files = if root.join("caruspex").is_dir() {
         std::fs::read_dir(root.join("caruspex"))
             .map(|it| {
@@ -1549,6 +1524,38 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .map(String::as_str)
                 .ok_or_else(|| Error::Protocol(format!("missing ddt4all OEM dir\n{USAGE}")))?;
             let query = args.get(2).map(String::as_str).unwrap_or("all");
+            if query.eq_ignore_ascii_case("obdb") {
+                let renault_dir = args
+                    .get(3)
+                    .map(String::as_str)
+                    .unwrap_or("data/renault");
+                let filter = args
+                    .get(4)
+                    .map(String::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                let repos =
+                    openlaunch_core::oem_renault::load_renault_obdb(renault_dir)?;
+                let matched: Vec<Json> = repos
+                    .iter()
+                    .filter(|r| {
+                        filter.is_empty()
+                            || r.repo.to_ascii_lowercase().contains(&filter)
+                            || r.file.to_ascii_lowercase().contains(&filter)
+                    })
+                    .map(|r| r.to_json())
+                    .collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-renault".into())),
+                    ("mode".into(), Json::String("obdb".into())),
+                    ("dir".into(), Json::String(renault_dir.to_string())),
+                    ("filter".into(), Json::String(filter.clone())),
+                    ("repos_total".into(), Json::Number(repos.len() as f64)),
+                    ("count".into(), Json::Number(matched.len() as f64)),
+                    ("repos".into(), Json::Array(matched)),
+                ])));
+            }
             let cat = load_oem(parsed, dir)?;
             if query.eq_ignore_ascii_case("dtc") {
                 let code = args.get(3).map(String::as_str).ok_or_else(|| {
@@ -8854,6 +8861,13 @@ mod tests {
         std::fs::create_dir_all(&ecu_dir).unwrap();
         std::fs::create_dir_all(ext.join("canze").join("ZOE")).unwrap();
         std::fs::create_dir_all(ext.join("obdb").join("Renault-ZOE")).unwrap();
+        std::fs::create_dir_all(
+            ext.join("obdb")
+                .join("Renault-Megane")
+                .join("signalsets")
+                .join("v3"),
+        )
+        .unwrap();
         std::fs::create_dir_all(ext.join("caruspex")).unwrap();
         std::fs::write(
             root.join("projects.json"),
@@ -8895,6 +8909,15 @@ mod tests {
             r#"{"commands":[{"hdr":"743","cmd":{"22":"0207"},"signals":[{"id":"ZOE_ODO_CLU","name":"Odometer","fmt":{"len":24,"max":16777215,"unit":"kilometers"}}]}]}"#,
         )
         .unwrap();
+        std::fs::write(
+            ext.join("obdb")
+                .join("Renault-Megane")
+                .join("signalsets")
+                .join("v3")
+                .join("default.json"),
+            r#"{"commands":[{"hdr":"740","cmd":{"22":"0100"},"signals":[{"id":"MEGANE_STEER_ANGLE","name":"Steering angle","fmt":{"len":16,"unit":"degrees"}}]}]}"#,
+        )
+        .unwrap();
         std::fs::write(ext.join("caruspex").join("renault.csv"), "# header\n").unwrap();
         let d = root.to_string_lossy().to_string();
         let e = ext.to_string_lossy().to_string();
@@ -8934,10 +8957,39 @@ mod tests {
         assert!(out.contains("\"external\":{\"dir\""), "{out}");
         assert!(out.contains("\"total_dtcs\":2"), "{out}");
         assert!(
-            out.contains("\"obdb\":[{\"repo\":\"Renault-ZOE\",\"commands\":1,\"signals\":1,\"converted\":1}]"),
+            out.contains("\"obdb\":[{\"repo\":\"Renault-Megane\",\"file\":\"signalsets/v3/default.json\",\"commands\":1,\"signals\":1,\"converted\":1,\"mode22\":1,\"dids\":1},{\"repo\":\"Renault-ZOE\",\"file\":\"default.json\",\"commands\":1,\"signals\":1,\"converted\":1,\"mode22\":1,\"dids\":1}]"),
             "{out}"
         );
         assert!(out.contains("\"caruspex_files\":1"), "{out}");
+
+        parsed.args = vec![
+            "oem-renault".into(),
+            d.clone(),
+            "obdb".into(),
+            e.clone(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"obdb\""), "{out}");
+        assert!(out.contains("\"repos_total\":2"), "{out}");
+        assert!(out.contains("\"repo\":\"Renault-Megane\""), "{out}");
+        parsed.args = vec![
+            "oem-renault".into(),
+            d.clone(),
+            "obdb".into(),
+            e.clone(),
+            "megane".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"count\":1"), "{out}");
+        assert!(out.contains("signalsets/v3/default.json"), "{out}");
+        assert!(!out.contains("Renault-ZOE"), "{out}");
+        parsed.args = vec![
+            "oem-renault".into(),
+            d.clone(),
+            "obdb".into(),
+            "/nonexistent-renault-data-dir".into(),
+        ];
+        assert!(run(&parsed).is_err());
 
         parsed.args = vec![
             "oem-renault".into(),

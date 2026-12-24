@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 374 core + 51 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 375 core + 51 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 **Active OEM content depth goal (2026-12-24):** brand-by-brand model/ECU/DTC/function depth with a brand gate + parallel research/subagents — see §10–§11 and `VEHICLE_COVERAGE.md`.
@@ -1168,7 +1168,7 @@ yüzdeler:** `VEHICLE_COVERAGE.md`.
 
 | Metrik | Değer |
 | :--- | :--- |
-| Son test | **374 core + 51 CLI** yeşil; WP4 15/15 grup: #1 Renault/Dacia (Tier A 23/23 sim) + #2 VW (36 model) + #3 Stellantis (50 model) + #5 GM/Opel (30 model) + #6 Hyundai/Kia (37 model) + #7 Toyota/Lexus (28 model) + #8 Mercedes/Smart (22 model, 5/5 bağlı model sim) + #9 BMW/MINI (28 model) + #10 Nissan/Infiniti (47 model, 18/20 bağlı model sim) + #11 Honda/Acura (26 model) + #12 Mitsubishi (18 model) + #13 Lada/VAZ (19 model, 4/5 bağlı model sim) + #15a Global (49 model) + #15b Rising (46 model) + #14 EV (11 model, 428 batarya sinyali) + #4 Ford/Mazda (22 model) |
+| Son test | **375 core + 51 CLI** yeşil; WP4 15/15 grup: #1 Renault/Dacia (Tier A 23/23 sim) + #2 VW (36 model) + #3 Stellantis (50 model) + #5 GM/Opel (30 model) + #6 Hyundai/Kia (37 model) + #7 Toyota/Lexus (28 model) + #8 Mercedes/Smart (22 model, 5/5 bağlı model sim) + #9 BMW/MINI (28 model) + #10 Nissan/Infiniti (47 model, 18/20 bağlı model sim) + #11 Honda/Acura (26 model) + #12 Mitsubishi (18 model) + #13 Lada/VAZ (19 model, 4/5 bağlı model sim) + #15a Global (49 model) + #15b Rising (46 model) + #14 EV (11 model, 428 batarya sinyali) + #4 Ford/Mazda (22 model) |
 | WP0 öncesi temel | `d4c9b06`, 260 core + 28 CLI, 1217 TR kod; Linux+Windows CI `51566839703` ✅ |
 | ddt4all `projects.json` | 185 anahtar = `All` + **184 proje** = **179 gerçek araç + 5 eğitim/test** |
 | ddt4all `ecu-json` | **5.673 ECU JSON (3,69 GB)** + **`db.json` manifesti (5.673 kayıt, 10,15 MB)**, 5.666 dosyada istek, 0 atlandı, **4.137.982 request**, **9.953.323 data**, **93.892 rutin**, **2.752.793 DID okuma**, **58.733 autoidents** |
@@ -1615,6 +1615,19 @@ gitignored):
 *(Ayrıca yalnız referans olan hafif depolar: `bri3d/mcd-diag-rs`, `NinjaStyle82/dtcsweep`, `kartoffelpflanze/ODIS-project-explorer`, `emdzej/ediabasx`. `gon7187/techstream` içindeki `native-operations.json` araç PID/DID verisi değil DLL analiz çıktısı olduğu için elendi. Güncel `ddt4all` topluluk `ecu.zip` paylaşımları için `cedricp/ddt4all` Discussions #912, #1494 ve #1853 kalıcı referans olarak kaydedildi.)*
 
 **WP8 uygulama günlüğü (2026-12-24):**
+- **WP8.2 — Renault/Dacia OBDb yeni 9 model (`data/renault/obdb/`) — ✅ tamamlandı:**
+  `oem_renault::load_renault_obdb` (`RenaultObdbRepo`: repo, relatif dosya,
+  komut/sinyal/dönüştürülebilir sinyal, `0x22` komut + tekil DID) hem
+  `signalsets/v3/default.json` hem eski kök `default.json` düzenini tarar;
+  19 repo/5.252 komut/7.482 sinyal (yeni 9 Türkiye modeli: Megane, Captur,
+  Trafic, Scenic, Twingo, Duster, Sandero, Spring, Dokker → 2.908 komut/3.688
+  sinyal). `oem-renault ... all <renault_data_dir>` dış özeti tüm repoları
+  kapsar; CLI `oem-renault <oem_dir> obdb [renault_data_dir] [filter]`.
+  Simülatör smoke: Megane `0x740/0x760` DID `0x0100` ve Duster `0x748/0x750`
+  DID `0x3001` `simulate_read_did` yanıtı. Test:
+  `load_renault_obdb_nested_and_legacy_repos` + güncel
+  `real_data_tier_a_smoke` / `oem_renault_cli_report_and_dtc`. Suite
+  **375 core + 51 CLI**.
 - **WP8.1 — VAG yeni kaynaklar (`data/vag/`) — ✅ tamamlandı:** `oem_vag.rs`
   `scan_vag_dir` OBDb `default.json` sayımı (90 repo/52.218 komut/58.373 sinyal)
   + `load_vag_obdb_index`; `parse_ross_tech_fault_codes` /

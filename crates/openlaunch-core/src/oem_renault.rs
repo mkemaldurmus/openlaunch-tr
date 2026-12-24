@@ -18,6 +18,7 @@ use crate::ddt4all_ecu::{
     run_service_request, EcuDatabase, EcuRequestDef, ImportedRun, ImportedTransport, ServiceAction,
 };
 use crate::json::Json;
+use crate::obdb::ObdbFile;
 use crate::oem::OemCatalog;
 use crate::transport::{Error, Result, SafetyMode};
 use crate::uds::UdsClient;
@@ -912,6 +913,156 @@ pub fn canze_dtc_lookup(dir: &str, code: &str) -> Result<Vec<(String, String, St
     Ok(out)
 }
 
+/// One Renault/Dacia OBDb model repository (`signalsets/v3/default.json` or
+/// legacy top-level `default.json`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenaultObdbRepo {
+    pub repo: String,
+    /// Repository-relative path of the parsed signalset file.
+    pub file: String,
+    pub commands: usize,
+    pub signals: usize,
+    /// Signals convertible to byte-aligned [`crate::signals::SignalDef`]s.
+    pub converted: usize,
+    /// Mode-`0x22` commands and their unique DIDs (sorted, first-seen).
+    pub mode22: usize,
+    pub dids: Vec<String>,
+}
+
+impl RenaultObdbRepo {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("repo".into(), Json::String(self.repo.clone())),
+            ("file".into(), Json::String(self.file.clone())),
+            ("commands".into(), Json::Number(self.commands as f64)),
+            ("signals".into(), Json::Number(self.signals as f64)),
+            ("converted".into(), Json::Number(self.converted as f64)),
+            ("mode22".into(), Json::Number(self.mode22 as f64)),
+            ("dids".into(), Json::Number(self.dids.len() as f64)),
+        ])
+    }
+}
+
+/// Recursively locate the lexicographically first `default.json` under one
+/// OBDb repo directory (deterministic across `signalsets/v3/` nesting).
+fn find_repo_default_json(dir: &Path) -> Option<PathBuf> {
+    let mut found = Vec::new();
+    fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        paths.sort();
+        for path in paths {
+            if path.is_file() {
+                if path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("default.json"))
+                {
+                    found.push(path);
+                }
+            } else if path.is_dir() {
+                walk(&path, found);
+            }
+        }
+    }
+    walk(dir, &mut found);
+    found.sort();
+    found.into_iter().next()
+}
+
+/// Load the Renault/Dacia OBDb corpus under `root` (expects an `obdb`
+/// component directory, or `root` itself when it is named `obdb`). Each
+/// immediate subdirectory is one model repo; its sorted first `default.json`
+/// is parsed with [`ObdbFile::parse`]. Malformed files yield zero counts but
+/// keep the repo entry. Missing `root` is `Error::Io`.
+pub fn load_renault_obdb(root: &str) -> Result<Vec<RenaultObdbRepo>> {
+    let base = Path::new(root);
+    if !base.is_dir() {
+        return Err(Error::Io(format!("stat {root}: not a directory")));
+    }
+    let obdb_dir = if base.join("obdb").is_dir() {
+        base.join("obdb")
+    } else if base
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("obdb"))
+    {
+        base.to_path_buf()
+    } else {
+        return Err(Error::Io(format!(
+            "obdb directory not found under {root}"
+        )));
+    };
+    let entries = fs::read_dir(&obdb_dir)
+        .map_err(|e| Error::Io(format!("read_dir {}: {e}", obdb_dir.display())))?;
+    let mut dirs: Vec<(String, PathBuf)> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir())
+        .map(|p| {
+            (
+                p.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                p,
+            )
+        })
+        .collect();
+    dirs.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out = Vec::new();
+    for (repo, dir) in dirs {
+        let Some(default_json) = find_repo_default_json(&dir) else {
+            continue;
+        };
+        let rel = default_json
+            .strip_prefix(&dir)
+            .unwrap_or(&default_json)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let parsed = fs::read(&default_json)
+            .ok()
+            .and_then(|bytes| {
+                let text = match String::from_utf8(bytes) {
+                    Ok(text) => text,
+                    Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+                };
+                ObdbFile::parse(&text).ok()
+            });
+        let mut commands = 0usize;
+        let mut signals = 0usize;
+        let mut converted = 0usize;
+        let mut mode22 = 0usize;
+        let mut dids: Vec<String> = Vec::new();
+        if let Some(file) = parsed {
+            commands = file.commands.len();
+            for command in &file.commands {
+                signals += command.signals.len();
+                converted += command.to_signal_defs().len();
+                if command.mode == 0x22 {
+                    mode22 += 1;
+                    if let Some(did) = command.did() {
+                        let hex = format!("0x{did:04X}");
+                        if !dids.contains(&hex) {
+                            dids.push(hex);
+                        }
+                    }
+                }
+            }
+        }
+        out.push(RenaultObdbRepo {
+            repo,
+            file: rel,
+            commands,
+            signals,
+            converted,
+            mode22,
+            dids,
+        });
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1554,13 +1705,127 @@ mod tests {
         }
         let obdb_dir = data_dir.join("renault/obdb");
         if obdb_dir.is_dir() {
-            let count = std::fs::read_dir(&obdb_dir)
-                .unwrap()
-                .filter_map(|e| e.ok())
-                .filter(|e| e.path().join("default.json").is_file())
-                .count();
-            assert_eq!(count, 6);
-            eprintln!("obdb repos: {}", count);
+            let repos = load_renault_obdb(&data_dir.join("renault").to_string_lossy()).unwrap();
+            assert_eq!(repos.len(), 19);
+            let commands: usize = repos.iter().map(|r| r.commands).sum();
+            let signals: usize = repos.iter().map(|r| r.signals).sum();
+            assert_eq!(commands, 5252);
+            assert_eq!(signals, 7482);
+            let new_models = [
+                "Renault-Megane",
+                "Renault-Captur",
+                "Renault-Trafic",
+                "Renault-Scenic",
+                "Renault-Twingo",
+                "Dacia-Duster",
+                "Dacia-Sandero",
+                "Dacia-Spring",
+                "Dacia-Dokker",
+            ];
+            let mut new_commands = 0usize;
+            let mut new_signals = 0usize;
+            for repo in new_models {
+                let entry = repos
+                    .iter()
+                    .find(|r| r.repo == repo)
+                    .unwrap_or_else(|| panic!("missing OBDb repo {repo}"));
+                assert!(entry.commands > 0, "{repo} has no commands");
+                assert!(entry.file.ends_with("signalsets/v3/default.json"), "{repo}: {}", entry.file);
+                assert!(entry.mode22 > 0, "{repo} has no 0x22 commands");
+                new_commands += entry.commands;
+                new_signals += entry.signals;
+            }
+            assert_eq!(new_commands, 2908);
+            assert_eq!(new_signals, 3688);
+            let legacy = repos.iter().find(|r| r.repo == "Renault-ZOE").unwrap();
+            assert_eq!(legacy.file, "default.json");
+            assert!(legacy.dids.contains(&"0x0207".to_string()));
+            // Simulator smoke over parsed OBDb identifiers (DID 0x0100/
+            // Megane hdr 0x740/rax 0x760; Duster 0x3001 hdr 0x748).
+            let meg = repos.iter().find(|r| r.repo == "Renault-Megane").unwrap();
+            assert!(meg.dids.contains(&"0x0100".to_string()));
+            let sim = crate::ddt4all_ecu::simulate_read_did(0x740, 0x760, 0x0100).unwrap();
+            assert!(!sim.is_empty());
+            let duster = repos.iter().find(|r| r.repo == "Dacia-Duster").unwrap();
+            assert!(duster.dids.contains(&"0x3001".to_string()));
+            let sim = crate::ddt4all_ecu::simulate_read_did(0x748, 0x750, 0x3001).unwrap();
+            assert!(!sim.is_empty());
+            eprintln!(
+                "renault obdb: repos={} commands={} signals={} new9_cmds={} new9_sigs={} sim={}B",
+                repos.len(),
+                commands,
+                signals,
+                new_commands,
+                new_signals,
+                sim.len()
+            );
         }
+    }
+
+    #[test]
+    fn load_renault_obdb_nested_and_legacy_repos() {
+        let tmp = std::env::temp_dir().join(format!(
+            "openlaunch-renault-obdb-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let obdb = tmp.join("obdb");
+        std::fs::create_dir_all(obdb.join("Renault-Legacy")).unwrap();
+        std::fs::create_dir_all(obdb.join("Renault-Nested").join("signalsets").join("v3")).unwrap();
+        std::fs::create_dir_all(obdb.join("Renault-Broken").join("signalsets").join("v3")).unwrap();
+        std::fs::create_dir_all(obdb.join("Renault-Empty")).unwrap();
+        std::fs::write(
+            obdb.join("Renault-Legacy").join("default.json"),
+            r#"{"commands":[{"hdr":"743","cmd":{"22":"0207"},"signals":[{"id":"ODO","name":"Odometer","fmt":{"len":24,"unit":"kilometers"}}]}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            obdb.join("Renault-Nested").join("signalsets").join("v3").join("default.json"),
+            r#"{"commands":[
+              {"hdr":"740","cmd":{"22":"0100"},"signals":[{"id":"ANGLE","fmt":{"len":16,"unit":"degrees"}}]},
+              {"hdr":"740","cmd":{"22":"0100"},"signals":[{"id":"ANGLE2","fmt":{"len":16,"unit":"degrees"}}]},
+              {"hdr":"740","cmd":{"22":"3001"},"signals":[]}
+            ]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            obdb.join("Renault-Broken").join("signalsets").join("v3").join("default.json"),
+            "{not json",
+        )
+        .unwrap();
+        let root_str = tmp.to_string_lossy().to_string();
+        let repos = load_renault_obdb(&root_str).unwrap();
+        assert_eq!(repos.len(), 3);
+        assert_eq!(repos[0].repo, "Renault-Broken");
+        assert_eq!(repos[0].commands, 0);
+        assert_eq!(repos[1].repo, "Renault-Legacy");
+        assert_eq!(repos[1].file, "default.json");
+        assert_eq!(repos[1].commands, 1);
+        assert_eq!(repos[1].signals, 1);
+        assert_eq!(repos[1].converted, 1);
+        assert_eq!(repos[1].mode22, 1);
+        assert_eq!(repos[1].dids, vec!["0x0207".to_string()]);
+        assert_eq!(repos[2].repo, "Renault-Nested");
+        assert_eq!(repos[2].file, "signalsets/v3/default.json");
+        assert_eq!(repos[2].commands, 3);
+        assert_eq!(repos[2].signals, 2);
+        assert_eq!(repos[2].converted, 2);
+        assert_eq!(repos[2].mode22, 3);
+        assert_eq!(
+            repos[2].dids,
+            vec!["0x0100".to_string(), "0x3001".to_string()]
+        );
+        assert_eq!(
+            repos[1].to_json().get("dids").and_then(Json::as_u32),
+            Some(1)
+        );
+        // Direct `obdb` directory root is accepted too.
+        let direct = load_renault_obdb(&obdb.to_string_lossy()).unwrap();
+        assert_eq!(direct.len(), 3);
+        assert!(load_renault_obdb("/no-such-renault-root").is_err());
+        let empty = tmp.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(load_renault_obdb(&empty.to_string_lossy()).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
