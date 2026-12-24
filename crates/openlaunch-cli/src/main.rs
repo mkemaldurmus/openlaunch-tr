@@ -91,6 +91,7 @@ flags:\n\
   --doip host:port       ISO 13400 DoIP over TCP (e.g. openlaunch-doip-sim)\n\
   --j2534 <dll>          SAE J2534 Pass-Thru DLL over CAN (Windows only)\n\
   --fd                   CAN FD ISO-TP framing (SocketCAN FD interfaces)\n\
+  --seedkey <algo[:hex]> seed-key algorithm for guided SecurityAccess (see: seedkeys)\n\
   --ecu-file <path>      imported ddt4all ECU file merged into functions/function catalogs\n\
   --interval-ms <n>      delay between obd-live samples (default 200)";
 
@@ -102,6 +103,7 @@ struct Parsed {
     doip: Option<String>,
     j2534: Option<String>,
     fd: bool,
+    seedkey: Option<(String, Vec<u8>)>,
     ecu_file: Option<String>,
     baud: u32,
     bus: CanBus,
@@ -116,6 +118,7 @@ fn parse_args() -> Result<Parsed> {
     let mut doip = None;
     let mut j2534 = None;
     let mut fd = false;
+    let mut seedkey: Option<(String, Vec<u8>)> = None;
     let mut ecu_file = None;
     let mut baud = 115_200u32;
     let mut bus = CanBus::HighSpeed;
@@ -146,6 +149,41 @@ fn parse_args() -> Result<Parsed> {
                 doip = Some(v);
             }
             "--fd" => fd = true,
+            "--seedkey" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --seedkey".into()))?;
+                let (algo, param_hex) = match v.split_once(':') {
+                    Some((a, p)) => (a.to_string(), p.to_string()),
+                    None => (v.clone(), String::new()),
+                };
+                if openlaunch_core::seedkey::by_id(&algo).is_none() {
+                    return Err(Error::Protocol(format!(
+                        "unknown seed-key algorithm '{algo}' (try: seedkeys)"
+                    )));
+                }
+                let digits: String = param_hex
+                    .trim()
+                    .strip_prefix("0x")
+                    .unwrap_or(param_hex.trim())
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect();
+                if digits.len() % 2 != 0
+                    || !digits.chars().all(|c| c.is_ascii_hexdigit())
+                {
+                    return Err(Error::Protocol(format!(
+                        "bad --seedkey params '{param_hex}' (expected even hex)"
+                    )));
+                }
+                let mut params = Vec::new();
+                let bytes = digits.as_bytes();
+                for i in (0..bytes.len()).step_by(2) {
+                    let pair = std::str::from_utf8(&bytes[i..i + 2]).unwrap();
+                    params.push(u8::from_str_radix(pair, 16).unwrap());
+                }
+                seedkey = Some((algo, params));
+            }
             "--j2534" => {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --j2534".into()))?;
                 j2534 = Some(v);
@@ -191,7 +229,7 @@ fn parse_args() -> Result<Parsed> {
             "use only one transport: --elm, --can, --doip or --j2534".into(),
         ));
     }
-    Ok(Parsed { mode, elm, can, doip, j2534, fd, ecu_file, baud, bus, interval_ms, args })
+    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, ecu_file, baud, bus, interval_ms, args })
 }
 
 enum CliTransport {
@@ -285,6 +323,14 @@ fn make_client<'a, T: Transport>(transport: &'a mut T, parsed: &Parsed) -> UdsCl
     let mut client = UdsClient::new(transport, parsed.mode);
     if parsed.fd {
         client.set_fd_mode(true);
+    }
+    if let Some((algo, params)) = &parsed.seedkey {
+        let algo = algo.clone();
+        let params = params.clone();
+        client.set_key_deriver(Box::new(move |seed| {
+            openlaunch_core::seedkey::unlock(&algo, seed, &params)
+                .unwrap_or_else(|| sim_key_for_seed(seed))
+        }));
     }
     client
 }
@@ -1234,7 +1280,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             let mut client = make_client(&mut transport, parsed);
             if parsed.mode == SafetyMode::Simulation {
                 client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
-                client.security_access(ecu.request_id, 0x01, sim_key_for_seed)?;
+                client.security_access_auto(ecu.request_id, 0x01)?;
             }
             let record = client.input_output_control(ecu.request_id, did, control, &state)?;
             Ok(format!(
@@ -1540,7 +1586,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             let mut transport = open_transport(parsed, brand)?;
             let mut client = make_client(&mut transport, parsed);
             client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
-            client.security_access(ecu.request_id, 0x01, sim_key_for_seed)?;
+            client.security_access_auto(ecu.request_id, 0x01)?;
             client.write_did(ecu.request_id, did, &data)?;
             let readback = client.read_did(ecu.request_id, did)?;
             Ok(format!(
@@ -1563,7 +1609,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             let mut client = make_client(&mut transport, parsed);
             if parsed.mode == SafetyMode::Simulation {
                 client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
-                client.security_access(ecu.request_id, 0x01, sim_key_for_seed)?;
+                client.security_access_auto(ecu.request_id, 0x01)?;
             }
             let record = match action.as_str() {
                 "start" => client.start_routine(ecu.request_id, rid)?,
@@ -2289,7 +2335,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             let mut client = make_client(&mut transport, parsed);
             if parsed.mode == SafetyMode::Simulation {
                 client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
-                client.security_access(ecu.request_id, 0x01, sim_key_for_seed)?;
+                client.security_access_auto(ecu.request_id, 0x01)?;
             }
             let (response_id, data) = client.request_with_id(ecu.request_id, &payload)?;
             let items = db.decode_received(request, &data);
@@ -3154,6 +3200,7 @@ mod tests {
             doip: None,
             j2534: None,
             fd: false,
+            seedkey: None,
             ecu_file: None,
             baud: 115_200,
             bus: CanBus::HighSpeed,

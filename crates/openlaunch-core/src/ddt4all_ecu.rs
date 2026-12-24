@@ -14,7 +14,7 @@
 
 use crate::json::{self, Json};
 use crate::signals::{Endian, SignalDef};
-use crate::sim::{sim_key_for_seed, SESSION_EXTENDED};
+use crate::sim::SESSION_EXTENDED;
 use crate::transport::{Error, Result, SafetyMode, Transport};
 use crate::uds::UdsClient;
 use crate::xml::{self, Element};
@@ -780,7 +780,7 @@ pub fn run_service_request<T: Transport>(
 ) -> Result<ImportedRun> {
     if client.mode() == SafetyMode::Simulation {
         client.diagnostic_session_control(request_id, SESSION_EXTENDED)?;
-        client.security_access(request_id, 0x01, sim_key_for_seed)?;
+        client.security_access_auto(request_id, 0x01)?;
     }
     let mut payload = db.build_sent_payload(request);
     if payload.is_empty() {

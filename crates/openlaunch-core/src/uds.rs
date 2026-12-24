@@ -12,6 +12,7 @@ pub struct UdsClient<'a, T: Transport> {
     transport: &'a mut T,
     mode: SafetyMode,
     fd_mode: bool,
+    key_deriver: Option<Box<dyn Fn(&[u8]) -> Vec<u8>>>,
 }
 
 pub struct FoundEcu {
@@ -42,7 +43,15 @@ impl<'a, T: Transport> UdsClient<'a, T> {
             transport,
             mode,
             fd_mode: false,
+            key_deriver: None,
         }
+    }
+
+    /// Install the seed→key deriver used by
+    /// [`security_access_auto`](Self::security_access_auto)
+    /// (e.g. a `crate::seedkey` algorithm with ECU parameters).
+    pub fn set_key_deriver(&mut self, deriver: Box<dyn Fn(&[u8]) -> Vec<u8>>) {
+        self.key_deriver = Some(deriver);
     }
 
     pub fn mode(&self) -> SafetyMode {
@@ -245,6 +254,30 @@ impl<'a, T: Transport> UdsClient<'a, T> {
     /// = level 1). Requests a seed, derives the key via `derive_key`, and
     /// sends it back with `level + 1`.
     pub fn security_access(
+        &mut self,
+        request_id: u32,
+        level: u8,
+        derive_key: impl FnOnce(&[u8]) -> Vec<u8>,
+    ) -> Result<()> {
+        self.security_exchange(request_id, level, derive_key)
+    }
+
+    /// SecurityAccess using the deriver installed via
+    /// [`set_key_deriver`](Self::set_key_deriver); falls back to the
+    /// simulator key when none is configured.
+    pub fn security_access_auto(&mut self, request_id: u32, level: u8) -> Result<()> {
+        let deriver = self.key_deriver.take();
+        let result = match deriver.as_deref() {
+            Some(derive) => self.security_exchange(request_id, level, derive),
+            None => {
+                self.security_exchange(request_id, level, &crate::sim::sim_key_for_seed)
+            }
+        };
+        self.key_deriver = deriver;
+        result
+    }
+
+    fn security_exchange(
         &mut self,
         request_id: u32,
         level: u8,
@@ -680,6 +713,42 @@ mod tests {
                 SweptEcu { request_id: 0x7E0, response_id: 0x7E8 },
                 SweptEcu { request_id: 0x7E1, response_id: 0x7E9 },
             ]
+        );
+    }
+
+    #[test]
+    fn security_access_auto_uses_configured_deriver() {
+        let brand = by_id("renault").unwrap();
+        let req = brand.ecus[0].request_id;
+
+        // XOR deriver from the seedkey port (equivalent to the simulator
+        // key bytes) unlocks through the auto path.
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
+        client.diagnostic_session_control(req, SESSION_EXTENDED).unwrap();
+        client.set_key_deriver(Box::new(|seed| {
+            crate::seedkey::unlock("xor", seed, &[0xA5, 0x5A, 0xA5, 0x5A])
+                .expect("xor params")
+        }));
+        client.security_access_auto(req, 0x01).unwrap();
+        client
+            .write_did(req, WRITABLE_CODING_DID, &[1, 2, 3, 4])
+            .unwrap();
+
+        // No deriver configured: simulator key fallback.
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
+        client.diagnostic_session_control(req, SESSION_EXTENDED).unwrap();
+        client.security_access_auto(req, 0x01).unwrap();
+
+        // Wrong deriver surfaces invalidKey from the ECU.
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
+        client.diagnostic_session_control(req, SESSION_EXTENDED).unwrap();
+        client.set_key_deriver(Box::new(|_seed| vec![0, 0, 0, 0]));
+        assert_eq!(
+            client.security_access_auto(req, 0x01),
+            Err(Error::Nrc { service: 0x27, code: 0x35 })
         );
     }
 

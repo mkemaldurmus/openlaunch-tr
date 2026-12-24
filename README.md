@@ -532,6 +532,13 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- seedkey vgs DEADBEEF 1122334
 cargo run -p openlaunch-cli --bin openlaunch-cli -- seedkey sim 12345678   # B7 6E F3 22, matches the simulator
 ```
 
+`--seedkey <algo[:param_hex]>` wires an algorithm into every guided
+SecurityAccess flow (service functions, actuation, imported routines,
+IO control, DID writes): the deriver is installed on the UDS client, so
+the same selection works against the simulator (use `sim` or an
+equivalent `xor:A55AA55A`) and against a real ECU with its definition
+parameters, e.g. `--seedkey vgs:11223344`.
+
 ### OBDb Mode-$22 importer
 
 [OBDb](https://github.com/OBDb) vehicle signalsets (CC BY-SA 4.0 data —

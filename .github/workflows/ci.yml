@@ -83,6 +83,8 @@ jobs:
           ./target/release/openlaunch-cli seedkeys | grep -q '"id":"powertrain"'
           ./target/release/openlaunch-cli seedkey sim 12345678 | grep -q 'B7 6E F3 22'
           ./target/release/openlaunch-cli seedkey esp9212 BEEF | grep -q '34 4F'
+          ./target/release/openlaunch-cli function renault oil-reset --seedkey xor:A55AA55A | grep -q '"status":2'
+          ./target/release/openlaunch-cli actuate renault horn on --seedkey sim | grep -q '"state":"01"'
           ./target/release/openlaunch-cli kwp-start fiat
           ./target/release/openlaunch-cli kwp-dtc fiat | grep -q description_tr
           ./target/release/openlaunch-cli kwp-live fiat 2001

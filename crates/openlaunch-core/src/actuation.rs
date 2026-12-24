@@ -9,7 +9,7 @@
 
 use crate::brands::BrandProfile;
 use crate::functions::{resolve_ecu_index, EcuRole};
-use crate::sim::{sim_key_for_seed, SESSION_EXTENDED};
+use crate::sim::SESSION_EXTENDED;
 use crate::transport::{Error, Result, SafetyMode, Transport};
 use crate::uds::UdsClient;
 
@@ -278,7 +278,7 @@ pub fn run_actuation<T: Transport>(
     let (command, control, state) = parse_command(actuator, command)?;
     if client.mode() == SafetyMode::Simulation {
         client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
-        client.security_access(ecu.request_id, 0x01, sim_key_for_seed)?;
+        client.security_access_auto(ecu.request_id, 0x01)?;
     }
     let record = client.input_output_control(ecu.request_id, actuator.did, control, &state)?;
     let actual_control = record.first().copied().unwrap_or(0);

@@ -8,7 +8,6 @@
 //! gate before any frame reaches the transport.
 
 use crate::brands::BrandProfile;
-use crate::sim::sim_key_for_seed;
 use crate::sim::SESSION_EXTENDED;
 use crate::transport::{Error, Result, SafetyMode, Transport};
 use crate::uds::UdsClient;
@@ -413,7 +412,7 @@ pub fn run_function<T: Transport>(
     let ecu = &brand.ecus[ecu_index];
     if client.mode() == SafetyMode::Simulation {
         client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
-        client.security_access(ecu.request_id, 0x01, sim_key_for_seed)?;
+        client.security_access_auto(ecu.request_id, 0x01)?;
     }
     let mut stages = Vec::new();
     let mut exchange = |client: &mut UdsClient<T>, stage: &'static str, sub: u8| -> Result<u8> {
