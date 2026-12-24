@@ -194,8 +194,15 @@ actuation controls and a free-form command box. Every action POSTs
 runner as the CLI/REPL, with launch-time transport flags
 (`--elm/--can/--doip`, default simulator) fixed server-side — the GUI
 works identically over in-memory sim, SocketCAN (`--can vcan0`), DoIP
-or ELM transports. This is the std-only stepping stone toward a native
-tablet/desktop UI.
+or ELM transports.
+
+The page also embeds a dependency-free live chart (`<canvas id="chart">`,
+`collectSeries`/`renderChart`): after every `/api/run` response with a
+`samples` array (`obd-live`, `live`, `live-file`, `live-obdb`,
+`live-odx`) it groups readings by name+unit and draws one colored line
+per series (per-series scale, latest value in the legend, 0..n-1 sample
+axis). Fewer than two samples shows a hint instead of an empty plot.
+This is the std-only stepping stone toward a native tablet/desktop UI.
 
 ```sh
 ./target/release/openlaunch-cli web 127.0.0.1:8080

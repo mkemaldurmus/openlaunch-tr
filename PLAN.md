@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 170 core + 15 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 170 core + 16 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 
@@ -158,6 +158,12 @@ milestone and keep the numbers honest.
 - [x] Live signals catalog (12 DIDs), multi-DID batch reads, JSONL logging.
 - [x] Macro runner with variable substitution and per-step safety gate.
 - [x] REPL and web GUI covering the main flows.
+- [x] Web live chart: embedded `<canvas id="chart">` with pure-JS
+      `collectSeries`/`renderChart` called on every `/api/run` response
+      carrying `samples` (obd-live, live, live-file, live-obdb, live-odx);
+      per-series scale, colored lines/points, latest-value legend, sample
+      axis; placeholder hint when fewer than two samples. Verified by node
+      smoke against real `obd-live`/`live` JSON and web server curl smoke.
 
 ### Importers / data
 - [x] ddt4all `projects.json` importer.
@@ -234,7 +240,7 @@ v04.04 headers, filter format cross-checked against MIT-licensed
 | Multi-brand auto-scan (UDS + OBD + KWP) | ✅ have | 10 brand packs, sweep, identify, dual-bus |
 | DTC read/clear, freeze frames, snapshots, Mode $06 | ✅ have | UDS/OBD/KWP; clear sim-only in real mode |
 | DTC descriptions EN + TR + guided causes | 🟡 partial | 151 builtin TR; OBDex fallback gives EN title; 9,533 OBDex codes not translated |
-| Live data: signals, OBD PIDs, imported signals, graphing | 🟡 partial | batch reads + JSONL logs; web live table only, no chart yet |
+| Live data: signals, OBD PIDs, imported signals, graphing | ✅ have | batch reads + JSONL logs; embedded web canvas chart (`collectSeries`/`renderChart`) draws samples arrays (obd-live, live, live-file/obdb/odx) with per-series scale + legend |
 | Special/guided functions | 🟡 partial | 21 builtin + imported ddt4all/ODX routines + guided 4-step battery/alternator test; no verified OEM-brand routines beyond pack |
 | Actuator tests (bi-directional) | ✅ have | 10 actuators via `0x2F` |
 | ECU coding / write DID | ✅ sim | real mode read-only by design |
@@ -254,21 +260,18 @@ v04.04 headers, filter format cross-checked against MIT-licensed
 ## 6. Prioritized backlog (next steps)
 
 ### P0 — simulator-side, no hardware, no big downloads
-1. **Web live chart** (small-medium)
-   - Canvas sparkline for `live`/`obd-live` sample arrays in the embedded web
-     UI (parity with PAD9 live-data graphs); pure JS, no deps.
-3. **OBDex Turkish expansion** (medium, incremental)
+1. **OBDex Turkish expansion** (medium, incremental)
    - Grow builtin TR table in batches (already 151 codes); use OBDex EN+DE
      context; keep EN/TR set-equality tests. Optional `tr` field in OBDex
      importer when local YAML has one.
-4. **ODX-D depth** (medium)
+2. **ODX-D depth** (medium)
    - TEXTTABLE compu-methods, response parameter truncation rules,
      variant inheritance, reading an unpacked `.pdx` directory (and optionally
      invoking system `unzip` for `.pdx` — no Rust crate).
-5. **KWP1281 (legacy VAG)** (medium-large)
+3. **KWP1281 (legacy VAG)** (medium-large)
    - Blueprint Step 7 (KKL 409.1 cable). Needs research/verification before
      coding; mark clearly as unverified protocol implementation until tested.
-6. **Health imported OBDb for non-$22 commands** (small)
+4. **Health imported OBDb for non-$22 commands** (small)
    - `health --ecu-file` still picks the first Mode-$22 command only; thread
      `read_live_command` through `read_imported_obdb_live` so profiles whose
      matching command is `0x21` (Leaf SOH on 0x79B) show up in the imported
@@ -323,9 +326,10 @@ next backlog item.
 
 ## 8. Immediate next move
 
-OBDb Mode `0x21` live support, the 4-step battery/alternator test and the
-Caruspex patterns (unconfirmed marks, pending-DTC monitor) are done. Next:
-**web live chart** (P0 #1), then the remaining P0 backlog (OBDex TR
-expansion, ODX depth, health imported OBDb for non-$22, KWP1281), each with
-TDD red → green, simulator/fixture smoke, README + CI updates, commit+push,
-and both-OS CI verification. Everything P1 waits on physical hardware.
+OBDb Mode `0x21` live support, the 4-step battery/alternator test, the
+Caruspex patterns (unconfirmed marks, pending-DTC monitor) and the web live
+chart are done. Next: **OBDex Turkish expansion** (P0 #1), then **ODX-D
+depth** (P0 #2), **KWP1281** (P0 #3) and **health imported OBDb for
+non-$22** (P0 #4), each with TDD red → green, simulator/fixture smoke,
+README + CI updates, commit+push, and both-OS CI verification. Everything P1
+waits on physical hardware.

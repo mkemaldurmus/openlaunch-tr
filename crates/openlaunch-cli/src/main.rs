@@ -4005,6 +4005,7 @@ body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:20px}
 h1{font-size:20px} button{margin:3px;padding:7px 12px;border-radius:6px;border:1px solid #555;background:#222;color:#eee;cursor:pointer}
 button:hover{background:#345} select,input{padding:6px;border-radius:6px;background:#222;color:#eee;border:1px solid #555}
 pre{background:#000;border:1px solid #333;border-radius:8px;padding:12px;white-space:pre-wrap;word-break:break-word;max-height:55vh;overflow:auto}
+#chart{display:block;background:#000;border:1px solid #333;border-radius:8px;margin:8px 0}
 .row{margin:8px 0}
 </style></head><body>
 <h1>OpenLaunch-TR</h1>
@@ -4040,9 +4041,81 @@ Request <input id="reqname" size="24" placeholder="request/service name (run-fil
 <input id="actVal" size="10" value="on" placeholder="on|off|0..100">
 <button id="btnActuate">Actuate</button>
 <button id="btnHtml">HTML report</button></div>
+<div class="row"><canvas id="chart" width="760" height="220"></canvas></div>
 <pre id="out">Loading brands...</pre>
 <script>
 const $=id=>document.getElementById(id);
+const SERIES_COLORS=['#4fc3f7','#ffb74d','#81c784','#e57373','#ba68c8','#ffd54f','#4db6ac','#f06292'];
+function collectSeries(out){
+  const samples=(out&&Array.isArray(out.samples))?out.samples:[];
+  const series=[],index=new Map();
+  for(const s of samples){
+    const rs=(s&&Array.isArray(s.readings))?s.readings:[];
+    for(const r of rs){
+      if(typeof r.value!=='number'||!isFinite(r.value))continue;
+      const label=(r.name||r.id||r.pid||'value')+(r.unit?' ('+r.unit+')':'');
+      let e=index.get(label);
+      if(!e){e={label:label,values:[]};index.set(label,e);series.push(e);}
+      e.values.push(r.value);
+    }
+  }
+  return series;
+}
+function renderChart(out){
+  const cv=$('chart'); if(!cv||!cv.getContext)return;
+  const ctx=cv.getContext('2d'); if(!ctx)return;
+  const W=cv.width,H=cv.height;
+  ctx.clearRect(0,0,W,H);
+  ctx.font='12px system-ui,sans-serif';
+  const series=collectSeries(out).filter(s=>s.values.length>=2);
+  if(!series.length){
+    ctx.fillStyle='#666';
+    ctx.fillText('No multi-sample live series yet - run OBD live / Live signals',14,26);
+    return;
+  }
+  const pad={l:56,r:14,t:14,b:44};
+  const w=W-pad.l-pad.r,h=H-pad.t-pad.b;
+  const n=Math.max.apply(null,series.map(s=>s.values.length));
+  const x=i=>pad.l+(n<=1?0:w*i/(n-1));
+  for(const s of series){
+    let lo=Math.min.apply(null,s.values),hi=Math.max.apply(null,s.values);
+    if(hi===lo){const d=Math.max(Math.abs(lo)*0.05,0.5);lo-=d;hi+=d;}
+    s.scale={lo:lo,hi:hi};
+  }
+  const y=(s,v)=>pad.t+h*(1-(v-s.scale.lo)/(s.scale.hi-s.scale.lo));
+  ctx.strokeStyle='#333';ctx.lineWidth=1;
+  for(let k=0;k<=2;k++){
+    const yy=pad.t+h*k/2;
+    ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(pad.l+w,yy);ctx.stroke();
+  }
+  ctx.fillStyle='#888';
+  if(series.length===1){
+    const s=series[0];
+    ctx.fillText(s.scale.hi.toFixed(1),4,pad.t+4);
+    ctx.fillText(((s.scale.hi+s.scale.lo)/2).toFixed(1),4,pad.t+h/2+4);
+    ctx.fillText(s.scale.lo.toFixed(1),4,pad.t+h+4);
+  }else{
+    ctx.fillText('per-series scale',4,pad.t+10);
+  }
+  ctx.fillText('0',pad.l-4,pad.t+h+14);
+  ctx.fillText(String(n-1),pad.l+w-8,pad.t+h+14);
+  series.forEach((s,si)=>{
+    const color=SERIES_COLORS[si%SERIES_COLORS.length];
+    ctx.strokeStyle=color;ctx.lineWidth=2;
+    ctx.beginPath();
+    s.values.forEach((v,i)=>{const px=x(i),py=y(s,v);if(i===0)ctx.moveTo(px,py);else ctx.lineTo(px,py);});
+    ctx.stroke();
+    if(s.values.length<=20){
+      ctx.fillStyle=color;
+      s.values.forEach((v,i)=>{ctx.beginPath();ctx.arc(x(i),y(s,v),2.5,0,Math.PI*2);ctx.fill();});
+    }
+    const lx=pad.l+si*175,ly=H-8;
+    ctx.fillStyle=color;ctx.fillRect(lx,ly-9,10,10);
+    ctx.fillStyle='#ddd';
+    const last=s.values[s.values.length-1];
+    ctx.fillText(s.label.slice(0,20)+' '+last,lx+14,ly);
+  });
+}
 async function run(args){
   const payload={args,mode:$('mode').value};
   const ef=($('ecufile')&&$('ecufile').value.trim())||'';
@@ -4050,7 +4123,9 @@ async function run(args){
   const r=await fetch('/api/run',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify(payload)});
   const d=await r.json();
-  $('out').textContent=JSON.stringify(d.output??d,null,2);
+  const out=d.output??d;
+  $('out').textContent=JSON.stringify(out,null,2);
+  renderChart(out);
   return d;
 }
 function B(label,args){const b=document.createElement('button');b.textContent=label;
@@ -4438,6 +4513,24 @@ mod tests {
         let (status, _) =
             handle_http_request(b"POST /api/run HTTP/1.1\r\nContent-Length: 5\r\n\r\n{oops", &base);
         assert_eq!(status, 400);
+    }
+
+    #[test]
+    fn web_html_includes_live_chart() {
+        for marker in [
+            "<canvas id=\"chart\"",
+            "function collectSeries",
+            "function renderChart",
+            "getContext('2d')",
+            "per-series scale",
+        ] {
+            assert!(WEB_HTML.contains(marker), "UI missing chart marker: {marker}");
+        }
+        // The chart is fed after every API response (samples-based commands).
+        assert!(
+            WEB_HTML.contains("renderChart(out)"),
+            "chart not wired into run()"
+        );
     }
 
     #[test]
