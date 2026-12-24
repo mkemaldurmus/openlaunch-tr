@@ -1,5 +1,11 @@
 # WP10 — Fiat TR, Seed-Key/Servis Rutinleri, Kılavuzlar & Birleşik SQLite İndeksi (Paralel Plan)
 
+> **Tarihsel not:** Bu WP10 planı, `openlaunch-core`'un o dönemki `std-only`
+> kuralını yansıtır. WP12'de kontrollü crate politikası (`rusqlite` bundled/FTS5,
+> `serialport`, `aes`/`cmac`/`sha2`, dev `proptest`) benimsendi; WP13'te gerçek
+> modlar kademelendi (bkz. [`PLAN.md`](../PLAN.md) §12.8–§12.9 ve
+> [`AGENTS.md`](../AGENTS.md)).
+
 > **Ön koşul:** WP9 `main` üzerinde yeşil ve `clippy -D warnings` temiz (`f8a6ceb`).  
 > **Kaynak raporlar:**
 > - [`docs/FIAT_TR_DEEP_RESEARCH.md`](FIAT_TR_DEEP_RESEARCH.md) (`data/stellantis/fiat_tr/`, 77 MB)

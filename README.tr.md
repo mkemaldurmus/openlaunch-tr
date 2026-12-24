@@ -31,9 +31,9 @@ Native tablet/masaüstü UI         ░░░░░░░░░░░░░░�
 
 ---
 
-## 2. Hızlı başlangıç (donanım ve indirme gerekmez)
+## 2. Hızlı başlangıç (donanım gerekmez)
 
-Gereken: Rust araç zinciri, Linux veya Windows. Harici crate yoktur.
+Gereken: Rust araç zinciri, Linux veya Windows. Core kontrollü ve kilitli crate'ler kullanır (`rusqlite`, `serialport`, `aes`/`cmac`/`sha2`, dev-only `proptest`); `Cargo.lock` commit'lidir ve bağımlılıklar cache'teyken `--offline --locked` çalışır.
 
 ```sh
 cargo build --workspace --release --offline --locked
@@ -230,7 +230,7 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
         14 Renault Tier B proje + ICE OEM DTC + ECU JSON/ODX (kullanıcı promptları docs/gaps_*.md);
 ⬜ Gerçek donanım doğrulaması: ELM/STN adaptör, J2534 DLL, KKL seri link, gerçek araçlar
 ⬜ Native masaüstü/tablet/Android UI (web GUI var; Tauri indirme onayı gerekli)
-⬜ --unsafe-write / gerçek modda güvenli yazma motoru (açık politika kararı)
+⬜ Eski `--unsafe-write` bayrağı (uygulanmadı; açık gerçek yazma yalnız `--allow-clear-dtc` / `--allow-write` ile yedek ve voltaj/KOEO ön kontrolü altında)
 ```
 
 ---
@@ -250,7 +250,7 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
         │ Atölye       │ 21 rehberli fonksiyon · 10 aktüatör · akü testi · makro runner           │
         │ Import       │ ddt4all · OBDb · OBDex · ODX/PDX · .lbl · .x431/.dzx · DBC · denklem     │
         │ Analiz       │ health JSON/HTML · canlı loglar · korelasyon · provenance işaretleri     │
-        │ Güvenlik     │ seed-key türeticileri (16) · SA2 VM · güvenlik kapısı (--mode real RO)   │
+        │ Güvenlik     │ seed-key türeticileri (18) · SA2 VM · kademeli güvenlik kapısı (RealReadOnly/ClearDtc/Write) │
         │ Simülatör    │ MockTransport: 10 marka × 8–9 ECU, oturum/güvenlik, canlı sinyaller       │
         └───────────────────────────────────────────┬───────────────────────────────────────────┘
                                                     │  Transport trait
@@ -276,7 +276,7 @@ CLI / Web / MCP
       │                                  │
       │                    UDS / OBD / KWP istemcisi
       │                                  │
-      │                    GÜVENLİK KAPISI (--mode real: yalnız okuma servisleri)
+      │                    GÜVENLİK KAPISI (kademeli: varsayılan RealReadOnly; --allow-clear-dtc; --allow-write) │
       │                                  │
       │                                  ▼
       │                    ECU veya dahili simülatör
@@ -298,7 +298,7 @@ CLI / Web / MCP
 | :--- | :--- |
 | **Kontrollü Rust bağımlılıkları** | 177.963 satırlık birleşik SQLite indeksi için `rusqlite` (`bundled`, FTS5), timeout/DTR/RTS/break/10400 baud/K-Line için `serialport` (`default-features = false`, libudev yok), NIST/RFC vektörlü `0x27` yardımcıları için `aes`/`cmac`/`sha2`, yalnız dev `proptest`. `Cargo.lock` commit'li; `--offline --locked` Linux/Windows derleme/testleri tekrarlanabilir; kalan tüm mantık std-only. |
 | **Simülatör-öncelikli** | Araç veya adaptör olmadan tüm teşhis akışlarını geliştirip test etmeyi sağlar: deterministik ECU yanıtları, oturum/güvenlik kapıları, canlı sinyaller, rutinler, OBD PID'leri. Tüm taşımalar aynı `Transport` trait'ini uygular; gerçek donanım aynı kodun altına takılır. |
-| **Güvenlik kapısı çekirdekte** | Gerçek mod **tasarım gereği salt-okunurdur** (UDS `0x19/0x21/0x22/0x3E`, OBD `01/02/03/06/07/09/0A`). Yazma/silme/kontrol servisleri çerçeve gönderilmeden engellenir. MCP ayrıca whitelist-only ve zorunlu salt-okunurdur. |
+| **Güvenlik kapısı çekirdekte** | Kademeli gerçek modlar çerçeve gönderilmeden uygulanır: varsayılan `RealReadOnly` okuma sınıfı UDS (`0x10 01/03`, `0x19/0x21/0x22/0x3E`) ve OBD `01/02/03/06/07/09/0A` servislerine izin verir; `0x10 02` programlama oturumu her gerçek kademede bloklu. `RealClearDtc` (`--allow-clear-dtc`) yalnız DTC silmeye izin verir ve SHA-256 ön-silme JSON yedeği yazar; `RealWrite` (`--allow-write`) açık yazmaları read-before-write yedek kalkanı ve PID `0x42` >= 11,8 V / PID `0x0C` == 0 RPM KOEO ön kontrolüyle sınırlar. Raw/makro silme-yazma bypass'ları blokludur. MCP ayrıca whitelist-only ve zorunlu `RealReadOnly`'dir. |
 | **Veri odaklı importer'lar, sabit OEM verisi değil** | OEM kapsamı devasa ve farklı formatlarda gelir (ddt4all JSON/XML, OBDb JSON, OBDex YAML, ODX XML, VCDS `.lbl`, `.x431` binary, DBC). Parser'lar Rust'ta; veri `data/` altında; kapsam kod yazmadan veri ekleyerek büyür. |
 | **JSON-öncelikli CLI + ortak `run()`** | Her komut JSON üretir; terminal, web GUI, makrolar ve MCP aynı komut çalıştırıcıyı ve güvenlik kurallarını paylaşır. |
 | **Marka paketleri + simülatör iskele olarak** | Gerçek araç doğrulamasından önce tam ve test edilebilir bir ürün yüzeyi verir (10 marka, 8–9 ECU, DTC, canlı veri, rutinler); gerçek araç derinliği lokal OEM importlarıyla eklenir. |
@@ -320,7 +320,7 @@ CLI / Web / MCP
 | **H2** | **Özellik genişliği & atölye** | Protokoller, teşhis, 21 rehberli fonksiyon, 10 aktüatör, akü testi, makrolar, simülasyon | ✅ simülatörde geniş; OEM importlarıyla büyüyor |
 | **H3** | **Donanım-doğrulanmış güvenilirlik** | Gerçek ELM/STN, J2534 DLL, KKL seri link, gerçek araçlar | 🔴 bloke — araç/donanım gerekli |
 | **H4** | **Kullanılabilir arayüzler & native UI** | CLI, REPL, Web GUI, MCP → native masaüstü/tablet/Android | 🟡 CLI/Web/MCP hazır; native UI ertelendi (indirme onayı) |
-| **H5** | **Güvenlik, provenance, kalite** | Salt-okunur gerçek mod, TDD çevrimdışı testler, Linux+Windows CI, kaynak/lisans ledger'ı | ✅ kurulu; yeni işler bunu yeşil korumalı |
+| **H5** | **Güvenlik, provenance, kalite** | Kademeli gerçek mod güvenlik kapıları, TDD çevrimdışı testler, Linux+Windows CI, kaynak/lisans ledger'ı | ✅ kurulu; yeni işler bunu yeşil korumalı |
 
 ### Ara hedefler A — Marka grupları (yürütme sırası, marka kapısı)
 
@@ -356,7 +356,7 @@ Puanlama rubriği (araç/marka başına): envanter+topoloji 20 · ECU tanımı 2
 | **WP3** | ddt4all OEM motoru — ✅ bitti | `oem-stats`/`oem-search`/`oem-vehicle`, cache'li dizin (7,5 MB), `brands`/`identify`/`health` içinde 179 araç kataloğu, guided OEM fonksiyonlar + sim testi, `db.json` manifest (165/179 araç) |
 | **WP4** | Marka sıralı deep search & import — 🟡 15 grup bitti (Renault/VW/Stellantis/GM/Hyundai/Toyota/Mercedes/BMW/Honda/Mitsubishi/Nissan/Lada/global/rising/EV/Ford) | `oem-renault.rs` (23 Tier A sim doğrulandı, 78 model girdisi, CanZE parser) + `oem-vag.rs` (36 model) + `oem_stellantis.rs` (50 model) + `oem_gm.rs` (30 model) + `oem_hyundai.rs` (37 model) + `oem_toyota.rs` (28 model, DBC/OBDb/Caruspex/DTC tarayıcı) + `oem_mercedes.rs` (22 model, ddt4all coverage + sim doğrulama + harici tarayıcı) + `oem_bmw.rs` (28 model, DBC/OBDb/Caruspex/DTC tarayıcı + Automotive-9 BMW DTC) + `oem_honda.rs` (26 model, DBC/OBDb/Caruspex/DTC tarayıcı + Automotive-9 Honda DTC) + `oem_mitsubishi.rs` (18 model, DBC/OBDb/Caruspex/DTC tarayıcı + Automotive-9 Mitsubishi DTC) + `oem_nissan.rs` (47 model, 22 ddt4all proje coverage/sim doğrulama + harici tarayıcı + Automotive-9 Nissan DTC) + `oem_lada.rs` (19 model, 5 ddt4all proje coverage/sim doğrulama + harici tarayıcı) + `oem_global.rs` (49 model, DBC/OBDb/Caruspex/DTC tarayıcı) + `oem_rising.rs` (46 model, DBC/OBDb/Caruspex/DTC tarayıcı) + `oem_ev.rs` (11 EV model, DBC/OBDb/batarya-sinyali/PID tarayıcı + Automotive-9 Nissan DTC) + `oem_ford.rs` (22 model) + `docs/gaps_*.md`; sırada: ECU JSON/ODX derin veri |
 | **WP5** | Doğrulama & dokümantasyon | TDD, çevrimdışı testler, release build, fixture CI smoke, README/PLAN/ledger, iki OS CI |
-| **WP6** | Donanım/UI kararları | Gerçek adaptör/araç/DLL/KKL, native UI onayı, `--unsafe-write` politikası |
+| **WP6** | Donanım/UI kararları | Gerçek adaptör/araç/DLL/KKL, native UI onayı; eski `--unsafe-write` yerine WP13 açık kademeleri (`--allow-clear-dtc`/`--allow-write`) |
 
 ### Ara hedefler C — Kilometre taşları
 
@@ -404,7 +404,7 @@ Ayrıntılı plan ve araç takibi: **[PLAN.md](PLAN.md) §10–§11** · **[VEHI
 | [`.x431`/`.dzx` logları](https://github.com/ucukertz/x431-to-csv) | LAUNCH teşhis log formatları | Gerçek Launch loglarını yapısal/CSV veriye çevirme (MIT port) |
 | [MCP](https://modelcontextprotocol.io/) | Model Context Protocol (JSON-RPC) | AI/salt-okunur istemcilerin teşhis araçlarını çağırması; `POST /mcp` whitelist + zorunlu RO |
 | [SA2 bytecode VM](https://github.com/bri3d/sa2_seed_key) | VW/Audi seed-key bytecode algoritması | VAG ECU'ları için SecurityAccess anahtar türetimi |
-| [UnlockECU](https://github.com/jglim/UnlockECU) | Açık seed-key algoritma koleksiyonu | Birçok marka için portlanan 13 algoritma (MIT) |
+| [UnlockECU](https://github.com/jglim/UnlockECU) | Açık seed-key algoritma koleksiyonu | Birçok marka için portlanan 14 algoritma (MIT); PSA/SA2/sim dahil toplam 18 algoritma |
 | [PSA seedkey](https://github.com/ludwig-v/psa-seedkey-algorithm) | PSA/Stellantis seed-key dönüşümü | PSA/Opel araçları için SecurityAccess (GPL-3.0) |
 | [Nexon EV ECU PID](https://github.com/amethyst8118/NexonEV-ECU-PIDs) · [CanZE](https://github.com/fesch/CanZE) | EV topluluk PID/veri referansları | CanZE ZOE/ZOE_Ph2/Twingo_3_Ph2/Twizy CSV külliyatı WP4'te yüklendi (82 ECU, 1.065 alan, 3.456 DTC; `oem-renault dtc`); NexonEV planlı |
 | [Caruspex](https://github.com/SenseiIssei/Caruspex) | Açık çok markalı teşhis projesi | Marka/ECU/fonksiyon verisi keşfi (seçmeli tarama) |

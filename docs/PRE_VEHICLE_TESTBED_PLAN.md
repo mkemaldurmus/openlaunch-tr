@@ -8,6 +8,29 @@
 > **Ön koşul:** WP10 (`docs/WP10_PARALLEL_PLAN.md`, `59f84f7` + `wt-wp10-unified-sqlite`) `main` üzerinde merge edilip yeşil olmalı.  
 > **Kalıcı kurallar:** [`AGENTS.md`](../AGENTS.md) (`std-only` core, `vehicle_verified: false`, tek seferde eksiksiz tarama, `push` yok).
 
+> **Güncel durum notu (WP13 sonrası, 2026-12-24):** Bu belge WP11 dönemine ait
+> tarihsel plan ve sonuç kaydıdır; §1–§8'deki "std-only", test sayıları ve
+> yalnız `RealReadOnly` güvenlik kapısı ifadeleri o dönemin durumunu anlatır.
+> WP12 kontrollü crate politikasını (`rusqlite`, `serialport`, `aes`/`cmac`/
+> `sha2`, dev `proptest`) getirdi. WP13 ise gerçek modları kademelendirdi:
+> varsayılan `RealReadOnly` artık okuma servislerine ek olarak `0x10 0x01/0x03`
+> okuma oturumlarına izin verir (`0x10 0x02` her gerçek kademede bloklu);
+> `RealClearDtc` (`--allow-clear-dtc`) yalnız DTC siler ve zorunlu SHA-256
+> ön-silme JSON yedeği yazar; `RealWrite` (`--allow-write`) read-before-write
+> yedek kalkanı + PID `0x42` >= 11.8 V ve PID `0x0C` == 0 RPM (KOEO) ön
+> kontrolü ister. `raw`/`obd-raw`/`macro` üzerinden `0x2E`/`0x14`/`04`
+> bypass'ları blokludur. Gerçek moddaki her bağlantı otomatik kara kutu
+> (`sessions/<tarih>_<vin>.jsonl` + `.candump`) yazar; markasız `auto` Auto-VIN
+> (11/29-bit 500k → 250k/K-Line + 913 WMI + 398.670 VDS kuralı) ve Web/MCP
+> desteği eklidir; `doctor` RealReadOnly'de `0x22` + `0x10 0x03` probe eder.
+> Güncel doğrulama: `cargo test --workspace --offline --locked` **707 core +
+> 31 proptest_fuzz + 62 CLI = 800 passed** (+1 ignored: CI `vcan_fiat29`);
+> `tools/run_cross_tests.py` **61 PASS / 0 FAIL / 0 SKIP**;
+> `tools/test_unified_sqlite.py` **277/277**; clippy `-D warnings` temiz,
+> release build yeşil. Gerçek araç/donanım doğrulaması yoktur
+> (`vehicle_verified:false`); Windows CI bu Linux ortamında koşulmadı. Ayrıntı:
+> [`PLAN.md`](../PLAN.md) §12.8–§12.9.
+
 ---
 
 ## 1. İlk Canlı Çapraz Testte Yakalanan 3 Gerçek Protokol Hatası (ÖNCELİK 0)

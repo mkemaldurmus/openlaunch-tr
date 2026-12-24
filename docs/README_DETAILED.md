@@ -13,17 +13,32 @@ with Turkey-market brand priority.
   Renault/Dacia, Fiat/Stellantis, Ford, VAG, Hyundai, Kia, Toyota, Opel,
   BMW, Mercedes-Benz.
 - Safety: simulator mode allows full write tests
-  (DTC clear, write-by-identifier, routines). Real-vehicle mode is
-  read-only, enforced in core: read-class UDS services (0x19, 0x21, 0x22,
-  0x3E — 0x21 is ReadDataByLocalIdentifier, read-only by definition) and
-  read-class OBD-II modes (01, 02, 03, 06, 07, 09, 0A) are allowed;
-  OBD Mode 04 clear and all UDS write/control services are blocked.
-- Zero-download Linux path: std-only Rust, no external crates, all tests run
-  offline with `cargo test --workspace --offline --locked`.
+  (DTC clear, write-by-identifier, routines). Real-vehicle operation is
+  tiered and enforced in core: default `--mode real` (`RealReadOnly`)
+  allows read-class UDS services (0x10 01/03 reading sessions, 0x19, 0x21,
+  0x22, 0x3E — 0x21 is ReadDataByLocalIdentifier, read-only by definition)
+  and read-class OBD-II modes (01, 02, 03, 06, 07, 09, 0A); 0x10 02
+  programming and all other session subfunctions are blocked in every real
+  tier. `--allow-clear-dtc` (`RealClearDtc`) adds only DTC clears (UDS/KWP
+  0x14, OBD 04, KWP1281 05) with a mandatory SHA-256 JSON pre-clear backup.
+  `--allow-write` (`RealWrite`) adds explicit write/control services with the
+  read-before-write backup guard plus OBD PID 0x42 >= 11.8 V and PID 0x0C
+  == 0 RPM (KOEO) preflight. Raw/obd-raw/macro 0x2E/0x14/04 bypasses are
+  blocked.
+- Session black box: every real-mode connection writes raw TX/RX frames to
+  `sessions/<YYYY-MM-DD>_<VIN>.jsonl` and `.candump` (VIN sniff/rename from
+  F190/Mode 09 PID 02, flushed per frame, `tools/replay_ecu.py --candump`
+  compatible); `--session-dir` / `OPENLAUNCH_SESSION_DIR` override the
+  directory, `--no-session-log` disables it, and `sessions/` is gitignored.
+- Controlled dependencies: core is std-first with a locked, approved set of
+  crates (`rusqlite` bundled/FTS5, `serialport` without libudev,
+  `aes`/`cmac`/`sha2`, dev-only `proptest`); all tests run offline with
+  `cargo test --workspace --offline --locked`.
 
 ## Base code
 
-Dependency-free Rust (std only) so it builds/tests offline with no downloads:
+Std-first Rust with the controlled crates above so it builds/tests offline
+with `--locked`:
 
 - `crates/openlaunch-core` — transport trait, ISO-TP framing (SF/FF/CF +
   FlowControl with block size), UDS client (session control, tester present,
@@ -50,7 +65,9 @@ Dependency-free Rust (std only) so it builds/tests offline with no downloads:
   standard ECU identification DIDs, read-only vehicle health
   report (all UDS modules + DTCs + OBD readiness/freeze frame/live PIDs),
   JSON Lines live-data logger, raw UDS/OBD request commands with the same
-  read-only safety gate, std-only JSON stringifier, offline DTC description
+  tiered safety gate (raw 0x2E/0x14 and OBD Mode 04 bypasses blocked in all
+  real modes), write preflight, clear/read-before-write backups and session
+  black-box logging, std-only JSON stringifier, offline DTC description
   lookup in English and Turkish (codes + failure types),
   lookup, VIN decoding with WMI brand matching and sweep-based vehicle
   identification, live-data signal catalog with scale/offset decoding and batched
@@ -59,8 +76,10 @@ Dependency-free Rust (std only) so it builds/tests offline with no downloads:
   TCP (vehicle announcement, routing activation, entity status, alive check,
   diagnostic messages with ACK/NACK) + DoIP vehicle-gateway simulator,
   ELM327/STN ASCII transport over TCP or
-  serial (11-bit and 29-bit CAN, STN HS-CAN/MS-CAN switching, std-only Unix
-  serial via `stty`) + TCP server, ddt4all `projects.json` importer
+  serial (11-bit and 29-bit CAN, STN HS-CAN/MS-CAN switching, `ATSP6/7/8`
+  protocol switching + K-Line probe; cross-platform `serialport` HAL with
+  timeouts/DTR/RTS/break/10400 baud and USB port discovery) + TCP server,
+  ddt4all `projects.json` importer
   (std-only JSON parser), brand profiles with 8–9 ECU topology packs
   (engine/powertrain, gearbox, ABS, SRS airbag, instrument cluster, EPS
   steering, HVAC, parking assist, body), in-memory simulator (session +
@@ -72,7 +91,7 @@ Dependency-free Rust (std only) so it builds/tests offline with no downloads:
   `openlaunch-doip-sim` (DoIP/TCP virtual-ECU gateway server).
 
 ```sh
-cargo test --offline
+cargo test --workspace --offline --locked
 cargo run -p openlaunch-cli --bin openlaunch-cli -- brands
 cargo run -p openlaunch-cli --bin openlaunch-cli -- scan renault
 cargo run -p openlaunch-cli --bin openlaunch-cli -- sweep renault             # ID-range topology sweep
@@ -85,8 +104,10 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- routine renault 0 start FF00
 cargo run -p openlaunch-cli --bin openlaunch-cli -- routine renault 0 stop FF00
 cargo run -p openlaunch-cli --bin openlaunch-cli -- read-dtc ford 1
 cargo run -p openlaunch-cli --bin openlaunch-cli -- clear-dtc renault 0            # sim: works
-cargo run -p openlaunch-cli --bin openlaunch-cli -- clear-dtc renault 0 --mode real # blocked
-cargo run -p openlaunch-cli --bin openlaunch-cli -- write-did renault 0 F199 DEADBEEF --mode real # blocked
+cargo run -p openlaunch-cli --bin openlaunch-cli -- clear-dtc renault 0 --mode real # blocked in RealReadOnly
+cargo run -p openlaunch-cli --bin openlaunch-cli -- clear-dtc renault 0 --allow-clear-dtc --backup-dir backups # RealClearDtc + pre-clear JSON backup
+cargo run -p openlaunch-cli --bin openlaunch-cli -- write-did renault 0 F199 DEADBEEF --mode real # blocked in RealReadOnly
+cargo run -p openlaunch-cli --bin openlaunch-cli -- write-did renault 0 F199 DEADBEEF --allow-write --backup-dir backups # RealWrite + backup guard + voltage/RPM KOEO preflight
 ```
 
 ### Vehicle health report and live-data logging
@@ -138,6 +159,21 @@ standard physical ranges with TesterPresent, reads the VIN (`0xF190`) from
 the first answering ECU and reports the auto-matched profile plus every
 responder; `matched` tells whether the pack used to open the transport
 agrees with the vehicle. Read-class only, so it works in `--mode real`.
+
+Standard 17-character VINs can also be found without any brand knowledge via
+`auto` (the Web GUI's **Auto detect (Auto-VIN)** button): within a 3-second
+budget it tries 11-bit 500k (OBD `0x7DF` Mode 09 PID 02 → UDS `0x7E0` DID
+F190), 29-bit 500k (OBD `0x18DB33F1` → UDS `0x18DA10F1`, Fiat Egea/Doblo),
+11-bit 250k and K-Line (ELM `ATSP3`/`ATSP5` + `0902`). The VIN is enriched
+with the unified SQLite WMI table (913 WMIs) and vPIC VDS rules (24,158
+schemas / 398,670 patterns) to return brand profile, ECU list,
+`unified_brand`, per-attempt trace, `session_log` paths and
+`vehicle_verified:false`; the MCP whitelist exposes `auto` too.
+
+```sh
+cargo run -p openlaunch-cli --bin openlaunch-cli -- auto --no-session-log
+cargo run -p openlaunch-cli --bin openlaunch-cli -- auto --elm 127.0.0.1:35000
+```
 
 ```sh
 cargo run -p openlaunch-cli --bin openlaunch-cli -- decode-vin VF112345678901234
@@ -193,9 +229,10 @@ printf 'brands\nscan renault\nread-vin renault 0\nexit\n' | \
 ### Web GUI (`web`)
 
 `web [host:port]` (default `127.0.0.1:8080`) serves a dependency-free
-browser front-end over std TCP: brand/mode selectors, one-click buttons
-(health report, scan, DTC, OBD status/live, live signals, guided
-functions, actuators, KWP, seedkeys), a macro runner (bundled
+browser front-end over std TCP: brand/mode selectors (`sim`, `real`
+read-only, `real-clear-dtc`, `real-write`), Auto detect (Auto-VIN) button,
+one-click buttons (health report, scan, DTC, OBD status/live, live signals,
+guided functions, actuators, KWP, seedkeys), a macro runner (bundled
 `macros/*.json`), ECU-file controls (service catalog, run-file,
 function-file, live-file, OBDb summary/live over ddt4all+OBDb files),
 actuation controls and a free-form command box. Every action POSTs
@@ -203,7 +240,8 @@ actuation controls and a free-form command box. Every action POSTs
 runner as the CLI/REPL, with launch-time transport flags
 (`--elm/--can/--doip`, default simulator) fixed server-side — the GUI
 works identically over in-memory sim, SocketCAN (`--can vcan0`), DoIP
-or ELM transports.
+or ELM transports. `GET /api/unified/search?q=...&limit=N` exposes the
+read-only unified SQLite FTS5 index.
 
 The page also embeds a dependency-free live chart (`<canvas id="chart">`,
 `collectSeries`/`renderChart`): after every `/api/run` response with a
@@ -221,28 +259,33 @@ curl -s -X POST -H 'Content-Type: application/json' \
 ```
 
 **Read-only MCP endpoint (`POST /mcp`)**: the same web server exposes a
-minimal std-only Model Context Protocol JSON-RPC 2.0 endpoint
+minimal Model Context Protocol JSON-RPC 2.0 endpoint
 (`initialize` → protocol version echo + `serverInfo`, `ping`,
 notifications → HTTP 202 empty body, `tools/list`, `tools/call`;
 unknown methods return JSON-RPC `-32601`, malformed JSON HTTP 400
-`-32700`). Two tools are advertised: `openlaunch` with
-`{"args":["brands"]}` (or `["health","renault"]`, `["dtc-code","P033F"]`,
-`["obd-live","renault","0C,42","2"]`, …) and `dtc_lookup` with
-`{"code":"P0301"}`. Tool calls are **read-only by construction**: only
+`-32700`). Three tools are advertised: `openlaunch` with
+`{"args":["brands"]}` (or `["health","renault"]`, `["auto"]`,
+`["dtc-code","P033F"]`, `["obd-live","renault","0C,42","2"]`, …),
+`dtc_lookup` with `{"code":"P0301"}`, and `unified_search` with
+`{"query":"P0100","limit":10}` (read-only unified SQLite FTS5).
+Tool calls are **read-only by construction**: only
 whitelisted read commands run (`brands`, `scan`, `sweep`, `identify`,
-`health`, `read-*`, `dtc-info`/`dtc-code`/`dtc-detail`, `obd-pids`/
+`auto`, `health`, `read-*`, `dtc-info`/`dtc-code`/`dtc-detail`, `obd-pids`/
 `obd-read`/`obd-live`/`obd-dtc`/`obd-mode06`/`obd-info`, `battery-test`,
 `live`/`live-file`/`live-odx`, `actuators`/`functions`/`signals`,
 `odx`/`obdex`/`obdb`/`lbl`/`dbc`, KWP/`kwp1281-*` reads, `seedkey*`,
-`correlate`, `obd-eval`, …), while write/control/raw commands
-(`write-did`, `clear-dtc`, `obd-clear-dtc`, `kwp*-clear`, `raw`,
-`routine`, `run-file`, `run-odx`, `function`, `actuate`, `macro`,
-`io-control`, `ecu-reset`, `control-dtc`, …) are rejected with an
-`isError` tool result. Every call is additionally forced into
-`SafetyMode::RealReadOnly` (UDS `0x19/0x21/0x22/0x3E`, OBD modes
-`01/02/03/06/07/09/0A` only), and the flags `--mode`, `--html`,
-`--unsafe-write` are refused so the mode cannot be widened and no file
-output can be triggered. Set `OPENLAUNCH_MCP_LOG=/path/activity.jsonl` to
+`correlate`, `obd-eval`, `unified`/`ports`/`doctor`, …), while write/control/raw
+commands (`write-did`, `clear-dtc`, `obd-clear-dtc`, `kwp*-clear`,
+`kwp1281-clear`, `raw`, `routine`, `run-file`, `run-odx`, `function`,
+`actuate`, `macro`, `io-control`, `ecu-reset`, `control-dtc`, `rollback`, …)
+are rejected with an `isError` tool result. Every call is additionally forced
+into `SafetyMode::RealReadOnly` (UDS `0x10 01/03` reading sessions,
+`0x19/0x21/0x22/0x3E`; OBD modes `01/02/03/06/07/09/0A` only; `0x10 02` and
+all write/control services blocked), and the flags `--mode`, `--real`,
+`--allow-clear-dtc`, `--allow-write`, `--html`, `--unsafe-write`,
+`--backup-dir`, `--session-dir`, `--no-session-log` are refused so the mode
+cannot be widened and no file output/logging can be triggered. Set
+`OPENLAUNCH_MCP_LOG=/path/activity.jsonl` to
 append one `{ts,tool,args,ok}` line per `tools/call` (blocked and failed
 calls included, `ok:false`; best-effort, logging errors never fail the
 call).
@@ -278,8 +321,9 @@ status mask (`0x19 0x01`) plus the supported-DTC list (`0x19 0x0A`), and
 `dtc-detail` reads the snapshot/freeze-frame record (`0x19 0x04`, decoded into
 live readings) and extended data record (`0x19 0x06`: occurrence counter,
 aging counter, odometer and battery voltage at failure). All are read-class,
-so they work in `--mode real`; every control service above is blocked there
-by the core gate.
+so they work in `--mode real`; every control service above is blocked in
+default `RealReadOnly` / `RealClearDtc` and only becomes available in
+`RealWrite` (`--allow-write`) after the mandatory voltage/KOEO preflight.
 
 ```sh
 cargo run -p openlaunch-cli --bin openlaunch-cli -- actuators renault
@@ -304,8 +348,12 @@ them.
 ### Generic OBD-II / EOBD (SAE J1979)
 
 The `obd-*` commands use functional CAN id `0x7DF` (answer from `0x7E8`;
-simulator answers via its engine ECU). In `--mode real` only read modes are
-allowed; `obd-clear-dtc` is rejected by the core gate before any frame is sent.
+simulator answers via its engine ECU). In default `--mode real`
+(`RealReadOnly`) only read modes are allowed; `obd-clear-dtc` is rejected by
+the core gate before any frame is sent. `--allow-clear-dtc` (`RealClearDtc`)
+or `--allow-write` (`RealWrite`) enables Mode 04 clear after a mandatory
+SHA-256 JSON pre-clear backup; the command output includes the `backup` path
+and `dtcs_backed_up` count.
 
 `--watch-pending` on `obd-live` / `obd-log` polls pending DTCs (Mode 07)
 after every sample: the first poll is a baseline, later polls report only
@@ -323,7 +371,8 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-mode06 renault     # Mod
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-freeze renault
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-info renault       # VIN, CalID, CVN, ECU name
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-clear-dtc renault  # sim: works
-cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-clear-dtc renault --mode real # blocked
+cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-clear-dtc renault --mode real # blocked in RealReadOnly
+cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-clear-dtc renault --allow-clear-dtc --backup-dir backups # pre-clear JSON backup
 ```
 
 ### Guided battery/alternator test (4 steps)
@@ -352,8 +401,9 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- battery-test renault --inter
 brand; `function <brand> <id>` runs the full guided flow (extended session,
 SecurityAccess, RoutineControl start, status poll, finalize on the simulator)
 and prints the stage trace. `start`, `stop` and `status` run individual
-RoutineControl subfunctions instead. In `--mode real` all guided functions are
-blocked by the core read-only gate.
+RoutineControl subfunctions instead. In default `RealReadOnly` and
+`RealClearDtc`, all guided functions are blocked by the core gate; in
+`RealWrite` (`--allow-write`) they require the voltage/KOEO preflight.
 
 ```sh
 cargo run -p openlaunch-cli --bin openlaunch-cli -- functions renault
@@ -414,7 +464,9 @@ diagnostic sweeps.
 macro can also set `ecu` as the default brand-pack ECU index. The CLI prints a
 JSON trace with `passed`, `failed_step` and every step's TX/RX/error, and exits
 with status 2 when a step fails. Every request goes through the UDS client, so
-`--mode real` blocks write services before they reach the bus.
+`--mode real` (RealReadOnly) blocks write services before they reach the bus;
+in `RealClearDtc`/`RealWrite`, macro steps that would bypass the backup guard
+(`0x2E`, `0x14`) are blocked — use `write-did`/`clear-dtc` instead.
 
 ```sh
 cargo run -p openlaunch-cli --bin openlaunch-cli -- macro renault macros/oil_reset.json
@@ -458,7 +510,8 @@ unshare -Urn bash -c '
 
 On a real vehicle, `--can can0` works with any SocketCAN interface (e.g.
 Peak PCAN-USB with `can0`, or `slcan` for CANable) and `--mode real` is
-required for read-only enforcement (default CLI mode is `sim`). SocketCAN is
+required for the tiered safety gates (default `RealReadOnly`; `--allow-write`
+for explicit writes; `--allow-clear-dtc` for DTC clears). SocketCAN is
 Linux-only; on Windows use `--elm host:port` or the in-process simulator.
 
 CAN FD: the SocketCAN transport enables `CAN_RAW_FD_FRAMES` when the
@@ -478,8 +531,10 @@ status (0x0003/0x0004), alive check (0x0007/0x0008) and diagnostic messages
 functional id `0x7DF` targets ECU 0. Outgoing ISO-TP frames are reassembled
 into UDS payloads inside diagnostic messages, so **every existing command
 works unchanged over DoIP** — including multi-frame transfers (synthetic
-Flow Control), health reports, macros and guided functions. The core
-read-only gate still blocks writes in `--mode real` before anything is sent.
+Flow Control), health reports, macros and guided functions. The core tiered
+safety gate still blocks writes in default `--mode real` (`RealReadOnly`)
+before anything is sent; `--allow-clear-dtc`/`--allow-write` opts into the
+narrow scoped real tiers.
 
 `openlaunch-doip-sim [brand] [host:port]` serves the in-memory virtual ECUs
 as a DoIP entity (replies to routing activation, entity status and alive
@@ -500,9 +555,10 @@ other transports):
 ```
 
 On a real vehicle, `--doip <gateway-ip>:13400` targets any ISO 13400
-entity (vehicle gateway / Ethernet OBD interface); `--mode real` enforces
-read-only exactly as with the CAN transports. DoIP works on Linux and
-Windows (plain TCP), and is mutually exclusive with `--elm`/`--can`.
+entity (vehicle gateway / Ethernet OBD interface); `--mode real` applies the
+same tiered safety gates as the CAN transports (default RealReadOnly). DoIP
+works on Linux and Windows (plain TCP), and is mutually exclusive with
+`--elm`/`--can`.
 
 ### ELM327 over TCP (local emulator lab)
 
@@ -532,7 +588,9 @@ Notes:
 - ELM327 transport runs in raw CAN mode (`ATCAF0`, `ATH1`): 11-bit headers use
   `ATSH<3-hex-id>`, 29-bit headers use `ATSP7` + `ATCP <hh>` + `ATSH hh hh hh`;
   response lines are `<id> <hex bytes>` (3 hex digits for 11-bit, 8 for
-  29-bit). ISO-TP payloads still include the PCI byte.
+  29-bit). Protocol switching supports `ATSP6/7/8` and a K-Line probe
+  (`ATSP3`/`ATSP5` + `0902`) for `auto`. ISO-TP payloads still include the
+  PCI byte.
 - Simulator SecurityAccess level 1 seed/key lives in `openlaunch-core::sim`
   (`SIM_SEED`, `sim_key_for_seed`). Sim routines: `FF00` Oil service reset,
   `FF01` DPF regeneration, `FF02` EPB retract.
@@ -540,14 +598,17 @@ Notes:
 ### Real adapters: serial + STN bus switching
 
 `--elm` also accepts a serial device path (for a Vgate vLinker FS /
-OBDLink EX or ELM327 clone; `COMx` on Windows). On Unix the port is
-configured raw 8N1 via the system `stty`; on Windows a native Win32 HAL
-(`CreateFileA`/`SetCommState`/`SetCommTimeouts` FFI in `serial.rs`, no
-external crates) does the same — so ELM CAN and KWP2000 K-line flows
-work over real COM ports on both platforms. The default baud rate is
-115200 and can be overridden with `@baud` or `--baud`. STN adapters switch buses with `STP33` (HS-CAN) / `STP53` (Ford
-MS-CAN, select with `--bus ms`); plain ELM327 clones fall back to `ATSP6` for
-HS-CAN only. `health --bus auto` (ELM only) scans the HS-CAN pack first,
+OBDLink EX or ELM327 clone; `COMx` on Windows). Serial access uses the
+controlled `serialport` crate (no `libudev` dependency) with raw 8N1,
+configurable timeouts, DTR/RTS, break control and `10400` baud for K-Line —
+so ELM CAN and KWP2000 K-line flows work over real COM/PTY ports on Linux
+and Windows; `ports` lists USB diagnostic adapters by VID/PID. The default
+baud rate is 115200 and can be overridden with `@baud` or `--baud`. STN
+adapters switch buses with `STP33` (HS-CAN) / `STP53` (Ford MS-CAN, select
+with `--bus ms`); plain ELM327 clones fall back to `ATSP6` for HS-CAN only.
+K-Line timing helpers (25 ms KWP2000 fast-init, 5-baud KWP1281) live in
+`kline_hal.rs`; the CLI `kwp1281-*` commands still use the simulator link.
+`health --bus auto` (ELM only) scans the HS-CAN pack first,
 switches to MS-CAN, sweeps the 0x700–0x77F window for extra modules,
 merges them deduplicated into one report and restores HS-CAN — the
 dual-bus scan a Launch performs on Ford-era vehicles (cluster/HVAC on
@@ -561,9 +622,9 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- read-vin ford 2 --elm /dev/t
 
 Notes:
 
-- Serial support is Unix-only for now (no external crates). On Windows use
-  `--elm host:port` behind a serial-to-TCP bridge or the in-process
-  simulator until the native Win32 serial HAL lands.
+- Serial support now uses the `serialport` crate on both Linux and Windows
+  (timeouts, DTR/RTS, break, 10400 baud, USB VID/PID listing); the older
+  Unix-only `stty` path is gone.
 - 29-bit UDS request ids (e.g. `0x18DA10F1`) are sent as extended frames
   automatically when passed to the core client.
 - MS-CAN requires STN-based hardware (and the pin 3/11 connection on the
@@ -772,7 +833,10 @@ length byte >= 63 bytes) with StartCommunication (`0x10 0x81` → keyword
 bytes), ReadDTC (`0x18`), ReadDataByLocalIdentifier (`0x21`, decoded
 through the same signal catalog when the local id matches) and ClearDTC
 (`0x14`). A KWP-specific safety gate allows read-class services in
-`--mode real` and blocks clears/writes before the bus. Behind the
+default `--mode real` (RealReadOnly) and blocks clears/writes before the bus;
+`kwp-clear` in real mode requires `--allow-clear-dtc` (or `--allow-write`)
+and writes a mandatory SHA-256 JSON pre-clear backup, returning its `backup`
+path and `dtcs_backed_up` count. Behind the
 `KwpLink` trait there are two links: the in-memory simulator (default,
 `transport:"kwp-sim"`) and `ElmKwpLink`, a real ELM327/STN adapter in
 KWP mode (ATSP6 fast-init / ATSP5 5-baud, hex payloads, `>` prompt
@@ -792,7 +856,8 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp-start fiat
 cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp-dtc fiat
 cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp-live fiat 2001
 cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp-clear renault            # sim: works
-cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp-clear renault --mode real # blocked
+cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp-clear renault --mode real # blocked in RealReadOnly
+cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp-clear renault --allow-clear-dtc --backup-dir backups # pre-clear backup
 ```
 
 ### KWP1281 (legacy VAG KKL, simulator)
@@ -805,7 +870,9 @@ protocol 1281), per-byte complement acknowledge, and blocks
 `[length][counter][title][body…][0x03]` with a shared block counter.
 The client covers ident (`0x00`), fault-code read (`0x07` → 3-byte
 records `[hi, lo, status]`, 5-digit VAG codes like `00515`), fault-code
-delete (`0x05`, blocked in `--mode real`), measurement group read
+delete (`0x05`, blocked in default `--mode real`; requires
+`--allow-clear-dtc`/`--allow-write` plus a mandatory pre-clear JSON backup),
+measurement group read
 (`0x29` → `0xE7` triplets `[type, A, B]` decoded with the VAG sensor-type
 formulas) and end communication (`0x06`). The in-memory `Kwp1281Sim`
 line speaks the full byte-level handshake (ident blocks with
@@ -822,7 +889,47 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp1281-ident vag
 cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp1281-dtc vag
 cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp1281-live vag 1
 cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp1281-clear vag            # sim: works
-cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp1281-clear vag --mode real # blocked
+cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp1281-clear vag --mode real # blocked in RealReadOnly
+cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp1281-clear vag --allow-clear-dtc --backup-dir backups # pre-clear backup
+```
+
+### WP12/WP13: unified DB, adapter doctor, backups and real-mode safety tiers
+
+- `unified <db> stats|search|dtc|vehicle|proxi|routines|seedkey|wmi` queries
+  the read-only rusqlite FTS5 `data/openlaunch_unified.sqlite` (177,963 rows,
+  `vehicle_verified:false`); `dtc-code` and `health` auto-enrich from the
+  default DB when present, Web exposes `GET /api/unified/search`, and MCP
+  adds `unified_search`.
+- `ports` lists USB/serial diagnostic adapters by VID/PID. `doctor [brand]`
+  classifies the adapter (`StnObdLink`/`VLinker`/`StandardElm`/
+  `RestrictedClone`), probes MS-CAN/29-bit/multi-frame support, detects
+  FCA/Renault SGW or VAG SFD gates and prints a Turkish physical cable guide.
+  In `RealReadOnly` it only sends `0x22` and the harmless `0x10 0x03`
+  extended reading session (never `0x2E`/`0x27`/`0x14`/`0x31`).
+- `write-did --backup-dir <dir>` (default `backups/`) enforces the
+  read-before-write guard: `0x22` read → atomic SHA-256 JSON backup →
+  `0x2E` write → `0x22` readback. If the pre-read or disk write fails, no
+  `0x2E` frame is sent. `rollback <backup.json>` verifies checksum/fields
+  and restores the old value (simulation or `--allow-write`; blocked in
+  `RealReadOnly`/`RealClearDtc`). `RealWrite` output includes `mode`,
+  `backup` and the `preflight` report (`PID 0x42` voltage >= 11.8 V and
+  `PID 0x0C` RPM == 0 KOEO).
+- Real DTC clears (`clear-dtc`, `obd-clear-dtc`, `kwp-clear`,
+  `kwp1281-clear`) require `--allow-clear-dtc` or `--allow-write` and write
+  a mandatory SHA-256 JSON pre-clear backup (`source:"read-before-clear"`,
+  `vehicle_verified:false`, DTC list + status); output includes `backup`
+  and `dtcs_backed_up`. Read/disk failure sends no clear frame.
+- The web mode selector offers `sim`, `real` (read-only),
+  `real-clear-dtc` and `real-write`; the legacy `--unsafe-write` flag is
+  not implemented and is blocked by MCP.
+
+```sh
+cargo run -p openlaunch-cli --bin openlaunch-cli -- unified data/openlaunch_unified.sqlite search P0100 5
+cargo run -p openlaunch-cli --bin openlaunch-cli -- ports
+cargo run -p openlaunch-cli --bin openlaunch-cli -- doctor fiat
+cargo run -p openlaunch-cli --bin openlaunch-cli -- write-did renault 0 F199 DEADBEEF --allow-write --backup-dir backups
+cargo run -p openlaunch-cli --bin openlaunch-cli -- rollback backups/<backup>.json --allow-write
+cargo run -p openlaunch-cli --bin openlaunch-cli -- clear-dtc renault 0 --allow-clear-dtc --backup-dir backups
 ```
 
 ### VCDS `.lbl` label files (blocks, fields, REDIRECT chains)
@@ -1060,18 +1167,20 @@ from `ucukertz/x431-to-csv` (MIT, Copyright © 2025 ucukertz).
 ## CI
 
 `.github/workflows/ci.yml` runs tests and release builds on Ubuntu + Windows,
-smokes the CLI, the ELM327 TCP loopback, the DoIP TCP loopback and a Linux
-`vcan0` SocketCAN loopback,
-uploads the CLI + simulator binaries as artifacts, and creates a GitHub
-Release on `v*` tags. The repo is public, so GitHub-hosted Actions run free.
+smokes the CLI (`auto` Auto-VIN, `session 03`, `clear-dtc --allow-clear-dtc`,
+`write-did --allow-write` blocking, session log creation), the ELM327 TCP
+loopback, DoIP TCP loopback and Linux `vcan0` SocketCAN loopback (10 brands,
+29-bit Fiat, CAN-FD, PTY), uploads the CLI + simulator binaries as artifacts,
+and creates a GitHub Release on `v*` tags. CI smoke steps are defined in the
+workflow; Windows CI has not been run locally (`vehicle_verified:false` for
+all real-vehicle paths).
 
 ## Next spikes
 
+- Real hardware validation on bench/vehicle: ELM/STN adapters, J2534 DLL,
+  K-Line/KKL serial link, real DIDs/DTCs (`vehicle_verified:false` until then).
 - Real brand DID/DTC data on top of the 8–9 ECU topology packs (external
-  importers below); `service <id> --auto` alias with post-run DTC clear;
-  interactive terminal and desktop UI.
-- J2534 Pass-Thru (Windows DLL loading) for hardware-ISO-TP VCIs;
-  native Win32 COM serial and Linux SocketCAN are in place.
+  importers above); `service <id> --auto` alias with post-run DTC clear.
 - Use imported ddt4all DID definitions against the simulator/real ECUs
   (live-data screens from imported files, routine/actuator catalogs from
   imported requests); `ecu.zip` data stays local-only under `data/`.

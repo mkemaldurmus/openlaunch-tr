@@ -1,5 +1,23 @@
 # WP12 — Gerçek Araç Üretim Hazırlığı, Yüksek Etkili Crate'ler, Zorunlu Yedekleme ve Donanım/Kablo Backlog Planı
 
+> **Güncel durum notu (WP13 sonrası, 2026-12-24):** Bu belge WP12 uygulama
+> planıdır ve §3–§5'teki "RealReadOnly tüm gerçek yazmaları engeller" gibi
+> ifadeler WP12 dönemini anlatır. WP12'nin beş şeridi birleştirildi; WP13
+> ardından gerçek modlar kademelendi: varsayılan `RealReadOnly` okuma
+> servisleri + `0x10 0x01/0x03` okuma oturumları (`0x10 0x02` her gerçek
+> kademede bloklu), `RealClearDtc` (`--allow-clear-dtc`) yalnız DTC silme +
+> zorunlu SHA-256 ön-silme JSON yedeği, `RealWrite` (`--allow-write`) açık
+> yazma + `backup_guard` + PID `0x42` >= 11.8 V ve PID `0x0C` == 0 RPM KOEO
+> ön kontrolü. Ayrıca otomatik oturum kara kutusu (`sessions/<tarih>_<vin>.jsonl`
+> + `.candump`), markasız `auto` Auto-VIN, Web Auto butonu / `real-clear-dtc` /
+> `real-write` modları ve `doctor` RealReadOnly'de `0x10 0x03` probe'u eklendi.
+> Güncel doğrulama: **707 core + 31 proptest_fuzz + 62 CLI = 800 passed**
+> (+1 ignored: CI `vcan_fiat29`); `tools/run_cross_tests.py` **61 PASS / 0 FAIL
+> / 0 SKIP**; `tools/test_unified_sqlite.py` **277/277**; clippy `-D warnings`
+> temiz, release yeşil. Gerçek araç/donanım doğrulaması yoktur
+> (`vehicle_verified:false`); Windows CI bu Linux ortamında koşulmadı.
+> Ayrıntı: [`PLAN.md`](../PLAN.md) §12.8–§12.9.
+
 > **Amaç:** WP10 (177.963 kayıtlık birleşik veri tabanı) ve WP11 (3 gerçek ISO hatası düzeltmesi + bağımsız çapraz test pipeline'ı) tamamlandıktan sonra, **ilk gerçek araca bağlanmadan önceki son yazılım ve donanım boşluklarını** eksiksiz kapatmak:
 > 1. `std-only` kısıtını **kontrollü, yüksek etkili ve denetlenmiş crate'lerle** (`rusqlite`, `serialport`, `proptest`, `aes`/`cmac`/`sha2`) gevşetmek,
 > 2. `146 MB` `data/openlaunch_unified.sqlite` veritabanını **Python bağımlılığı olmadan doğrudan Rust CLI ve Web GUI'ye (`<1 ms` FTS5)** bağlamak,

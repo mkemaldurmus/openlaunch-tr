@@ -16,7 +16,7 @@ milestone and keep the numbers honest.
 
 - Personal, multi-brand automotive diagnostic platform, simulator-first, Linux
   first (Windows build kept working).
-- **std-only Rust**: zero external crates. All tests run offline with
+- **Controlled-dependency Rust:** core is std-first with a small, locked set of approved high-impact crates (`rusqlite` bundled/FTS5, `serialport` without libudev, `aes`/`cmac`/`sha2`, dev-only `proptest`; see `AGENTS.md` §3). `Cargo.lock` is committed; all tests run offline with
   `cargo test --workspace --offline --locked`; release builds with
   `cargo build --workspace --release --offline --locked`.
 - **Mobil veri / bant genişliği sınırı ve lokal `data/` politikası:**
@@ -36,13 +36,20 @@ milestone and keep the numbers honest.
   yılları mümkün olduğunca geniş tutulur (ör. 1996/1998–2025/2026 arası tüm
   nesiller/fazlar; özellikle Renault/Dacia ve tüm VW Grubu: VW, Audi, Seat, Cupra,
   Skoda, Porsche).
-- **Safety:** `--mode sim` allows write tests (DTC clear, write DID, routines).
-  `--mode real` is read-only, enforced in core: UDS `0x19/0x21/0x22/0x3E` and
-  OBD modes `01/02/03/06/07/09/0A` allowed (`0x21` = ReadDataByLocalIdentifier,
-  read-only by definition, used by legacy KWP ECUs and OBDb Leaf records);
-  everything else blocked (including OBD Mode 04 clear and all UDS
-  write/control services). Unsafe-write stays an open user decision, not
-  implemented.
+- **Safety (tiered real modes, WP13):** `--mode sim` allows write tests (DTC
+  clear, write DID, routines). Default `--mode real` = `RealReadOnly`: UDS
+  `0x10 0x01/0x03` reading sessions, `0x19/0x21/0x22/0x3E` and OBD modes
+  `01/02/03/06/07/09/0A` allowed (`0x21` = ReadDataByLocalIdentifier,
+  read-only by definition); `0x10 0x02` programming and all other session
+  subfunctions are blocked in every real tier. `--allow-clear-dtc`
+  (`RealClearDtc`) adds only DTC clears (UDS/KWP `0x14`, OBD `04`, KWP1281
+  `05`) with a mandatory SHA-256 JSON pre-clear backup. `--allow-write`
+  (`RealWrite`) adds explicit write/control services with the read-before-write
+  backup guard plus OBD PID `0x42` >= 11.8 V and PID `0x0C` == 0 RPM (KOEO)
+  preflight. Raw/obd-raw/macro `0x2E`/`0x14`/`04` bypasses are blocked; every
+  real-mode connection writes the automatic `sessions/<date>_<vin>.jsonl` +
+  `.candump` black box (`--session-dir` / `--no-session-log`). Legacy
+  `--unsafe-write` is not implemented.
 - **Working loop:** verify previous step (tests + CI + smoke) → TDD red →
   implement → green → simulator smoke → README/CI → commit+push → verify CI on
   both Linux and Windows.
@@ -56,18 +63,27 @@ milestone and keep the numbers honest.
 
 | Crate / bin | Contents |
 | :--- | :--- |
-| `crates/openlaunch-core` | All protocol, importer and diagnostic logic (std only) |
+| `crates/openlaunch-core` | All protocol, importer and diagnostic logic (std-first; controlled crates for SQLite/serial/crypto) |
 | `crates/openlaunch-cli` → `openlaunch-cli` | One-shot CLI, REPL, web GUI server + read-only MCP endpoint (`POST /mcp`) |
 | `openlaunch-sim` | ELM327/STN ASCII emulator over TCP |
 | `openlaunch-can-sim` | Raw SocketCAN (ISO-TP) ECU simulator for `vcan0` |
 | `openlaunch-doip-sim` | DoIP (ISO 13400) TCP ECU simulator |
 
-### Core modules (all std-only)
+### Core modules (std-first; controlled crates where noted)
 
 | Module | Role |
 | :--- | :--- |
 | `brands.rs` | 10 brand packs, 8–9 ECUs each (Renault/Dacia, Fiat/Stellantis, Ford, VAG, Hyundai, Kia, Toyota, Opel, BMW, Mercedes); indices 0–2 stable |
-| `transport.rs` | `Transport` trait, `Frame`, `SafetyMode` (real-mode read list incl. `0x21`), `Error` |
+| `transport.rs` | `Transport` trait, `Frame`, `SafetyMode` tier gate (`Simulation` / `RealReadOnly` `0x10 01/03` + `0x19/0x21/0x22/0x3E` / `RealClearDtc` + DTC clear / `RealWrite` + explicit writes), `Error` |
+| `write_preflight.rs` | RealWrite battery/KOEO preflight: OBD Mode 01 PID `0x42` >= 11.8 V and PID `0x0C` == 0 RPM, enforced once per UDS client before write/control services; failure blocks before any write frame or backup file |
+| `clear_backup.rs` | Mandatory pre-clear SHA-256 JSON DTC backup for `RealClearDtc`/`RealWrite` clear commands (`source:"read-before-clear"`, `vehicle_verified:false`); no clear frame on read/write failure |
+| `backup_guard.rs` | Mandatory read-before-write `0x22` guard, atomic SHA-256 JSON backup, `0x2E` write, `0x22` readback verification, `rollback_from_file`; RealWrite also runs the voltage/KOEO preflight |
+| `adapter_doctor.rs` | Adapter class (`StnObdLink`/`VLinker`/`StandardElm`/`RestrictedClone`), STP53 MS-CAN/29-bit/multi-frame probes, SGW/SFD detection, Turkish physical cable guide; in `RealReadOnly` probes only `0x22` and `0x10 0x03` (never `0x2E`/`0x27`/`0x14`/`0x31`) |
+| `session_log.rs` | `LoggingTransport`: automatic real-mode black box to `sessions/<date>_<vin>.jsonl` + `.candump` (per-frame flush, VIN sniff/rename from F190/Mode 09, `replay_ecu.py`/can-utils compatible) |
+| `auto_detect.rs` | Brand-less Auto-VIN within 3 s: 11-bit 500k -> 29-bit 500k -> 11-bit 250k -> K-Line (ELM `ATSP6/7/8` + K-Line); enrich via unified WMI (913) + vPIC VDS rules (24,158 schemas / 398,670 patterns) |
+| `unified_db.rs` | Read-only rusqlite FTS5 access to `data/openlaunch_unified.sqlite` (177,963 rows, WMI vehicle summary, DTC/DID/PROXI/routine/seedkey queries; `vehicle_verified:false`) |
+| `serial.rs` + `kline_hal.rs` | `serialport`-based serial HAL (timeout, DTR/RTS, break, 10400 baud, USB port list) + K-Line 25 ms fast-init / 5-baud KWP1281 timing layer |
+| `crypto_seedkey.rs` | NIST/RFC-vector-tested AES-128-ECB/CBC/CMAC, SHA-256 and HMAC helpers for modern `0x27` algorithms |
 | `isotp.rs` | ISO 15765-2 classic + CAN FD (escape SF, 62/63-byte FF/CF, >4095 escape); `Reassembler` |
 | `uds.rs` | `UdsClient` (used by every command/scanner), sessions, SecurityAccess + custom key deriver, DID read/write, DTC records, routines; `DtcRecord` with snapshot/extended + OBDex fields |
 | `sim.rs` | `MockTransport`: 10 brands × 8–9 ECUs, session/security gating (seed `12 34 56 78`, key `B7 6E F3 22`), writable DID `F199`, 21 routines, 12 signal DIDs with tick drift, OBD handler (39 Mode 01 PIDs, Mode 06 table), synthetic `0x21 61` record (79.95 %) |
@@ -82,8 +98,8 @@ milestone and keep the numbers honest.
 | `health.rs` | Full health report (`build_health_report_full`), HTML render, dual-bus MS-CAN sweep, imported-source sections (ddt4all / OBDb any-mode incl. 0x21 with own-`hdr` fallback / ODX), OBDex enrichment |
 | `macro_runner.rs` | JSON TX/RX macros: `expect*` checks, `delay_ms`, `allow_failure`, `save` + `${name[index]}` / `${name[start..end]}` substitution, safety-gated per step |
 | `json.rs`, `xml.rs` | std-only JSON and XML parsers (+ JSON stringifier) |
-| `elm327.rs` | ELM327/STN ASCII transport over TCP and serial (AT/ST commands, `STP53`/`STP33` bus switch, CAN FD aware framing on the wire) |
-| `serial.rs` | Serial HAL: Unix `stty` path, Windows Win32 COM FFI path |
+| `elm327.rs` | ELM327/STN ASCII transport over TCP and serial (AT/ST commands, `STP53`/`STP33` bus switch, `ATSP6/7/8` protocol switching + K-Line probe for auto, CAN FD aware framing on the wire) |
+| `serial.rs` | `serialport`-based cross-platform serial HAL (timeout, DTR/RTS, break, 10400 baud, USB VID/PID port discovery) |
 | `socketcan.rs` | Linux SocketCAN raw + CAN FD socket (direct libc FFI); `serve_socketcan_ecu` |
 | `doip.rs` | ISO 13400 DoIP (routing activation, alive check, entity status, diagnostic ACK/NACK) over ISO-TP bridge |
 | `j2534.rs` | Classic J2534-1 v04.04: `PASSTHRU_MSG`, `RawJ2534` trait, `J2534Client`/`J2534Transport`; CAN baud validation; `install_flow_control_filter`; optional `PassThruStartMsgFilter`; cfg(windows) `WinJ2534` DLL loader |
@@ -123,7 +139,8 @@ milestone and keep the numbers honest.
 
 ### CLI surface (see `USAGE` in `crates/openlaunch-cli/src/main.rs`)
 
-- Diagnostics: `brands`, `scan`, `sweep`, `identify`, `decode-vin`, `health`
+- Diagnostics: `brands`, `scan`, `sweep`, `identify`, `auto` (brand-less
+  Auto-VIN + unified WMI/VDS/ECU list), `decode-vin`, `health`
   (JSON / `--html`), `session`, `read-vin`, `read-did`, `write-did`, `routine`,
   `read-dtc`, `clear-dtc`, `dtc-info`, `dtc-code <code>` (builtin EN/TR lookup), `dtc-detail`, `did-scan`, `raw`,
   `ecu-reset`, `control-dtc`, `io-control`, `actuators`, `actuate`, `functions`,
@@ -135,7 +152,11 @@ milestone and keep the numbers honest.
 - DBC: `dbc <file.dbc> [message|0xID] [payload_hex]` (read-only summary/decode).
 - Analysis: `obd-eval <expr> [bytes_hex]` (Torque equation), `correlate <ref> <candidate> [min_abs_r]` (Pearson correlation across logs).
 - Launcher: `./openlaunch.sh` (web GUI by default, pauses before closing).
-- KWP: `kwp-start`, `kwp-dtc`, `kwp-live`, `kwp-clear`.
+- KWP: `kwp-start`, `kwp-dtc`, `kwp-live`, `kwp-clear`; `kwp1281-ident`,
+  `kwp1281-dtc`, `kwp1281-live`, `kwp1281-clear` (simulator link).
+- WP12 tools: `unified <db> stats|search|dtc|vehicle|proxi|routines|seedkey|wmi`,
+  `ports` (USB diagnostic ports), `doctor [brand]` (adapter + SGW/SFD + cable
+  guide), `rollback <backup.json>` (sim or `--allow-write`).
 - Imported data: `service-catalog`, `run-file`, `function-file`, `live-file`,
   `obdb`, `live-obdb`, `obdex`, `ddt4all-list`, `ddt4all-ecus`, `ddt4all-ecu`,
   `ecu-index`, `odx`, `live-odx`, `run-odx`, `lbl <dir> <part_number> [address]`,
@@ -160,16 +181,22 @@ milestone and keep the numbers honest.
 - DoIP: `doip-info`.
 - Security: `seedkeys`, `seedkey`.
 - Front-ends: `repl`, `web [host:port]` (POST `/api/run` with `args`, `mode?`,
-  `ecu_file?`, `html_file?`, `obdex_file?`; ODX/OBDb/ddt4all buttons, macro
+  `ecu_file?`, `html_file?`, `obdex_file?`; Auto detect button, mode selector
+  `sim`/`real`/`real-clear-dtc`/`real-write`, ODX/OBDb/ddt4all buttons, macro
   selector, actuate, HTML report; read-only MCP JSON-RPC 2.0 at `POST /mcp`
-  with `initialize`/`ping`/`tools/list`/`tools/call` for the `openlaunch`
-  and `dtc_lookup` tools, command whitelist (incl. `oem-stats`/`oem-search`/
-  `oem-vehicle`/`oem-renault`/`oem-vag`/`oem-ford`/`oem-stellantis`/`oem-gm`/`oem-hyundai`/`oem-toyota`/`oem-mercedes`/`oem-bmw`/`oem-honda`/`oem-mitsubishi`/`oem-nissan`/`oem-lada`/`oem-global`/`oem-rising`/`oem-ev`/`automotive9`) + forced `RealReadOnly` + blocked
-  `--mode`/`--html`/`--unsafe-write` flags + OEM cache never written + `OPENLAUNCH_MCP_LOG`
-  JSONL activity log).
+  with `initialize`/`ping`/`tools/list`/`tools/call` for `openlaunch`,
+  `dtc_lookup` and `unified_search`, read-only command whitelist incl.
+  `auto`/`unified`/`ports`/`doctor` + OEM commands, forced `RealReadOnly`
+  (`0x10 01/03` reading sessions only; `0x10 02` blocked), blocked
+  `--mode`/`--real`/`--allow-clear-dtc`/`--allow-write`/`--html`/
+  `--unsafe-write`/`--backup-dir`/`--session-dir`/`--no-session-log` flags +
+  OEM cache never written + `OPENLAUNCH_MCP_LOG` JSONL activity log).
 - Transports: `--elm host:port|/dev/ttyUSB0[@baud]`, `--baud`, `--bus hs|ms|auto`,
   `--can iface`, `--doip host:port`, `--j2534 dll` (Windows only), `--fd`.
-- Other flags: `--mode sim|real`, `--seedkey algo[:hex]`, `--html path`,
+- Other flags: `--mode sim|real|real-clear-dtc|real-write`,
+  `--allow-clear-dtc`, `--allow-write`, `--session-dir <dir>`,
+  `--no-session-log`, `--backup-dir <dir>` (default `backups`),
+  `--unified-db <path>`, `--seedkey algo[:hex]`, `--html path`,
   `--obdex path|dir`, `--dtc-table file.json` (3-tier resolver brand/family
   tables), `--auto9 path|dir` (Automotive-9 manufacturer DTC dictionaries for
   read-dtc/dtc-info/kwp-dtc/dtc-code), `--oem-dir dir` (ddt4all root for
@@ -780,14 +807,15 @@ from `ucukertz/x431-to-csv` (MIT, © 2025 ucukertz).
 
 | Capability | Status | Notes |
 | :--- | :--- | :--- |
-| Multi-brand auto-scan (UDS + OBD + KWP) | ✅ have | 10 brand packs, sweep, identify, dual-bus |
-| DTC read/clear, freeze frames, snapshots, Mode $06 | ✅ have | UDS/OBD/KWP; clear sim-only in real mode |
+| Multi-brand auto-scan (UDS + OBD + KWP) | ✅ have | 10 brand packs, sweep, identify, brand-less `auto` Auto-VIN; dual-bus |
+| DTC read/clear, freeze frames, snapshots, Mode $06 | ✅ have | UDS/OBD/KWP; default RealReadOnly blocks clear; `RealClearDtc` (`--allow-clear-dtc`) clears DTC only after mandatory SHA-256 pre-clear JSON backup |
 | DTC descriptions EN + TR + guided causes | 🟡 partial | 3349 builtin TR (15 batches from OBDex EN+DE); OBDex fallback gives EN title; 6,184 OBDex codes not fully translated |
 | Automotive-9 OEM DTC dictionaries | ✅ done | `data/automotive9/` 10 marka: 31.272 ham → **31.268 normalize tekil kod** (4 atlandı); `automotive9.rs` + CLI `automotive9` + resolver `--auto9` (`dtc_source:"auto9:<Manufacturer>"`); fixture testleri + lokal smoke |
 | Live data: signals, OBD PIDs, imported signals, graphing | ✅ have | batch reads + JSONL logs; embedded web canvas chart (`collectSeries`/`renderChart`) draws samples arrays (obd-live, live, live-file/obdb/odx) with per-series scale + legend |
 | Special/guided functions | 🟡 partial | 21 builtin + imported ddt4all/ODX routines + guided 4-step battery/alternator test; no verified OEM-brand routines beyond pack |
 | Actuator tests (bi-directional) | ✅ have | 10 actuators via `0x2F` |
-| ECU coding / write DID | ✅ sim | real mode read-only by design |
+| ECU coding / write DID | ✅ sim + RealWrite tier | sim; real requires `--allow-write` (RealWrite) + read-before-write backup guard + PID 0x42 >=11.8 V and PID 0x0C ==0 RPM KOEO preflight; `0x10 02` blocked in all real tiers |
+| Session black box + adapter doctor | ✅ have | every real-mode connection logs `sessions/<date>_<vin>.jsonl` + `.candump` (VIN sniff/rename, `replay_ecu.py` compatible); `doctor` classifies adapter + SGW/SFD and probes `0x22` + `0x10 03` in RealReadOnly |
 | Imported brand data (ddt4all / OBDb / ODX) | ✅ have | ddt4all huge local DB, OBDb EV profile, ODX (LINEAR/TEXTTABLE, dir/.pdx) |
 | **OEM content depth: brand/model coverage** | 🟡 **active main goal** | 10 static packs ×8–9 ECU + 179 ddt4all projects (Renault 132, Dacia 17, Nissan 20, Mercedes/Daimler 6, Lada 4); VW Grubu, Fiat/Stellantis, Ford, GM, Hyundai/Kia, Toyota, BMW, Honda, Mitsubishi vb. **0 model**; brand-sequential plan §10–§11 + `VEHICLE_COVERAGE.md` |
 | **VCDS/OEM veri külliyatı (`.lbl`/ODX/DBC/DTC/PID)** | 🟡 partial | `.lbl` parser + ODX + DBC + OBDex mevcut; gerçek VCDS `.lbl`, Automotive-9 31.272 DTC, NexonEV/CanZE, opendbc DBC, VW Grubu/GM/Ford/BMW... deep search WP1/WP4'te |
@@ -795,7 +823,7 @@ from `ucukertz/x431-to-csv` (MIT, © 2025 ucukertz).
 | J2534 Pass-Thru | 🟡 code-complete, **unproven** | never run against a real DLL/vehicle; classic 04.04 only (no v05 pointer-buffer ABI) |
 | ELM/STN real adapter | 🟡 code-complete, **unproven** | serial + TCP; KWP/ISO9141 paths fake-ELM tested only |
 | DoIP | ✅ have | plain TCP ISO 13400; TLS + UDS `0x29` consciously out of std-only scope |
-| KWP1281 (legacy VAG KKL) | 🟡 simulator-only | block-protocol client + `Kwp1281Sim` (ident/faults/clear/group-read, VAG sensor decode) tested; no real serial KKL bit-bang link yet |
+| KWP1281 (legacy VAG KKL) | 🟡 simulator-only | block-protocol client + `Kwp1281Sim` (ident/faults/clear/group-read, VAG sensor decode) tested; `serialport` + `kline_hal` timing layer exists (WP12), but CLI KWP1281 still uses the simulator link, no real KKL transport wired yet |
 | Native desktop/Android app (Tauri) | ⏸ deferred by user | needs ~250–400 MB first-build download; web GUI is the current front-end |
 | Printed/exportable reports | ✅ have | HTML health report with print CSS |
 | Data provenance / unconfirmed marks | ✅ have | simulator/imported flagged in JSON + HTML + imported-data commands |
@@ -937,8 +965,10 @@ Ucuz klon ELM327 v1.5 adaptörler (7 byte üstü UDS kesilmesi, `STP53` MS-CAN v
 ### P2 — open questions / decisions needed from user
 - **Native UI:** Tauri v2 + React/TS (needs first-build crate download
   ~250–400 MB) → must ask before proceeding. Android build follows that.
-- **Unsafe writes in real mode** (`--mode real --unsafe-write`): conflicts with
-  locked read-only decision; needs explicit user policy decision.
+- **Legacy `--unsafe-write` flag:** not implemented and rejected by MCP; WP13
+  shipped narrowly scoped `RealClearDtc` (`--allow-clear-dtc`) and `RealWrite`
+  (`--allow-write`) tiers with mandatory backups/preflight. Any broader
+  raw-write escape remains closed unless explicit policy decides otherwise.
 - **DoIP over TLS / UDS 0x29 (Authentication):** requires external crypto;
   stays out of std-only scope unless user approves a dependency or a separate
   feature-gated module.
@@ -1090,9 +1120,10 @@ next backlog item.
    entegrasyon → gap raporu (`docs/gaps_<marka>.md` + `VEHICLE_COVERAGE.md`);
    eksik varsa ikinci tur arama → hâlâ yoksa kullanıcı deep-search prompt'u
    (`BLOCKED-USER-SEARCH`).
-5. P1 hardware validation (adaptör/araç/J2534 DLL/KKL), native UI (Tauri
-   indirme onayı) ve `--mode real --unsafe-write` politikası kullanıcı girdisi
-   bekliyor.
+5. P1 hardware validation (adaptör/araç/J2534 DLL/KKL) ve native UI (Tauri
+   indirme onayı) kullanıcı girdisi bekliyor. Legacy `--unsafe-write` yerine
+   WP13 kademeli `--allow-clear-dtc` / `--allow-write` modları (yedek + ön
+   kontrol zorunlu) yayında; daha geniş yazma politikası açık değil.
 
 ---
 
@@ -1127,12 +1158,12 @@ was downloaded this session.
 | Faz 4: VW/Audi SA2 bytecode VM | ✅ done | `sa2.rs` + `seedkey vw-sa2`, upstream vectors verified |
 | Faz 4: UnlockECU new HyundaiSIMKAlgo + db.json alias logic | 🟡 partial | `hyundai-simk` ported; alias resolution not implemented |
 | Faz 4: PSA ECU_KEYS sync | 🟡 partial | 139-entry table from earlier sync; re-sync check open |
-| Faz 4: Safe service template engine (preconditions, `--allow-write` double confirm, no auto-retry) | ❌ open | conflicts with locked real-mode read-only; needs explicit user policy decision |
+| Faz 4: Safe service template engine (preconditions, `--allow-write` double confirm, no auto-retry) | 🟡 partial | WP13 `RealWrite` (`--allow-write`) ships backup guard + read-before-write + PID 0x42 >=11.8 V / PID 0x0C ==0 RPM KOEO preflight and blocks raw/macro bypasses; interactive double-confirm and no-auto-retry template engine remain open |
 | Faz 5: Deterministic hidden-signal byte correlation tool | ✅ done | `correlate.rs` + CLI `correlate` (Pearson r ranking across logs; verified on real CLI logs) |
 | Faz 5: Torque equation evaluator | ✅ done | `equation.rs` + CLI `obd-eval` (A–D, hex, bitwise/shift, guards) |
 | Faz 5: Minimal DBC reader (read-only, no TX) | ✅ done | `dbc.rs` + CLI `dbc` summary/decode; no transport path |
 | Faz 5: `.x431`/`.dzx` log import | ✅ done | checked 2026-12-24: `ucukertz/x431-to-csv` is MIT (LICENSE © 2025 ucukertz); std-only port with attribution in `x431.rs` (bounds-checked header/point-table/record decode, `to_csv()` quoting, `Error::Protocol` on corrupt input), CLI `x431 <file> [max_rows]` JSON (+ MCP whitelist), fixture tests + CI smoke (no real Launch log in repo) |
-| Faz 5: MCP HTTP/JSON-RPC endpoint on the web server | ✅ done | `POST /mcp`: initialize/ping/tools/list/tools/call (`openlaunch` args whitelist, `dtc_lookup`); forced RealReadOnly, blocked `--mode`/`--html`/`--unsafe-write`, optional `OPENLAUNCH_MCP_LOG` activity JSONL; CLI tests + curl smoke |
+| Faz 5: MCP HTTP/JSON-RPC endpoint on the web server | ✅ done | `POST /mcp`: initialize/ping/tools/list/tools/call (`openlaunch` read-only whitelist incl. `auto`/`unified`/`ports`/`doctor`, `dtc_lookup`, `unified_search`); forced RealReadOnly (`0x10 01/03` reading sessions allowed, `0x10 02` blocked), blocked `--mode`/`--real`/`--allow-clear-dtc`/`--allow-write`/`--html`/`--unsafe-write`/`--backup-dir`/`--session-dir`/`--no-session-log` flags, optional `OPENLAUNCH_MCP_LOG` activity JSONL; CLI tests + curl smoke |
 | Faz 5: copyright hygiene (no closed OEM containers e.g. SMR) | ✅ policy | do not parse OEM containers; nothing embedded |
 
 ---
@@ -1144,7 +1175,7 @@ was downloaded this session.
 **Ana hedef (kuzey yıldızı):** OpenLaunch-TR'yi Launch X-431 PAD9 LINK özellik
 setine ve kapasitesine olabildiğince yaklaştırmak — çok markalı teşhis, rehberli
 atölye fonksiyonları, canlı veri ve veri importu; proje kişisel, çevrimdışı-
-öncelikli, std-only ve güvenlik kontrollü kalarak.
+öncelikli, std-first (kontrollü bağımlılıklı) ve güvenlik kontrollü kalarak.
 
 **Ana hedefler (H1–H5):**
 
@@ -1432,8 +1463,9 @@ bulunan dosyaların listesi; bulunamayanlar için "bulunamadı" notu.
   (her marka: deep search + importer + test + gap raporu + `VEHICLE_COVERAGE.md`).
 - **WP5:** her adımda TDD red→green, `cargo test --workspace --offline --locked`,
   release build, fixture CI smoke, README/PLAN/ledger, commit+push, iki OS CI.
-- **WP6:** donanım/UI (`--unsafe-write` politikası, Tauri indirme onayı, gerçek
-  adaptör/araç/DLL/KKL) — kullanıcı girdisi bekliyor, sim işini bloklamaz.
+- **WP6:** donanım/UI (Tauri indirme onayı, gerçek adaptör/araç/DLL/KKL) ve
+  legacy `--unsafe-write` yerine WP13 kademeli `--allow-clear-dtc` /
+  `--allow-write` politikası — kullanıcı girdisi bekliyor, sim işini bloklamaz.
 
 ---
 
@@ -1461,7 +1493,7 @@ bulunan dosyaların listesi; bulunamayanlar için "bulunamadı" notu.
   2. **`data/` symlink zorunludur:** `/data/` gitignored (~3.5 GB `ddt4all` dahil)
      olduğu için her worktree'de `ln -s /home/kemal/Desktop/openlaunch-tr/data data`
      bağlantısı kurulur.
-  3. **Ayrı `target/`:** `CARGO_TARGET_DIR` paylaşılmaz; `std-only` Rust hızlı
+  3. **Ayrı `target/`:** `CARGO_TARGET_DIR` paylaşılmaz; std-first Rust hızlı
      derlendiği için her worktree kendi `cargo test --workspace --offline --locked`
      koşusunu kilitlenmeden çalıştırır.
 - **Dosya sahipliği ve merge çakışması önleme:**
@@ -1826,3 +1858,23 @@ Gerçek araç güvenliği bir sonraki seviyeye taşındı; tüm katmanlar `--off
 - **CLI/Web:** `--allow-clear-dtc`, `--allow-write`, `--session-dir`, `--no-session-log`; Web mod seçimi `real-clear-dtc`/`real-write`; `write-did`/`rollback` yalnız `Simulation` veya `RealWrite`'de çalışır, çıktıda `mode` + `preflight` raporu; `raw`/`obd-raw`/`macro` üzerinden `0x2E`/`0x14`/OBD `04` gerçek mod bypass'ları bloklanır; `RealWrite`'de `clear-dtc` dahil DTC silme yine yedeklidir. `doctor` RealReadOnly'de `0x10 0x03` okuma oturumunu da probe eder (SGW/SFD ayrımı güçlendi), `0x27/0x14/0x31/0x2E` bloklu kalır.
 - **Doğrulama:** `cargo test --workspace --offline --locked` **707 core + 31 proptest_fuzz + 62 CLI passed, 0 failed** (+1 ignored: CI `vcan_fiat29`) = **800 geçen test**; yeni testler: `transport`/`fault_sim`/`kwp`/`kwp1281`/`obd` kademe kapıları, `0x10 01/03` izin + `0x10 02` blok, `write_preflight` voltaj/KOEO sınırları, `backup_guard` RealWrite preflight/başarılı yedekli yazma/düşük voltaj/çalışan motor/RealClearDtc blokları, `clear_backup` checksum/tamper, `session_log` TX/RX+VIN rename+format, `auto_detect` 11-bit/29-bit/250k/K-Line/bütçe, CLI Auto-VIN+Web+MCP, RealClearDtc 4 protokol yedek+RealReadOnly blok, RealWrite preflight blok. `cargo clippy --workspace --offline --locked --all-targets -- -D warnings` temiz; `cargo build --workspace --release --offline --locked` yeşil; `tools/run_cross_tests.py` **61 PASS / 0 FAIL / 0 SKIP**; CI Linux+Windows smoke adımları `auto`, `session 03`, `clear-dtc --allow-clear-dtc`, `write-did --allow-write` blok ve oturum logu kontrollerini içerir.
 - **Dürüst sınır:** Gerçek araçta 29-bit/250k/K-Line donanım geçişi, gerçek PID 0x42/0x0C okuması ve `0x10 0x02` ECU davranışı bu ortamda test edilmedi; tüm doğrulamalar MockTransport/mock ELM/simülatör ve birim testleridir (`vehicle_verified:false`). SocketCAN'de 250k geçişi arayüzün önceden 250k yapılandırılmasını gerektirir; K-Line probe ELM327 (`ATSP3/ATSP5`) üzerinden çalışır. Windows CI adımları bu Linux ortamında değil CI'da koşar.
+
+
+### 12.10 WP14+ — Analiz sentezi ve öncelikli yol haritası (öneri)
+
+**Ana hedefe uzaklık (dürüst sentez):** Çevrimdışı/simülatör tezgahı, katalog/veri işleme ve güvenlik/provenance iskeleti güçlü (~%60–70); buna karşılık **gerçek araçta güvenilir teşhis olgunluğu ~%30**, **gerçek donanım doğrulaması %0**. PAD9 benzeri hedefe giden yol yeni marka/katalog eklemekten değil, önce gerçek veri yolu ve güvenlik boşluklarını kapatmaktan geçiyor. Aşırı mühendislikten kaçınan öncelik sırası:
+
+- **WP14 — P0: İlk gerçek araca bağlanmadan önce (küçük/orta işler):**
+  1. **ISO-TP/UDS gerçek veri yolu:** çok çerçeveli yanıtta tester Flow Control üretimi, yanıt ID filtreleme/reassembly, istek öncesi stale-frame temizliği; vcan arka plan trafiği + gecikmeli CF regresyon testi (`uds.rs`, `socketcan.rs`, `elm327.rs`).
+  2. **RealWrite fail-closed:** gerçek modda doğrulanmış deriver yoksa sessiz simülatör anahtarı fallback'ini kaldır; backup guard'sız `0x31/0x2F/0x11/0x85/0x28` yollarını blokla veya snapshot/rollback ekle; backup meta'da canlı VIN + rollback VIN doğrulaması (`uds.rs`, `backup_guard.rs`, `main.rs`).
+  3. **Web/MCP yüzeyi:** `/api/run` için token + Origin/Content-Type/loopback kontrolü; istemcinin mod yükseltmesini kaldır (yazma modu yalnız launch flag'i); `html_file` için rapor dizini sınırı (`main.rs`).
+  4. **ELM/K-Line doğruluğu:** `ATSP4/5/6/7/8/9` tablosu (KWP 5-baud=4, fast=5, CAN 11/29 500/250=6/7/8/9), `auto` K-Line'da ATSP4, NRC 0x78/multi-frame akışı; fake-ELM testleri (`kwp.rs`, `elm327.rs`).
+- **WP15 — P1: Veriyi gerçek ECU'ya bağlama ve minimal ürün hijyeni:**
+  5. **Imported tanımları gerçek adresle çalıştır:** ddt4all `send_id/recv_id` kullanımı, `--request-id/--response-id`, model/ECU seçimi; `run-file/live-file/run-odx/function-file` gerçek transport testi.
+  6. **Minimal ürün hijyeni:** `--version` + `status` (veri/port/klasör özeti), release archive + `SHA256SUMS` + Windows başlatıcı; `sessions` için kullanıcı dizini `0700/0600`, log yolu çıktısı ve `sessions list/show/replay`; VIN model-yılı gelecek yıl hatası düzeltmesi; CI'ya clippy/fmt + deterministik cross-test alt kümesi + küçük fixture SQLite.
+  7. **KWP1281/KWP2000 gerçek KKL serial hattı:** `kline_hal` `SerialKLine`'ı `Kwp1281Line`/CLI'ya bağla; PTY + tek bench testi.
+- **WP16 — P2: İçerik derinliği + bench doğrulaması:**
+  8. **Tek yüksek hacimli modelde uçtan uca dilim:** örn. Fiat Egea / Renault Clio IV / VW Polo için gerçek DID + canlı veri + DTC + bir rutin (sim fixture + bench); eksik DTC sözlükleri (Hyundai/Kia, Toyota, Mercedes, PSA, Renault/Dacia ICE). Yeni marka/model kataloğu ekleme; mevcut katalog tarayıcılarını büyütme.
+  9. **Donanım bench doğrulaması:** OBDLink EX/vLinker FS, CANable 2.0, 12V akım sınırlı güç + çıkma ECU; gerçek yakalama -> sanitize fixture; tüm iddialar `vehicle_verified:false` kalır.
+
+- **Şimdilik yapılmayacaklar:** ECU flash/0x10 0x02, SGW/SFD bypass veya yetkisiz unlock, immobilizer/airbag/mileage, yeni katalog/marka tarayıcı modülleri, native Tauri/Android UI, BLE, J2534 v05, tam ODX/DoIP TLS, bulut/telemetri.

@@ -31,9 +31,9 @@ Native tablet/desktop UI          ░░░░░░░░░░░░░░░�
 
 ---
 
-## 2. Quick start (no hardware, no downloads)
+## 2. Quick start (no hardware required)
 
-Requirements: Rust toolchain, Linux or Windows. No external crates are used.
+Requirements: Rust toolchain, Linux or Windows. Core uses a controlled, locked set of crates (`rusqlite`, `serialport`, `aes`/`cmac`/`sha2`, dev-only `proptest`); `Cargo.lock` is committed and `--offline --locked` works once dependencies are cached.
 
 ```sh
 cargo build --workspace --release --offline --locked
@@ -258,7 +258,7 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
         remaining: 14 Renault Tier B projects + ICE OEM DTC + ECU JSON/ODX/DTC dictionaries (user deep-search prompts in docs/gaps_*.md)
 ⬜ Real hardware validation: ELM/STN adapter, J2534 DLL, KKL serial link, real cars
 ⬜ Native desktop/tablet/Android UI (web GUI exists; Tauri needs download approval)
-⬜ --unsafe-write / safe write engine in real mode (needs explicit policy decision)
+⬜ Legacy `--unsafe-write` flag (not implemented; explicit real writes are limited to `--allow-clear-dtc` / `--allow-write` with backup and voltage/KOEO preflight)
 ```
 
 ---
@@ -278,7 +278,7 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
         │ Workshop      │ 21 guided functions · 10 actuators · battery test · macro runner       │
         │ Imports       │ ddt4all · OBDb · OBDex · ODX/PDX · .lbl · .x431/.dzx · DBC · equations   │
         │ Analysis      │ health JSON/HTML · live logs · correlation · provenance marks          │
-        │ Security      │ seed-key derivers (16) · SA2 VM · safety gate (--mode real read-only)  │
+        │ Security      │ seed-key derivers (18) · SA2 VM · tiered safety gate (RealReadOnly/ClearDtc/Write) │
         │ Simulator     │ MockTransport: 10 brands × 8–9 ECU, session/security, live signals     │
         └───────────────────────────────────────────┬───────────────────────────────────────────┘
                                                     │  Transport trait
@@ -304,7 +304,7 @@ CLI / Web / MCP
       │                                  │
       │                    UDS / OBD / KWP client
       │                                  │
-      │                    SAFETY GATE  (--mode real: read-only services only)
+      │                    SAFETY GATE  (tiered: RealReadOnly default; --allow-clear-dtc; --allow-write) │
       │                                  │
       │                                  ▼
       │                    ECU or built-in simulator
@@ -326,7 +326,7 @@ CLI / Web / MCP
 | :--- | :--- |
 | **Controlled Rust dependencies** | `rusqlite` (`bundled`, FTS5) for the 177,963-row unified SQLite index, `serialport` (`default-features = false`, no libudev) for timeouts/DTR/RTS/break/10400-baud/K-Line, `aes`/`cmac`/`sha2` for NIST/RFC-vector-tested `0x27` helpers, dev-only `proptest`. `Cargo.lock` committed; offline `--locked` builds/tests remain reproducible on Linux/Windows; all other logic is std-only. |
 | **Simulator-first** | Lets us build and test every diagnostic flow before owning a car or adapter: deterministic ECU responses, session/security gating, live signals, routines, OBD PIDs. Every transport implements the same `Transport` trait, so real hardware plugs in beneath the same code. |
-| **Safety gate in the core** | Real mode is **read-only by construction** (UDS `0x19/0x21/0x22/0x3E`, OBD `01/02/03/06/07/09/0A`). Write/clear/control services are blocked before any frame is sent. MCP is additionally whitelist-only and forced into read-only mode. |
+| **Safety gate in the core** | Tiered real modes are enforced before any frame is sent: default `RealReadOnly` allows read-class UDS (`0x10 01/03`, `0x19/0x21/0x22/0x3E`) and OBD `01/02/03/06/07/09/0A`; `0x10 02` programming is blocked in every real tier. `RealClearDtc` (`--allow-clear-dtc`) adds DTC clear only with a SHA-256 pre-clear JSON backup; `RealWrite` (`--allow-write`) adds explicit writes with the read-before-write backup guard and PID `0x42` >= 11.8 V / PID `0x0C` == 0 RPM KOEO preflight. Raw/macro clear/write bypasses are blocked. MCP is additionally whitelist-only and forced into `RealReadOnly`. |
 | **Data-driven importers instead of hardcoded OEM data** | OEM coverage is huge and comes from different formats (ddt4all JSON/XML, OBDb JSON, OBDex YAML, ODX XML, VCDS `.lbl`, `.x431` binary, DBC). Parsers live in Rust; data stays in `data/`, so coverage can grow by adding datasets, not rewriting code. |
 | **JSON-first CLI + shared `run()`** | Every command outputs JSON; the terminal, web GUI, macros and MCP reuse the exact same command runner and safety rules. |
 | **Brand packs + simulator as scaffolding** | Gives a complete testable product surface (10 brands, 8–9 ECUs, DTCs, live data, routines) before hardware validation; real vehicle depth is added through local OEM imports. |
@@ -348,7 +348,7 @@ CLI / Web / MCP
 | **H2** | **Feature breadth & workshop capability** | Protocols, diagnostics, 21 guided functions, 10 actuators, battery test, macros, simulation | ✅ broad on simulator; grows with OEM imports |
 | **H3** | **Hardware-validated reliability** | Real ELM/STN, J2534 DLL, KKL serial link, real vehicles | 🔴 blocked — hardware/vehicle required |
 | **H4** | **Usable interfaces & native UI** | CLI, REPL, Web GUI, MCP → native desktop/tablet/Android UI | 🟡 CLI/Web/MCP done; native UI deferred (download approval) |
-| **H5** | **Safety, provenance, quality** | Read-only real mode, TDD offline tests, Linux+Windows CI, source/license ledger | ✅ in place; new work must keep it green |
+| **H5** | **Safety, provenance, quality** | Tiered real-mode safety gates, TDD offline tests, Linux+Windows CI, source/license ledger | ✅ in place; new work must keep it green |
 
 ### Sub-goal A — Brand groups (execution order, brand gate)
 
@@ -384,7 +384,7 @@ Scoring rubric (per vehicle/brand): inventory+topology 20 · ECU definition 25 �
 | **WP3** | ddt4all OEM engine — ✅ done | `oem-stats`/`oem-search`/`oem-vehicle`, cached index (7.5 MB), 179-vehicle catalog in `brands`/`identify`/`health`, guided OEM functions + sim test, `db.json` manifest linking (165/179 vehicles) |
 | **WP4** | Brand-by-brand deep search & import — 🟡 all 15 groups done (Renault/VW/Stellantis/GM/Hyundai/Toyota/Mercedes/BMW/Honda/Mitsubishi/Nissan/Lada/global/rising/EV/Ford) | `oem-renault.rs` (23 Tier A sim-verified, 78 model entries, CanZE parser) + `oem-vag.rs` (36 models, `.lbl`/DBC scanner, VW DTC) + `oem_stellantis.rs` (50 models) + `oem_gm.rs` (30 models) + `oem_hyundai.rs` (37 models) + `oem_toyota.rs` (28 models, DBC/OBDb/Caruspex/DTC scanner) + `oem_mercedes.rs` (22 models, ddt4all coverage + simulator verification + external scanner) + `oem_bmw.rs` (28 models, DBC/OBDb/Caruspex/DTC scanner + Automotive-9 BMW DTC) + `oem_honda.rs` (26 models, DBC/OBDb/Caruspex/DTC scanner + Automotive-9 Honda DTC) + `oem_mitsubishi.rs` (18 models, DBC/OBDb/Caruspex/DTC scanner + Automotive-9 Mitsubishi DTC) + `oem_nissan.rs` (47 models, 22 ddt4all projects coverage/sim verification + external scanner + Automotive-9 Nissan DTC) + `oem_lada.rs` (19 models, 5 ddt4all projects coverage/sim verification + external scanner) + `oem_global.rs` (49 models, DBC/OBDb/Caruspex/DTC scanner) + `oem_rising.rs` (46 models, DBC/OBDb/Caruspex/DTC scanner) + `oem_ev.rs` (11 EV models, DBC/OBDb/battery-signal/PID scanner + Automotive-9 Nissan DTC) + `oem_ford.rs` (22 models) + `docs/gaps_*.md`; next: ECU JSON/ODX deep data |
 | **WP5** | Verification & docs | TDD, offline tests, release build, fixture CI smoke, README/PLAN/ledger updates, both-OS CI |
-| **WP6** | Hardware/UI decisions | Real adapter/vehicle/DLL/KKL, native UI approval, `--unsafe-write` policy |
+| **WP6** | Hardware/UI decisions | Real adapter/vehicle/DLL/KKL, native UI approval; legacy `--unsafe-write` superseded by explicit WP13 tiers (`--allow-clear-dtc`/`--allow-write`) |
 
 ### Sub-goal C — Milestones
 
@@ -432,7 +432,7 @@ Detailed plan and vehicle tracker: **[PLAN.md](PLAN.md) §10–§11** · **[VEHI
 | [`.x431`/`.dzx` logs](https://github.com/ucukertz/x431-to-csv) | LAUNCH diagnostic log formats | Offline conversion of real Launch logs to structured/CSV data (MIT port) |
 | [MCP](https://modelcontextprotocol.io/) | Model Context Protocol (JSON-RPC) | Lets AI/read-only clients call diagnostics tools; `POST /mcp` is whitelist-only + forced read-only |
 | [SA2 bytecode VM](https://github.com/bri3d/sa2_seed_key) | VW/Audi seed-key bytecode algorithm | SecurityAccess key derivation for VAG ECUs |
-| [UnlockECU](https://github.com/jglim/UnlockECU) | Open seed-key algorithm collection | 13 ported algorithms for many brands (MIT) |
+| [UnlockECU](https://github.com/jglim/UnlockECU) | Open seed-key algorithm collection | 14 ported algorithms for many brands (MIT); 18 algorithms total incl. PSA/SA2/sim |
 | [PSA seedkey algorithm](https://github.com/ludwig-v/psa-seedkey-algorithm) | PSA/Stellantis seed-key transform | SecurityAccess for PSA/Opel vehicles (GPL-3.0) |
 | [Nexon EV ECU PIDs](https://github.com/amethyst8118/NexonEV-ECU-PIDs) · [CanZE](https://github.com/fesch/CanZE) | EV community PID/data references | CanZE ZOE/ZOE_Ph2/Twingo_3_Ph2/Twizy CSV corpus loaded in WP4 (82 ECUs, 1,065 fields, 3,456 DTCs; `oem-renault dtc`); NexonEV planned |
 | [Caruspex](https://github.com/SenseiIssei/Caruspex) | Open multi-brand diagnostics project | Source for brand/ECU/function data discovery (selective scan) |

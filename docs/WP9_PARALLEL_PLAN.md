@@ -1,5 +1,9 @@
 # WP9 — Paralel Veri Entegrasyon Planı & OpenCode Orkestrasyonu
 
+> **Tarihsel not:** Bu WP9 kaydı o dönemki `std-only` kuralını ve test sayılarını
+> yansıtır; WP12 kontrollü crate politikası ve WP13 kademeli gerçek modları için
+> [`PLAN.md`](../PLAN.md) §12.8–§12.9'a bakın.
+
 > **Durum:** ✅ Tamamlandı (2026-12-24) — 7 şerit birleştirildi, CLI + düşük öncelikli `dtc_resolver` fallback entegrasyonu yapıldı; testler **451 core + 56 CLI** yeşil.  
 > **Worktree:** `/home/kemal/Desktop/wt-research` (`research/data-deep-hunt`)  
 > **Kaynak envanter:** [`docs/DEEP_RESEARCH_INVENTORY.md`](DEEP_RESEARCH_INVENTORY.md)  
