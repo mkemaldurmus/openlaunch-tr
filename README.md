@@ -691,6 +691,26 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- dbc path/to/vehicle.dbc
 cargo run -p openlaunch-cli --bin openlaunch-cli -- dbc path/to/vehicle.dbc EngineData 300C50
 ```
 
+### Hidden-signal correlation (deterministic, no ML)
+
+`correlate.rs` compares numeric live-data series between two logs with
+Pearson's r: a reference log of standard readings (`obd-live`/`live`
+JSON documents or `obd-log` JSON Lines) and a candidate log (e.g. a
+private block read through `live`/`live-file`). Series are labelled
+`"<pid|did> <name>"`; a series missing a value in any sample is dropped
+and constant series are skipped (zero variance). `correlate <ref>
+<candidate> [min_abs_r]` (default 0.8, range 0–1) prints the ranked
+matches (top 50): `reference`, `candidate`, `r`, `abs_r`, `samples`,
+`direction` (`positive`/`negative`). Verified on real CLI logs:
+`obd-live renault 0C,05 4` vs `live renault 0 2001,2002 4` →
+`0x0C Engine speed` ↔ `0x2001 Engine speed`, r `1.000000`.
+
+```sh
+openlaunch-cli obd-live renault 0C,05 4 > ref.json
+openlaunch-cli live renault 0 2001,2002 4 > cand.json
+openlaunch-cli correlate ref.json cand.json 0.8
+```
+
 ### J2534 Pass-Thru (Windows)
 
 On Windows, `--j2534 <dll>` loads any SAE J2534 Pass-Thru driver DLL at

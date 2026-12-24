@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 233 core + 20 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 237 core + 21 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 
@@ -79,6 +79,7 @@ milestone and keep the numbers honest.
 | `equation.rs` | Torque-style OBD equation evaluator (A–D, decimal/hex, unary/binary precedence, f64 arithmetic + i64 bitwise/shift, depth/length guards, div-by-zero errors) |
 | `dbc.rs` | Minimal read-only DBC parser/decoder (BO_/SG_, extended id bit, mux tokens skipped, scale/offset/unit, Intel/Motorola bit extraction, sign extension); no TX path |
 | `dtc_resolver.rs` | 3-tier DTC resolver: brand table (`--dtc-table` JSON) → corporate-family chain (gm/stellantis/vag/hyundai-kia/renault-dacia) → generic (OBDex title with optional `tr` → builtin EN/TR → generic); output carries `dtc_tier` + `dtc_source` |
+| `correlate.rs` | Deterministic hidden-signal correlation: Pearson r between readings series across two logs (JSON/JSONL), `parse_log`, `rank_correlations`, `correlate_logs`; CLI `correlate <ref> <candidate> [min_abs_r]` |
 | `ddt4all.rs` | ddt4all `projects.json` importer |
 | `ddt4all_ecu.rs` | ddt4all XML/JSON ECU importer, `ImportedTransport` simulator, `EcuIndex` auto-ident (5,674 files in ~39 s), guided `run_service_request` |
 | `obdb.rs` | OBDb signalset importer (Mode $22 + any-mode `request_payload`/`read_live_command`, bit signals, `battery_signals`, `live_command_matching`) |
@@ -97,6 +98,7 @@ milestone and keep the numbers honest.
   `obd-clear-dtc`, `obd-freeze`, `obd-info`, `obd-raw`, `battery-test`
   (4-stage guided battery/alternator test), `obd-eval` (Torque equation).
 - DBC: `dbc <file.dbc> [message|0xID] [payload_hex]` (read-only summary/decode).
+- Analysis: `obd-eval <expr> [bytes_hex]` (Torque equation), `correlate <ref> <candidate> [min_abs_r]` (Pearson correlation across logs).
 - Launcher: `./openlaunch.sh` (web GUI by default, pauses before closing).
 - KWP: `kwp-start`, `kwp-dtc`, `kwp-live`, `kwp-clear`.
 - Imported data: `service-catalog`, `run-file`, `function-file`, `live-file`,
@@ -160,6 +162,14 @@ milestone and keep the numbers honest.
       (first Mode 07 poll = baseline, later polls report newly appeared
       codes) wired to `obd-live`/`obd-log` via `--watch-pending`
       (`pending:{codes,new}` per sample, `new_pending` summary).
+- [x] Hidden-signal correlation tool (`correlate.rs`, 4 tests + CLI, TDD):
+      Pearson r (`pearson`, `rank_correlations` with |r| threshold/tolerance,
+      `parse_log` for `obd-log` JSONL and `samples` JSON docs, `correlate_logs`),
+      constant/mismatched/incomplete series skipped; CLI `correlate <ref>
+      <candidate> [min_abs_r]` (default 0.8, top 50). Verified with synthetic
+      hidden-block fixture and real CLI logs (`obd-live 0C,05` vs `live
+      2001,2002` → `0x0C Engine speed` ↔ `0x2001 Engine speed`, r 1.000000;
+      JSONL `obd-log` logs also parsed).
 - [x] 3-tier DTC resolver (`dtc_resolver.rs` + `--dtc-table` JSON, TDD):
       tier 1 exact brand table → tier 2 corporate-family chain (Opel→gm/
       chevrolet/oldsmobile/saturn, Fiat→stellantis/psa/peugeot/citroen,
@@ -393,10 +403,12 @@ chart, the second TR DTC batch (257 codes), ODX-D depth (TEXTTABLE + `.pdx`
 dir/archive), the health imported OBDb any-mode support, the KWP1281
 simulator subset, the VW/Audi SA2 seed-key VM, the Torque equation
 evaluator, the read-only DBC decoder, the UDS robustness work (NRC 0x78
-pending, session/SecurityAccess restore after reset) and the 3-tier DTC
-resolver are done. Next from §9/P0: **ODX variant inheritance / truncation**,
-**TR batches** (257 builtin codes), **.lbl parser**, then hidden-signal byte
-correlation; each with TDD red → green, simulator/fixture smoke, README + CI
+pending, session/SecurityAccess restore after reset), the 3-tier DTC
+resolver and the hidden-signal correlation tool are done. Next from
+§9/P0: **ODX variant inheritance / truncation**, **TR batches** (257
+builtin codes), **.lbl parser**, then remaining §9 items (DTC-DOP,
+Automotive-9 data after license check, `.x431` import, optional MCP
+endpoint); each with TDD red → green, simulator/fixture smoke, README + CI
 updates, commit+push, and both-OS CI verification. Everything P1 waits on
 physical hardware.
 
@@ -432,7 +444,7 @@ was downloaded this session.
 | Faz 4: UnlockECU new HyundaiSIMKAlgo + db.json alias logic | 🟡 partial | `hyundai-simk` ported; alias resolution not implemented |
 | Faz 4: PSA ECU_KEYS sync | 🟡 partial | 139-entry table from earlier sync; re-sync check open |
 | Faz 4: Safe service template engine (preconditions, `--allow-write` double confirm, no auto-retry) | ❌ open | conflicts with locked real-mode read-only; needs explicit user policy decision |
-| Faz 5: Deterministic hidden-signal byte correlation tool | ❌ open | planned (no ML) |
+| Faz 5: Deterministic hidden-signal byte correlation tool | ✅ done | `correlate.rs` + CLI `correlate` (Pearson r ranking across logs; verified on real CLI logs) |
 | Faz 5: Torque equation evaluator | ✅ done | `equation.rs` + CLI `obd-eval` (A–D, hex, bitwise/shift, guards) |
 | Faz 5: Minimal DBC reader (read-only, no TX) | ✅ done | `dbc.rs` + CLI `dbc` summary/decode; no transport path |
 | Faz 5: `.x431`/`.dzx` log import | ❌ open | reference `ucukertz/x431-to-csv` unverified license |

@@ -39,6 +39,7 @@ commands:\n\
   kwp1281-dtc <brand>                                KWP1281 read fault codes (0x07)\n\
   kwp1281-live <brand> <group>                       KWP1281 group read (0x29) with sensor decode\n\
   kwp1281-clear <brand>                              KWP1281 delete fault codes (0x05, blocked in --mode real)\n\
+  correlate <ref_log> <candidate_log> [min_abs_r]    Pearson-correlate readings series across two live logs (default 0.8)\n\
   obd-eval <expr> [bytes_hex]                        evaluate a Torque-style OBD equation (A B C D from up to 4 bytes)\n\
   dbc <file.dbc> [message] [payload_hex]             summarize a DBC file or decode one CAN payload read-only\n\
   seedkeys                                           list SecurityAccess seed-key algorithms (UnlockECU ports)\n\
@@ -2750,6 +2751,58 @@ fn run(parsed: &Parsed) -> Result<String> {
                 json_rows.join(",")
             ))
         }
+        "correlate" => {
+            let reference = args.get(1).ok_or_else(|| {
+                Error::Protocol(format!("missing reference log path\n{USAGE}"))
+            })?;
+            let candidate = args.get(2).ok_or_else(|| {
+                Error::Protocol(format!("missing candidate log path\n{USAGE}"))
+            })?;
+            let min_abs_r = match args.get(3) {
+                Some(raw) => raw
+                    .parse::<f64>()
+                    .map_err(|_| Error::Protocol(format!("bad min_abs_r '{raw}'")))?,
+                None => 0.8,
+            };
+            if !min_abs_r.is_finite() || !(0.0..=1.0).contains(&min_abs_r) {
+                return Err(Error::Protocol(
+                    "min_abs_r must be between 0 and 1".into(),
+                ));
+            }
+            let ref_text = std::fs::read_to_string(reference)
+                .map_err(|e| Error::Io(format!("read {reference}: {e}")))?;
+            let cand_text = std::fs::read_to_string(candidate)
+                .map_err(|e| Error::Io(format!("read {candidate}: {e}")))?;
+            let refs = openlaunch_core::correlate::parse_log(&ref_text)?;
+            let cands = openlaunch_core::correlate::parse_log(&cand_text)?;
+            let matches =
+                openlaunch_core::correlate::rank_correlations(&refs, &cands, min_abs_r);
+            let list: Vec<String> = matches
+                .iter()
+                .take(50)
+                .map(|m| {
+                    format!(
+                        "{{\"reference\":\"{}\",\"candidate\":\"{}\",\"r\":{:.6},\"abs_r\":{:.6},\"samples\":{},\"direction\":\"{}\"}}",
+                        esc(&m.reference),
+                        esc(&m.candidate),
+                        m.r,
+                        m.abs_r,
+                        m.samples,
+                        m.direction
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"correlate\",\"reference_file\":\"{}\",\"candidate_file\":\"{}\",\"reference_series\":{},\"candidate_series\":{},\"min_abs_r\":{},\"count\":{},\"matches\":[{}]}}",
+                esc(reference),
+                esc(candidate),
+                refs.len(),
+                cands.len(),
+                min_abs_r,
+                list.len(),
+                list.join(",")
+            ))
+        }
         "obd-eval" => {
             let expr = args
                 .get(1)
@@ -4948,6 +5001,51 @@ mod tests {
         let out = run(&parsed).unwrap();
         assert!(!out.contains("\"pending\""), "{out}");
         assert!(!out.contains("new_pending"), "{out}");
+    }
+
+    #[test]
+    fn correlate_command_ranks_hidden_series() {
+        let dir = std::env::temp_dir();
+        let ref_path = dir.join(format!("openlaunch-cli-correlate-ref-{}.json", std::process::id()));
+        let cand_path = dir.join(format!("openlaunch-cli-correlate-cand-{}.json", std::process::id()));
+        std::fs::write(
+            &ref_path,
+            r#"{"command":"obd-live","samples":[
+                {"t_ms":1,"readings":[{"pid":"0x0D","name":"Vehicle speed","value":0,"unit":"km/h"}]},
+                {"t_ms":2,"readings":[{"pid":"0x0D","name":"Vehicle speed","value":10,"unit":"km/h"}]},
+                {"t_ms":3,"readings":[{"pid":"0x0D","name":"Vehicle speed","value":20,"unit":"km/h"}]},
+                {"t_ms":4,"readings":[{"pid":"0x0D","name":"Vehicle speed","value":30,"unit":"km/h"}]}
+            ]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &cand_path,
+            r#"{"command":"live","samples":[
+                {"t_ms":1,"readings":[{"did":"0x2005","name":"hidden speed","value":1},{"did":"0x2006","name":"noise","value":4}]},
+                {"t_ms":2,"readings":[{"did":"0x2005","name":"hidden speed","value":21},{"did":"0x2006","name":"noise","value":9}]},
+                {"t_ms":3,"readings":[{"did":"0x2005","name":"hidden speed","value":41},{"did":"0x2006","name":"noise","value":2}]},
+                {"t_ms":4,"readings":[{"did":"0x2005","name":"hidden speed","value":61},{"did":"0x2006","name":"noise","value":7}]}
+            ]}"#,
+        )
+        .unwrap();
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec![
+            "correlate".into(),
+            ref_path.to_string_lossy().to_string(),
+            cand_path.to_string_lossy().to_string(),
+            "0.9".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"command\":\"correlate\""), "{out}");
+        assert!(out.contains("\"reference\":\"0x0D Vehicle speed\""), "{out}");
+        assert!(out.contains("\"candidate\":\"0x2005 hidden speed\""), "{out}");
+        assert!(out.contains("\"direction\":\"positive\""), "{out}");
+        assert!(out.contains("\"count\":1"), "{out}");
+
+        parsed.args[3] = "1.5".into();
+        assert!(run(&parsed).is_err());
+        let _ = std::fs::remove_file(&ref_path);
+        let _ = std::fs::remove_file(&cand_path);
     }
 
     #[test]

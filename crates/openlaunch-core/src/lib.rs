@@ -1,6 +1,7 @@
 pub mod actuation;
 pub mod battery;
 pub mod brands;
+pub mod correlate;
 pub mod dbc;
 pub mod ddt4all;
 pub mod ddt4all_ecu;

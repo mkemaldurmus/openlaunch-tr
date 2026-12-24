@@ -92,6 +92,9 @@ jobs:
           ./target/release/openlaunch-cli obd-eval '(A*256+B)/4' 0C30 | grep -q '"value":780'
           printf '%s\n' 'BO_ 256 EngineData: 8 ECM' ' SG_ Rpm : 0|16@0+ (0.25,0) [0|16383.75] "rpm" ECU' > /tmp/dbc-fixture.dbc
           ./target/release/openlaunch-cli dbc /tmp/dbc-fixture.dbc EngineData 300C | grep -q '780 rpm'
+          ./target/release/openlaunch-cli obd-live renault 0C,05 4 --interval-ms 0 > /tmp/ref-live.json
+          ./target/release/openlaunch-cli live renault 0 2001,2002 4 --interval-ms 0 > /tmp/cand-live.json
+          ./target/release/openlaunch-cli correlate /tmp/ref-live.json /tmp/cand-live.json 0.8 | grep -q '"candidate":"0x2001 Engine speed"'
           ./target/release/openlaunch-cli obd-live renault 0C,42 2 --watch-pending --interval-ms 0 | grep -qF '"pending":{"codes":["P0301","P0171"],"new":[]}'
           ./target/release/openlaunch-cli health renault --html /tmp/health-prov.html | grep -q '"provenance":"simulator","unconfirmed":true'
           grep -q '>Unconfirmed:</b> simulated vehicle' /tmp/health-prov.html
