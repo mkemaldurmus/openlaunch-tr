@@ -1708,3 +1708,20 @@ Bu araştırma sonrası açık internette ücretsiz ve şifresiz olarak **bulunm
 3. **Toyota Techstream `.ddb`/CUW** ve **Hyundai/Kia GDS** fabrika rutin tabloları.
 4. **BMW ISTA/INPA `.prg`** tam SGBD arşivi ve **Mercedes Xentry `.cbf`/`.smr-d`** tam arşivi.
 5. **Renault Tier B** 2024+ yeni EV/prototip modelleri (`X1325`, `X1326`, `XP10A`, `RM2*`, `X8310/11`, `XDF`).
+
+### 12.5 WP9.1 — Son Tur Açık Veri Entegrasyonu (Paralel 7 Şerit, 2026-12-24)
+
+WP8 (`a1f8657`) sonrası yürütülen kapsamlı açık-web/repo araştırmasıyla lokal `data/` arşivi **~10 GB / 86.705 dosyaya** ulaştı. Tüm kaynak envanteri ve kapalı-kaynak sınırları [`docs/DEEP_RESEARCH_INVENTORY.md`](docs/DEEP_RESEARCH_INVENTORY.md) dosyasında, sıfır-çakışmalı paralel entegrasyon planı ve `/goal` prompt'u ise [`docs/WP9_PARALLEL_PLAN.md`](docs/WP9_PARALLEL_PLAN.md) dosyasındadır.
+
+> **12.4 güncelleme notu:** `data/bmw/bmw-advanced-tools/` (`3.638 .prg`, `3.241 .ipo`, `914 .grp`) ile `data/bmw/gtsulaia-bimmercode/` (**9.876 BMW E/F/G hex DTC**) ve `data/stellantis/pypsadiag/` (29 Diagbox FDB DTC JSON + 55 ECU coding/TX-RX JSON + **Türkçe `PyPSADiag_translated_tr.qt.ts`**) artık lokal `data/` altındadır. Chery/TOGG, Fiat Egea 356/MJD9DF PROXI, 2020–2026 SGW'li Renault/Dacia, FORScan/UCDS/OP-COM ikilileri ve VBOX portal DBC'leri hâlâ kapalı kaynaktır.
+
+**Paralel şeritler (2 dalga, her şerit yalnız kendi yeni `.rs` modülü + `lib.rs` 1 satır `pub mod`):**
+- **Dalga A (4 paralel şerit):**
+  - `wp9-delphi` → `delphi_catalog.rs` (`erdesigns-delphi-obd/catalogs/`: 300 JSON, 81 OEM / 75.442 marka-özel kayıt, 47 DTC kataloğu, `vin/wmi.json`, `vds-rules.json`; `"verified": false` korunur)
+  - `wp9-dtc` → `dtc_bulk.rs` (`lucasveneno-dtc` 47.315 DTC + `sensei-caruspex` CSV + `wal33d` TXT; `.sqlite`/`.db` parse edilmez)
+  - `wp9-wican-ev` → `wican_profiles.rs` (`meatpi-wican-fw/vehicle_profiles.json` 90 araç + `[B3:B4]*0.25` çözücü + MG/BYD CSV)
+  - `wp9-psa` → `pypsadiag.rs` (`pypsadiag` 29 DTC + 55 ECU + TR `.qt.ts` XML + `esco-ev-obd-scanner` + `alfa-giulia-stelvio-pids`)
+- **Dalga B (3 paralel şerit):**
+  - `wp9-bmw-mb` → `bmw_mb_extra.rs` (`gtsulaia-bimmercode` 9.876 BMW hex DTC + B48 PID + MS42/MS43 wiki + MB W203 7 sekme / W204 bus logları)
+  - `wp9-renault-dacia` → `renault_wp9.rs` (`canze-plus/Spring/*.csv` Dacia Spring + `k9k-pids` + `renault-5-e-tech-obd` + `leverandco` 61 DF→DTC→P)
+  - `wp9-sheets-community` → `community_sheets.rs` (`gm_gmlan_bible` 31 sekme + `ford_fiesta_mk7_can.csv` + `nissan_can` 11 sekme + `volvo_p3_pids` + Elantra CN7 + GR Yaris + VW MEB/Simos/e-Up)
