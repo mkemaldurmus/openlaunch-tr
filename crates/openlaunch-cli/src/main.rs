@@ -137,6 +137,10 @@ flags:\n\
   oem-global <dir> [dtc <code> [auto9_dir] | opendbc [filter] [limit]]  Global brands catalog + DBC/OBDb/Caruspex/DTC/opendbc-car fingerprint+DID scan (+ forward-compatible DTC lookup)\n\
   oem-rising <dir> [dtc <code> [auto9_dir]]           Rising brands (BYD/MG/Chery/Geely/GWM/Hongqi/Rivian) catalog + DBC/OBDb/Caruspex/DTC scan (+ forward-compatible DTC lookup)\n\
   oem-ev <dir> [dtc <code> [auto9_dir] | ovms [filter] [limit] | iternio [filter] [limit]]  EV special catalog + DBC/OBDb/PID/battery-signal/DTC/OVMS poll tables/Iternio profiles scan (+ Automotive-9 Nissan DTC)\n\
+  delphi <catalog_dir> summary | brand <key> | dtc <key> | wmi <code> | search-did <q> [limit]  Delphi-OBD catalogs/VIN-WMI/provenance (verified:false preserved)\n\
+  dtc-bulk <data_global_dir> summary | lookup <code> [brand] | search <q> [limit]  bulk DTC index (lucasveneno/caruspex/wal33d)\n\
+  wican <profiles_json> summary | search <q> [limit] | eval <profile> <expr> <hex_bytes>  WiCAN vehicle profiles + expression evaluator\n\
+  pypsadiag <dir> summary | dtc [filter] [limit] | ecus [filter] [limit] | tr-search <q> [limit]  PyPSADiag DTC/ECU JSON + TR translations + e-CMP/Alfa PIDs\n\
   obdex <path> [code]    look up one OBDex entry, or summarize the database\n\
   odx <file|dir|pdx> [variant]                       summarize an ODX-D database or a flattened variant (inheritance/exclusions)\n\
   lbl <labels_dir> <part_number> [address]           resolve a VCDS .lbl label file (REDIRECT chains, blocks/fields)\n\
@@ -990,6 +994,64 @@ fn truncate_text(text: &str, max_chars: usize) -> String {
     out
 }
 
+fn decode_wican_hex_bytes(raw: &str) -> Result<Vec<u8>> {
+    let cleaned: String = raw
+        .trim()
+        .trim_start_matches("0x")
+        .trim_start_matches("0X")
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '_')
+        .collect();
+    if cleaned.len() % 2 != 0 || !cleaned.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(Error::Protocol(format!(
+            "invalid hex bytes '{raw}' (expected even number of hex digits)"
+        )));
+    }
+    (0..cleaned.len())
+        .step_by(2)
+        .map(|i| {
+            u8::from_str_radix(&cleaned[i..i + 2], 16)
+                .map_err(|e| Error::Protocol(format!("invalid hex bytes '{raw}': {e}")))
+        })
+        .collect()
+}
+
+fn wican_stats_json(stats: &openlaunch_core::wican_profiles::WicanStats) -> Json {
+    Json::Object(vec![
+        ("cars".into(), Json::Number(stats.cars as f64)),
+        ("pids".into(), Json::Number(stats.pids as f64)),
+        ("parameters".into(), Json::Number(stats.parameters as f64)),
+        ("pid_inits".into(), Json::Number(stats.pid_inits as f64)),
+        (
+            "cars_with_filters".into(),
+            Json::Number(stats.cars_with_filters as f64),
+        ),
+        ("filters".into(), Json::Number(stats.filters as f64)),
+        (
+            "filter_parameters".into(),
+            Json::Number(stats.filter_parameters as f64),
+        ),
+        (
+            "unique_expressions".into(),
+            Json::Number(stats.unique_expressions as f64),
+        ),
+        (
+            "binary_sensors".into(),
+            Json::Number(stats.binary_sensors as f64),
+        ),
+        (
+            "class_counts".into(),
+            Json::Object(
+                stats
+                    .class_counts
+                    .iter()
+                    .map(|(k, v)| (k.clone(), Json::Number(*v as f64)))
+                    .collect(),
+            ),
+        ),
+    ])
+}
+
 fn load_auto9_for_brand(
     auto9_dir: &str,
     slug: &str,
@@ -1282,6 +1344,424 @@ fn run(parsed: &Parsed) -> Result<String> {
                 entries.push(("oem".into(), oem_catalog_json(&cat)));
             }
             Ok(json::stringify(&Json::Object(entries)))
+        }
+        "delphi" => {
+            let dir = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing Delphi catalogs dir\n{USAGE}")))?;
+            let action = args.get(2).map(String::as_str).unwrap_or("summary");
+            if action.eq_ignore_ascii_case("summary") {
+                let dataset = openlaunch_core::delphi_catalog::load_delphi_dataset(dir)?;
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("delphi".into())),
+                    ("mode".into(), Json::String("summary".into())),
+                    ("dir".into(), Json::String(dir.to_string())),
+                    ("summary".into(), dataset.summary_json()),
+                ])));
+            }
+            if action.eq_ignore_ascii_case("brand") {
+                let key = args.get(3).map(String::as_str).ok_or_else(|| {
+                    Error::Protocol(format!("missing Delphi brand key\n{USAGE}"))
+                })?;
+                let dataset = openlaunch_core::delphi_catalog::load_delphi_dataset(dir)?;
+                let brand = dataset.find_brand(key).ok_or_else(|| {
+                    Error::Protocol(format!("Delphi brand '{key}' not found under {dir}"))
+                })?;
+                let mut fields = vec![
+                    ("command".into(), Json::String("delphi".into())),
+                    ("mode".into(), Json::String("brand".into())),
+                    ("dir".into(), Json::String(dir.to_string())),
+                    ("key".into(), Json::String(key.to_string())),
+                ];
+                if let Json::Object(summary) = brand.summary_json() {
+                    fields.push(("summary".into(), Json::Object(summary)));
+                }
+                return Ok(json::stringify(&Json::Object(fields)));
+            }
+            if action.eq_ignore_ascii_case("dtc") {
+                let key = args.get(3).map(String::as_str).ok_or_else(|| {
+                    Error::Protocol(format!("missing Delphi DTC catalog key\n{USAGE}"))
+                })?;
+                let dataset = openlaunch_core::delphi_catalog::load_delphi_dataset(dir)?;
+                let catalog = dataset.find_dtc(key).ok_or_else(|| {
+                    Error::Protocol(format!("Delphi DTC catalog '{key}' not found under {dir}"))
+                })?;
+                let sample: Vec<Json> = catalog.dtcs.iter().take(20).map(|d| d.to_json()).collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("delphi".into())),
+                    ("mode".into(), Json::String("dtc".into())),
+                    ("dir".into(), Json::String(dir.to_string())),
+                    ("key".into(), Json::String(key.to_string())),
+                    ("summary".into(), catalog.summary_json()),
+                    ("sample".into(), Json::Array(sample)),
+                ])));
+            }
+            if action.eq_ignore_ascii_case("wmi") {
+                let code = args.get(3).map(String::as_str).ok_or_else(|| {
+                    Error::Protocol(format!("missing WMI/VIN code\n{USAGE}"))
+                })?;
+                let wmi_path = std::path::Path::new(dir)
+                    .join("vin")
+                    .join("wmi.json");
+                let wmi_path = if wmi_path.is_file() {
+                    wmi_path
+                } else {
+                    let alt = std::path::Path::new(dir).join("wmi.json");
+                    if alt.is_file() {
+                        alt
+                    } else {
+                        return Err(Error::Io(format!(
+                            "vin/wmi.json not found under {dir}"
+                        )));
+                    }
+                };
+                let catalog = openlaunch_core::delphi_catalog::load_delphi_wmi(
+                    &wmi_path.to_string_lossy(),
+                )?;
+                let matched = catalog.lookup(code);
+                let entry = matched
+                    .as_ref()
+                    .map(|m| m.to_json())
+                    .unwrap_or(Json::Null);
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("delphi".into())),
+                    ("mode".into(), Json::String("wmi".into())),
+                    ("dir".into(), Json::String(dir.to_string())),
+                    ("code".into(), Json::String(code.trim().to_ascii_uppercase())),
+                    ("found".into(), Json::Bool(matched.is_some())),
+                    ("match".into(), entry),
+                    ("summary".into(), catalog.summary_json()),
+                ])));
+            }
+            if action.eq_ignore_ascii_case("search-did") {
+                let query = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(20);
+                let dataset = openlaunch_core::delphi_catalog::load_delphi_dataset(dir)?;
+                let hits: Vec<Json> = dataset
+                    .search_dids(query, limit)
+                    .into_iter()
+                    .map(|h| h.to_json())
+                    .collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("delphi".into())),
+                    ("mode".into(), Json::String("search-did".into())),
+                    ("dir".into(), Json::String(dir.to_string())),
+                    ("query".into(), Json::String(query.to_string())),
+                    ("count".into(), Json::Number(hits.len() as f64)),
+                    ("matches".into(), Json::Array(hits)),
+                ])));
+            }
+            return Err(Error::Protocol(format!(
+                "unknown delphi action '{action}' (try summary|brand|dtc|wmi|search-did)\n{USAGE}"
+            )));
+        }
+        "dtc-bulk" => {
+            let dir = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing data/global dir\n{USAGE}")))?;
+            let action = args.get(2).map(String::as_str).unwrap_or("summary");
+            let index = openlaunch_core::dtc_bulk::load_dtc_bulk_dir(dir)?;
+            if action.eq_ignore_ascii_case("summary") {
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("dtc-bulk".into())),
+                    ("mode".into(), Json::String("summary".into())),
+                    ("dir".into(), Json::String(dir.to_string())),
+                    ("summary".into(), index.summary_json()),
+                ])));
+            }
+            if action.eq_ignore_ascii_case("lookup") {
+                let code = args.get(3).map(String::as_str).ok_or_else(|| {
+                    Error::Protocol(format!("missing DTC code\n{USAGE}"))
+                })?;
+                let brand = args.get(4).map(String::as_str);
+                let found = index.lookup_code(code, brand).is_some();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("dtc-bulk".into())),
+                    ("mode".into(), Json::String("lookup".into())),
+                    ("dir".into(), Json::String(dir.to_string())),
+                    ("code".into(), Json::String(code.trim().to_ascii_uppercase())),
+                    (
+                        "brand".into(),
+                        brand
+                            .map(|b| Json::String(b.to_string()))
+                            .unwrap_or(Json::Null),
+                    ),
+                    ("found".into(), Json::Bool(found)),
+                    ("entry".into(), index.lookup_json(code, brand)),
+                ])));
+            }
+            if action.eq_ignore_ascii_case("search") {
+                let query = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n: &usize| *n > 0)
+                    .unwrap_or(20);
+                let matches = index.search_codes(query, None, limit);
+                let results: Vec<Json> = matches.iter().map(|e| e.to_json()).collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("dtc-bulk".into())),
+                    ("mode".into(), Json::String("search".into())),
+                    ("dir".into(), Json::String(dir.to_string())),
+                    ("query".into(), Json::String(query.to_string())),
+                    ("count".into(), Json::Number(results.len() as f64)),
+                    ("results".into(), Json::Array(results)),
+                ])));
+            }
+            return Err(Error::Protocol(format!(
+                "unknown dtc-bulk action '{action}' (try summary|lookup|search)\n{USAGE}"
+            )));
+        }
+        "wican" => {
+            let raw_path = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing WiCAN profiles JSON\n{USAGE}")))?;
+            let path = {
+                let p = std::path::Path::new(raw_path);
+                if p.is_file() {
+                    raw_path.to_string()
+                } else if p.is_dir() {
+                    let direct = p.join(openlaunch_core::wican_profiles::WICAN_PROFILES_REL_PATH);
+                    if direct.is_file() {
+                        direct.to_string_lossy().into_owned()
+                    } else {
+                        let alt = p.join("vehicle_profiles.json");
+                        if alt.is_file() {
+                            alt.to_string_lossy().into_owned()
+                        } else {
+                            return Err(Error::Io(format!(
+                                "vehicle_profiles.json not found under {raw_path}"
+                            )));
+                        }
+                    }
+                } else {
+                    return Err(Error::Io(format!("stat {raw_path}: no such file")));
+                }
+            };
+            let action = args.get(2).map(String::as_str).unwrap_or("summary");
+            let profiles = openlaunch_core::wican_profiles::load_wican_profiles(&path)?;
+            if action.eq_ignore_ascii_case("summary") {
+                let stats = profiles.stats();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("wican".into())),
+                    ("mode".into(), Json::String("summary".into())),
+                    ("path".into(), Json::String(path)),
+                    ("summary".into(), wican_stats_json(&stats)),
+                    ("summary_line".into(), Json::String(stats.summary_line())),
+                ])));
+            }
+            if action.eq_ignore_ascii_case("search") {
+                let query = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n: &usize| *n > 0)
+                    .unwrap_or(50);
+                let matches = profiles.search_profiles(query);
+                let total = matches.len();
+                let items: Vec<Json> = matches
+                    .into_iter()
+                    .take(limit)
+                    .map(|m| {
+                        Json::Object(vec![
+                            ("car_model".into(), Json::String(m.car_model)),
+                            ("pid".into(), Json::String(m.pid)),
+                            (
+                                "pid_init".into(),
+                                m.pid_init.map(Json::String).unwrap_or(Json::Null),
+                            ),
+                            (
+                                "frame_id".into(),
+                                m.frame_id.map(Json::String).unwrap_or(Json::Null),
+                            ),
+                            ("name".into(), Json::String(m.name)),
+                            ("expression".into(), Json::String(m.expression)),
+                            ("unit".into(), Json::String(m.unit)),
+                            ("class".into(), Json::String(m.class)),
+                        ])
+                    })
+                    .collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("wican".into())),
+                    ("mode".into(), Json::String("search".into())),
+                    ("path".into(), Json::String(path)),
+                    ("query".into(), Json::String(query.to_string())),
+                    ("count".into(), Json::Number(total as f64)),
+                    ("matches".into(), Json::Array(items)),
+                ])));
+            }
+            if action.eq_ignore_ascii_case("eval") {
+                let profile = args.get(3).map(String::as_str).ok_or_else(|| {
+                    Error::Protocol(format!("missing WiCAN profile for eval\n{USAGE}"))
+                })?;
+                let expr = args.get(4).map(String::as_str).ok_or_else(|| {
+                    Error::Protocol(format!("missing WiCAN expression for eval\n{USAGE}"))
+                })?;
+                let hex_bytes = args.get(5).map(String::as_str).ok_or_else(|| {
+                    Error::Protocol(format!("missing bytes_hex for eval\n{USAGE}"))
+                })?;
+                let car = profiles.find_car(profile).ok_or_else(|| {
+                    Error::Protocol(format!("WiCAN profile '{profile}' not found in {path}"))
+                })?;
+                let bytes = decode_wican_hex_bytes(hex_bytes)?;
+                let value = openlaunch_core::wican_profiles::eval_wican_expr(expr, &bytes)?;
+                if !value.is_finite() {
+                    return Err(Error::Protocol(format!(
+                        "WiCAN expression '{expr}' evaluated to non-finite value"
+                    )));
+                }
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("wican".into())),
+                    ("mode".into(), Json::String("eval".into())),
+                    ("path".into(), Json::String(path)),
+                    ("profile".into(), Json::String(car.car_model.clone())),
+                    ("expr".into(), Json::String(expr.to_string())),
+                    ("bytes".into(), Json::String(hex_bytes.to_string())),
+                    ("value".into(), Json::Number(value)),
+                ])));
+            }
+            return Err(Error::Protocol(format!(
+                "unknown wican action '{action}' (try summary|search|eval)\n{USAGE}"
+            )));
+        }
+        "pypsadiag" => {
+            let dir = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing PyPSADiag dir\n{USAGE}")))?;
+            let raw = std::path::Path::new(dir);
+            let base = if raw.join("pypsadiag").is_dir() {
+                raw.join("pypsadiag")
+            } else {
+                raw.to_path_buf()
+            };
+            let dtc_dir = base.join("data").join("dtc");
+            let json_dir = base.join("json");
+            let tr_path = base
+                .join("i18n")
+                .join("PyPSADiag_translated_tr.qt.ts");
+            let action = args.get(2).map(String::as_str).unwrap_or("summary");
+            if action.eq_ignore_ascii_case("summary") {
+                let dtc = openlaunch_core::pypsadiag::parse_pypsadiag_dtc_dir(&dtc_dir)?;
+                let ecus = openlaunch_core::pypsadiag::load_pypsadiag_ecus_dir(&json_dir)?;
+                let tr = openlaunch_core::pypsadiag::load_qt_ts_translations(&tr_path)?;
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("pypsadiag".into())),
+                    ("mode".into(), Json::String("summary".into())),
+                    ("dir".into(), Json::String(dir.to_string())),
+                    (
+                        "summary".into(),
+                        openlaunch_core::pypsadiag::pypsadiag_summary_json(&dtc, &ecus, &tr),
+                    ),
+                ])));
+            }
+            if action.eq_ignore_ascii_case("dtc") {
+                let filter = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n: &usize| *n > 0)
+                    .unwrap_or(50);
+                let catalog = openlaunch_core::pypsadiag::parse_pypsadiag_dtc_dir(&dtc_dir)?;
+                let matches = catalog.search(filter);
+                let total = matches.len();
+                let entries: Vec<Json> = matches
+                    .iter()
+                    .take(limit)
+                    .map(|e| e.to_json())
+                    .collect();
+                let exact = catalog
+                    .lookup(filter)
+                    .map(|e| e.to_json())
+                    .unwrap_or(Json::Null);
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("pypsadiag".into())),
+                    ("mode".into(), Json::String("dtc".into())),
+                    ("dir".into(), Json::String(dir.to_string())),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("summary".into(), catalog.summary_json()),
+                    ("count".into(), Json::Number(total as f64)),
+                    ("entries".into(), Json::Array(entries)),
+                    ("exact".into(), exact),
+                ])));
+            }
+            if action.eq_ignore_ascii_case("ecus") {
+                let filter = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n: &usize| *n > 0)
+                    .unwrap_or(50);
+                let ecus = openlaunch_core::pypsadiag::load_pypsadiag_ecus_dir(&json_dir)?;
+                let q = filter.trim().to_lowercase();
+                let zone_hits = if q.is_empty() {
+                    Vec::new()
+                } else {
+                    openlaunch_core::pypsadiag::search_coding_zones(&ecus, filter)
+                };
+                let mut matched: Vec<&openlaunch_core::pypsadiag::PyPsadiagEcu> = Vec::new();
+                for ecu in &ecus {
+                    let hit = q.is_empty()
+                        || ecu.source.to_lowercase().contains(&q)
+                        || ecu.name.to_lowercase().contains(&q)
+                        || ecu.keys.iter().any(|k| {
+                            k.label.to_lowercase().contains(&q)
+                                || k.value.to_lowercase().contains(&q)
+                        })
+                        || zone_hits.iter().any(|zh| zh.ecu.source == ecu.source);
+                    if hit {
+                        matched.push(ecu);
+                    }
+                }
+                let total = matched.len();
+                let items: Vec<Json> = matched
+                    .iter()
+                    .take(limit)
+                    .map(|e| e.summary_json())
+                    .collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("pypsadiag".into())),
+                    ("mode".into(), Json::String("ecus".into())),
+                    ("dir".into(), Json::String(dir.to_string())),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    (
+                        "summary".into(),
+                        openlaunch_core::pypsadiag::ecus_summary_json(&ecus),
+                    ),
+                    ("count".into(), Json::Number(total as f64)),
+                    ("ecus".into(), Json::Array(items)),
+                ])));
+            }
+            if action.eq_ignore_ascii_case("tr-search") {
+                let query = args.get(3).map(String::as_str).ok_or_else(|| {
+                    Error::Protocol(format!("missing TR translation query\n{USAGE}"))
+                })?;
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(20);
+                let tr = openlaunch_core::pypsadiag::load_qt_ts_translations(&tr_path)?;
+                let matches = tr.search(query, limit);
+                let items: Vec<Json> = matches.iter().map(|m| m.to_json()).collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("pypsadiag".into())),
+                    ("mode".into(), Json::String("tr-search".into())),
+                    ("dir".into(), Json::String(dir.to_string())),
+                    ("query".into(), Json::String(query.to_string())),
+                    ("summary".into(), tr.summary_json()),
+                    ("count".into(), Json::Number(items.len() as f64)),
+                    ("matches".into(), Json::Array(items)),
+                ])));
+            }
+            return Err(Error::Protocol(format!(
+                "unknown pypsadiag action '{action}' (try summary|dtc|ecus|tr-search)\n{USAGE}"
+            )));
         }
         "obdex" => {
             let path = args
@@ -9772,6 +10252,259 @@ mod tests {
             "obdb".into(),
         ];
         assert!(run(&parsed).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn wp9_wave_a_cli_modes() {
+        let tmp = std::env::temp_dir().join(format!(
+            "openlaunch-wp9-wave-a-cli-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        // Delphi fixture
+        let catalogs = tmp.join("delphi");
+        std::fs::create_dir_all(catalogs.join("vin")).unwrap();
+        std::fs::write(
+            catalogs.join("testbrand.json"),
+            r#"{"$schema":"https://example/oem-catalog-v2","manufacturer_key":"TEST","display_name":"Test Motors","default_source":"OBDb test",
+               "ecus":[{"address":"0x10","name":"ecu"}],
+               "dids":[{"did":"0x1000","name":"oil_temp","description":"oil temperature","verified":false,"decoder":{"kind":"ascii"}}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            catalogs.join("dtc-test.json"),
+            r#"{"$schema":"https://example/dtc-catalog-v1","name":"Test DTC","default_source":"OBDb test",
+               "dtcs":[{"code":"P0100","description":"Test MAF","verified":false}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            catalogs.join("vin").join("wmi.json"),
+            r#"{"entries":[{"wmi":"TST","name":"Test Motors"}]}"#,
+        )
+        .unwrap();
+        // DTC bulk fixture (wal33d txt)
+        let bulk = tmp.join("global");
+        std::fs::create_dir_all(
+            bulk.join("wal33d-dtc-database")
+                .join("data")
+                .join("source-data"),
+        )
+        .unwrap();
+        std::fs::write(
+            bulk.join("wal33d-dtc-database")
+                .join("data")
+                .join("source-data")
+                .join("honda_codes.txt"),
+            "P1106 - BARO Circuit Range Performance Malfunction\n",
+        )
+        .unwrap();
+        // WiCAN fixture
+        let wican = tmp.join("profiles.json");
+        std::fs::write(
+            &wican,
+            r#"{"cars":[{"car_model":"Test EV","init":"ATSP6;","pids":[{"pid":"220101","parameters":[{"name":"SOC","expression":"[B3:B4]*0.25","unit":"%","class":"battery"}]}]}]}"#,
+        )
+        .unwrap();
+        // PyPSADiag fixture
+        let psa_base = tmp.join("psa");
+        std::fs::create_dir_all(psa_base.join("data").join("dtc")).unwrap();
+        std::fs::create_dir_all(psa_base.join("json").join("VCU")).unwrap();
+        std::fs::create_dir_all(psa_base.join("i18n")).unwrap();
+        std::fs::write(
+            psa_base.join("data").join("dtc").join("AAS.json"),
+            r#"{"_comment":{"name":"meta"},"B1000":{"name":"Test park fault"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            psa_base.join("json").join("VCU").join("E_VCU.json"),
+            r#"{"name":"E_VCU","tx_id":"6A2","rx_id":"682","protocol":"uds","key_type":"single","keys":"0107","zones":{"2100":{"name":"z","tab":"tele","type":"raw","form_type":"multi","params":[]}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            psa_base.join("i18n").join("PyPSADiag_translated_tr.qt.ts"),
+            r#"<TS language="tr_TR" sourcelanguage="en_EN"><context><name/><message><source>Zone</source><translation>Alan</translation></message></context></TS>"#,
+        )
+        .unwrap();
+        let d = catalogs.to_string_lossy().to_string();
+        let b = bulk.to_string_lossy().to_string();
+        let w = wican.to_string_lossy().to_string();
+        let p = psa_base.to_string_lossy().to_string();
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+
+        parsed.args = vec!["delphi".into(), d.clone(), "summary".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"summary\""), "{out}");
+        assert!(out.contains("\"brands\":1"), "{out}");
+        assert!(out.contains("\"brand_records\":2"), "{out}");
+        assert!(out.contains("\"dtcs\":1"), "{out}");
+        assert!(out.contains("\"wmi_entries\":1"), "{out}");
+        parsed.args = vec!["delphi".into(), d.clone(), "brand".into(), "TEST".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"brand\""), "{out}");
+        assert!(out.contains("\"entries\":2"), "{out}");
+        assert!(out.contains("\"verified\":0"), "{out}");
+        parsed.args = vec!["delphi".into(), d.clone(), "dtc".into(), "test".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"dtc\""), "{out}");
+        assert!(out.contains("\"code\":\"P0100\""), "{out}");
+        parsed.args = vec!["delphi".into(), d.clone(), "wmi".into(), "TST123".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"found\":true"), "{out}");
+        assert!(out.contains("\"verified\":false"), "{out}");
+        parsed.args = vec![
+            "delphi".into(),
+            d.clone(),
+            "search-did".into(),
+            "oil".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"count\":1"), "{out}");
+        assert!(out.contains("oil_temp"), "{out}");
+
+        parsed.args = vec!["dtc-bulk".into(), b.clone(), "summary".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"total\":1"), "{out}");
+        assert!(out.contains("\"raw_records\":1"), "{out}");
+        parsed.args = vec![
+            "dtc-bulk".into(),
+            b.clone(),
+            "lookup".into(),
+            "P1106".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"found\":true"), "{out}");
+        assert!(out.contains("BARO"), "{out}");
+        parsed.args = vec![
+            "dtc-bulk".into(),
+            b.clone(),
+            "search".into(),
+            "baro".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"count\":1"), "{out}");
+
+        parsed.args = vec!["wican".into(), w.clone(), "summary".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"cars\":1"), "{out}");
+        assert!(out.contains("\"pids\":1"), "{out}");
+        parsed.args = vec![
+            "wican".into(),
+            w.clone(),
+            "search".into(),
+            "SOC".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"count\":1"), "{out}");
+        parsed.args = vec![
+            "wican".into(),
+            w.clone(),
+            "eval".into(),
+            "Test EV".into(),
+            "[B3:B4]*0.25".into(),
+            "040C0C3000".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"value\":3072"), "{out}");
+        parsed.args = vec![
+            "wican".into(),
+            w.clone(),
+            "eval".into(),
+            "Test EV".into(),
+            "B3".into(),
+            "zz".into(),
+        ];
+        assert!(run(&parsed).is_err());
+
+        parsed.args = vec!["pypsadiag".into(), p.clone(), "summary".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"files\":1"), "{out}");
+        assert!(out.contains("\"entries\":1"), "{out}");
+        assert!(out.contains("\"ecus\":1"), "{out}");
+        parsed.args = vec![
+            "pypsadiag".into(),
+            p.clone(),
+            "dtc".into(),
+            "B1000".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"exact\":{\"code\":\"B1000\""), "{out}");
+        assert!(out.contains("Test park fault"), "{out}");
+        parsed.args = vec![
+            "pypsadiag".into(),
+            p.clone(),
+            "ecus".into(),
+            "VCU".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"count\":1"), "{out}");
+        assert!(out.contains("VCU/E_VCU.json"), "{out}");
+        parsed.args = vec![
+            "pypsadiag".into(),
+            p.clone(),
+            "tr-search".into(),
+            "Zone".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"translation\":\"Alan\""), "{out}");
+        parsed.args = vec![
+            "delphi".into(),
+            "/nonexistent-delphi-catalogs".into(),
+            "summary".into(),
+        ];
+        assert!(run(&parsed).is_err());
+
+        // Optional real-data CLI smoke (CI without data/ skips).
+        for base in ["data", "../../data"] {
+            let root = std::path::Path::new(base);
+            if !root.join("global/erdesigns-delphi-obd/catalogs").is_dir() {
+                continue;
+            }
+            let real_delphi = root.join("global/erdesigns-delphi-obd/catalogs");
+            parsed.args = vec![
+                "delphi".into(),
+                real_delphi.to_string_lossy().to_string(),
+                "summary".into(),
+            ];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"brand_records\":75442"), "{out}");
+            parsed.args = vec![
+                "delphi".into(),
+                real_delphi.to_string_lossy().to_string(),
+                "wmi".into(),
+                "WBA".into(),
+            ];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"name\":\"BMW\""), "{out}");
+            assert!(out.contains("\"verified\":false"), "{out}");
+            parsed.args = vec![
+                "dtc-bulk".into(),
+                root.join("global").to_string_lossy().to_string(),
+                "lookup".into(),
+                "P0100".into(),
+            ];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"found\":true"), "{out}");
+            parsed.args = vec![
+                "wican".into(),
+                root.join("global/meatpi-wican-fw/vehicle_profiles.json")
+                    .to_string_lossy()
+                    .to_string(),
+                "summary".into(),
+            ];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"cars\":90"), "{out}");
+            parsed.args = vec![
+                "pypsadiag".into(),
+                root.join("stellantis/pypsadiag").to_string_lossy().to_string(),
+                "dtc".into(),
+                "B1000".into(),
+            ];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"count\":17"), "{out}");
+            eprintln!("wp9 wave A real CLI smoke ok");
+            break;
+        }
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
