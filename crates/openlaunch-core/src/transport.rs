@@ -62,6 +62,16 @@ impl Frame {
 pub trait Transport {
     fn send(&mut self, frame: &Frame) -> Result<()>;
     fn recv(&mut self) -> Result<Option<Frame>>;
+
+    /// Best-effort non-blocking drain of stale queued RX frames.
+    ///
+    /// [`crate::uds::UdsClient`] calls this once before putting a new request
+    /// on the bus so a late reply to an earlier request cannot be mistaken for
+    /// the new response. Transports that cannot drain non-blockingly keep the
+    /// default no-op implementation.
+    fn drain_rx(&mut self) -> Vec<Frame> {
+        Vec::new()
+    }
 }
 
 /// Safety mode. `Simulation` allows everything for tests and demos;
