@@ -633,3 +633,11 @@ Toyota-bZ4X	90d8a2ed393ef500b49f5fc4daafdd0fd03550ad	44911	ok
 Toyota-iQ	a7ef5b2b60a1e5f104e4c58181c238906b7aca35	381	EMPTY
 ```
 
+
+## Ana ajan entegrasyonu (2026-12-24, main)
+
+- Worktree branch `feat/toyota` -> `main` merge (temiz; `lib.rs` `pub mod oem_toyota;` eklendi); ana ajan CLI/MCP entegrasyonu: `oem-toyota <toyota_dir> [dtc <code> [auto9_dir]]` (`main.rs`), MCP whitelist'e `oem-toyota` eklendi; CI fixture smoke satırları (`.github/workflows/ci.yml`).
+- Ana dal gerçek smoke:
+  - `oem-toyota data/toyota` -> `models_total=28` (14 Tier A + 14 Tier B; Toyota 16, Lexus 9, Daihatsu 3); `sources`: 13 DBC -> 368 mesaj / 2.447 sinyal, 10 Caruspex, 92 OBDb repo -> 17.289 komut / 43.356 sinyal, 5 DTC JSON, 334 diğer (454 dosya / 13,95 MiB).
+  - `oem-toyota data/toyota dtc P0301 data/automotive9` -> `count=0` (Automotive-9'da Toyota/Lexus/Daihatsu sözlüğü yok; `brand_manufacturers` eşlemesi eklenince otomatik).
+- Toplam ana dal testleri: **311 core + 37 CLI** yeşil.
