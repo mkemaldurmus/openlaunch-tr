@@ -93,6 +93,9 @@ jobs:
           ./target/release/openlaunch-cli live-obdb /tmp/obdb-fixture.json renault 0 | grep -q '780 rpm'
           printf '%s' '{"commands":[{"hdr":"79B","rax":"7BB","cmd":{"21":"61"},"signals":[{"id":"LEAF_HVBAT_SOH","name":"High voltage battery health","fmt":{"len":8,"unit":"%"}}]}]}' > /tmp/obdb-leaf.json
           ./target/release/openlaunch-cli obdb /tmp/obdb-leaf.json | grep -q '"LEAF_HVBAT_SOH"'
+          printf '%s' '{"commands":[{"hdr":"7E0","rax":"7E8","cmd":{"21":"61"},"signals":[{"id":"LEAF_HVBAT_SOH","name":"High voltage battery health","fmt":{"len":16,"div":100,"unit":"percent","max":100}}]}]}' > /tmp/obdb-leaf21.json
+          ./target/release/openlaunch-cli live-obdb /tmp/obdb-leaf21.json renault 0 | grep -q '79.95 percent'
+          ./target/release/openlaunch-cli live-obdb /tmp/obdb-leaf21.json renault 0 --mode real | grep -q '79.95 percent'
           printf '%s\n' '- code: P0301' '  category: powertrain' '  title:' '    en: Cylinder 1 Misfire Detected' '  common_causes:' '    - id: coil' '      likelihood: high' '      label:' '        en: Ignition coil faulty' '  symptoms:' '    - en: Check engine light on' > /tmp/obdex-fixture.yaml
           ./target/release/openlaunch-cli obdex /tmp/obdex-fixture.yaml P0301 | grep -q 'Ignition coil faulty'
           ./target/release/openlaunch-cli read-dtc renault 0 --obdex /tmp/obdex-fixture.yaml | grep -q '"obdex"'

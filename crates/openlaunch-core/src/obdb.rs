@@ -13,7 +13,8 @@
 
 use crate::json::{self, Json};
 use crate::signals::{BitSignalDef, Endian, SignalDef};
-use crate::transport::{Error, Result};
+use crate::transport::{Error, Result, Transport};
+use crate::uds::UdsClient;
 
 /// One signal definition inside an OBDb command.
 #[derive(Clone, Debug, PartialEq)]
@@ -72,6 +73,45 @@ impl ObdbCommand {
         }
     }
 
+    /// On-wire request payload: service id + command bytes, e.g.
+    /// `22 20 01` (Mode-$22 read) or `21 61` (Mode-$21 local record).
+    pub fn request_payload(&self) -> Vec<u8> {
+        let mut payload = Vec::with_capacity(1 + self.cmd_bytes.len());
+        payload.push(self.mode);
+        payload.extend_from_slice(&self.cmd_bytes);
+        payload
+    }
+
+    /// Leading response bytes before the signal data record: positive
+    /// SID echo + echoed request bytes (3 for `0x22`, 2 for `0x21`).
+    pub fn response_header_len(&self) -> usize {
+        1 + self.cmd_bytes.len()
+    }
+
+    /// Request key usable in `SignalDef.did`: the DID for Mode-$22,
+    /// otherwise the command bytes big-endian (`21 61` -> 0x0061).
+    pub fn request_key(&self) -> u16 {
+        if let Some(did) = self.did() {
+            return did;
+        }
+        match self.cmd_bytes.len() {
+            0 => 0,
+            1 => self.cmd_bytes[0] as u16,
+            _ => u16::from_be_bytes([self.cmd_bytes[0], self.cmd_bytes[1]]),
+        }
+    }
+
+    /// Whether the command can be read live: a service mode with payload
+    /// bytes and at least one convertible signal.
+    pub fn is_live(&self) -> bool {
+        self.mode != 0
+            && !self.cmd_bytes.is_empty()
+            && self
+                .signals
+                .iter()
+                .any(|s| s.bit_len > 0 && s.bit_len <= 64)
+    }
+
     /// Sub-byte signals (the complement of `to_signal_defs`).
     pub fn to_bit_signal_defs(&self) -> Vec<BitSignalDef<'_>> {
         let Some(did) = self.did() else {
@@ -119,6 +159,101 @@ impl ObdbCommand {
             })
             .collect()
     }
+}
+
+/// One decoded reading from an OBDb command of any service mode.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObdbReading {
+    /// Service id byte of the command (0x22, 0x21, …).
+    pub mode: u8,
+    /// Request key: the DID for 0x22, otherwise the command bytes
+    /// big-endian (e.g. 0x0061 for `21 61`).
+    pub key: u16,
+    /// Signal id from the signalset (e.g. `LEAF_HVBAT_SOH`).
+    pub id: String,
+    pub name: String,
+    pub unit: String,
+    pub raw_value: i64,
+    pub value: f64,
+    pub text: String,
+}
+
+/// Execute one OBDb command (any service mode with a positive SID echo,
+/// e.g. `0x22` -> `0x62`, `0x21` -> `0x61`) and decode all of its signals
+/// from the response record after the echoed header. The request goes
+/// through [`UdsClient`], so [`crate::transport::SafetyMode`] applies.
+pub fn read_live_command<T: Transport>(
+    client: &mut UdsClient<T>,
+    request_id: u32,
+    command: &ObdbCommand,
+) -> Result<Vec<ObdbReading>> {
+    if !command.is_live() {
+        return Err(Error::Protocol(format!(
+            "OBDb command mode 0x{:02X} has no convertible signals or payload",
+            command.mode
+        )));
+    }
+    let payload = command.request_payload();
+    let data = client.request(request_id, &payload)?;
+    let header_len = command.response_header_len();
+    let expected_sid = command.mode.wrapping_add(0x40);
+    if data.len() < header_len
+        || data[0] != expected_sid
+        || data[1..header_len] != command.cmd_bytes[..]
+    {
+        return Err(Error::Protocol(format!(
+            "unexpected response header for mode 0x{:02X} command (expected 0x{:02X} + echo)",
+            command.mode, expected_sid
+        )));
+    }
+    let record = &data[header_len..];
+    let key = command.request_key();
+    let mut out = Vec::new();
+    for sig in &command.signals {
+        if sig.bit_len == 0 || sig.bit_len > 64 {
+            continue;
+        }
+        let (raw_value, value, text) = if sig.bit_index % 8 == 0 && sig.bit_len % 8 == 0 {
+            let def = SignalDef {
+                did: key,
+                name: &sig.name,
+                unit: &sig.unit,
+                byte_offset: sig.bit_index / 8,
+                byte_length: sig.bit_len / 8,
+                signed: sig.signed,
+                endian: Endian::Big,
+                scale: sig.scale,
+                offset: sig.offset,
+            };
+            let r = crate::signals::decode_signal(&def, record)?;
+            (r.raw_value, r.value, r.text)
+        } else {
+            let def = BitSignalDef {
+                did: key,
+                name: &sig.name,
+                unit: &sig.unit,
+                bit_offset: sig.bit_index,
+                bit_length: sig.bit_len,
+                signed: sig.signed,
+                endian: Endian::Big,
+                scale: sig.scale,
+                offset: sig.offset,
+            };
+            let r = crate::signals::decode_bit_signal(&def, record)?;
+            (r.raw_value, r.value, r.text)
+        };
+        out.push(ObdbReading {
+            mode: command.mode,
+            key,
+            id: sig.id.clone(),
+            name: sig.name.clone(),
+            unit: sig.unit.clone(),
+            raw_value,
+            value,
+            text,
+        });
+    }
+    Ok(out)
 }
 
 /// One parsed OBDb signalset file.
@@ -297,11 +432,31 @@ impl ObdbFile {
                 && hdr.map_or(true, |h| command.hdr.is_none() || command.hdr == Some(h))
         })
     }
+
+    /// First live-capable command of any service mode, optionally
+    /// restricted to a CAN request id (`hdr`) and to commands containing a
+    /// signal whose id or name is in `wanted` (empty `wanted` = any).
+    pub fn live_command_matching(
+        &self,
+        hdr: Option<u32>,
+        wanted: &[String],
+    ) -> Option<&ObdbCommand> {
+        self.commands.iter().find(|command| {
+            command.is_live()
+                && hdr.map_or(true, |h| command.hdr.is_none() || command.hdr == Some(h))
+                && (wanted.is_empty()
+                    || command.signals.iter().any(|s| {
+                        wanted.iter().any(|w| w == &s.id || w == &s.name)
+                    }))
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transport::{Frame, SafetyMode};
+    use crate::uds::UdsClient;
 
     /// Trimmed fixture in real OBDb v3 shape.
     const FIXTURE: &str = r#"{
@@ -345,6 +500,105 @@ mod tests {
         // No battery signals in the generic fixture.
         let generic = ObdbFile::parse(FIXTURE).unwrap();
         assert!(generic.battery_signals().is_empty());
+    }
+
+    /// Scripted transport: answers any single-frame request with one
+    /// response payload and records what was sent.
+    struct Scripted {
+        response: Vec<u8>,
+        sent: Vec<Vec<u8>>,
+        queue: std::collections::VecDeque<Frame>,
+    }
+
+    impl crate::transport::Transport for Scripted {
+        fn send(&mut self, frame: &Frame) -> Result<()> {
+            let len = (frame.data[0] & 0x0F) as usize;
+            self.sent.push(frame.data[1..1 + len].to_vec());
+            let mut data = vec![self.response.len() as u8];
+            data.extend_from_slice(&self.response);
+            self.queue.push_back(Frame::for_id(0x7BB, data));
+            Ok(())
+        }
+        fn recv(&mut self) -> Result<Option<Frame>> {
+            Ok(self.queue.pop_front())
+        }
+    }
+
+    #[test]
+    fn reads_mode21_command_live_leaf_soh() {
+        // Leaf-shaped fixture: `21 61` returns `61 61 ...`; the SOH
+        // signal sits at data byte 2 (bix 16), 16-bit /100 percent.
+        // The response bytes are the start of the OBDb/Nissan-Leaf
+        // test-case payload, which expects 79.95 %.
+        let file = ObdbFile::parse(
+            r#"{"commands":[
+              {"hdr":"79B","rax":"7BB","cmd":{"21":"61"},"signals":[
+                {"id":"LEAF_HVBAT_SOH","name":"High voltage battery health",
+                 "fmt":{"bix":16,"len":16,"max":100,"div":100,"unit":"percent"}}]}]}"#,
+        )
+        .unwrap();
+        let cmd = &file.commands[0];
+        assert_eq!(cmd.mode, 0x21);
+        assert_eq!(cmd.request_payload(), vec![0x21, 0x61]);
+        assert_eq!(cmd.response_header_len(), 2);
+        assert_eq!(cmd.request_key(), 0x0061);
+        assert!(cmd.is_live());
+        assert_eq!(
+            file.live_command_matching(Some(0x79B), &["LEAF_HVBAT_SOH".to_string()])
+                .map(|c| c.mode),
+            Some(0x21)
+        );
+        assert!(file
+            .live_command_matching(Some(0x79B), &["NOPE".to_string()])
+            .is_none());
+        assert!(file
+            .live_command_matching(Some(0x7E0), &[])
+            .is_none());
+        // Signal-filter fallback (no hdr restriction) finds the Leaf SOH
+        // command even when the pack ECU id does not match.
+        assert_eq!(
+            file.live_command_matching(None, &["LEAF_HVBAT_SOH".to_string()])
+                .map(|c| (c.mode, c.hdr)),
+            Some((0x21, Some(0x79B)))
+        );
+
+        // Real mode allows read-only service 0x21 (no writes possible).
+        for mode in [SafetyMode::Simulation, SafetyMode::RealReadOnly] {
+            let transport = Scripted {
+                response: vec![0x61, 0x61, 0x1A, 0x5E, 0x1F, 0x3B],
+                sent: Vec::new(),
+                queue: Default::default(),
+            };
+            let mut transport = transport;
+            let mut client = UdsClient::new(&mut transport, mode);
+            let readings = read_live_command(&mut client, 0x79B, cmd).unwrap();
+            assert_eq!(transport.sent, vec![vec![0x21, 0x61]]);
+            assert_eq!(readings.len(), 1);
+            let r = &readings[0];
+            assert_eq!(r.mode, 0x21);
+            assert_eq!(r.key, 0x0061);
+            assert_eq!(r.id, "LEAF_HVBAT_SOH");
+            assert_eq!(r.raw_value, 7995);
+            assert_eq!(r.value, 79.95);
+            assert_eq!(r.text, "79.95 percent");
+        }
+    }
+
+    #[test]
+    fn mode21_live_rejects_wrong_response_header() {
+        let file = ObdbFile::parse(
+            r#"{"commands":[{"hdr":"79B","cmd":{"21":"61"},"signals":[
+              {"id":"SOH","fmt":{"len":16,"div":100,"unit":"percent"}}]}]}"#,
+        )
+        .unwrap();
+        let mut transport = Scripted {
+            response: vec![0x62, 0x20, 0x01, 0x00, 0x64], // wrong echo
+            sent: Vec::new(),
+            queue: Default::default(),
+        };
+        let mut client = UdsClient::new(&mut transport, SafetyMode::Simulation);
+        let err = read_live_command(&mut client, 0x79B, &file.commands[0]).unwrap_err();
+        assert!(err.to_string().contains("unexpected response header"), "{err}");
     }
 
     #[test]

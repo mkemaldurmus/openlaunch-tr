@@ -3082,14 +3082,6 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .ecus
                 .get(ecu_idx)
                 .ok_or_else(|| Error::Protocol(format!("ecu_index {ecu_idx} out of range")))?;
-            let command = file
-                .first_live_command(Some(ecu.request_id))
-                .ok_or_else(|| {
-                    Error::Protocol(format!(
-                        "no convertible Mode-$22 command for ECU 0x{:03X} in {path}",
-                        ecu.request_id
-                    ))
-                })?;
             // Optional signal filter (ids or names); a lone decimal token
             // is the sample count.
             let (wanted, samples_raw): (Vec<String>, Option<&String>) =
@@ -3105,70 +3097,79 @@ fn run(parsed: &Parsed) -> Result<String> {
                     (Some(first), None) => (Vec::new(), Some(first)),
                     _ => (Vec::new(), None),
                 };
-            let aligned: Vec<&openlaunch_core::obdb::ObdbSignal> = command
-                .signals
-                .iter()
-                .filter(|s| s.bit_len > 0 && s.bit_index % 8 == 0 && s.bit_len % 8 == 0)
-                .collect();
-            let all_defs = command.to_signal_defs();
-            let defs: Vec<SignalDef> = if wanted.is_empty() {
-                all_defs
-            } else {
-                aligned
-                    .iter()
-                    .zip(all_defs.iter())
-                    .filter(|(sig, def)| {
-                        wanted.iter().any(|w| w == &sig.id || w == def.name)
+            // Mode-$22 commands keep the batched multi-DID path; other
+            // modes (e.g. Mode-$21 local records such as the Leaf SOH)
+            // are read one command at a time. A signal filter selects the
+            // first command containing a matching signal (any mode).
+            // Without a filter the command must belong to the chosen ECU.
+            // With an explicit signal filter, a command elsewhere in the
+            // file (e.g. the Leaf SOH on 0x79B) is used with its own
+            // `hdr` as the CAN request id.
+            let picked = if wanted.is_empty() {
+                file.first_live_command(Some(ecu.request_id))
+                    .map(|c| (c, ecu.request_id))
+                    .or_else(|| {
+                        file.live_command_matching(Some(ecu.request_id), &[])
+                            .map(|c| (c, ecu.request_id))
                     })
-                    .map(|(_, def)| *def)
-                    .collect()
+            } else {
+                file.live_command_matching(Some(ecu.request_id), &wanted)
+                    .map(|c| (c, ecu.request_id))
+                    .or_else(|| {
+                        file.live_command_matching(None, &wanted)
+                            .map(|c| (c, c.hdr.unwrap_or(ecu.request_id)))
+                    })
             };
-            let bit_defs: Vec<BitSignalDef> = command
-                .to_bit_signal_defs()
-                .into_iter()
-                .filter(|d| wanted.is_empty() || wanted.iter().any(|w| w == d.name))
-                .collect();
-            if defs.is_empty() && bit_defs.is_empty() {
-                return Err(Error::Protocol(format!(
-                    "no convertible signals match in {path} (try: obdb {path})"
-                )));
-            }
+            let (command, request_id) = picked.ok_or_else(|| {
+                Error::Protocol(format!(
+                    "no live command for ECU 0x{:03X} in {path} (try: obdb {path})",
+                    ecu.request_id
+                ))
+            })?;
             let samples = parse_samples(samples_raw)?;
-            let def_refs: Vec<&SignalDef> = defs.iter().collect();
-            let bit_refs: Vec<&BitSignalDef> = bit_defs.iter().collect();
             let mut transport = open_transport(parsed, brand)?;
             let mut client = make_client(&mut transport, parsed);
             let mut rows: Vec<String> = Vec::new();
-            for i in 0..samples {
-                sample_delay(parsed, i)?;
-                let readings =
-                    signals::read_live_signals(&mut client, ecu.request_id, &def_refs)?;
-                let mut items: Vec<String> = readings
+            let signal_names: Vec<String>;
+
+            if command.mode == 0x22 {
+                let aligned: Vec<&openlaunch_core::obdb::ObdbSignal> = command
+                    .signals
                     .iter()
-                    .map(|r| {
-                        let value = if r.value.is_finite() {
-                            format!("{}", r.value)
-                        } else {
-                            "null".to_string()
-                        };
-                        format!(
-                            "{{\"did\":\"0x{:04X}\",\"name\":\"{}\",\"value\":{},\"unit\":\"{}\",\"text\":\"{}\",\"raw_value\":{}}}",
-                            r.def.did,
-                            esc(r.def.name),
-                            value,
-                            esc(r.def.unit),
-                            esc(&r.text),
-                            r.raw_value
-                        )
-                    })
+                    .filter(|s| s.bit_len > 0 && s.bit_index % 8 == 0 && s.bit_len % 8 == 0)
                     .collect();
-                if !bit_refs.is_empty() {
-                    if let Ok(bit_readings) = signals::read_live_bit_signals(
-                        &mut client,
-                        ecu.request_id,
-                        &bit_refs,
-                    ) {
-                        items.extend(bit_readings.iter().map(|r| {
+                let all_defs = command.to_signal_defs();
+                let defs: Vec<SignalDef> = if wanted.is_empty() {
+                    all_defs
+                } else {
+                    aligned
+                        .iter()
+                        .zip(all_defs.iter())
+                        .filter(|(sig, def)| {
+                            wanted.iter().any(|w| w == &sig.id || w == def.name)
+                        })
+                        .map(|(_, def)| *def)
+                        .collect()
+                };
+                let bit_defs: Vec<BitSignalDef> = command
+                    .to_bit_signal_defs()
+                    .into_iter()
+                    .filter(|d| wanted.is_empty() || wanted.iter().any(|w| w == d.name))
+                    .collect();
+                if defs.is_empty() && bit_defs.is_empty() {
+                    return Err(Error::Protocol(format!(
+                        "no convertible signals match in {path} (try: obdb {path})"
+                    )));
+                }
+                let def_refs: Vec<&SignalDef> = defs.iter().collect();
+                let bit_refs: Vec<&BitSignalDef> = bit_defs.iter().collect();
+                for i in 0..samples {
+                    sample_delay(parsed, i)?;
+                    let readings =
+                        signals::read_live_signals(&mut client, request_id, &def_refs)?;
+                    let mut items: Vec<String> = readings
+                        .iter()
+                        .map(|r| {
                             let value = if r.value.is_finite() {
                                 format!("{}", r.value)
                             } else {
@@ -3183,26 +3184,111 @@ fn run(parsed: &Parsed) -> Result<String> {
                                 esc(&r.text),
                                 r.raw_value
                             )
-                        }));
+                        })
+                        .collect();
+                    if !bit_refs.is_empty() {
+                        if let Ok(bit_readings) = signals::read_live_bit_signals(
+                            &mut client,
+                            request_id,
+                            &bit_refs,
+                        ) {
+                            items.extend(bit_readings.iter().map(|r| {
+                                let value = if r.value.is_finite() {
+                                    format!("{}", r.value)
+                                } else {
+                                    "null".to_string()
+                                };
+                                format!(
+                                    "{{\"did\":\"0x{:04X}\",\"name\":\"{}\",\"value\":{},\"unit\":\"{}\",\"text\":\"{}\",\"raw_value\":{}}}",
+                                    r.def.did,
+                                    esc(r.def.name),
+                                    value,
+                                    esc(r.def.unit),
+                                    esc(&r.text),
+                                    r.raw_value
+                                )
+                            }));
+                        }
                     }
+                    rows.push(format!(
+                        "{{\"t_ms\":{},\"readings\":[{}]}}",
+                        now_ms(),
+                        items.join(",")
+                    ));
                 }
-                rows.push(format!(
-                    "{{\"t_ms\":{},\"readings\":[{}]}}",
-                    now_ms(),
-                    items.join(",")
-                ));
+                signal_names = defs
+                    .iter()
+                    .map(|d| format!("\"{}\"", esc(d.name)))
+                    .collect();
+            } else {
+                // Other service modes: one request per sample through
+                // `obdb::read_live_command` (positive SID echo checked).
+                signal_names = command
+                    .signals
+                    .iter()
+                    .filter(|s| {
+                        s.bit_len > 0
+                            && s.bit_len <= 64
+                            && (wanted.is_empty()
+                                || wanted.iter().any(|w| w == &s.id || w == &s.name))
+                    })
+                    .map(|s| format!("\"{}\"", esc(&s.name)))
+                    .collect();
+                if signal_names.is_empty() {
+                    return Err(Error::Protocol(format!(
+                        "no convertible signals match in {path} (try: obdb {path})"
+                    )));
+                }
+                for i in 0..samples {
+                    sample_delay(parsed, i)?;
+                    let readings = openlaunch_core::obdb::read_live_command(
+                        &mut client,
+                        request_id,
+                        command,
+                    )?;
+                    let items: Vec<String> = readings
+                        .iter()
+                        .filter(|r| {
+                            wanted.is_empty()
+                                || wanted.iter().any(|w| w == &r.id || w == &r.name)
+                        })
+                        .map(|r| {
+                            let value = if r.value.is_finite() {
+                                format!("{}", r.value)
+                            } else {
+                                "null".to_string()
+                            };
+                            format!(
+                                "{{\"id\":\"{}\",\"name\":\"{}\",\"value\":{},\"unit\":\"{}\",\"text\":\"{}\",\"raw_value\":{}}}",
+                                esc(&r.id),
+                                esc(&r.name),
+                                value,
+                                esc(&r.unit),
+                                esc(&r.text),
+                                r.raw_value
+                            )
+                        })
+                        .collect();
+                    rows.push(format!(
+                        "{{\"t_ms\":{},\"readings\":[{}]}}",
+                        now_ms(),
+                        items.join(",")
+                    ));
+                }
             }
-            let signal_names: Vec<String> = defs
-                .iter()
-                .map(|d| format!("\"{}\"", esc(d.name)))
-                .collect();
             Ok(format!(
-                "{{\"command\":\"live-obdb\",\"file\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"did\":\"0x{:04X}\",\"signals\":[{}],\"samples\":[{}]}}",
+                "{{\"command\":\"live-obdb\",\"file\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"request_id\":\"0x{:03X}\",\"service\":\"0x{:02X}\",\"request\":\"{}\",\"did\":{},\"signals\":[{}],\"samples\":[{}]}}",
                 esc(path),
                 esc(brand.id),
                 parsed.mode.as_str(),
                 esc(ecu.name),
-                command.did().unwrap_or(0),
+                request_id,
+                command.mode,
+                hex_spaced(&command.request_payload()),
+                match command.did() {
+                    Some(did) => format!("\"0x{did:04X}\""),
+                    None => "null".to_string(),
+                },
                 signal_names.join(","),
                 rows.join(",")
             ))
@@ -4343,6 +4429,35 @@ mod tests {
         let out = run(&parsed).unwrap();
         assert!(out.contains("rpm"), "live odx missing rpm: {out}");
         let _ = std::fs::remove_file(&odx_path);
+    }
+
+    #[test]
+    fn live_obdb_mode21_reads_leaf_style_soh() {
+        let dir = std::env::temp_dir();
+        let path = dir.join("openlaunch-web-smoke-obdb21.json");
+        std::fs::write(
+            &path,
+            r#"{"commands":[
+              {"hdr":"7E0","rax":"7E8","cmd":{"22":"2001"},"signals":[
+                {"id":"RPM","name":"Engine speed","fmt":{"len":16,"div":4,"unit":"rpm"}}]},
+              {"hdr":"7E0","rax":"7E8","cmd":{"21":"61"},"signals":[
+                {"id":"LEAF_HVBAT_SOH","name":"High voltage battery health","fmt":{"len":16,"div":100,"unit":"percent","max":100}}]}
+            ]}"#,
+        )
+        .unwrap();
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec![
+            "live-obdb".to_string(),
+            path.display().to_string(),
+            "renault".to_string(),
+            "0".to_string(),
+            "LEAF_HVBAT_SOH".to_string(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"service\":\"0x21\""), "{out}");
+        assert!(out.contains("\"request\":\"21 61\""), "{out}");
+        assert!(out.contains("79.95 percent"), "{out}");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

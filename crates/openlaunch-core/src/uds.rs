@@ -90,7 +90,7 @@ impl<'a, T: Transport> UdsClient<'a, T> {
         let sid = payload[0];
         if !self.mode.allows(sid) {
             return Err(Error::Blocked(format!(
-                "service 0x{sid:02X} is blocked in {:?} mode (read-only: UDS 0x19/0x22/0x3E and OBD modes 01/02/03/06/07/09/0A allowed)",
+                "service 0x{sid:02X} is blocked in {:?} mode (read-only: UDS 0x19/0x21/0x22/0x3E and OBD modes 01/02/03/06/07/09/0A allowed)",
                 self.mode
             )));
         }

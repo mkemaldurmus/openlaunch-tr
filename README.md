@@ -12,8 +12,9 @@ with Turkey-market brand priority.
   BMW, Mercedes-Benz.
 - Safety: simulator mode allows full write tests
   (DTC clear, write-by-identifier, routines). Real-vehicle mode is
-  read-only, enforced in core: read-class UDS services (0x19, 0x22, 0x3E)
-  and read-class OBD-II modes (01, 02, 03, 06, 07, 09, 0A) are allowed;
+  read-only, enforced in core: read-class UDS services (0x19, 0x21, 0x22,
+  0x3E — 0x21 is ReadDataByLocalIdentifier, read-only by definition) and
+  read-class OBD-II modes (01, 02, 03, 06, 07, 09, 0A) are allowed;
   OBD Mode 04 clear and all UDS write/control services are blocked.
 - Zero-download Linux path: std-only Rust, no external crates, all tests run
   offline with `cargo test --workspace --offline --locked`.
@@ -588,8 +589,18 @@ EV battery profiles use the same importer: the `obdb` summary lists
 any signalset. Verified locally against OBDb/Nissan-Leaf
 (CC BY-SA 4.0, kept under local `data/obdb/` like the Bolt file):
 130 commands / 309 signals / 111 converted, including
-`LEAF_HVBAT_SOH` — note the Leaf SOH is a legacy Mode-$21 signal, so it
-is catalogued but not live-readable through the Mode-$22 path yet.
+`LEAF_HVBAT_SOH`.
+
+`live-obdb` also reads non-$22 commands: a signal filter selects the
+first command containing that signal, and `obdb::read_live_command`
+sends the command's own payload (`21 61` for the Leaf SOH → positive
+`61 61 …` echo, data decoded after the echoed header with the same
+scale/offset engine; bit fields included). With an explicit signal
+filter, a command whose `hdr` differs from the chosen pack ECU is sent
+to its own `hdr` (the Leaf SOH lives on 0x79B, not on a pack ECU id).
+The simulator answers `21 61` with a synthetic battery-health record
+(79.95 %) so the path is smoke-tested end to end; Mode 0x21 is
+read-only and therefore also allowed in `--mode real`.
 
 ### J2534 Pass-Thru (Windows)
 

@@ -397,6 +397,19 @@ fn handle_uds(
                 }
             }
         }
+        0x21 => {
+            // ReadDataByLocalIdentifier (legacy/KWP local record read):
+            // one synthetic record for local id 0x61, shaped like a
+            // battery-health value (16-bit 7995 -> 79.95 % at /100).
+            if payload.len() != 2 {
+                nrc(0x21, 0x13)
+            } else {
+                match payload[1] {
+                    0x61 => vec![0x61, 0x61, 0x1F, 0x3B],
+                    _ => nrc(0x21, 0x31),
+                }
+            }
+        }
         0x28 => {
             if ecu.session != SESSION_EXTENDED {
                 nrc(0x28, 0x7F)
