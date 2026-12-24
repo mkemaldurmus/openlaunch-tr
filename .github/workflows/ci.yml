@@ -127,6 +127,8 @@ jobs:
           ./target/release/openlaunch-cli dtc-code P0524 | grep -q '"description_tr":"Motor Yağ Basıncı Çok Düşük"'
           ./target/release/openlaunch-cli dtc-code P056D | grep -q 'Redüktan (AdBlue) Kontrol Modülü Sistem Gerilimi'
           ./target/release/openlaunch-cli dtc-code P058A | grep -q '"description_tr":"Akü İzleme Modülü Performansı"'
+          ./target/release/openlaunch-cli dtc-code P05BC | grep -q '"description_tr":"Start-Stop Modu Şalteri Devresi/Açık Devre"'
+          ./target/release/openlaunch-cli dtc-code P05EB | grep -q 'Soğuk Başlatma SCR NOx Katalizör Giriş Sıcaklığı Çok Düşük'
           ./target/release/openlaunch-cli dtc-code P9999 | grep -q '"known":false'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":1,"dtc_source":"brand:renault"'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":2,"dtc_source":"family:dacia"'

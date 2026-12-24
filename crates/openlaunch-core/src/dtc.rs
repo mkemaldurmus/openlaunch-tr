@@ -980,6 +980,102 @@ const DTC_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P058E", "Battery Monitor Module Temperature Too High"),
     ("P058F", "Battery Monitor Module Temperature Too Low"),
     ("P0590", "Cruise Control Multi-Function Input B Circuit Stuck"),
+    ("P0591", "Cruise Control Multi-Function Input B Circuit Range/Performance"),
+    ("P0592", "Cruise Control Multi-Function Input B Circuit Low"),
+    ("P0593", "Cruise Control Multi-Function Input B Circuit High"),
+    ("P0594", "Cruise Control Servo Control Circuit/Open"),
+    ("P0595", "Cruise Control Servo Control Circuit Low"),
+    ("P0596", "Cruise Control Servo Control Circuit High"),
+    ("P0597", "Thermostat Heater Control Circuit/Open"),
+    ("P0598", "Thermostat Heater Control Circuit Low"),
+    ("P0599", "Thermostat Heater Control Circuit High"),
+    ("P059A", "Active Grille Air Shutter A Position Sensor Circuit"),
+    ("P059B", "Active Grille Air Shutter A Position Sensor Circuit Range/Performance"),
+    ("P059C", "Active Grille Air Shutter A Position Sensor Circuit High"),
+    ("P059D", "Active Grille Air Shutter A Position Sensor Circuit Low"),
+    ("P059E", "Active Grille Air Shutter A Position Sensor Circuit Intermittent"),
+    ("P059F", "Active Grille Air Shutter A Performance/Stuck Off"),
+    ("P05A0", "Active Grille Air Shutter A Stuck On"),
+    ("P05A1", "Active Grille Air Shutter A Position Sensor Minimum/Maximum Stop Performance"),
+    ("P05A2", "Active Grille Air Shutter A Control Circuit/Open"),
+    ("P05A3", "Active Grille Air Shutter A Control Circuit Range/Performance"),
+    ("P05A4", "Active Grille Air Shutter A Control Circuit High"),
+    ("P05A5", "Active Grille Air Shutter A Control Circuit Low"),
+    ("P05A6", "Active Grille Air Shutter A Supply Voltage Circuit/Open"),
+    ("P05A7", "Active Grille Air Shutter A Supply Voltage Circuit Low"),
+    ("P05A8", "Active Grille Air Shutter A Supply Voltage Circuit High"),
+    ("P05A9", "Active Grille Air Shutter B Position Sensor Circuit"),
+    ("P05AA", "Active Grille Air Shutter B Position Sensor Circuit Range/Performance"),
+    ("P05AB", "Active Grille Air Shutter B Position Sensor Circuit High"),
+    ("P05AC", "Active Grille Air Shutter B Position Sensor Circuit Low"),
+    ("P05AD", "Active Grille Air Shutter B Position Sensor Circuit Intermittent"),
+    ("P05AE", "Active Grille Air Shutter B Performance/Stuck Off"),
+    ("P05AF", "Active Grille Air Shutter B Stuck On"),
+    ("P05B0", "Active Grille Air Shutter B Position Sensor Minimum/Maximum Stop Performance"),
+    ("P05B1", "Active Grille Air Shutter B Control Circuit/Open"),
+    ("P05B2", "Active Grille Air Shutter B Control Circuit Range/Performance"),
+    ("P05B3", "Active Grille Air Shutter B Control Circuit High"),
+    ("P05B4", "Active Grille Air Shutter B Control Circuit Low"),
+    ("P05B5", "Active Grille Air Shutter B Supply Voltage Circuit/Open"),
+    ("P05B6", "Active Grille Air Shutter B Supply Voltage Circuit Low"),
+    ("P05B7", "Active Grille Air Shutter B Supply Voltage Circuit High"),
+    ("P05B8", "Restraint Deployment Signal Circuit/Open"),
+    ("P05B9", "Restraint Deployment Signal Circuit Low"),
+    ("P05BA", "Restraint Deployment Signal Circuit High"),
+    ("P05BB", "Restraints Deployed"),
+    ("P05BC", "Stop-Start Mode Switch Circuit/Open"),
+    ("P05BD", "Stop-Start Mode Switch Circuit Range/Performance"),
+    ("P05BE", "Stop-Start Mode Switch Circuit Low"),
+    ("P05BF", "Stop-Start Mode Switch Circuit High"),
+    ("P05C0", "Active Grille Air Shutter Module A Over Temperature"),
+    ("P05C1", "Active Grille Air Shutter Module B Over Temperature"),
+    ("P05C2", "Engine Coolant Pressure Sensor Circuit"),
+    ("P05C3", "Engine Coolant Pressure Sensor Circuit Range/Performance"),
+    ("P05C4", "Engine Coolant Pressure Sensor Circuit Low"),
+    ("P05C5", "Engine Coolant Pressure Sensor Circuit High"),
+    ("P05C6", "Engine Coolant Pressure Sensor Circuit Intermittent/Erratic"),
+    ("P05C7", "Economy Mode Switch Circuit/Open"),
+    ("P05C8", "Economy Mode Switch Circuit Range/Performance"),
+    ("P05C9", "Economy Mode Switch Circuit Low"),
+    ("P05CA", "Economy Mode Switch Circuit High"),
+    ("P05CB", "Vehicle Hardware Incompatibility"),
+    ("P05CC", "Cold Start A Camshaft Position Timing Performance Bank 1"),
+    ("P05CD", "Cold Start A Camshaft Position Timing Performance Bank 2"),
+    ("P05CE", "Cold Start B Camshaft Position Timing Performance Bank 1"),
+    ("P05CF", "Cold Start B Camshaft Position Timing Performance Bank 2"),
+    ("P05D0", "Driver Mode Select Switch A Circuit"),
+    ("P05D1", "Driver Mode Select Switch A Circuit Low"),
+    ("P05D2", "Driver Mode Select Switch A Circuit High"),
+    ("P05D3", "Driver Mode Select Switch A Range/Performance"),
+    ("P05D4", "Driver Mode Select Switch B Circuit"),
+    ("P05D5", "Driver Mode Select Switch B Circuit Low"),
+    ("P05D6", "Driver Mode Select Switch B Circuit High"),
+    ("P05D7", "Driver Mode Select Switch B Range/Performance"),
+    ("P05D8", "PCV Regulator Valve Control Circuit/Open"),
+    ("P05D9", "PCV Regulator Valve Control Circuit Low"),
+    ("P05DA", "PCV Regulator Valve Control Circuit High"),
+    ("P05DB", "Brake Pedal Position Sensor B Circuit/Open"),
+    ("P05DC", "Brake Pedal Position Sensor B Circuit Range/Performance"),
+    ("P05DD", "Brake Pedal Position Sensor B Circuit Low"),
+    ("P05DE", "Brake Pedal Position Sensor B Circuit High"),
+    ("P05DF", "Brake Pedal Position Sensor B Circuit Intermittent/Erratic"),
+    ("P05E0", "Brake Pedal Position Sensor A/B Correlation"),
+    ("P05E1", "A/C Refrigerant Pressure Sensor A Circuit Intermittent/Erratic"),
+    ("P05E2", "A/C Refrigerant Pressure Sensor B Circuit Intermittent/Erratic"),
+    ("P05E3", "Park Brake Sensor/Switch Circuit"),
+    ("P05E4", "Park Brake Sensor/Switch Circuit Low"),
+    ("P05E5", "Park Brake Sensor/Switch Circuit High"),
+    ("P05E6", "Park Brake Sensor/Switch Circuit Range/Performance"),
+    ("P05E7", "Park Brake Sensor/Switch Circuit Intermittent/Erratic"),
+    ("P05E8", "Engine Oil Bypass Valve Control Circuit/Open"),
+    ("P05E9", "Engine Oil Bypass Valve Control Circuit Low"),
+    ("P05EA", "Engine Oil Bypass Valve Control Circuit High"),
+    ("P05EB", "Cold Start SCR NOx Catalyst Inlet Temperature Too Low"),
+    ("P05EC", "Cold Start Injection Timing Performance"),
+    ("P05ED", "Reductant Heater Control Module Supply Voltage"),
+    ("P05EE", "Reductant Pump Supply Voltage Circuit/Open"),
+    ("P05EF", "Reductant Pump Supply Voltage Circuit Low"),
+    ("P05F0", "Reductant Pump Supply Voltage Circuit High"),
     ("P0600", "Serial communication link malfunction"),
     ("P0601", "Internal control module memory check sum error"),
     ("P0602", "Control Module Programming Error"),
@@ -2050,6 +2146,102 @@ const DTC_TR_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P058E", "Akü İzleme Modülü Sıcaklığı Çok Yüksek"),
     ("P058F", "Akü İzleme Modülü Sıcaklığı Çok Düşük"),
     ("P0590", "Hız Sabitleyici Çok Fonksiyonlu Giriş B Devresi Takılı Kaldı"),
+    ("P0591", "Hız Sabitleyici Çok Fonksiyonlu Giriş B Devresi Aralık/Performans"),
+    ("P0592", "Hız Sabitleyici Çok Fonksiyonlu Giriş B Devresi Düşük"),
+    ("P0593", "Hız Sabitleyici Çok Fonksiyonlu Giriş B Devresi Yüksek"),
+    ("P0594", "Hız Sabitleyici Servo Kontrol Devresi/Açık Devre"),
+    ("P0595", "Hız Sabitleyici Servo Kontrol Devresi Düşük"),
+    ("P0596", "Hız Sabitleyici Servo Kontrol Devresi Yüksek"),
+    ("P0597", "Termostat Isıtıcı Kontrol Devresi/Açık Devre"),
+    ("P0598", "Termostat Isıtıcı Kontrol Devresi Düşük"),
+    ("P0599", "Termostat Isıtıcı Kontrol Devresi Yüksek"),
+    ("P059A", "Aktif Izgara Hava Panjuru A Konum Sensörü Devresi"),
+    ("P059B", "Aktif Izgara Hava Panjuru A Konum Sensörü Devresi Aralık/Performans"),
+    ("P059C", "Aktif Izgara Hava Panjuru A Konum Sensörü Devresi Yüksek"),
+    ("P059D", "Aktif Izgara Hava Panjuru A Konum Sensörü Devresi Düşük"),
+    ("P059E", "Aktif Izgara Hava Panjuru A Konum Sensörü Devresi Aralıklı"),
+    ("P059F", "Aktif Izgara Hava Panjuru A Performansı/Kapalı Takılı Kaldı"),
+    ("P05A0", "Aktif Izgara Hava Panjuru A Açık Takılı Kaldı"),
+    ("P05A1", "Aktif Izgara Hava Panjuru A Konum Sensörü Min/Maks Durma Noktası Performansı"),
+    ("P05A2", "Aktif Izgara Hava Panjuru A Kontrol Devresi/Açık Devre"),
+    ("P05A3", "Aktif Izgara Hava Panjuru A Kontrol Devresi Aralık/Performans"),
+    ("P05A4", "Aktif Izgara Hava Panjuru A Kontrol Devresi Yüksek"),
+    ("P05A5", "Aktif Izgara Hava Panjuru A Kontrol Devresi Düşük"),
+    ("P05A6", "Aktif Izgara Hava Panjuru A Besleme Gerilimi Devresi/Açık Devre"),
+    ("P05A7", "Aktif Izgara Hava Panjuru A Besleme Gerilimi Devresi Düşük"),
+    ("P05A8", "Aktif Izgara Hava Panjuru A Besleme Gerilimi Devresi Yüksek"),
+    ("P05A9", "Aktif Izgara Hava Panjuru B Konum Sensörü Devresi"),
+    ("P05AA", "Aktif Izgara Hava Panjuru B Konum Sensörü Devresi Aralık/Performans"),
+    ("P05AB", "Aktif Izgara Hava Panjuru B Konum Sensörü Devresi Yüksek"),
+    ("P05AC", "Aktif Izgara Hava Panjuru B Konum Sensörü Devresi Düşük"),
+    ("P05AD", "Aktif Izgara Hava Panjuru B Konum Sensörü Devresi Aralıklı"),
+    ("P05AE", "Aktif Izgara Hava Panjuru B Performansı/Kapalı Takılı Kaldı"),
+    ("P05AF", "Aktif Izgara Hava Panjuru B Açık Takılı Kaldı"),
+    ("P05B0", "Aktif Izgara Hava Panjuru B Konum Sensörü Min/Maks Durma Noktası Performansı"),
+    ("P05B1", "Aktif Izgara Hava Panjuru B Kontrol Devresi/Açık Devre"),
+    ("P05B2", "Aktif Izgara Hava Panjuru B Kontrol Devresi Aralık/Performans"),
+    ("P05B3", "Aktif Izgara Hava Panjuru B Kontrol Devresi Yüksek"),
+    ("P05B4", "Aktif Izgara Hava Panjuru B Kontrol Devresi Düşük"),
+    ("P05B5", "Aktif Izgara Hava Panjuru B Besleme Gerilimi Devresi/Açık Devre"),
+    ("P05B6", "Aktif Izgara Hava Panjuru B Besleme Gerilimi Devresi Düşük"),
+    ("P05B7", "Aktif Izgara Hava Panjuru B Besleme Gerilimi Devresi Yüksek"),
+    ("P05B8", "Kısıtlama Sistemi Açılma Sinyali Devresi/Açık Devre"),
+    ("P05B9", "Kısıtlama Sistemi Açılma Sinyali Devresi Düşük"),
+    ("P05BA", "Kısıtlama Sistemi Açılma Sinyali Devresi Yüksek"),
+    ("P05BB", "Kısıtlama Sistemi Açıldı"),
+    ("P05BC", "Start-Stop Modu Şalteri Devresi/Açık Devre"),
+    ("P05BD", "Start-Stop Modu Şalteri Devresi Aralık/Performans"),
+    ("P05BE", "Start-Stop Modu Şalteri Devresi Düşük"),
+    ("P05BF", "Start-Stop Modu Şalteri Devresi Yüksek"),
+    ("P05C0", "Aktif Izgara Hava Panjuru Modülü A Aşırı Sıcaklık"),
+    ("P05C1", "Aktif Izgara Hava Panjuru Modülü B Aşırı Sıcaklık"),
+    ("P05C2", "Motor Soğutma Sıvısı Basınç Sensörü Devresi"),
+    ("P05C3", "Motor Soğutma Sıvısı Basınç Sensörü Devresi Aralık/Performans"),
+    ("P05C4", "Motor Soğutma Sıvısı Basınç Sensörü Devresi Düşük"),
+    ("P05C5", "Motor Soğutma Sıvısı Basınç Sensörü Devresi Yüksek"),
+    ("P05C6", "Motor Soğutma Sıvısı Basınç Sensörü Devresi Aralıklı/Düzensiz"),
+    ("P05C7", "Ekonomi Modu Şalteri Devresi/Açık Devre"),
+    ("P05C8", "Ekonomi Modu Şalteri Devresi Aralık/Performans"),
+    ("P05C9", "Ekonomi Modu Şalteri Devresi Düşük"),
+    ("P05CA", "Ekonomi Modu Şalteri Devresi Yüksek"),
+    ("P05CB", "Araç Donanımı Uyumsuzluğu"),
+    ("P05CC", "Soğuk Başlatma A Eksantrik Mili Konum Zamanlaması Performansı Bank 1"),
+    ("P05CD", "Soğuk Başlatma A Eksantrik Mili Konum Zamanlaması Performansı Bank 2"),
+    ("P05CE", "Soğuk Başlatma B Eksantrik Mili Konum Zamanlaması Performansı Bank 1"),
+    ("P05CF", "Soğuk Başlatma B Eksantrik Mili Konum Zamanlaması Performansı Bank 2"),
+    ("P05D0", "Sürüş Modu Seçme Şalteri A Devresi"),
+    ("P05D1", "Sürüş Modu Seçme Şalteri A Devresi Düşük"),
+    ("P05D2", "Sürüş Modu Seçme Şalteri A Devresi Yüksek"),
+    ("P05D3", "Sürüş Modu Seçme Şalteri A Aralık/Performans"),
+    ("P05D4", "Sürüş Modu Seçme Şalteri B Devresi"),
+    ("P05D5", "Sürüş Modu Seçme Şalteri B Devresi Düşük"),
+    ("P05D6", "Sürüş Modu Seçme Şalteri B Devresi Yüksek"),
+    ("P05D7", "Sürüş Modu Seçme Şalteri B Aralık/Performans"),
+    ("P05D8", "PCV Düzenleyici Valf Kontrol Devresi/Açık Devre"),
+    ("P05D9", "PCV Düzenleyici Valf Kontrol Devresi Düşük"),
+    ("P05DA", "PCV Düzenleyici Valf Kontrol Devresi Yüksek"),
+    ("P05DB", "Fren Pedalı Konum Sensörü B Devresi/Açık Devre"),
+    ("P05DC", "Fren Pedalı Konum Sensörü B Devresi Aralık/Performans"),
+    ("P05DD", "Fren Pedalı Konum Sensörü B Devresi Düşük"),
+    ("P05DE", "Fren Pedalı Konum Sensörü B Devresi Yüksek"),
+    ("P05DF", "Fren Pedalı Konum Sensörü B Devresi Aralıklı/Düzensiz"),
+    ("P05E0", "Fren Pedalı Konum Sensörü A/B Korelasyonu"),
+    ("P05E1", "A/C Soğutucu Akışkan Basınç Sensörü A Devresi Aralıklı/Düzensiz"),
+    ("P05E2", "A/C Soğutucu Akışkan Basınç Sensörü B Devresi Aralıklı/Düzensiz"),
+    ("P05E3", "Park Freni Sensörü/Şalteri Devresi"),
+    ("P05E4", "Park Freni Sensörü/Şalteri Devresi Düşük"),
+    ("P05E5", "Park Freni Sensörü/Şalteri Devresi Yüksek"),
+    ("P05E6", "Park Freni Sensörü/Şalteri Devresi Aralık/Performans"),
+    ("P05E7", "Park Freni Sensörü/Şalteri Devresi Aralıklı/Düzensiz"),
+    ("P05E8", "Motor Yağı Baypas Valfi Kontrol Devresi/Açık Devre"),
+    ("P05E9", "Motor Yağı Baypas Valfi Kontrol Devresi Düşük"),
+    ("P05EA", "Motor Yağı Baypas Valfi Kontrol Devresi Yüksek"),
+    ("P05EB", "Soğuk Başlatma SCR NOx Katalizör Giriş Sıcaklığı Çok Düşük"),
+    ("P05EC", "Soğuk Başlatma Enjeksiyon Zamanlaması Performansı"),
+    ("P05ED", "Redüktan Isıtıcı Kontrol Modülü Besleme Gerilimi"),
+    ("P05EE", "Redüktan Pompa Besleme Gerilimi Devresi/Açık Devre"),
+    ("P05EF", "Redüktan Pompa Besleme Gerilimi Devresi Düşük"),
+    ("P05F0", "Redüktan Pompa Besleme Gerilimi Devresi Yüksek"),
     ("P0600", "Seri iletişim hattı arızası"),
     ("P0601", "İç kontrol modülü bellek sağlama toplamı hatası"),
     ("P0602", "Kontrol Modülü Programlama Hatası"),
@@ -2854,17 +3046,120 @@ mod tests {
     }
 
     #[test]
+    fn turkish_covers_eleventh_batch_from_obdex() {
+        // Eleventh batch translated from OBDex (CC0) EN+DE titles.
+        assert!(describe("P059A")
+            .unwrap()
+            .contains("Active Grille Air Shutter A Position Sensor Circuit"));
+        assert!(describe_tr("P0591")
+            .unwrap()
+            .contains("Hız Sabitleyici Çok Fonksiyonlu Giriş B Devresi Aralık/Performans"));
+        assert!(describe_tr("P0594")
+            .unwrap()
+            .contains("Hız Sabitleyici Servo Kontrol Devresi/Açık Devre"));
+        assert!(describe_tr("P0597")
+            .unwrap()
+            .contains("Termostat Isıtıcı Kontrol Devresi/Açık Devre"));
+        assert!(describe_tr("P059A")
+            .unwrap()
+            .contains("Aktif Izgara Hava Panjuru A Konum Sensörü Devresi"));
+        assert!(describe_tr("P059F")
+            .unwrap()
+            .contains("Aktif Izgara Hava Panjuru A Performansı/Kapalı Takılı Kaldı"));
+        assert!(describe_tr("P05A0")
+            .unwrap()
+            .contains("Aktif Izgara Hava Panjuru A Açık Takılı Kaldı"));
+        assert!(describe_tr("P05A1")
+            .unwrap()
+            .contains("Min/Maks Durma Noktası Performansı"));
+        assert!(describe_tr("P05A6")
+            .unwrap()
+            .contains("Aktif Izgara Hava Panjuru A Besleme Gerilimi Devresi/Açık Devre"));
+        assert!(describe_tr("P05B0")
+            .unwrap()
+            .contains("Aktif Izgara Hava Panjuru B Konum Sensörü Min/Maks Durma Noktası Performansı"));
+        assert!(describe("P05B8")
+            .unwrap()
+            .contains("Restraint Deployment Signal Circuit/Open"));
+        assert!(describe_tr("P05B8")
+            .unwrap()
+            .contains("Kısıtlama Sistemi Açılma Sinyali Devresi/Açık Devre"));
+        assert!(describe_tr("P05BB").unwrap().contains("Kısıtlama Sistemi Açıldı"));
+        assert!(describe_tr("P05BC")
+            .unwrap()
+            .contains("Start-Stop Modu Şalteri Devresi/Açık Devre"));
+        assert!(describe_tr("P05C0")
+            .unwrap()
+            .contains("Aktif Izgara Hava Panjuru Modülü A Aşırı Sıcaklık"));
+        assert!(describe("P05C2")
+            .unwrap()
+            .contains("Engine Coolant Pressure Sensor Circuit"));
+        assert!(describe_tr("P05C2")
+            .unwrap()
+            .contains("Motor Soğutma Sıvısı Basınç Sensörü Devresi"));
+        assert!(describe_tr("P05C7")
+            .unwrap()
+            .contains("Ekonomi Modu Şalteri Devresi/Açık Devre"));
+        assert!(describe_tr("P05CB")
+            .unwrap()
+            .contains("Araç Donanımı Uyumsuzluğu"));
+        assert!(describe_tr("P05CC")
+            .unwrap()
+            .contains("Soğuk Başlatma A Eksantrik Mili Konum Zamanlaması Performansı Bank 1"));
+        assert!(describe_tr("P05D0")
+            .unwrap()
+            .contains("Sürüş Modu Seçme Şalteri A Devresi"));
+        assert!(describe_tr("P05D8")
+            .unwrap()
+            .contains("PCV Düzenleyici Valf Kontrol Devresi/Açık Devre"));
+        assert!(describe_tr("P05DB")
+            .unwrap()
+            .contains("Fren Pedalı Konum Sensörü B Devresi/Açık Devre"));
+        assert!(describe_tr("P05E0")
+            .unwrap()
+            .contains("Fren Pedalı Konum Sensörü A/B Korelasyonu"));
+        assert!(describe_tr("P05E3")
+            .unwrap()
+            .contains("Park Freni Sensörü/Şalteri Devresi"));
+        assert!(describe_tr("P05E8")
+            .unwrap()
+            .contains("Motor Yağı Baypas Valfi Kontrol Devresi/Açık Devre"));
+        assert!(describe("P05EB")
+            .unwrap()
+            .contains("Cold Start SCR NOx Catalyst Inlet Temperature Too Low"));
+        assert!(describe_tr("P05EB")
+            .unwrap()
+            .contains("Soğuk Başlatma SCR NOx Katalizör Giriş Sıcaklığı Çok Düşük"));
+        assert!(describe_tr("P05ED")
+            .unwrap()
+            .contains("Redüktan Isıtıcı Kontrol Modülü Besleme Gerilimi"));
+        assert!(describe("P05F0")
+            .unwrap()
+            .contains("Reductant Pump Supply Voltage Circuit High"));
+        assert!(describe_tr("P05F0")
+            .unwrap()
+            .contains("Redüktan Pompa Besleme Gerilimi Devresi Yüksek"));
+        for code in [
+            "P0592", "P0599", "P05A4", "P05AD", "P05B4", "P05C1", "P05CA", "P05CF",
+            "P05D4", "P05DF", "P05E7", "P05EF",
+        ] {
+            assert!(describe(code).is_some(), "EN missing {code}");
+            assert!(describe_tr(code).is_some(), "TR missing {code}");
+        }
+    }
+
+    #[test]
     fn describe_tr_enriched_falls_back_to_obdex_title() {
         let db = crate::obdex::ObdexDb::parse_yaml(
-            "- code: P0591\n  title:\n    en: Cruise Control Multi-Function Input B Circuit Range/Performance\n",
+            "- code: P05F1\n  title:\n    en: Reductant Pump Supply Voltage Circuit Stuck On\n",
         )
         .unwrap();
         // Built-in TR wins when present.
         assert!(describe_tr_enriched("P0301", Some(&db)).contains("Silindir"));
         // OBDex title used when no built-in TR translation exists.
         assert_eq!(
-            describe_tr_enriched("P0591", Some(&db)),
-            "Cruise Control Multi-Function Input B Circuit Range/Performance"
+            describe_tr_enriched("P05F1", Some(&db)),
+            "Reductant Pump Supply Voltage Circuit Stuck On"
         );
         // Generic TR fallback without a database.
         assert!(describe_tr_enriched("P9999", None).contains("Güç"));
