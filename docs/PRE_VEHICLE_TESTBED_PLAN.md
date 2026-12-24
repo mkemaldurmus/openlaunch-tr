@@ -71,9 +71,9 @@
   - Kurumsal SIL (`dSPACE VEOS`, `Synopsys Silver`, `ETAS COSYM`, `ecu.test`, `Softing DTS`, `Vehicle Spy`) halka açık ücretsiz deneme sunmaz.
   - PowerPC (`EDC16`) ve kapalı **Magneti Marelli** (`MJD6F3/8F/9DF`) için açık QEMU/Renode imajı yoktur *(TriCore Simos18/EDC17 için `bri3d/qemu` & `EFS-OpenSource/qemu-tricore-patches` vardır)*.
 
-### 3.3 İlk `run_cross_tests.py` Çalıştırma Özeti (`last_cross_test_report.json`)
-- **Geçen (19/22):** **10/10 marka** `openlaunch-sim` + `read-vin` (`renault, fiat, ford, vag, hyundai, kia, toyota, opel, bmw, mercedes`), `ELM327-emulator` TCP (`obd-status`, `obd-info` `WP0ZZZ99ZTS390000`, `obd-raw 010C`), `ELM327-emulator` PTY (`/dev/pts/12`: `obd-raw 0100`), VW e-Up! (`22` `.asc`, örneklenen `50.000` mesaj, `21` ext ID) & Ford (`3` `.candump`, `242` mesaj).
-- **Kalan (3/22):** §1'deki gerçek `obd.rs` (1) ve `doip.rs` (2) protokol hataları + `dacia` ayrı marka ID değil (test listesinden kaldırılacak).
+### 3.3 `run_cross_tests.py` Çalıştırma Özetleri (`last_cross_test_report.json`)
+- **İlk çalıştırma (WP11 öncesi, 19 PASS / 3 FAIL):** **10/10 marka** `openlaunch-sim` + `read-vin` (`renault, fiat, ford, vag, hyundai, kia, toyota, opel, bmw, mercedes`), `ELM327-emulator` TCP (`obd-status`, `obd-info` `WP0ZZZ99ZTS390000`, `obd-raw 010C`), `ELM327-emulator` PTY (`/dev/pts/12`: `obd-raw 0100`), VW e-Up! (`22` `.asc`, örneklenen `50.000` mesaj, `21` ext ID) & Ford (`3` `.candump`, `242` mesaj). Kalan 3 FAIL §1'deki `obd.rs` (1) ve `doip.rs` (2) hatalarıydı.
+- **WP11 sonrası (repo içi `tools/run_cross_tests.py`, 2026-12-24):** **55 PASS, 0 FAIL, 6 SKIP (61 checks), exit 0.** 10 marka `read-vin`+`obd-status`; `ELM327-emulator 4.0.0` TCP+PTY hem 0-DTC (`43 00`) hem dolu DTC (`P0143/P0196/P0234/P0420` stored, `P0300` pending, `P0420` permanent + multi-frame); çift yönlü DoIP (`doipclient 1.3.0` ↔ `openlaunch-doip-sim` Table 24 9-byte/activation `0x00`/announcement uyarısı yok VE `openlaunch-cli --doip` ↔ `doip-simulator`); `tools/replay_ecu.py` VW e-Up `.asc` 22 dosya (11 gerçek + 11 Git-LFS pointer, 463.321 mesaj/73 ID), Ford `.candump` 3/3 (242 mesaj), Fiat TR 29-bit (`0x18DA10F1`/`0x18DAF110`, 154 DID) deterministik + `--selftest`. **6 SKIP:** `xaloqi-testlab-core`, `udslib-iso14229-server`, `gallia`, `can-replay`, `can-utils-candump`, `can-utils-canplayer` (venv/PATH'te yok veya vcan0 yok).
 
 ---
 
@@ -143,3 +143,31 @@ Entegrasyon (seri, ana ajan):
 4. `.github/workflows/ci.yml` güncelle: Linux'a 10 marka + 29-bit Fiat `vcan0` + CAN-FD + `socat` PTY smoke; Windows'a `openlaunch-sim.exe` (ELM327 TCP) + `openlaunch-doip-sim.exe` (DoIP TCP) loopback ekle ve `openlaunch-can-sim.exe`'nin Windows'ta Linux-only olduğunu dokümante et/düzelt.
 5. `PLAN.md` ve `docs/PRE_VEHICLE_TESTBED_PLAN.md` güncelle; geçici `wt-wp11-*` worktree'lerini kaldır; commit özetini, düzeltilen 3 bug'ı, geçen/kalan/SKIP test sayılarını ve dürüst güven matrisini raporla (`vehicle_verified: false` korunur; `git push` yapma).
 ```
+
+
+---
+
+## 8. WP11 Sonuç Kaydı (2026-12-24 — ✅ tamamlandı)
+
+4 izole şerit ayrı `git worktree` + dallarda tamamlanıp `main`'e merge edildi, geçici `wt-wp11-*` worktree'leri kaldırıldı (`git push` yapılmadı):
+
+| Şerit | Commit | Sonuç |
+| :--- | :---: | :--- |
+| `wp11-proto-fixes` | `24b91b8` | 3 gerçek ISO hatası kapandı: `obd.rs` count-byte (0/1/N + multi-frame + legacy), `doip.rs` Table 24 9/13-byte + `activation_type=0x00` + TCP announcement kaldırıldı; 9 regresyon testi. |
+| `wp11-fault-sim` | `2c4cfdc` | `fault_sim.rs`: 45 offline test (malformed ISO-TP, kısa CF, FC hataları, NRC fırtınası, S3 timeout, yazma ortasında kopma, 29-bit Fiat, `0x7DF` çoklu-ECU, `RealReadOnly` bypass negatifleri). |
+| `wp11-vectors` | `7ffcfcd` | `conformance_vectors.rs`: Zephyr 16/18 geçti + 2 ignored (zamanlayıcı state-machine yok); HyundaiSIMK 6/6; SA2 4/4; KW1281 `Formula34` 1/1; parser 7/7. `IC204` 16 vektör atlandı (`seedkey.rs`'de sağlayıcı yok). |
+| `wp11-cross-pipeline` | `c7767b7` | `tools/run_cross_tests.py` + `tools/replay_ecu.py`: **55 PASS / 0 FAIL / 6 SKIP**; 10 marka, ELM327-emulator TCP+PTY (0-DTC + dolu DTC + multi-frame), çift yönlü DoIP, `.asc`/`.candump`/Fiat 29-bit replay. |
+| Seri entegrasyon | current `main` | `.github/workflows/ci.yml`: Linux 10 marka `vcan0` + CAN-FD + 29-bit Fiat `vcan_fiat29` testi + `socat` PTY; Windows ELM327/DoIP TCP loopback + `openlaunch-can-sim.exe` Linux-only doğrulaması. |
+
+**Kanıtlanan doğrulama:**
+- `cargo test --workspace --offline --locked` → **575 core + 57 CLI passed, 0 failed** (+2 core ignored timing vektörü, +1 CLI ignored CI `vcan0` testi).
+- `cargo clippy --workspace --offline --locked --all-targets -- -D warnings` → temiz; `cargo build --workspace --release --offline --locked` → yeşil.
+- `data/test_tools/.venv/bin/python tools/run_cross_tests.py` → **55 PASS, 0 FAIL, 6 SKIP (61 checks)**.
+- `python3 tools/replay_ecu.py --selftest` ve deterministik replay çıktısı doğrulandı (`replay-deterministic` sha eşit).
+
+**Dürüst güven matrisi — WP11 sonrası durum:**
+- Protokol/ISO (3 bug + cross pipeline): **yüksek güven** — bağımsız `ELM327-emulator` TCP+PTY ve `doipclient 1.3.0` çift yönlü testler yeşil; gerçek araçta hâlâ `vehicle_verified: false`.
+- Güvenlik (`RealReadOnly`): **yüksek güven** — `fault_sim` 45 testiyle 256 SID + tüm yardımcı yollar hatta yazma çerçevesi çıkarmadı.
+- Seed-key: **kısmi** — HyundaiSIMK 6/6, SA2 4/4, KW1281 1/1; **IC204 16 vektörü açık** (port yok); Zephyr 2 zamanlayıcı vakası açık.
+- OEM/forum verisi: `vehicle_verified: false` korunur; PROXI/Marelli/forum kaynaklı yazma byte'ları **~%40–70** güven, yedeksiz yazma yok.
+- Kalan açık sınır: 6 opsiyonel dış araç SKIP'i, Windows CI adımlarının gerçek CI koşusu, fiziksel araç/donanım doğrulaması.

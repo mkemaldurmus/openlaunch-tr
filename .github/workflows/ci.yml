@@ -414,23 +414,58 @@ jobs:
           curl -fsS -X POST -H 'Content-Type: application/json' -d '{"args":["macro","renault","macros/oil_reset.json"]}' http://127.0.0.1:18083/api/run | grep -q '"passed":true'
           curl -fsS -X POST -H 'Content-Type: application/json' -d '{"args":["health","renault"]}' http://127.0.0.1:18083/api/run | grep -q '"overall"'
 
-      - name: Smoke test SocketCAN vcan loopback
+      - name: Smoke test SocketCAN vcan loopback (10 brands + CAN-FD)
         run: |
           sudo modprobe vcan
           sudo ip link add dev vcan0 type vcan
           sudo ip link set dev vcan0 mtu 72
           sudo ip link set dev vcan0 up
+          for brand in renault fiat ford vag hyundai kia toyota opel bmw mercedes; do
+            ./target/release/openlaunch-can-sim "$brand" vcan0 > /tmp/can-sim.log 2>&1 &
+            SIM_PID=$!
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              if grep -q '"command":"serve"' /tmp/can-sim.log 2>/dev/null; then break; fi
+              sleep 0.2
+            done
+            ./target/release/openlaunch-cli read-vin "$brand" 0 --can vcan0
+            ./target/release/openlaunch-cli obd-status "$brand" --can vcan0
+            kill "$SIM_PID"
+            wait "$SIM_PID" 2>/dev/null || true
+          done
           ./target/release/openlaunch-can-sim renault vcan0 > /tmp/can-sim.log 2>&1 &
           SIM_PID=$!
           trap "kill $SIM_PID" EXIT
-          sleep 0.3
-          ./target/release/openlaunch-cli read-vin renault 0 --can vcan0
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            if grep -q '"command":"serve"' /tmp/can-sim.log 2>/dev/null; then break; fi
+            sleep 0.2
+          done
           ./target/release/openlaunch-cli did-scan renault 0 F190 F199 --can vcan0
           ./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF --can vcan0
-          ./target/release/openlaunch-cli obd-status renault --can vcan0
           ./target/release/openlaunch-cli obd-info renault --can vcan0
           ./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF --can vcan0 --fd
           ./target/release/openlaunch-cli read-vin renault 0 --can vcan0 --fd
+          cargo test --release --offline --locked -p openlaunch-cli --test vcan_fiat29 -- --ignored --nocapture
+
+      - name: Smoke test ELM327 over socat PTY
+        run: |
+          command -v socat >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq socat)
+          rm -f /tmp/openlaunch-elm-pty
+          ./target/release/openlaunch-sim renault 127.0.0.1:35001 > /tmp/sim-pty.log 2>&1 &
+          SIM_PID=$!
+          trap "kill $SIM_PID $SOCAT_PID 2>/dev/null || true" EXIT
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            if grep -q '"command":"serve"' /tmp/sim-pty.log 2>/dev/null; then break; fi
+            sleep 0.2
+          done
+          socat -d -d pty,raw,echo=0,link=/tmp/openlaunch-elm-pty tcp:127.0.0.1:35001 > /tmp/socat.log 2>&1 &
+          SOCAT_PID=$!
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            if [ -e /tmp/openlaunch-elm-pty ]; then break; fi
+            sleep 0.2
+          done
+          sleep 0.3
+          ./target/release/openlaunch-cli read-vin renault 0 --elm /tmp/openlaunch-elm-pty
+          ./target/release/openlaunch-cli obd-status renault --elm /tmp/openlaunch-elm-pty
 
       - uses: actions/upload-artifact@v4
         with:
@@ -454,10 +489,52 @@ jobs:
         run: cargo build --workspace --release --locked
 
       - name: Smoke test CLI (Windows)
+        shell: pwsh
         run: |
           ./target/release/openlaunch-cli.exe brands
+          if ($LASTEXITCODE -ne 0) { throw "brands failed" }
           ./target/release/openlaunch-cli.exe scan renault
+          if ($LASTEXITCODE -ne 0) { throw "scan failed" }
           ./target/release/openlaunch-cli.exe seedkey sim 12345678
+          if ($LASTEXITCODE -ne 0) { throw "seedkey failed" }
+
+      - name: Smoke test ELM327 + DoIP TCP loopback (Windows)
+        shell: pwsh
+        run: |
+          $simLog = Join-Path $env:RUNNER_TEMP "sim-win.log"
+          $simErr = Join-Path $env:RUNNER_TEMP "sim-win.err"
+          $sim = Start-Process -FilePath "./target/release/openlaunch-sim.exe" -ArgumentList "renault","127.0.0.1:35000" -PassThru -RedirectStandardOutput $simLog -RedirectStandardError $simErr
+          try {
+            Start-Sleep -Milliseconds 600
+            ./target/release/openlaunch-cli.exe read-vin renault 0 --elm 127.0.0.1:35000
+            if ($LASTEXITCODE -ne 0) { throw "Windows ELM327 read-vin failed" }
+            ./target/release/openlaunch-cli.exe obd-status renault --elm 127.0.0.1:35000
+            if ($LASTEXITCODE -ne 0) { throw "Windows ELM327 obd-status failed" }
+          } finally {
+            Stop-Process -Id $sim.Id -Force -ErrorAction SilentlyContinue
+          }
+          $doipLog = Join-Path $env:RUNNER_TEMP "doip-win.log"
+          $doipErr = Join-Path $env:RUNNER_TEMP "doip-win.err"
+          $doip = Start-Process -FilePath "./target/release/openlaunch-doip-sim.exe" -ArgumentList "renault","127.0.0.1:13400" -PassThru -RedirectStandardOutput $doipLog -RedirectStandardError $doipErr
+          try {
+            Start-Sleep -Milliseconds 600
+            ./target/release/openlaunch-cli.exe doip-info renault --doip 127.0.0.1:13400
+            if ($LASTEXITCODE -ne 0) { throw "Windows DoIP doip-info failed" }
+            ./target/release/openlaunch-cli.exe read-vin renault 0 --doip 127.0.0.1:13400
+            if ($LASTEXITCODE -ne 0) { throw "Windows DoIP read-vin failed" }
+          } finally {
+            Stop-Process -Id $doip.Id -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Verify openlaunch-can-sim is Linux-only (Windows)
+        shell: pwsh
+        run: |
+          $canOut = & ./target/release/openlaunch-can-sim.exe renault vcan0 2>&1
+          $canRc = $LASTEXITCODE
+          $canText = ($canOut | Out-String)
+          Write-Host $canText
+          if ($canRc -ne 2) { throw "openlaunch-can-sim.exe should exit 2 on Windows, got $canRc" }
+          if ($canText -notmatch "SocketCAN is only available on Linux") { throw "missing Linux-only diagnostic" }
 
       - uses: actions/upload-artifact@v4
         with:
