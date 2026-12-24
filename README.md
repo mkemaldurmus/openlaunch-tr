@@ -654,6 +654,25 @@ With `--obdex`, health module DTCs also carry the enriched title and
 likely-cause labels in JSON (`obdex_title`/`obdex_causes`) and inline in
 the HTML report's Guide lines.
 
+### ODX-D importer (skeleton)
+
+`odx.rs` parses the ODX-D XML subset used by real diagnostic databases
+(grounded in the `somersault` PDX examples from
+[mercedes-benz/odxtools](https://github.com/mercedes-benz/odxtools),
+MIT): base-variant metadata, data-object properties (coded/physical
+types, LINEAR compu-methods, units), request/response parameters and
+diag services. Byte-aligned response parameters convert to `SignalDef`,
+sub-byte ones to `BitSignalDef`; RoutineControl-shaped services are
+extracted for the catalog. `odx <file>` summarizes a database and
+`live-odx` batch-reads one service's signals (heuristics for SID/DID/
+routine-id extraction from constant parameters are documented in the
+module; full ODX variant inheritance is future work).
+
+```sh
+cargo run -p openlaunch-cli --bin openlaunch-cli -- odx path/to/database.odx-d
+cargo run -p openlaunch-cli --bin openlaunch-cli -- live-odx path/to/database.odx-d renault 0
+```
+
 ## License
 
 GPL-3.0 (see `LICENSE`). External reference data/code (ddt4all projects

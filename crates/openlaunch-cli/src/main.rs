@@ -96,6 +96,8 @@ flags:\n\
   --html <path>          also write a printable HTML health report to path (with health)\n\
   --obdex <path|dir>     OBDex enriched DTC database (file or directory) for read-dtc/obdex\n\
   obdex <path> [code]    look up one OBDex entry, or summarize the database\n\
+  odx <file.odx-d>                                   summarize an ODX-D database (objects/requests/services/routines)\n\
+  live-odx <file> <brand> <ecu_index> [service] [samples]  live-read ODX service signals via batch 0x22\n\
   --iso9141              KWP commands speak ISO 9141-2 (ATSP3 / sim iso9141 mode)\n\
   --ecu-file <path>      imported ddt4all ECU file merged into functions/function catalogs\n\
   --ecu-dir <dir>        ddt4all data directory for identify auto-matching\n\
@@ -3043,6 +3045,195 @@ fn run(parsed: &Parsed) -> Result<String> {
                 parsed.mode.as_str(),
                 esc(ecu.name),
                 command.did().unwrap_or(0),
+                signal_names.join(","),
+                rows.join(",")
+            ))
+        }
+        "odx" => {
+            let path = args
+                .get(1)
+                .ok_or_else(|| Error::Protocol(format!("missing ODX file path\n{USAGE}")))?;
+            let input = std::fs::read_to_string(path)
+                .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+            let db = openlaunch_core::odx::OdxDatabase::parse(&input)?;
+            let services: Vec<String> = db
+                .services
+                .iter()
+                .map(|s| {
+                    format!(
+                        "{{\"name\":\"{}\",\"semantic\":\"{}\",\"request\":\"{}\",\"responses\":{}}}",
+                        esc(&s.short_name),
+                        esc(&s.semantic),
+                        esc(&s.request_ref),
+                        s.response_refs.len()
+                    )
+                })
+                .collect();
+            let routines: Vec<String> = db
+                .routine_services()
+                .iter()
+                .map(|(s, rid)| {
+                    format!(
+                        "{{\"name\":\"{}\",\"routine_id\":{}}}",
+                        esc(&s.short_name),
+                        match rid {
+                            Some(v) => format!("\"0x{v:04X}\""),
+                            None => "null".to_string(),
+                        }
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"odx\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"data_objects\":{},\"requests\":{},\"responses\":{},\"services\":[{}],\"routines\":[{}]}}",
+                esc(path),
+                esc(&db.ecu_name),
+                db.data_objects.len(),
+                db.requests.len(),
+                db.responses.len(),
+                services.join(","),
+                routines.join(",")
+            ))
+        }
+        "live-odx" => {
+            let path = args
+                .get(1)
+                .ok_or_else(|| Error::Protocol(format!("missing ODX file path\n{USAGE}")))?;
+            let input = std::fs::read_to_string(path)
+                .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+            let db = openlaunch_core::odx::OdxDatabase::parse(&input)?;
+            let brand = brand(args.get(2))?;
+            let ecu_idx_raw = args
+                .get(3)
+                .ok_or_else(|| Error::Protocol(format!("missing ecu_index\n{USAGE}")))?;
+            let ecu_idx = ecu_idx_raw
+                .parse::<usize>()
+                .map_err(|_| Error::Protocol(format!("bad ecu_index '{ecu_idx_raw}'")))?;
+            let ecu = brand
+                .ecus
+                .get(ecu_idx)
+                .ok_or_else(|| Error::Protocol(format!("ecu_index {ecu_idx} out of range")))?;
+            let service_by_name = |name: &str| {
+                db.services
+                    .iter()
+                    .find(|s| s.short_name.eq_ignore_ascii_case(name))
+            };
+            let (service, samples_raw) = match args.get(4) {
+                Some(raw) if service_by_name(raw).is_some() => {
+                    (service_by_name(raw).unwrap(), args.get(5))
+                }
+                Some(raw) if raw.parse::<u32>().is_ok() => (
+                    db.services
+                        .iter()
+                        .find(|s| {
+                            let (b, t) = db.service_signals(s);
+                            !b.is_empty() || !t.is_empty()
+                        })
+                        .ok_or_else(|| {
+                            Error::Protocol(format!(
+                                "no service with convertible signals in {path}"
+                            ))
+                        })?,
+                    args.get(4),
+                ),
+                Some(raw) => {
+                    return Err(Error::Protocol(format!(
+                        "unknown ODX service '{raw}' (try: odx {path})"
+                    )))
+                }
+                None => (
+                    db.services
+                        .iter()
+                        .find(|s| {
+                            let (b, t) = db.service_signals(s);
+                            !b.is_empty() || !t.is_empty()
+                        })
+                        .ok_or_else(|| {
+                            Error::Protocol(format!(
+                                "no service with convertible signals in {path}"
+                            ))
+                        })?,
+                    None,
+                ),
+            };
+            let (defs, bit_defs) = db.service_signals(service);
+            let samples = parse_samples(samples_raw)?;
+            let def_refs: Vec<&SignalDef> = defs.iter().collect();
+            let bit_refs: Vec<&BitSignalDef> = bit_defs.iter().collect();
+            let mut transport = open_transport(parsed, brand)?;
+            let mut client = make_client(&mut transport, parsed);
+            let mut rows: Vec<String> = Vec::new();
+            let render_item = |did: u32, name: &str, value: f64, unit: &str, text: &str, raw: i64| {
+                format!(
+                    "{{\"did\":\"0x{:04X}\",\"name\":\"{}\",\"value\":{},\"unit\":\"{}\",\"text\":\"{}\",\"raw_value\":{}}}",
+                    did,
+                    esc(name),
+                    if value.is_finite() {
+                        format!("{value}")
+                    } else {
+                        "null".to_string()
+                    },
+                    esc(unit),
+                    esc(text),
+                    raw
+                )
+            };
+            for i in 0..samples {
+                sample_delay(parsed, i)?;
+                let mut items: Vec<String> = Vec::new();
+                if !def_refs.is_empty() {
+                    // SignalDef.did comes from the linked request; all
+                    // defs of one service share it.
+                    let readings = signals::read_live_signals(
+                        &mut client,
+                        ecu.request_id,
+                        &def_refs,
+                    )?;
+                    items.extend(
+                        readings
+                            .iter()
+                            .map(|r| render_item(r.def.did as u32, r.def.name, r.value, r.def.unit, &r.text, r.raw_value)),
+                    );
+                }
+                if !bit_refs.is_empty() {
+                    if let Ok(bit_readings) = signals::read_live_bit_signals(
+                        &mut client,
+                        ecu.request_id,
+                        &bit_refs,
+                    ) {
+                        items.extend(bit_readings.iter().map(|r| {
+                            render_item(r.def.did as u32, r.def.name, r.value, r.def.unit, &r.text, r.raw_value)
+                        }));
+                    }
+                }
+                rows.push(format!(
+                    "{{\"t_ms\":{},\"readings\":[{}]}}",
+                    now_ms(),
+                    items.join(",")
+                ));
+            }
+            let signal_names: Vec<String> = defs
+                .iter()
+                .map(|d| format!("\"{}\"", esc(d.name)))
+                .chain(bit_defs.iter().map(|d| format!("\"{}\"", esc(d.name))))
+                .collect();
+            let did_hex = defs
+                .first()
+                .map(|d| format!("\"0x{:04X}\"", d.did))
+                .or_else(|| {
+                    bit_defs
+                        .first()
+                        .map(|d| format!("\"0x{:04X}\"", d.did))
+                })
+                .unwrap_or_else(|| "null".to_string());
+            Ok(format!(
+                "{{\"command\":\"live-odx\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"service\":\"{}\",\"did\":{},\"signals\":[{}],\"samples\":[{}]}}",
+                esc(path),
+                esc(&db.ecu_name),
+                esc(brand.id),
+                parsed.mode.as_str(),
+                esc(ecu.name),
+                esc(&service.short_name),
+                did_hex,
                 signal_names.join(","),
                 rows.join(",")
             ))
