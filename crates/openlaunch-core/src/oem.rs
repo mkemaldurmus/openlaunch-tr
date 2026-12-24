@@ -1255,6 +1255,18 @@ impl OemCatalog {
         self.ecus.iter().find(|e| e.file == file)
     }
 
+    /// Directory holding the scanned ECU definition files.
+    pub fn ecu_dir(&self) -> &std::path::Path {
+        &self.ecu_dir
+    }
+
+    /// Read the raw text of one ECU definition file under the OEM root.
+    pub fn read_ecu_file(&self, file: &str) -> Result<String> {
+        let path = self.ecu_dir.join(file);
+        std::fs::read_to_string(&path)
+            .map_err(|e| Error::Io(format!("read {}: {e}", path.display())))
+    }
+
     /// Address table (CAN / extended CAN / DoIP) of one project, joined
     /// from `projects.json`.
     pub fn ecus_for_project(&self, project: &OemProject) -> Vec<ImportedEcu> {
