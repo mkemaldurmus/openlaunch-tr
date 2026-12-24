@@ -702,12 +702,14 @@ YAML parser); `read-dtc` then enriches each detail with an `obdex`
 object (title, description, causes, symptoms, difficulty, related
 codes), and the `obdex` command looks a single code up directly.
 Descriptions are English (upstream EN/DE). The built-in tables now
-cover 151 codes with Turkish translations (the original ~111 plus 40
-common powertrain codes translated from the OBDex English titles);
-`describe_tr_enriched` falls back to the OBDex English title when no
-Turkish translation exists yet, and that fallback is what `read-dtc`,
-`dtc-info`, KWP DTC output and the health report emit in their
-`description_tr` fields when `--obdex` is supplied.
+cover 257 codes with Turkish translations (the original ~111 plus 40
+common powertrain codes from the first batch and 106 more from a second
+batch translated using OBDex EN+DE context — fuel/boost, EGR, EVAP,
+sensors, charging and transmission codes); `describe_tr_enriched` falls
+back to the OBDex English title when no Turkish translation exists yet,
+and that fallback is what `read-dtc`, `dtc-info`, KWP DTC output and the
+health report emit in their `description_tr` fields when `--obdex` is
+supplied.
 
 ```sh
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obdex data/obdex
