@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 227 core + 19 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 229 core + 19 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 
@@ -158,6 +158,16 @@ milestone and keep the numbers honest.
       (first Mode 07 poll = baseline, later polls report newly appeared
       codes) wired to `obd-live`/`obd-log` via `--watch-pending`
       (`pending:{codes,new}` per sample, `new_pending` summary).
+- [x] UDS robustness (`uds.rs`, TDD): NRC 0x78 (ResponsePending) replies are
+      awaited until the final response (bounded by `MAX_RESPONSE_PENDING` =
+      64, then a clear error); a request failing with NRC 0x7F
+      (serviceNotSupportedInActiveSession) or 0x33 (securityAccessDenied)
+      triggers a one-shot restore of the remembered non-default session +
+      SecurityAccess level (re-seed/re-key via the installed deriver or the
+      simulator key, safety-gated) and a single retry. Explicit return to the
+      default session (0x10 0x01) clears the remembered state. Verified with
+      a scripted 0x78→0x78→VIN-payload exchange, 0x78→NRC 0x31, endless
+      pending bound, and a simulator reset→write DID→readback flow.
 - [x] Torque equation evaluator (`equation.rs`, 24 tests) + CLI
       `obd-eval <expr> [bytes_hex]` (A–D from up to 4 bytes; `(A*256+B)/4`
       with 0C30 → 780) and minimal read-only DBC parser/decoder (`dbc.rs`,
@@ -371,12 +381,13 @@ Caruspex patterns (unconfirmed marks, pending-DTC monitor), the web live
 chart, the second TR DTC batch (257 codes), ODX-D depth (TEXTTABLE + `.pdx`
 dir/archive), the health imported OBDb any-mode support, the KWP1281
 simulator subset, the VW/Audi SA2 seed-key VM, the Torque equation
-evaluator and the read-only DBC decoder are done. Next from §9/P0:
-**3-tier DTC family resolver**, **UDS robustness (NRC 0x78 pending /
-session restore)**, **ODX variant inheritance / truncation**, **TR batches**,
-then hidden-signal byte correlation; each with TDD red → green,
-simulator/fixture smoke, README + CI updates, commit+push, and both-OS CI
-verification. Everything P1 waits on physical hardware.
+evaluator, the read-only DBC decoder and the UDS robustness work (NRC 0x78
+pending, session/SecurityAccess restore after reset) are done. Next from
+§9/P0: **3-tier DTC family resolver**, **ODX variant inheritance /
+truncation**, **TR batches**, then hidden-signal byte correlation; each
+with TDD red → green, simulator/fixture smoke, README + CI updates,
+commit+push, and both-OS CI verification. Everything P1 waits on physical
+hardware.
 
 ---
 
@@ -401,7 +412,7 @@ was downloaded this session.
 | Faz 2: OBDex causes/symptoms/flags in CLI/web | ✅ done | `obdex` JSON object in `read-dtc`/`dtc-info`, health guide lines |
 | Faz 2: OBDex `tr` key with EN+DE context | 🟡 partial | 257 builtin TR codes; OBDex YAMLs local (EN/DE) not modified |
 | Faz 2: Automotive-9/dtc-codes or kierandrewett/obd data | ❌ open | licenses unverified → do not import until checked |
-| Faz 3: UDS robustness — NRC 0x78 pending, session restore after reset, hooks | ❌ open | `UdsClient` returns NRC 0x78 as error today |
+| Faz 3: UDS robustness — NRC 0x78 pending, session restore after reset, hooks | ✅ done | `uds.rs`: 0x78 awaited (max 64), 0x7F/0x33 → restore remembered session + SecurityAccess → one retry; reset→write flow verified on simulator |
 | Faz 3: SAE J1979-2 (OBD on UDS) auto-detect | ❌ open | OBDb Mode-$22 importer is partial groundwork |
 | Faz 3: KWP1281 + .lbl parser | 🟡 partial | KWP1281 simulator subset + CLI done; real KKL serial link and `.lbl` parser open |
 | Faz 3: Ford MS-CAN module scan | 🟡 partial | MS-CAN range sweep (`--bus auto`, 0x700–0x77F) + STP53; no named BCM/IPC/APIM/HVAC/DSM/PAM profiles |

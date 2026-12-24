@@ -8,11 +8,21 @@ use crate::dtc;
 use crate::isotp::{decode_flow_control, encode_frames, FlowControl, Reassembler};
 use crate::transport::{Error, Frame, Result, SafetyMode, Transport};
 
+/// Maximum number of consecutive NRC 0x78 (ResponsePending) replies a
+/// single request awaits before giving up.
+pub const MAX_RESPONSE_PENDING: usize = 64;
+
 pub struct UdsClient<'a, T: Transport> {
     transport: &'a mut T,
     mode: SafetyMode,
     fd_mode: bool,
     key_deriver: Option<Box<dyn Fn(&[u8]) -> Vec<u8>>>,
+    /// Desired non-default session per request id (auto-restored after an
+    /// ECU reset / session drop).
+    desired_session: Vec<(u32, u8)>,
+    /// Last unlocked SecurityAccess level per request id (auto-redone when
+    /// a request fails with `securityAccessDenied`).
+    unlocked: Vec<(u32, u8)>,
 }
 
 pub struct FoundEcu {
@@ -44,6 +54,8 @@ impl<'a, T: Transport> UdsClient<'a, T> {
             mode,
             fd_mode: false,
             key_deriver: None,
+            desired_session: Vec::new(),
+            unlocked: Vec::new(),
         }
     }
 
@@ -78,6 +90,13 @@ impl<'a, T: Transport> UdsClient<'a, T> {
     /// Payloads up to 7 bytes go out as one ISO-TP single frame. Larger
     /// payloads use FF + CFs with Flow Control (FF/CF block size honoured;
     /// STmin ignored).
+    ///
+    /// Robustness: NRC 0x78 (ResponsePending) replies are awaited (bounded
+    /// by [`MAX_RESPONSE_PENDING`]) until the final response arrives. If a
+    /// request fails with 0x7F (serviceNotSupportedInActiveSession) or 0x33
+    /// (securityAccessDenied) and this client remembers a desired session /
+    /// SecurityAccess level for that ECU, the session is re-entered, the
+    /// key is re-derived and the request is retried once.
     pub fn request_with_id(&mut self, request_id: u32, payload: &[u8]) -> Result<(u32, Vec<u8>)> {
         if payload.is_empty() {
             return Err(Error::Protocol("empty UDS request".into()));
@@ -94,6 +113,89 @@ impl<'a, T: Transport> UdsClient<'a, T> {
                 self.mode
             )));
         }
+        match self.request_once(request_id, payload) {
+            Err(Error::Nrc { service, code })
+                if !matches!(sid, 0x10 | 0x11 | 0x27) && matches!(code, 0x7F | 0x33) =>
+            {
+                if self.restore_state(request_id)? {
+                    self.request_once(request_id, payload)
+                } else {
+                    Err(Error::Nrc { service, code })
+                }
+            }
+            other => other,
+        }
+    }
+
+    /// Re-enter the remembered session and redo SecurityAccess for
+    /// `request_id`; `Ok(false)` when nothing was remembered.
+    fn restore_state(&mut self, request_id: u32) -> Result<bool> {
+        let session = self
+            .desired_session
+            .iter()
+            .find(|(id, _)| *id == request_id)
+            .map(|(_, s)| *s);
+        let unlock = self
+            .unlocked
+            .iter()
+            .find(|(id, _)| *id == request_id)
+            .map(|(_, l)| *l);
+        if session.is_none() && unlock.is_none() {
+            return Ok(false);
+        }
+        let mut restored = false;
+        if let Some(session) = session {
+            if session != 0x01 && self.mode.allows(0x10) {
+                let (_, data) = self.request_once(request_id, &[0x10, session])?;
+                if data.len() < 2 || data[0] != 0x50 || data[1] != session {
+                    return Err(Error::Protocol(
+                        "unexpected session restore response".into(),
+                    ));
+                }
+                restored = true;
+            }
+        }
+        if let Some(level) = unlock {
+            if self.mode.allows(0x27) {
+                let deriver = self.key_deriver.take();
+                let result = match deriver.as_deref() {
+                    Some(derive) => self.security_exchange_raw(request_id, level, derive),
+                    None => self.security_exchange_raw(request_id, level, &crate::sim::sim_key_for_seed),
+                };
+                self.key_deriver = deriver;
+                result?;
+                restored = true;
+            }
+        }
+        Ok(restored)
+    }
+
+    /// SecurityAccess exchange over the ungated internal sender (used by
+    /// [`restore_state`]; callers have already checked `mode.allows(0x27)`).
+    fn security_exchange_raw(
+        &mut self,
+        request_id: u32,
+        level: u8,
+        derive_key: impl FnOnce(&[u8]) -> Vec<u8>,
+    ) -> Result<()> {
+        let (_, data) = self.request_once(request_id, &[0x27, level])?;
+        if data.len() < 2 || data[0] != 0x67 || data[1] != level {
+            return Err(Error::Protocol("unexpected seed response".into()));
+        }
+        let key = derive_key(&data[2..]);
+        let mut payload = vec![0x27, level + 1];
+        payload.extend_from_slice(&key);
+        let (_, data) = self.request_once(request_id, &payload)?;
+        if data.len() < 2 || data[0] != 0x67 || data[1] != level + 1 {
+            return Err(Error::Protocol("unexpected security access response".into()));
+        }
+        Ok(())
+    }
+
+    /// One gated request/response exchange: NRC 0x78 (ResponsePending)
+    /// replies are awaited until the final response.
+    fn request_once(&mut self, request_id: u32, payload: &[u8]) -> Result<(u32, Vec<u8>)> {
+        let sid = payload[0];
         let frames = if self.fd_mode {
             crate::isotp::encode_frames_fd(payload)?
         } else {
@@ -115,13 +217,24 @@ impl<'a, T: Transport> UdsClient<'a, T> {
                 sent_in_block += 1;
             }
         }
-        // Reassemble SF/FF/CF until one full message arrives.
+        // Reassemble SF/FF/CF until one full message arrives. NRC 0x78
+        // (ResponsePending) means the ECU needs more time: keep waiting.
         let mut reassembler = Reassembler::new();
-        for _ in 0..1024 {
+        let mut pending_count = 0usize;
+        for _ in 0..4096 {
             let resp = self.transport.recv()?.ok_or(Error::Timeout)?;
             if let Some(data) = reassembler.push(&resp.data)? {
                 if data.first() == Some(&0x7F) {
                     let nrc = data.get(2).copied().unwrap_or(0);
+                    if nrc == 0x78 {
+                        pending_count += 1;
+                        if pending_count > MAX_RESPONSE_PENDING {
+                            return Err(Error::Protocol(format!(
+                                "too many NRC 0x78 response-pending replies ({pending_count})"
+                            )));
+                        }
+                        continue;
+                    }
                     return Err(Error::Nrc { service: sid, code: nrc });
                 }
                 return Ok((resp.id, data));
@@ -156,6 +269,13 @@ impl<'a, T: Transport> UdsClient<'a, T> {
         if data.len() < 2 || data[0] != 0x50 || data[1] != session {
             return Err(Error::Protocol("unexpected session control response".into()));
         }
+        // Remember the desired session (non-default) for auto-restore and
+        // drop any unlocked level: changing session relocks SecurityAccess.
+        self.desired_session.retain(|(id, _)| *id != request_id);
+        if session != 0x01 {
+            self.desired_session.push((request_id, session));
+        }
+        self.unlocked.retain(|(id, _)| *id != request_id);
         Ok(())
     }
 
@@ -294,6 +414,9 @@ impl<'a, T: Transport> UdsClient<'a, T> {
         if data.len() < 2 || data[0] != 0x67 || data[1] != level + 1 {
             return Err(Error::Protocol("unexpected security access response".into()));
         }
+        // Remember the unlocked level so a reset/relock can be recovered.
+        self.unlocked.retain(|(id, _)| *id != request_id);
+        self.unlocked.push((request_id, level));
         Ok(())
     }
 
@@ -660,6 +783,122 @@ mod tests {
         client
             .security_access(req, 0x01, |seed| sim_key_for_seed(seed))
             .unwrap();
+    }
+
+    struct ScriptedUds {
+        responses: std::collections::VecDeque<Vec<u8>>,
+        frames: Vec<Frame>,
+        queue: std::collections::VecDeque<Frame>,
+    }
+
+    impl ScriptedUds {
+        fn new(responses: Vec<Vec<u8>>) -> Self {
+            ScriptedUds {
+                responses: responses.into(),
+                frames: Vec::new(),
+                queue: Default::default(),
+            }
+        }
+    }
+
+    impl Transport for ScriptedUds {
+        fn send(&mut self, frame: &Frame) -> Result<()> {
+            self.frames.push(frame.clone());
+            // One tester request releases the whole scripted response
+            // sequence (e.g. several NRC 0x78 pending replies then the
+            // final response).
+            while let Some(payload) = self.responses.pop_front() {
+                if let Ok(encoded) = crate::isotp::encode_frames(&payload) {
+                    for f in encoded {
+                        self.queue.push_back(Frame::for_id(0x7E8, f));
+                    }
+                }
+            }
+            Ok(())
+        }
+        fn recv(&mut self) -> Result<Option<Frame>> {
+            Ok(self.queue.pop_front())
+        }
+    }
+
+    #[test]
+    fn nrc_0x78_response_pending_is_not_a_failure() {
+        let mut vin_response = vec![0x62, 0xF1, 0x90];
+        vin_response.extend_from_slice(b"VF112345678901234");
+        let mut scripted = ScriptedUds::new(vec![
+            vec![0x7F, 0x22, 0x78],
+            vec![0x7F, 0x22, 0x78],
+            vin_response.clone(),
+        ]);
+        let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+        let data = client.request(0x7E0, &[0x22, 0xF1, 0x90]).unwrap();
+        assert_eq!(data, vin_response);
+        // Only the original request was sent; pending responses are awaited.
+        assert_eq!(scripted.frames.len(), 1);
+
+        // Pending followed by a real NRC still surfaces the final NRC.
+        let mut scripted = ScriptedUds::new(vec![
+            vec![0x7F, 0x22, 0x78],
+            vec![0x7F, 0x22, 0x31],
+        ]);
+        let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+        let err = client.request(0x7E0, &[0x22, 0x12, 0x34]).unwrap_err();
+        assert!(
+            matches!(err, Error::Nrc { service: 0x22, code: 0x31 }),
+            "{err:?}"
+        );
+
+        // An endless stream of pending responses is bounded.
+        let pending = vec![0x7F, 0x22, 0x78];
+        let responses = std::iter::repeat(pending)
+            .take(super::MAX_RESPONSE_PENDING + 2)
+            .collect::<Vec<_>>();
+        let mut scripted = ScriptedUds::new(responses);
+        let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+        let err = client.request(0x7E0, &[0x22, 0x12, 0x34]).unwrap_err();
+        assert!(err.to_string().contains("pending"), "{err}");
+    }
+
+    #[test]
+    fn session_and_security_are_restored_after_ecu_reset() {
+        let brand = by_id("renault").unwrap();
+        let req = brand.ecus[0].request_id;
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
+        client
+            .diagnostic_session_control(req, SESSION_EXTENDED)
+            .unwrap();
+        client.security_access_auto(req, 0x01).unwrap();
+        let coding = vec![0xAA, 0xBB, 0xCC, 0xDD];
+        client
+            .write_did(req, WRITABLE_CODING_DID, &coding)
+            .unwrap();
+
+        // ECU reset drops the session to default and relocks SecurityAccess.
+        client.ecu_reset(req, crate::sim::RESET_SOFT).unwrap();
+        // The next write transparently re-enters the extended session,
+        // redoes SecurityAccess and retries once.
+        let coding2 = vec![0x11, 0x22, 0x33];
+        client
+            .write_did(req, WRITABLE_CODING_DID, &coding2)
+            .unwrap();
+        assert_eq!(
+            client.read_did(req, WRITABLE_CODING_DID).unwrap(),
+            coding2
+        );
+
+        // Explicitly returning to the default session clears the remembered
+        // state: no silent restore afterwards.
+        client
+            .diagnostic_session_control(req, SESSION_DEFAULT)
+            .unwrap();
+        let err = client
+            .write_did(req, WRITABLE_CODING_DID, &[0x01])
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::Nrc { service: 0x2E, code: 0x7F }),
+            "{err:?}"
+        );
     }
 
     #[test]

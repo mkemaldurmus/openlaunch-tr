@@ -26,7 +26,11 @@ Dependency-free Rust (std only) so it builds/tests offline with no downloads:
 - `crates/openlaunch-core` — transport trait, ISO-TP framing (SF/FF/CF +
   FlowControl with block size), UDS client (session control, tester present,
   SecurityAccess, read/write DID, DTC read/clear with status + failure type,
-  RoutineControl, VIN autoscan, ID sweep, DID-range scan), generic SAE J1979
+  RoutineControl, VIN autoscan, ID sweep, DID-range scan; robustness: NRC
+  0x78 ResponsePending replies are awaited up to 64 times for the final
+  response, and a request failing with 0x7F/0x33 re-enters the remembered
+  session, re-derives the SecurityAccess key and retries once — so an ECU
+  reset mid-flow recovers transparently), generic SAE J1979
   OBD-II client (Modes 01/02/03/04/07/09/0A, live PID decoders, supported-PID
   bitmap walk, readiness monitors, freeze frame, VIN/CVN/CalID/ECU name),
   JSON TX/RX macro runner (recorded service routines with exact/prefix/contains
