@@ -33,6 +33,7 @@ pub mod oem_toyota;
 pub mod oem_mercedes;
 pub mod oem_bmw;
 pub mod oem_honda;
+pub mod oem_mitsubishi;
 pub mod oem_ford;
 pub mod oem_vag;
 pub mod odx;
