@@ -175,6 +175,10 @@ jobs:
           ./target/release/openlaunch-cli oem-gm /tmp/gm-fixture | grep -q '"models_total":30'
           ./target/release/openlaunch-cli oem-gm /tmp/gm-fixture | grep -q '"dbc_messages":1,"dbc_signals":1'
           ./target/release/openlaunch-cli oem-gm /tmp/gm-fixture dtc P1172 /tmp/gm-auto9 | grep -q 'GM trim'
+          mkdir -p /tmp/hyundai-fixture/caruspex /tmp/hyundai-fixture/dtc /tmp/hyundai-fixture/obdb/Hyundai-i20 /tmp/hyundai-auto9 && printf '%s\n' 'BO_ 256 ECU: 8 ECU' ' SG_ Rpm : 0|16@1+ (0.25,0) [0|16383.75] "rpm" ECU' > /tmp/hyundai-fixture/sample.dbc && printf '%s\n' '# header' > /tmp/hyundai-fixture/caruspex/hyundai.csv && printf '%s\n' '{}' > /tmp/hyundai-fixture/dtc/hyundai.json && printf '%s\n' '{"commands":[{"hdr":"7E0","cmd":{"22":"2001"},"signals":[{"id":"RPM","name":"Engine speed","fmt":{"len":16,"div":4,"unit":"rpm"}}]}]}' > /tmp/hyundai-fixture/obdb/Hyundai-i20/default.json && printf '%s\n' '{"P0301":"GM misfire"}' > /tmp/hyundai-auto9/GM.json
+          ./target/release/openlaunch-cli oem-hyundai /tmp/hyundai-fixture | grep -q '"models_total":37'
+          ./target/release/openlaunch-cli oem-hyundai /tmp/hyundai-fixture | grep -q '"dbc_messages":1,"dbc_signals":1'
+          ./target/release/openlaunch-cli oem-hyundai /tmp/hyundai-fixture dtc P0301 /tmp/hyundai-auto9 | grep -q '"count":0'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":1,"dtc_source":"brand:renault"'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":2,"dtc_source":"family:dacia"'
           ./target/release/openlaunch-cli dtc-info renault 0 | grep -q '"dtc_tier":3,"dtc_source":"builtin"'

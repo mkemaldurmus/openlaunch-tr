@@ -20,8 +20,8 @@ Atölye fonksiyonları & aktüatör   ██████████████
 Veri import & analiz              ██████████████████░░░  ✅ ddt4all/OBDb/OBDex/ODX/.lbl/.x431/DBC
 CLI · REPL · Web GUI · MCP        ████████████████░░░░░  ✅ web GUI + canlı grafik + salt-okunur MCP
 OEM araç/model derinliği          ██████████████░░░░░░░░  🟡 Renault/Dacia Tier A 23/23 sim doğrulandı;
-                                                          VW 36, Stellantis 50, GM 30, Ford/Mazda 22 model kataloğu;
-                                                          sıradaki gruplar (Hyundai/Kia, Toyota, Mercedes, …)
+                                                          VW 36, Stellantis 50, GM 30, Hyundai/Kia 37, Ford/Mazda 22 model kataloğu;
+                                                          sıradaki gruplar (Toyota, Mercedes, BMW, …)
 Gerçek donanım doğrulaması        ░░░░░░░░░░░░░░░░░░░░░  🔴 henüz gerçek araç/ELM/J2534/KKL yok
 Native tablet/masaüstü UI         ░░░░░░░░░░░░░░░░░░░░░  ⬜ ertelendi — şu an web GUI ön planda
 ```
@@ -54,6 +54,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 ./target/release/openlaunch-cli oem-ford data/ford                         # Ford/Mazda katalog + DBC/OBDb/Caruspex/DTC tarama
 ./target/release/openlaunch-cli oem-stellantis data/stellantis             # Fiat/Stellantis 50 model katalog + tarama
 ./target/release/openlaunch-cli oem-gm data/gm                             # GM/Opel 30 model katalog + tarama
+./target/release/openlaunch-cli oem-hyundai data/hyundai                   # Hyundai/Kia/Genesis 37 model katalog + tarama
 ./target/release/openlaunch-cli web 127.0.0.1:8080   # tarayıcı: http://127.0.0.1:8080/
 ```
 
@@ -116,6 +117,7 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
 - **Renault / Dacia / Alpine / RSM / Mobilize (öncelik #1):** `oem-renault data/ddt4all all data/renault` **23/23 Tier A model ailesini içe aktarılmış ECU simülatöründe doğrular** (her modelde bir canlı `0x22` okuma + bir `0x31` rutini, `ImportedTransport`); 149 proje 78 model girdisine eşlendi (23 Tier A + 55 Tier B, 135/149 ECU dosyasına bağlı). Lokal harici veri (`data/renault/`, ~1,0 MB): OBDb 6 repo (ZOE 215 komut/367 sinyal/190 converted; Clio 746/1.238/655; Megane E-Tech 22/34/12; Kadjar 1/1/1), CanZE 4 araç (82 ECU, 1.065 alan, 3.456 DTC; `oem-renault dtc <kod>`), Caruspex 4 CSV (MIT/CC BY-SA notlu). Kalanlar: 14 yeni/EV proje (`BLOCKED-USER-SEARCH`) ve Renault/Dacia ICE OEM DTC sözlükleri — **[docs/gaps_renault.md](docs/gaps_renault.md)**.
 - **Volkswagen Grubu (öncelik #2):** `oem-vag data/vag` **36 model ailesi** (28 Tier A + 8 Tier B, 6 marka), **521 VCDS `.lbl`** (497 parse, 7.070 blok), **7 DBC** (618 mesaj / 7.274 sinyal), 6 Caruspex dosyası ve 3 VW DTC kaynağı tarar; Automotive-9 `Volkswagen` **9.137 DTC** lookup bağlı (`oem-vag data/vag dtc P0301 data/automotive9`). Ortak parser'lar iyileştirildi: `dbc.rs` `BO_TX_BU_`/`SG_MUL_VAL_` atlar, `lbl.rs` CP1252 etiketleri lossy okur. ECU JSON/ODX/PDX tanımları hâlâ yok (`BLOCKED-USER-SEARCH`) — **[docs/gaps_vag.md](docs/gaps_vag.md)**.
 - **Fiat / Stellantis (öncelik #3):** `oem-stellantis data/stellantis` **50 model ailesi** (30 Tier A + 20 Tier B; 13 marka: Fiat, Alfa Romeo, Lancia, Jeep, Chrysler, Dodge, RAM, Maserati, Peugeot, Citroën, DS, Opel, Vauxhall), **9 DBC** (273 mesaj / 1.200 sinyal), **111 OBDb repo** (16.774 komut / 28.581 sinyal), 12 Caruspex dosyası ve 37 DTC JSON kaynağı (PyPSADiag PSA DTC/ECU dışa aktarımları, Pacifica, Esco e-CMP dahil) tarar; Automotive-9 `Fiat` 246 / `AlfaRomeo` 29 / `Chrysler` 665 / `GM` (Opel) 5.323 DTC lookup bağlı (`oem-stellantis data/stellantis dtc P1172 data/automotive9` → 4 üretici); lokal veri 555 dosya / 14,4 MiB; PSA seed-key tablosu çekirdekte hazır. ECU JSON/ODX/PDX yok → `BLOCKED-USER-SEARCH` — **[docs/gaps_stellantis.md](docs/gaps_stellantis.md)**.
+- **Hyundai / Kia / Genesis (öncelik #6):** `oem-hyundai data/hyundai` **37 model ailesi** (22 Tier A + 15 Tier B; Hyundai 16, Kia 13, Genesis 8), **15 DBC** (856 mesaj / 6.427 sinyal), **72 OBDb repo** (5.392 komut / 33.420 sinyal), 15 Caruspex dosyası, 6 DTC JSON kaynağı ve 60+ topluluk PID CSV'si (JejuSoul HKMC-EV, Elantra CN7, IONIQ 5 Torque, Kia e-Niro/EV) — **lokal veri 415 dosya / 10,37 MiB** tarar; Automotive-9'da Hyundai/Kia/Genesis sözlüğü yok (`oem-hyundai ... dtc` sözlük eklenene kadar 0 döner; `hyundai_dtc_lookup` bağlı). ECU JSON/ODX/PDX yok → `BLOCKED-USER-SEARCH` — **[docs/gaps_hyundai.md](docs/gaps_hyundai.md)**.
 - **GM / Opel (öncelik #5):** `oem-gm data/gm` **30 model ailesi** (11 Tier A + 19 Tier B; Opel, Vauxhall, Chevrolet, Cadillac, GMC, Buick), **12 DBC** (855 mesaj / 6.894 sinyal), **65 OBDb repo** (11.209 komut / 12.919 sinyal), 8 Caruspex dosyası ve 6 DTC JSON kaynağı (6.488 ham kayıt) tarar; Automotive-9 `GM` **5.323 DTC** lookup bağlı (`oem-gm data/gm dtc P1172 data/automotive9`); lokal veri 289 dosya / 6,09 MiB. ECU JSON/ODX/PDX yok → `BLOCKED-USER-SEARCH` — **[docs/gaps_gm.md](docs/gaps_gm.md)**.
 - **Ford / Mazda (öncelik #4):** `oem-ford data/ford` **22 model ailesi** (12 Tier A + 10 Tier B: Ford Fiesta/Focus/Mondeo/Kuga/Puma/Transit/Ranger; Mazda 3/6/CX-5/CX-30 + EV Tier B), **11 DBC** (993 mesaj / 7.954 sinyal), **22 OBDb repo** (5.016 komut / 5.477 sinyal), 9 Caruspex dosyası ve 7 DTC JSON kaynağı tarar; Automotive-9 `Ford` **3.315 DTC** lookup bağlı (`oem-ford data/ford dtc P0301 data/automotive9`; Mazda sözlüğü yok). ECU JSON/ODX/PDX yok → `BLOCKED-USER-SEARCH` — **[docs/gaps_ford.md](docs/gaps_ford.md)**.
 
@@ -130,7 +132,7 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
 | 3 | Fiat / Alfa Romeo / Lancia / Jeep / Chrysler / Peugeot / Citroën / DS / Opel / Maserati | **50 model kataloğu** (30 Tier A) + 9 DBC + 111 OBDb + 37 DTC JSON | ECU JSON/ODX/PDX deep search (`BLOCKED-USER-SEARCH`) | Automotive-9 Fiat/Alfa/Chrysler/GM (Opel), opendbc `chrysler`/`psa`, Caruspex, OBDb 111 repo, PSA seedkey |
 | 4 | Ford / Mazda | **22 model kataloğu** (12 Tier A) + 11 DBC + 22 OBDb + 7 DTC JSON | ECU JSON/ODX/PDX deep search (`BLOCKED-USER-SEARCH`) | opendbc `ford`/`mazda`, Caruspex, OBDb 22 repo, obd2-core, Automotive-9 Ford |
 | 5 | GM (Opel, Chevrolet, Cadillac, GMC, Buick) | **30 model kataloğu** (11 Tier A) + 12 DBC + 65 OBDb + 6 DTC JSON | ECU JSON/ODX/PDX deep search (`BLOCKED-USER-SEARCH`) | Automotive-9 GM, opendbc `gm`/`cadillac`, Caruspex, OBDb 65 repo, obd2-core |
-| 6 | Hyundai / Kia / Genesis | 0 | ≥12 model | opendbc `hyundai`, Caruspex, GDS/KDS arşivleri |
+| 6 | Hyundai / Kia / Genesis | **37 model kataloğu** (22 Tier A) + 15 DBC + 72 OBDb + 6 DTC JSON + PID CSV'leri | ECU JSON/ODX/PDX deep search + DTC sözlüğü (`BLOCKED-USER-SEARCH`) | opendbc `hyundai`, Caruspex, OBDb 72 repo, JejuSoul/OBD-PIDs-for-HKMC-EVs, DTC JSON'ları |
 | 7 | Toyota / Lexus / Daihatsu | 0 | ≥10 model | opendbc `toyota`, Caruspex, Techstream arşivleri |
 | 8 | Mercedes-Benz / Smart / Maybach | 6 ddt4all | ≥10 model | ddt4all, openStar, ediabaslib, ODX/odxtools |
 | 9 | BMW / MINI / Rolls-Royce | 0 | ≥10 model | ediabaslib, BimmerDis, Caruspex, opendbc BMW DBC, ODX |
@@ -167,19 +169,20 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
                  (36 model, 521 .lbl / 7 DBC / 618 mesaj / 7.274 sinyal, 9.137 VW DTC), oem-ford
                  (22 Ford/Mazda model, 11 DBC / 993 mesaj / 7.954 sinyal, 22 OBDb repo),
                  oem-stellantis (50 model, 9 DBC / 273 mesaj / 1.200 sinyal, 111 OBDb repo),
-                 oem-gm (30 GM/Opel model, 12 DBC / 855 mesaj / 6.894 sinyal, 65 OBDb repo), gap raporları
+                 oem-gm (30 GM/Opel model, 12 DBC / 855 mesaj / 6.894 sinyal, 65 OBDb repo),
+                 oem-hyundai (37 model, 15 DBC / 856 mesaj / 6.427 sinyal, 72 OBDb repo), gap raporları
 ✅ Analiz        JSON + yazdırılabilir HTML sağlık raporu · JSONL canlı loglar · Pearson korelasyon
 ✅ Güvenlik      16 seed-key algoritması (UnlockECU portları, PSA, VW/Audi SA2 VM) · salt-okunur kapı
 ✅ Arayüzler     CLI · REPL · canlı grafikli Web GUI · salt-okunur MCP endpoint (POST /mcp) · başlatıcı
-✅ Kalite        TDD, son yeşil commit'te 301 core + 35 CLI testi, Linux + Windows CI, çevrimdışı test/build
+✅ Kalite        TDD, son yeşil commit'te 306 core + 36 CLI testi, Linux + Windows CI, çevrimdışı test/build
 ```
 
 **Henüz bitmeyenler (dürüst liste):**
 
 ```text
-🟡 WP4  Renault/Dacia Tier A + VW Grubu + Stellantis + GM/Opel + Ford/Mazda bitti; kalan: 14 Renault Tier B proje +
-        ICE OEM DTC + ECU JSON/ODX (kullanıcı promptları docs/gaps_*.md);
-        sıradaki marka grupları: Hyundai/Kia → Toyota → Mercedes → BMW → Nissan → …
+🟡 WP4  Renault/Dacia Tier A + VW + Stellantis + GM/Opel + Hyundai/Kia + Ford/Mazda bitti; kalan:
+        14 Renault Tier B proje + ICE OEM DTC + ECU JSON/ODX (kullanıcı promptları docs/gaps_*.md);
+        sıradaki marka grupları: Toyota/Lexus → Mercedes → BMW/MINI → Nissan → …
 ⬜ Gerçek donanım doğrulaması: ELM/STN adaptör, J2534 DLL, KKL seri link, gerçek araçlar
 ⬜ Native masaüstü/tablet/Android UI (web GUI var; Tauri indirme onayı gerekli)
 ⬜ --unsafe-write / gerçek modda güvenli yazma motoru (açık politika kararı)
@@ -268,7 +271,7 @@ CLI / Web / MCP
 
 | ID | Ana hedef | Ne demek? | Durum |
 | :---: | :--- | :--- | :--- |
-| **H1** | **OEM içerik derinliği** | Marka → model → ECU → request → DTC/guided fonksiyon kapsamını grup grup genişletmek | 🟡 **aktif ana hedef** — 179 ddt4all aracı (%90,9); Renault Tier A 23/23 sim doğrulandı; VW 36 + Stellantis 50 + GM 30 + Ford/Mazda 22 model kataloğu; sıradaki gruplar |
+| **H1** | **OEM içerik derinliği** | Marka → model → ECU → request → DTC/guided fonksiyon kapsamını grup grup genişletmek | 🟡 **aktif ana hedef** — 179 ddt4all aracı (%90,9); Renault Tier A 23/23 sim doğrulandı; VW 36 + Stellantis 50 + GM 30 + Hyundai/Kia 37 + Ford/Mazda 22 model kataloğu; sıradaki gruplar |
 | **H2** | **Özellik genişliği & atölye** | Protokoller, teşhis, 21 rehberli fonksiyon, 10 aktüatör, akü testi, makrolar, simülasyon | ✅ simülatörde geniş; OEM importlarıyla büyüyor |
 | **H3** | **Donanım-doğrulanmış güvenilirlik** | Gerçek ELM/STN, J2534 DLL, KKL seri link, gerçek araçlar | 🔴 bloke — araç/donanım gerekli |
 | **H4** | **Kullanılabilir arayüzler & native UI** | CLI, REPL, Web GUI, MCP → native masaüstü/tablet/Android | 🟡 CLI/Web/MCP hazır; native UI ertelendi (indirme onayı) |
@@ -306,7 +309,7 @@ Puanlama rubriği (araç/marka başına): envanter+topoloji 20 · ECU tanımı 2
 | **WP1** | Lokal OEM veri toplama — ✅ Automotive-9 bitti | `data/automotive9/` (10 marka, 31.272 ham / 31.268 tekil); VCDS etiketleri/Nexon/opendbc sırada |
 | **WP2** | Automotive-9 importer — ✅ bitti | `automotive9.rs` + CLI `automotive9` + DTC resolver (`--auto9`, `dtc_source:"auto9:<Manufacturer>"`) |
 | **WP3** | ddt4all OEM motoru — ✅ bitti | `oem-stats`/`oem-search`/`oem-vehicle`, cache'li dizin (7,5 MB), `brands`/`identify`/`health` içinde 179 araç kataloğu, guided OEM fonksiyonlar + sim testi, `db.json` manifest (165/179 araç) |
-| **WP4** | Marka sıralı deep search & import — 🟡 Renault/VW/Stellantis/GM/Ford bitti | `oem-renault.rs` (23 Tier A sim doğrulandı, 78 model girdisi, CanZE parser) + `oem-vag.rs` (36 model, `.lbl`/DBC tarayıcı, VW DTC) + `oem_stellantis.rs` (50 model, DBC/OBDb/Caruspex/DTC tarayıcı) + `oem_gm.rs` (30 model, DBC/OBDb/Caruspex/DTC tarayıcı) + `oem_ford.rs` (22 model, DBC/OBDb/Caruspex/DTC tarayıcı) + `docs/gaps_*.md`; sırada: Hyundai/Kia → Toyota → … |
+| **WP4** | Marka sıralı deep search & import — 🟡 Renault/VW/Stellantis/GM/Hyundai/Ford bitti | `oem-renault.rs` (23 Tier A sim doğrulandı, 78 model girdisi, CanZE parser) + `oem-vag.rs` (36 model) + `oem_stellantis.rs` (50 model) + `oem_gm.rs` (30 model) + `oem_hyundai.rs` (37 model, DBC/OBDb/Caruspex/DTC tarayıcı) + `oem_ford.rs` (22 model) + `docs/gaps_*.md`; sırada: Toyota/Lexus → Mercedes → … |
 | **WP5** | Doğrulama & dokümantasyon | TDD, çevrimdışı testler, release build, fixture CI smoke, README/PLAN/ledger, iki OS CI |
 | **WP6** | Donanım/UI kararları | Gerçek adaptör/araç/DLL/KKL, native UI onayı, `--unsafe-write` politikası |
 
@@ -318,7 +321,7 @@ Puanlama rubriği (araç/marka başına): envanter+topoloji 20 · ECU tanımı 2
 | **M1** | ✅ Automotive-9 importer + DTC resolver 31.268 tekil kodla (31.272 ham) çalışıyor |
 | **M2** | ✅ ddt4all OEM motoru: 185 proje / 5.673 ECU + 5.673 kayıtlı `db.json` manifesti / 4,14M istek aranabilir; 179 model kataloğu; 165/179 araç bağlı; kapsam %44,3 → %90,9 |
 | **M3** | 🟡 VW Grubu + VCDS `.lbl` külliyatı: 36 model ailesi (28 Tier A), 521 `.lbl` (497 parse/7.070 blok), 7 DBC (618 mesaj/7.274 sinyal), 9.137 VW DTC; ECU JSON/ODX eksik (`BLOCKED-USER-SEARCH`) |
-| **M4** | 🟡 Diğer marka grupları: ✅ Ford/Mazda (22 model, 11 DBC/993 mesaj, 22 OBDb repo, 3.315 Ford DTC) + ✅ Fiat/Stellantis (50 model, 9 DBC/273 mesaj, 111 OBDb repo, 37 DTC JSON) + ✅ GM/Opel (30 model, 12 DBC/855 mesaj, 65 OBDb repo, 6 DTC JSON); kalan: Hyundai/Kia, Toyota, Mercedes, BMW, Nissan/Honda/Mitsubishi, EV |
+| **M4** | 🟡 Diğer marka grupları: ✅ Ford/Mazda (22 model) + ✅ Fiat/Stellantis (50 model) + ✅ GM/Opel (30 model) + ✅ Hyundai/Kia/Genesis (37 model, 15 DBC/856 mesaj, 72 OBDb repo, 6 DTC JSON); kalan: Toyota, Mercedes, BMW, Nissan/Honda/Mitsubishi, EV |
 | **M5** | Donanım doğrulaması (sağlanınca) + tüm büyük gruplarda yüksek OEM kapsamı |
 
 ### Paralel çalışma & subagent
@@ -376,6 +379,7 @@ Ayrıntılı plan ve araç takibi: **[PLAN.md](PLAN.md) §10–§11** · **[VEHI
 | [docs/gaps_ford.md](docs/gaps_ford.md) | Ford/Mazda WP4 gap raporu: 22 model kataloğu, DBC/OBDb/Caruspex/DTC ledger, deep-search promptu |
 | [docs/gaps_stellantis.md](docs/gaps_stellantis.md) | Fiat/Stellantis WP4 gap raporu: 50 model kataloğu, OBDb/DBC/PyPSADiag/Pacifica ledger, deep-search promptu |
 | [docs/gaps_gm.md](docs/gaps_gm.md) | GM/Opel WP4 gap raporu: 30 model kataloğu, 65 OBDb repo/DBC/DTC ledger, deep-search promptu |
+| [docs/gaps_hyundai.md](docs/gaps_hyundai.md) | Hyundai/Kia/Genesis WP4 gap raporu: 37 model kataloğu, 72 OBDb repo/DBC/PID/DTC ledger, deep-search promptu |
 | [OpenLaunch_TR_Implementation_Guide.md](OpenLaunch_TR_Implementation_Guide.md) | Orijinal donanım kiti ve marka bazlı mühendislik planı |
 | [README.md](README.md) | Bu README'nin İngilizcesi |
 | [LICENSE](LICENSE) | GPL-3.0 |

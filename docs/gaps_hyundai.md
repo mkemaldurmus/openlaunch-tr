@@ -662,3 +662,11 @@ cargo test --workspace --offline --locked
   `hyundai`/`kia` paketleriyle uyumlu, `genesis` için paket yok.
 - Sonraki marka: **#7 Toyota / Lexus** (PLAN §10.3); bu worktree'de yalnız
   Hyundai/Kia/Genesis dosyaları oluşturuldu/değiştirildi.
+
+## Ana ajan entegrasyonu (2026-12-24, main)
+
+- Worktree branch `feat/hyundai` -> `main` merge (`lib.rs` çakışması `oem_gm` + `oem_hyundai` birlikte çözüldü); ana ajan CLI/MCP entegrasyonu: `oem-hyundai <hyundai_dir> [dtc <code> [auto9_dir]]` (`main.rs`), MCP whitelist'e `oem-hyundai` eklendi; CI fixture smoke satırları (`.github/workflows/ci.yml`).
+- Ana dal gerçek smoke:
+  - `oem-hyundai data/hyundai` -> `models_total=37` (22 Tier A + 15 Tier B; Hyundai 16, Kia 13, Genesis 8); `sources`: 15 DBC -> 856 mesaj / 6.427 sinyal, 15 Caruspex, 72 OBDb repo -> 5.392 komut / 33.420 sinyal, 6 DTC JSON, 307 diğer (415 dosya / 10,37 MiB).
+  - `oem-hyundai data/hyundai dtc P0301 data/automotive9` -> `count=0` (Automotive-9'da Hyundai/Kia/Genesis sözlüğü yok; `brand_manufacturers` eşlemesi eklendiğinde otomatik çalışır).
+- Toplam ana dal testleri: **306 core + 36 CLI** yeşil.

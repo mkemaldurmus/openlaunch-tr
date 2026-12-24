@@ -124,6 +124,7 @@ flags:\n\
   oem-ford <ford_dir> [dtc <code> [auto9_dir]]       Ford/Mazda catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 Ford DTC lookup)\n\
   oem-stellantis <dir> [dtc <code> [auto9_dir]]     Fiat/Stellantis catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 Fiat/Alfa/Chrysler/GM DTC lookup)\n\
   oem-gm <gm_dir> [dtc <code> [auto9_dir]]          GM/Opel catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 GM DTC lookup)\n\
+  oem-hyundai <dir> [dtc <code> [auto9_dir]]        Hyundai/Kia/Genesis catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 lookup when dictionary exists)\n\
   obdex <path> [code]    look up one OBDex entry, or summarize the database\n\
   odx <file|dir|pdx> [variant]                       summarize an ODX-D database or a flattened variant (inheritance/exclusions)\n\
   lbl <labels_dir> <part_number> [address]           resolve a VCDS .lbl label file (REDIRECT chains, blocks/fields)\n\
@@ -1792,6 +1793,64 @@ fn run(parsed: &Parsed) -> Result<String> {
             let report = openlaunch_core::oem_gm::gm_report_json(Some(&sources));
             let mut entries = vec![
                 ("command".into(), Json::String("oem-gm".into())),
+                ("root".into(), Json::String(dir.to_string())),
+            ];
+            if let Json::Object(fields) = report {
+                entries.extend(fields);
+            }
+            Ok(json::stringify(&Json::Object(entries)))
+        }
+        "oem-hyundai" => {
+            let dir = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| {
+                    Error::Protocol(format!("missing Hyundai/Kia data dir\n{USAGE}"))
+                })?;
+            if args
+                .get(2)
+                .map(String::as_str)
+                .is_some_and(|a| a.eq_ignore_ascii_case("dtc"))
+            {
+                let code = args.get(3).map(String::as_str).ok_or_else(|| {
+                    Error::Protocol(format!("missing DTC code\n{USAGE}"))
+                })?;
+                let auto9_dir = args
+                    .get(4)
+                    .map(String::as_str)
+                    .unwrap_or("data/automotive9");
+                let db = openlaunch_core::automotive9::Auto9Db::load(auto9_dir)?;
+                let matches =
+                    openlaunch_core::oem_hyundai::hyundai_dtc_lookup(&db, code);
+                let list: Vec<Json> = matches
+                    .iter()
+                    .map(|(mfr, description)| {
+                        Json::Object(vec![
+                            ("manufacturer".into(), Json::String(mfr.clone())),
+                            (
+                                "description".into(),
+                                Json::String(description.clone()),
+                            ),
+                        ])
+                    })
+                    .collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-hyundai".into())),
+                    ("mode".into(), Json::String("dtc".into())),
+                    (
+                        "code".into(),
+                        Json::String(code.trim().to_ascii_uppercase()),
+                    ),
+                    ("auto9_dir".into(), Json::String(auto9_dir.to_string())),
+                    ("count".into(), Json::Number(list.len() as f64)),
+                    ("matches".into(), Json::Array(list)),
+                ])));
+            }
+            let sources = openlaunch_core::oem_hyundai::scan_hyundai_dir(dir)?;
+            let report =
+                openlaunch_core::oem_hyundai::hyundai_report_json(Some(&sources));
+            let mut entries = vec![
+                ("command".into(), Json::String("oem-hyundai".into())),
                 ("root".into(), Json::String(dir.to_string())),
             ];
             if let Json::Object(fields) = report {
@@ -5797,6 +5856,7 @@ const MCP_READ_ONLY_COMMANDS: &[&str] = &[
     "oem-ford",
     "oem-stellantis",
     "oem-gm",
+    "oem-hyundai",
 ];
 
 /// Flags that could escape read-only mode or write files; rejected in
@@ -7932,6 +7992,64 @@ mod tests {
         parsed.args = vec!["oem-gm".into()];
         assert!(run(&parsed).is_err());
         parsed.args = vec!["oem-gm".into(), "/nonexistent-gm-dir".into()];
+        assert!(run(&parsed).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn oem_hyundai_cli_scan_and_dtc() {
+        let tmp = std::env::temp_dir().join(format!(
+            "openlaunch-oem-hyundai-cli-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let hy = tmp.join("hyundai");
+        let auto9 = tmp.join("auto9");
+        std::fs::create_dir_all(hy.join("caruspex")).unwrap();
+        std::fs::create_dir_all(hy.join("dtc")).unwrap();
+        std::fs::create_dir_all(hy.join("obdb").join("Hyundai-i20")).unwrap();
+        std::fs::create_dir_all(&auto9).unwrap();
+        std::fs::write(
+            hy.join("sample.dbc"),
+            "BO_ 256 ECU: 8 ECU\n SG_ Rpm : 0|16@1+ (0.25,0) [0|16383.75] \"rpm\" ECU\n",
+        )
+        .unwrap();
+        std::fs::write(hy.join("caruspex").join("hyundai.csv"), "# header\n").unwrap();
+        std::fs::write(hy.join("dtc").join("hyundai.json"), "{}").unwrap();
+        std::fs::write(
+            hy.join("obdb").join("Hyundai-i20").join("default.json"),
+            r#"{"commands":[{"hdr":"7E0","cmd":{"22":"2001"},"signals":[{"id":"RPM","name":"Engine speed","fmt":{"len":16,"div":4,"unit":"rpm"}}]}]}"#,
+        )
+        .unwrap();
+        std::fs::write(auto9.join("GM.json"), r#"{"P0301":"GM misfire"}"#).unwrap();
+        let h = hy.to_string_lossy().to_string();
+        let a = auto9.to_string_lossy().to_string();
+
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec!["oem-hyundai".into(), h.clone()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"command\":\"oem-hyundai\""), "{out}");
+        assert!(out.contains("\"models_total\":37"), "{out}");
+        assert!(out.contains("\"tier_a_total\":22"), "{out}");
+        assert!(
+            out.contains("\"dbc_files\":1,\"dbc_messages\":1,\"dbc_signals\":1,\"caruspex_files\":1,\"obdb_repos\":1,\"obdb_commands\":1,\"obdb_signals\":1,\"dtc_files\":1,\"other_files\":0"),
+            "{out}"
+        );
+
+        parsed.args = vec![
+            "oem-hyundai".into(),
+            h.clone(),
+            "dtc".into(),
+            "P0301".into(),
+            a.clone(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"dtc\""), "{out}");
+        assert!(out.contains("\"count\":0"), "{out}");
+        assert!(out.contains("\"matches\":[]"), "{out}");
+        parsed.args = vec!["oem-hyundai".into()];
+        assert!(run(&parsed).is_err());
+        parsed.args = vec!["oem-hyundai".into(), "/nonexistent-hyundai-dir".into()];
         assert!(run(&parsed).is_err());
         let _ = std::fs::remove_dir_all(&tmp);
     }
