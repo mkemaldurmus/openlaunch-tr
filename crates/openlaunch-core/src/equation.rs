@@ -139,7 +139,7 @@ impl TorquePid {
 }
 
 /// Split one CSV line with quote handling (`"a,b"`, `""` escapes).
-fn split_csv_line(line: &str) -> Result<Vec<String>> {
+pub fn split_csv_line(line: &str) -> Result<Vec<String>> {
     let mut fields: Vec<String> = Vec::new();
     let mut cur = String::new();
     let mut in_quotes = false;

@@ -121,7 +121,7 @@ flags:\n\
   oem-vehicle <dir> <code|name> [max_functions]      OEM vehicle detail: ECUs, linked ECU files, guided OEM routines\n\
   oem-renault <oem_dir> [all|model_id|code] [renault_data_dir]  Renault/Dacia Tier A catalog + simulator verification (+ external data summary)\n\
   oem-renault <oem_dir> dtc <code> [canze_dir]       CanZE EV DTC lookup (Renault Zoe/Twingo/Twizy)\n\
-  oem-vag <vag_dir> [dtc <code> [auto9_dir]]         VW Group catalog + VCDS .lbl/DBC/Caruspex scan (+ Automotive-9 VW DTC lookup)\n\
+  oem-vag <vag_dir> [dtc <code> [auto9_dir] | obdb [filter] | ross-tech [filter] [limit] | community [filter] [limit] | flash [filter]]  VW Group catalog + VCDS/OBDb/Ross-Tech/VW-Flash scan (+ Automotive-9 VW DTC lookup)\n\
   oem-ford <ford_dir> [dtc <code> [auto9_dir]]       Ford/Mazda catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 Ford DTC lookup)\n\
   oem-stellantis <dir> [dtc <code> [auto9_dir] | psa-ecu]  Fiat/Stellantis catalog + DBC/OBDb/Caruspex/DTC/PSA-ECU scan (+ Automotive-9 Fiat/Alfa/Chrysler/GM DTC lookup or PyPSADiag PSA ECU summaries)\n\
   oem-gm <gm_dir> [dtc <code> [auto9_dir]]          GM/Opel catalog + DBC/OBDb/Caruspex/DTC scan (+ Automotive-9 GM DTC lookup)\n\
@@ -979,6 +979,16 @@ fn load_oem(parsed: &Parsed, dir: &str) -> Result<OemCatalog> {
 /// Load an Automotive-9 directory (or file) and merge the brand's local
 /// flexible-format DTC JSONs (`<parent-of-auto9>/<slug>/dtc` or
 /// `data/<slug>/dtc`) under `local_manufacturer`.
+fn truncate_text(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let mut out: String = trimmed.chars().take(max_chars).collect();
+    out.push('…');
+    out
+}
+
 fn load_auto9_for_brand(
     auto9_dir: &str,
     slug: &str,
@@ -1658,6 +1668,222 @@ fn run(parsed: &Parsed) -> Result<String> {
                     ("auto9_dir".into(), Json::String(auto9_dir.to_string())),
                     ("count".into(), Json::Number(list.len() as f64)),
                     ("matches".into(), Json::Array(list)),
+                ])));
+            }
+            if args
+                .get(2)
+                .map(String::as_str)
+                .is_some_and(|a| a.eq_ignore_ascii_case("obdb"))
+            {
+                let filter = args
+                    .get(3)
+                    .map(String::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                let repos = openlaunch_core::oem_vag::load_vag_obdb_index(dir)?;
+                let matched: Vec<Json> = repos
+                    .iter()
+                    .filter(|r| filter.is_empty() || r.repo.to_ascii_lowercase().contains(&filter))
+                    .map(|r| r.to_json())
+                    .collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-vag".into())),
+                    ("mode".into(), Json::String("obdb".into())),
+                    ("root".into(), Json::String(dir.to_string())),
+                    ("filter".into(), Json::String(filter.clone())),
+                    ("repos_total".into(), Json::Number(repos.len() as f64)),
+                    ("count".into(), Json::Number(matched.len() as f64)),
+                    ("repos".into(), Json::Array(matched)),
+                ])));
+            }
+            if args
+                .get(2)
+                .map(String::as_str)
+                .is_some_and(|a| a.eq_ignore_ascii_case("ross-tech"))
+            {
+                let filter = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(50);
+                let dataset = openlaunch_core::oem_vag::load_ross_tech(dir)?;
+                let codes: Vec<Json> = dataset
+                    .search_fault_codes(filter, limit)
+                    .into_iter()
+                    .map(|c| {
+                        Json::Object(vec![
+                            ("code".into(), Json::String(c.code.clone())),
+                            ("title".into(), Json::String(c.title.clone())),
+                            (
+                                "summary".into(),
+                                Json::String(truncate_text(&c.summary, 240)),
+                            ),
+                        ])
+                    })
+                    .collect();
+                let procs: Vec<Json> = dataset
+                    .search_procedures(filter, limit)
+                    .into_iter()
+                    .map(|p| {
+                        Json::Object(vec![
+                            ("title".into(), Json::String(p.title.clone())),
+                            (
+                                "summary".into(),
+                                Json::String(truncate_text(&p.summary, 240)),
+                            ),
+                        ])
+                    })
+                    .collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-vag".into())),
+                    ("mode".into(), Json::String("ross-tech".into())),
+                    ("root".into(), Json::String(dir.to_string())),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("summary".into(), dataset.summary_json()),
+                    ("codes".into(), Json::Array(codes)),
+                    ("procedures".into(), Json::Array(procs)),
+                ])));
+            }
+            if args
+                .get(2)
+                .map(String::as_str)
+                .is_some_and(|a| a.eq_ignore_ascii_case("community"))
+            {
+                let filter = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(30);
+                let dataset = openlaunch_core::oem_vag::load_community_coding(dir)?;
+                let matches: Vec<Json> = dataset
+                    .search(filter, limit)
+                    .into_iter()
+                    .map(|item| item.snippet_json(400))
+                    .collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-vag".into())),
+                    ("mode".into(), Json::String("community".into())),
+                    ("root".into(), Json::String(dir.to_string())),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("summary".into(), dataset.summary_json()),
+                    ("count".into(), Json::Number(matches.len() as f64)),
+                    ("entries".into(), Json::Array(matches)),
+                ])));
+            }
+            if args
+                .get(2)
+                .map(String::as_str)
+                .is_some_and(|a| a.eq_ignore_ascii_case("flash"))
+            {
+                let filter = args
+                    .get(3)
+                    .map(String::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                let dataset = openlaunch_core::oem_vag::load_vag_flash(dir)?;
+                let hit = |text: &str| filter.is_empty() || text.to_ascii_lowercase().contains(&filter);
+                let box_codes: Vec<Json> = dataset
+                    .box_codes
+                    .iter()
+                    .filter(|b| {
+                        hit(&b.box_code)
+                            || hit(&b.engine_name)
+                            || hit(&b.box_version)
+                            || hit(&b.asw_version)
+                            || hit(&b.cal_version)
+                    })
+                    .map(|b| {
+                        Json::Object(vec![
+                            ("box_code".into(), Json::String(b.box_code.clone())),
+                            (
+                                "box_version".into(),
+                                Json::String(b.box_version.clone()),
+                            ),
+                            ("engine_name".into(), Json::String(b.engine_name.clone())),
+                            (
+                                "cboot_version".into(),
+                                Json::String(b.cboot_version.clone()),
+                            ),
+                            ("asw_version".into(), Json::String(b.asw_version.clone())),
+                            ("cal_version".into(), Json::String(b.cal_version.clone())),
+                            (
+                                "ecm3_address_start".into(),
+                                Json::Number(b.ecm3_address_start as f64),
+                            ),
+                            (
+                                "ecm3_address_end".into(),
+                                Json::Number(b.ecm3_address_end as f64),
+                            ),
+                        ])
+                    })
+                    .collect();
+                let dtcs: Vec<Json> = dataset
+                    .dtcs
+                    .iter()
+                    .filter(|d| {
+                        hit(&d.code) || hit(&d.pcode) || hit(&d.name) || hit(&d.symbol)
+                    })
+                    .map(|d| {
+                        Json::Object(vec![
+                            ("code".into(), Json::String(d.code.clone())),
+                            ("pcode".into(), Json::String(d.pcode.clone())),
+                            ("name".into(), Json::String(d.name.clone())),
+                            ("symbol".into(), Json::String(d.symbol.clone())),
+                        ])
+                    })
+                    .collect();
+                let params22: Vec<Json> = dataset
+                    .params22
+                    .iter()
+                    .filter(|p| hit(&p.name) || hit(&p.unit) || hit(&p.equation))
+                    .map(|p| {
+                        Json::Object(vec![
+                            ("name".into(), Json::String(p.name.clone())),
+                            ("unit".into(), Json::String(p.unit.clone())),
+                            ("equation".into(), Json::String(p.equation.clone())),
+                            ("address_raw".into(), Json::String(p.address_raw.clone())),
+                            (
+                                "address".into(),
+                                p.address
+                                    .map(|a| Json::String(format!("0x{a:04X}")))
+                                    .unwrap_or(Json::Null),
+                            ),
+                            (
+                                "length".into(),
+                                p.length
+                                    .map(|l| Json::Number(l as f64))
+                                    .unwrap_or(Json::Null),
+                            ),
+                            ("signed".into(), Json::Bool(p.signed)),
+                        ])
+                    })
+                    .collect();
+                let odx: Vec<Json> = dataset
+                    .odx
+                    .iter()
+                    .filter(|o| hit(&o.file) || hit(&o.flash_id))
+                    .map(|o| {
+                        Json::Object(vec![
+                            ("file".into(), Json::String(o.file.clone())),
+                            ("flash_id".into(), Json::String(o.flash_id.clone())),
+                            ("ecu_mems".into(), Json::Number(o.ecu_mems as f64)),
+                            ("datablocks".into(), Json::Number(o.datablocks as f64)),
+                            ("flashdatas".into(), Json::Number(o.flashdatas as f64)),
+                        ])
+                    })
+                    .collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-vag".into())),
+                    ("mode".into(), Json::String("flash".into())),
+                    ("root".into(), Json::String(dir.to_string())),
+                    ("filter".into(), Json::String(filter.clone())),
+                    ("summary".into(), dataset.summary_json()),
+                    ("box_codes".into(), Json::Array(box_codes)),
+                    ("dtcs".into(), Json::Array(dtcs)),
+                    ("params22".into(), Json::Array(params22)),
+                    ("odx".into(), Json::Array(odx)),
                 ])));
             }
             let sources = openlaunch_core::oem_vag::scan_vag_dir(dir)?;
@@ -8787,7 +9013,7 @@ mod tests {
         assert!(out.contains("\"models_total\":36"), "{out}");
         assert!(out.contains("\"tier_a_total\":28"), "{out}");
         assert!(
-            out.contains("\"label_files\":1,\"labels_parsed\":1,\"label_blocks\":1,\"dbc_files\":1,\"dbc_messages\":1,\"dbc_signals\":1,\"caruspex_files\":1,\"other_files\":1"),
+            out.contains("\"label_files\":1,\"labels_parsed\":1,\"label_blocks\":1,\"dbc_files\":1,\"dbc_messages\":1,\"dbc_signals\":1,\"caruspex_files\":1,\"obdb_repos\":0,\"obdb_commands\":0,\"obdb_signals\":0,\"other_files\":1"),
             "{out}"
         );
 
@@ -8815,6 +9041,115 @@ mod tests {
         parsed.args = vec!["oem-vag".into()];
         assert!(run(&parsed).is_err());
         parsed.args = vec!["oem-vag".into(), "/nonexistent-vag-dir-xyz".into()];
+        assert!(run(&parsed).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn oem_vag_local_modes_cli() {
+        let tmp = std::env::temp_dir().join(format!(
+            "openlaunch-oem-vag-local-cli-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let vag = tmp.join("vag");
+        std::fs::create_dir_all(vag.join("obdb").join("Fixture-Repo").join("signalsets")).unwrap();
+        std::fs::create_dir_all(vag.join("ross-tech")).unwrap();
+        std::fs::create_dir_all(vag.join("community_coding")).unwrap();
+        std::fs::create_dir_all(vag.join("vw-flash").join("data")).unwrap();
+        std::fs::create_dir_all(vag.join("anticheat").join("x")).ok();
+        std::fs::write(
+            vag.join("obdb").join("Fixture-Repo").join("signalsets").join("default.json"),
+            r#"{"commands":[{"hdr":"7E0","cmd":{"22":"2001"},"signals":[{"id":"RPM","fmt":{"len":16}}]}]}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(vag.join("obdb").join("Other-Model")).unwrap();
+        std::fs::write(
+            vag.join("obdb").join("Other-Model").join("default.json"),
+            r#"{"commands":[{"hdr":"7E0","cmd":{"22":"2002"},"signals":[]}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            vag.join("ross-tech").join("fault_codes_full.json"),
+            r#"{"count":1,"codes":[{"title":"00003 - Control Module","summary":"Control Module faulty"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            vag.join("ross-tech").join("procedures_and_coding.json"),
+            r#"{"count":1,"pages":[{"title":"MQB coding","summary":"Long coding helper"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            vag.join("community_coding").join("carscanner_coding_guides.json"),
+            r#"{"source":"https://carscanner.info","pages":[{"url":"u1","text":"MQB guide text"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            vag.join("vw-flash").join("data").join("box_codes.csv"),
+            "box_code,box_version,engine_name,cboot_version,asw_version,cal_version,ecm3_address_start,ecm3_address_end\n03F906070A,9688,SIMOS10.10,SA161,SA161EB0,SA100EB0,535184512,535186716\n",
+        )
+        .unwrap();
+        std::fs::write(
+            vag.join("vw-flash").join("data").join("dtcs.csv"),
+            "code,pcode,name\n14823,P060600,ECM/PCM Processor\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(vag.join("vw-flash").join("logs").join("csv")).unwrap();
+        std::fs::write(
+            vag.join("vw-flash").join("logs").join("csv").join("parameters_22.csv"),
+            "Name,Unit,Equation,Format,Address,Length,Signed\nAirflow,kg/hr,x,%01.0f,0x2032,2,FALSE\n",
+        )
+        .unwrap();
+        let v = vag.to_string_lossy().to_string();
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+
+        parsed.args = vec!["oem-vag".into(), v.clone(), "obdb".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"obdb\""), "{out}");
+        assert!(out.contains("\"repos_total\":2"), "{out}");
+        assert!(out.contains("\"Fixture-Repo\""), "{out}");
+        assert!(out.contains("\"signals\":1"), "{out}");
+        parsed.args = vec!["oem-vag".into(), v.clone(), "obdb".into(), "other".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"count\":1"), "{out}");
+        assert!(out.contains("\"Other-Model\""), "{out}");
+        assert!(!out.contains("Fixture-Repo"), "{out}");
+
+        parsed.args = vec!["oem-vag".into(), v.clone(), "ross-tech".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"ross-tech\""), "{out}");
+        assert!(out.contains("\"fault_codes\":1"), "{out}");
+        assert!(out.contains("\"procedures\":1"), "{out}");
+        assert!(out.contains("\"code\":\"00003\""), "{out}");
+        parsed.args = vec!["oem-vag".into(), v.clone(), "ross-tech".into(), "mqb".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"codes\":[]"), "{out}");
+        assert!(out.contains("MQB coding"), "{out}");
+
+        parsed.args = vec!["oem-vag".into(), v.clone(), "community".into(), "guide".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"community\""), "{out}");
+        assert!(out.contains("\"guides\":1"), "{out}");
+        assert!(out.contains("\"count\":1"), "{out}");
+
+        parsed.args = vec!["oem-vag".into(), v.clone(), "flash".into(), "simos".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"flash\""), "{out}");
+        assert!(out.contains("\"box_codes\":1"), "{out}");
+        assert!(out.contains("SIMOS10.10"), "{out}");
+        assert!(out.contains("\"dtcs\":[]"), "{out}");
+        parsed.args = vec!["oem-vag".into(), v.clone(), "flash".into(), "airflow".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"params22\":1"), "{out}");
+        assert!(out.contains("\"address\":\"0x2032\""), "{out}");
+
+        let empty = tmp.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        parsed.args = vec![
+            "oem-vag".into(),
+            empty.to_string_lossy().to_string(),
+            "flash".into(),
+        ];
         assert!(run(&parsed).is_err());
         let _ = std::fs::remove_dir_all(&tmp);
     }

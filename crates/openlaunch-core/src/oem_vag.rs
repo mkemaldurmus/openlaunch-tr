@@ -14,8 +14,9 @@
 
 use crate::automotive9::Auto9Db;
 use crate::dbc::DbcDatabase;
-use crate::json::Json;
+use crate::json::{self, Json};
 use crate::lbl::LblFile;
+use crate::obdb::ObdbFile;
 use crate::transport::{Error, Result};
 use std::path::{Path, PathBuf};
 
@@ -410,6 +411,12 @@ pub struct VagSources {
     pub dbc_signals: usize,
     /// Non-label/non-DBC files located under a directory named `caruspex`.
     pub caruspex_files: usize,
+    /// `default.json` signalsets under an `obdb` component (one per repo).
+    pub obdb_repos: usize,
+    /// Total commands across successfully parsed OBDb signalsets.
+    pub obdb_commands: usize,
+    /// Total signals across successfully parsed OBDb signalsets.
+    pub obdb_signals: usize,
     /// All remaining files (licenses, READMEs, JSON/CSV notes, ODX, …).
     pub other_files: usize,
 }
@@ -426,6 +433,9 @@ impl VagSources {
             ("dbc_messages".to_string(), Json::Number(self.dbc_messages as f64)),
             ("dbc_signals".to_string(), Json::Number(self.dbc_signals as f64)),
             ("caruspex_files".to_string(), Json::Number(self.caruspex_files as f64)),
+            ("obdb_repos".to_string(), Json::Number(self.obdb_repos as f64)),
+            ("obdb_commands".to_string(), Json::Number(self.obdb_commands as f64)),
+            ("obdb_signals".to_string(), Json::Number(self.obdb_signals as f64)),
             ("other_files".to_string(), Json::Number(self.other_files as f64)),
         ])
     }
@@ -457,6 +467,9 @@ pub fn scan_vag_dir(dir: &str) -> Result<VagSources> {
         dbc_messages: 0,
         dbc_signals: 0,
         caruspex_files: 0,
+        obdb_repos: 0,
+        obdb_commands: 0,
+        obdb_signals: 0,
         other_files: 0,
     };
     scan_dir_recursive(root, &mut out)?;
@@ -534,13 +547,41 @@ fn scan_file(path: &Path, out: &mut VagSources) {
             }
         }
         _ => {
-            if under_caruspex(path) {
+            let is_default_json = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case("default.json"));
+            if is_default_json && under_component(path, "obdb") {
+                out.obdb_repos += 1;
+                let Some(text) = read_text_lossy(path) else {
+                    return;
+                };
+                if let Ok(file) = ObdbFile::parse(&text) {
+                    out.obdb_commands += file.commands.len();
+                    out.obdb_signals += file
+                        .commands
+                        .iter()
+                        .map(|command| command.signals.len())
+                        .sum::<usize>();
+                }
+            } else if under_caruspex(path) {
                 out.caruspex_files += 1;
             } else {
                 out.other_files += 1;
             }
         }
     }
+}
+
+fn under_component(path: &Path, wanted: &str) -> bool {
+    path.parent().is_some_and(|parent| {
+        parent.components().any(|component| {
+            component
+                .as_os_str()
+                .to_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case(wanted))
+        })
+    })
 }
 
 fn under_caruspex(path: &Path) -> bool {
@@ -552,6 +593,751 @@ fn under_caruspex(path: &Path) -> bool {
                 .is_some_and(|name| name.eq_ignore_ascii_case("caruspex"))
         })
     })
+}
+
+fn find_dir_named(root: &Path, name: &str) -> Result<PathBuf> {
+    fn walk(dir: &Path, name: &str) -> Option<PathBuf> {
+        if dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        {
+            return Some(dir.to_path_buf());
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return None;
+        };
+        let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        paths.sort();
+        for path in paths {
+            if path.is_dir() {
+                if let Some(found) = walk(&path, name) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+    if !root.is_dir() {
+        return Err(Error::Io(format!("stat {}: not a directory", root.display())));
+    }
+    walk(root, name).ok_or_else(|| {
+        Error::Protocol(format!("directory '{name}' not found under {}", root.display()))
+    })
+}
+
+fn find_file_named(root: &Path, filename: &str) -> Result<PathBuf> {
+    fn walk(dir: &Path, filename: &str) -> Option<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return None;
+        };
+        let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        paths.sort();
+        for path in &paths {
+            if path.is_file()
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(filename))
+            {
+                return Some(path.clone());
+            }
+        }
+        for path in paths {
+            if path.is_dir() {
+                if let Some(found) = walk(&path, filename) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+    if !root.is_dir() {
+        return Err(Error::Io(format!("stat {}: not a directory", root.display())));
+    }
+    walk(root, filename)
+        .ok_or_else(|| Error::Protocol(format!("file '{filename}' not found under {}", root.display())))
+}
+
+fn read_lossy(path: &Path) -> Result<String> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| Error::Io(format!("read {}: {e}", path.display())))?;
+    Ok(match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+    })
+}
+
+/// One VAG OBDb model signalset entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VagObdbRepo {
+    pub repo: String,
+    pub commands: usize,
+    pub signals: usize,
+}
+
+impl VagObdbRepo {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("repo".into(), Json::String(self.repo.clone())),
+            ("commands".into(), Json::Number(self.commands as f64)),
+            ("signals".into(), Json::Number(self.signals as f64)),
+        ])
+    }
+}
+
+/// Index all VAG OBDb model repos under `root` (finds the `obdb` directory
+/// recursively; each immediate subdirectory is one model repo and its sorted
+/// first `default.json` signalset is parsed with [`ObdbFile::parse`]).
+pub fn load_vag_obdb_index(root: &str) -> Result<Vec<VagObdbRepo>> {
+    let base = Path::new(root);
+    if !base.is_dir() {
+        return Err(Error::Io(format!("stat {root}: not a directory")));
+    }
+    let obdb_dir = find_dir_named(base, "obdb")?;
+    let mut repo_dirs: Vec<(String, PathBuf)> = Vec::new();
+    for entry in std::fs::read_dir(&obdb_dir)
+        .map_err(|e| Error::Io(format!("read_dir {}: {e}", obdb_dir.display())))?
+    {
+        let entry = entry.map_err(|e| Error::Io(format!("read_dir {}: {e}", obdb_dir.display())))?;
+        let path = entry.path();
+        if path.is_dir() {
+            repo_dirs.push((entry.file_name().to_string_lossy().into_owned(), path));
+        }
+    }
+    repo_dirs.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out = Vec::new();
+    for (repo, dir) in repo_dirs {
+        let Ok(default_json) = find_file_named(&dir, "default.json") else {
+            continue;
+        };
+        let text = read_lossy(&default_json)?;
+        let (commands, signals) = match ObdbFile::parse(&text) {
+            Ok(file) => (
+                file.commands.len(),
+                file.commands
+                    .iter()
+                    .map(|command| command.signals.len())
+                    .sum::<usize>(),
+            ),
+            Err(_) => (0, 0),
+        };
+        out.push(VagObdbRepo {
+            repo,
+            commands,
+            signals,
+        });
+    }
+    Ok(out)
+}
+
+/// One Ross-Tech wiki fault-code entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VagFaultCode {
+    pub code: String,
+    pub title: String,
+    pub summary: String,
+}
+
+/// One Ross-Tech wiki procedure/coding page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VagProcedure {
+    pub title: String,
+    pub summary: String,
+}
+
+/// Ross-Tech wiki extract (`fault_codes_full.json` + `procedures_and_coding.json`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RossTechDataset {
+    pub fault_codes: Vec<VagFaultCode>,
+    pub procedures: Vec<VagProcedure>,
+}
+
+fn snippet(text: &str, max_chars: usize) -> String {
+    let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.chars().count() <= max_chars {
+        clean
+    } else {
+        let mut out: String = clean.chars().take(max_chars).collect();
+        out.push('…');
+        out
+    }
+}
+
+impl RossTechDataset {
+    pub fn summary_json(&self) -> Json {
+        Json::Object(vec![
+            (
+                "fault_codes".into(),
+                Json::Number(self.fault_codes.len() as f64),
+            ),
+            ("procedures".into(), Json::Number(self.procedures.len() as f64)),
+        ])
+    }
+
+    /// Case-insensitive substring search (empty query matches everything;
+    /// `limit == 0` means no limit). Entries keep file order.
+    pub fn search_fault_codes(&self, query: &str, limit: usize) -> Vec<&VagFaultCode> {
+        let q = query.trim().to_ascii_lowercase();
+        self.fault_codes
+            .iter()
+            .filter(|item| {
+                q.is_empty()
+                    || item.code.to_ascii_lowercase().contains(&q)
+                    || item.title.to_ascii_lowercase().contains(&q)
+                    || item.summary.to_ascii_lowercase().contains(&q)
+            })
+            .take(if limit == 0 { usize::MAX } else { limit })
+            .collect()
+    }
+
+    pub fn search_procedures(&self, query: &str, limit: usize) -> Vec<&VagProcedure> {
+        let q = query.trim().to_ascii_lowercase();
+        self.procedures
+            .iter()
+            .filter(|item| {
+                q.is_empty()
+                    || item.title.to_ascii_lowercase().contains(&q)
+                    || item.summary.to_ascii_lowercase().contains(&q)
+            })
+            .take(if limit == 0 { usize::MAX } else { limit })
+            .collect()
+    }
+}
+
+/// Parse `fault_codes_full.json` (`{"count":N,"codes":[{"title","summary"}]}`).
+pub fn parse_ross_tech_fault_codes(text: &str) -> Result<Vec<VagFaultCode>> {
+    let root = json::parse(text)?;
+    let items = root
+        .get("codes")
+        .and_then(Json::as_array)
+        .ok_or_else(|| Error::Protocol("ross-tech fault codes: missing codes array".into()))?;
+    let mut out = Vec::new();
+    for item in items {
+        if item.as_object().is_none() {
+            continue;
+        }
+        let title = item.get("title").and_then(Json::as_str).unwrap_or("").trim();
+        if title.is_empty() {
+            continue;
+        }
+        let code = title
+            .split(" - ")
+            .next()
+            .unwrap_or(title)
+            .trim()
+            .to_string();
+        out.push(VagFaultCode {
+            code,
+            title: title.to_string(),
+            summary: item.get("summary").and_then(Json::as_str).unwrap_or("").to_string(),
+        });
+    }
+    Ok(out)
+}
+
+/// Parse `procedures_and_coding.json` (`{"count":N,"pages":[{"title","summary"}]}`).
+pub fn parse_ross_tech_procedures(text: &str) -> Result<Vec<VagProcedure>> {
+    let root = json::parse(text)?;
+    let items = root
+        .get("pages")
+        .and_then(Json::as_array)
+        .ok_or_else(|| Error::Protocol("ross-tech procedures: missing pages array".into()))?;
+    let mut out = Vec::new();
+    for item in items {
+        if item.as_object().is_none() {
+            continue;
+        }
+        let title = item.get("title").and_then(Json::as_str).unwrap_or("").trim();
+        if title.is_empty() {
+            continue;
+        }
+        out.push(VagProcedure {
+            title: title.to_string(),
+            summary: item.get("summary").and_then(Json::as_str).unwrap_or("").to_string(),
+        });
+    }
+    Ok(out)
+}
+
+/// Locate and parse the Ross-Tech wiki extracts under `root`.
+pub fn load_ross_tech(root: &str) -> Result<RossTechDataset> {
+    let base = Path::new(root);
+    let fc_path = find_file_named(base, "fault_codes_full.json")?;
+    let proc_path = find_file_named(base, "procedures_and_coding.json")?;
+    let fault_codes = parse_ross_tech_fault_codes(&read_lossy(&fc_path)?)?;
+    let procedures = parse_ross_tech_procedures(&read_lossy(&proc_path)?)?;
+    Ok(RossTechDataset {
+        fault_codes,
+        procedures,
+    })
+}
+
+/// One community coding/service page entry (CarScanner, Mr-Fix, …).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VagCommunityPost {
+    pub file: String,
+    pub source: String,
+    pub kind: String,
+    pub slug: String,
+    pub title: String,
+    pub url: String,
+    pub text: String,
+}
+
+impl VagCommunityPost {
+    pub fn snippet_json(&self, max_chars: usize) -> Json {
+        Json::Object(vec![
+            ("file".into(), Json::String(self.file.clone())),
+            ("source".into(), Json::String(self.source.clone())),
+            ("kind".into(), Json::String(self.kind.clone())),
+            ("slug".into(), Json::String(self.slug.clone())),
+            ("title".into(), Json::String(self.title.clone())),
+            ("url".into(), Json::String(self.url.clone())),
+            (
+                "snippet".into(),
+                Json::String(snippet(&self.text, max_chars)),
+            ),
+        ])
+    }
+}
+
+/// Parsed community coding posts/pages from `data/vag/community_coding/`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VagCommunityCoding {
+    pub files: usize,
+    pub guides: usize,
+    pub posts: usize,
+    pub entries: Vec<VagCommunityPost>,
+}
+
+impl VagCommunityCoding {
+    pub fn summary_json(&self) -> Json {
+        Json::Object(vec![
+            ("files".into(), Json::Number(self.files as f64)),
+            ("guides".into(), Json::Number(self.guides as f64)),
+            ("posts".into(), Json::Number(self.posts as f64)),
+            ("entries".into(), Json::Number(self.entries.len() as f64)),
+        ])
+    }
+
+    pub fn search(&self, query: &str, limit: usize) -> Vec<&VagCommunityPost> {
+        let q = query.trim().to_ascii_lowercase();
+        self.entries
+            .iter()
+            .filter(|item| {
+                q.is_empty()
+                    || item.title.to_ascii_lowercase().contains(&q)
+                    || item.slug.to_ascii_lowercase().contains(&q)
+                    || item.url.to_ascii_lowercase().contains(&q)
+                    || item.text.to_ascii_lowercase().contains(&q)
+            })
+            .take(if limit == 0 { usize::MAX } else { limit })
+            .collect()
+    }
+}
+
+/// Load all JSON files under the `community_coding` directory found under
+/// `root` (`carscanner_coding_guides.json`, `carscanner_pages.json`,
+/// `carscanner_posts.json`, `mrfix_vag_posts.json`). Objects with `pages` or
+/// `posts` arrays are flattened into [`VagCommunityPost`] entries; pages from
+/// `*_coding_guides.json` count as `guides`, all other entries as `posts`.
+pub fn load_community_coding(root: &str) -> Result<VagCommunityCoding> {
+    let base = Path::new(root);
+    if !base.is_dir() {
+        return Err(Error::Io(format!("stat {root}: not a directory")));
+    }
+    let dir = find_dir_named(base, "community_coding")?;
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .map_err(|e| Error::Io(format!("read_dir {}: {e}", dir.display())))?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        })
+        .collect();
+    files.sort();
+    let mut out = VagCommunityCoding {
+        files: files.len(),
+        guides: 0,
+        posts: 0,
+        entries: Vec::new(),
+    };
+    for path in files {
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        let root_value = json::parse(&read_lossy(&path)?)?;
+        let source = root_value
+            .get("source")
+            .and_then(Json::as_str)
+            .unwrap_or(&file_name)
+            .to_string();
+        for (array_key, kind) in [("pages", "page"), ("posts", "post")] {
+            let Some(items) = root_value.get(array_key).and_then(Json::as_array) else {
+                continue;
+            };
+            let is_guide_file = file_name.to_ascii_lowercase().contains("coding_guides");
+            for item in items {
+                if item.as_object().is_none() {
+                    continue;
+                }
+                let text = item.get("text").and_then(Json::as_str).unwrap_or("").to_string();
+                let title = item
+                    .get("title")
+                    .and_then(Json::as_str)
+                    .map(str::to_string)
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| snippet(&text, 60));
+                let post = VagCommunityPost {
+                    file: file_name.clone(),
+                    source: source.clone(),
+                    kind: kind.to_string(),
+                    slug: item.get("slug").and_then(Json::as_str).unwrap_or("").to_string(),
+                    title,
+                    url: item.get("url").and_then(Json::as_str).unwrap_or("").to_string(),
+                    text,
+                };
+                if is_guide_file {
+                    out.guides += 1;
+                } else {
+                    out.posts += 1;
+                }
+                out.entries.push(post);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// One row of `vw-flash/data/box_codes.csv` (Simos ECU box-code table).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VagBoxCode {
+    pub box_code: String,
+    pub box_version: String,
+    pub engine_name: String,
+    pub cboot_version: String,
+    pub asw_version: String,
+    pub cal_version: String,
+    pub ecm3_address_start: u64,
+    pub ecm3_address_end: u64,
+}
+
+/// One row of `vw-flash/data/dtcs.csv` (VAG internal code ↔ P-code).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VagFlashDtc {
+    pub code: String,
+    pub pcode: String,
+    pub name: String,
+    pub symbol: String,
+}
+
+/// One row of `vw-flash/logs/csv/parameters_22.csv` (UDS `0x22` parameter
+/// table; `address` is `None` for the `0xffff` sentinel/invalid values).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VagParam22 {
+    pub name: String,
+    pub unit: String,
+    pub equation: String,
+    pub format: String,
+    pub address_raw: String,
+    pub address: Option<u32>,
+    pub length: Option<u8>,
+    pub signed: bool,
+}
+
+/// Summary of one MCD flash ODX fixture (`legacy.odx`/`modern.odx`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VagFlashOdx {
+    pub file: String,
+    pub flash_id: String,
+    pub ecu_mems: usize,
+    pub datablocks: usize,
+    pub flashdatas: usize,
+}
+
+/// Aggregated VW Flash corpus (box codes, DTCs, `0x22` parameters, flash ODX).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VagFlashDataset {
+    pub box_codes: Vec<VagBoxCode>,
+    pub dtcs: Vec<VagFlashDtc>,
+    pub params22: Vec<VagParam22>,
+    pub params3e_files: usize,
+    pub odx: Vec<VagFlashOdx>,
+}
+
+impl VagFlashDataset {
+    pub fn valid_param_addresses(&self) -> usize {
+        self.params22.iter().filter(|p| p.address.is_some()).count()
+    }
+
+    pub fn summary_json(&self) -> Json {
+        Json::Object(vec![
+            ("box_codes".into(), Json::Number(self.box_codes.len() as f64)),
+            ("dtcs".into(), Json::Number(self.dtcs.len() as f64)),
+            ("params22".into(), Json::Number(self.params22.len() as f64)),
+            (
+                "params22_valid_addresses".into(),
+                Json::Number(self.valid_param_addresses() as f64),
+            ),
+            (
+                "params3e_files".into(),
+                Json::Number(self.params3e_files as f64),
+            ),
+            ("odx_files".into(), Json::Number(self.odx.len() as f64)),
+        ])
+    }
+}
+
+fn csv_rows(text: &str) -> Result<Vec<Vec<String>>> {
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        rows.push(crate::equation::split_csv_line(trimmed)?);
+    }
+    Ok(rows)
+}
+
+fn csv_header_indices(header: &[String]) -> std::collections::BTreeMap<String, usize> {
+    let mut map = std::collections::BTreeMap::new();
+    for (idx, name) in header.iter().enumerate() {
+        let key: String = name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        map.entry(key).or_insert(idx);
+    }
+    map
+}
+
+fn parse_u64_auto(raw: &str) -> Option<u64> {
+    let text = raw.trim();
+    if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        u64::from_str_radix(hex, 16).ok()
+    } else {
+        text.parse::<u64>().ok()
+    }
+}
+
+/// Parse `vw-flash/data/box_codes.csv`.
+pub fn parse_vw_flash_box_codes(text: &str) -> Result<Vec<VagBoxCode>> {
+    let rows = csv_rows(text)?;
+    let Some(header) = rows.first() else {
+        return Ok(Vec::new());
+    };
+    let idx = csv_header_indices(header);
+    let need = |key: &str| idx.get(key).copied();
+    let (Some(i_box), Some(i_ver), Some(i_engine), Some(i_cboot), Some(i_asw), Some(i_cal), Some(i_start), Some(i_end)) = (
+        need("boxcode"),
+        need("boxversion"),
+        need("enginename"),
+        need("cbootversion"),
+        need("aswversion"),
+        need("calversion"),
+        need("ecm3addressstart"),
+        need("ecm3addressend"),
+    ) else {
+        return Err(Error::Protocol("vw-flash box_codes.csv: missing required header columns".into()));
+    };
+    let mut out = Vec::new();
+    for row in rows.iter().skip(1) {
+        let get = |i: usize| row.get(i).map(String::as_str).unwrap_or("").trim();
+        if get(i_box).is_empty() {
+            continue;
+        }
+        out.push(VagBoxCode {
+            box_code: get(i_box).to_string(),
+            box_version: get(i_ver).to_string(),
+            engine_name: get(i_engine).to_string(),
+            cboot_version: get(i_cboot).to_string(),
+            asw_version: get(i_asw).to_string(),
+            cal_version: get(i_cal).to_string(),
+            ecm3_address_start: parse_u64_auto(get(i_start)).unwrap_or(0),
+            ecm3_address_end: parse_u64_auto(get(i_end)).unwrap_or(0),
+        });
+    }
+    Ok(out)
+}
+
+/// Parse `vw-flash/data/dtcs.csv`.
+pub fn parse_vw_flash_dtcs(text: &str) -> Result<Vec<VagFlashDtc>> {
+    let rows = csv_rows(text)?;
+    let Some(header) = rows.first() else {
+        return Ok(Vec::new());
+    };
+    let idx = csv_header_indices(header);
+    let (Some(i_code), Some(i_pcode), Some(i_name)) =
+        (idx.get("code").copied(), idx.get("pcode").copied(), idx.get("name").copied())
+    else {
+        return Err(Error::Protocol("vw-flash dtcs.csv: missing code/pcode/name columns".into()));
+    };
+    let i_symbol = idx.get("symbol").copied();
+    let mut out = Vec::new();
+    for row in rows.iter().skip(1) {
+        let get = |i: usize| row.get(i).map(String::as_str).unwrap_or("").trim();
+        if get(i_code).is_empty() && get(i_pcode).is_empty() {
+            continue;
+        }
+        out.push(VagFlashDtc {
+            code: get(i_code).to_string(),
+            pcode: get(i_pcode).to_string(),
+            name: get(i_name).to_string(),
+            symbol: i_symbol.map(get).unwrap_or("").to_string(),
+        });
+    }
+    Ok(out)
+}
+
+/// Parse `vw-flash/logs/csv/parameters_22.csv`.
+pub fn parse_vw_flash_parameters_22(text: &str) -> Result<Vec<VagParam22>> {
+    let rows = csv_rows(text)?;
+    let Some(header) = rows.first() else {
+        return Ok(Vec::new());
+    };
+    let idx = csv_header_indices(header);
+    let (Some(i_name), Some(i_addr), Some(i_len)) = (
+        idx.get("name").copied(),
+        idx.get("address").copied(),
+        idx.get("length").copied(),
+    ) else {
+        return Err(Error::Protocol("vw-flash parameters_22.csv: missing name/address/length columns".into()));
+    };
+    let i_unit = idx.get("unit").copied();
+    let i_eq = idx.get("equation").copied();
+    let i_fmt = idx.get("format").copied();
+    let i_signed = idx.get("signed").copied();
+    let mut out = Vec::new();
+    for row in rows.iter().skip(1) {
+        let get = |i: Option<usize>| i.and_then(|i| row.get(i)).map(String::as_str).unwrap_or("").trim();
+        let name = get(Some(i_name));
+        if name.is_empty() {
+            continue;
+        }
+        let address_raw = get(Some(i_addr)).to_string();
+        let address = parse_u64_auto(&address_raw)
+            .filter(|value| *value <= u32::MAX as u64)
+            .map(|value| value as u32)
+            .filter(|value| *value != 0xFFFF);
+        let length = parse_u64_auto(get(Some(i_len)))
+            .filter(|value| *value <= u8::MAX as u64)
+            .map(|value| value as u8);
+        out.push(VagParam22 {
+            name: name.to_string(),
+            unit: get(i_unit).to_string(),
+            equation: get(i_eq).to_string(),
+            format: get(i_fmt).to_string(),
+            address_raw,
+            address,
+            length,
+            signed: get(i_signed).eq_ignore_ascii_case("true"),
+        });
+    }
+    Ok(out)
+}
+
+/// Parse one MCD flash ODX (`legacy.odx`/`modern.odx`): requires a `FLASH`
+/// element and extracts short name plus ECU-MEM/DATABLOCK/FLASHDATA counts.
+pub fn parse_vag_flash_odx(file: &str, text: &str) -> Result<VagFlashOdx> {
+    let root = crate::xml::parse(text)?;
+    let flash = root
+        .find_descendant("FLASH")
+        .ok_or_else(|| Error::Protocol("flash odx: missing FLASH element".into()))?;
+    let short_name = flash
+        .child("SHORT-NAME")
+        .map(|el| el.text_trimmed().to_string())
+        .filter(|name| !name.is_empty())
+        .or_else(|| flash.attr("ID").map(str::to_string))
+        .unwrap_or_default();
+    Ok(VagFlashOdx {
+        file: file.to_string(),
+        flash_id: short_name,
+        ecu_mems: flash.find_all("ECU-MEM").len(),
+        datablocks: flash.find_all("DATABLOCK").len(),
+        flashdatas: flash.find_all("FLASHDATA").len(),
+    })
+}
+
+/// Load the VW Flash + MCD ODX corpus under `root` (finds `box_codes.csv`,
+/// `dtcs.csv`, `parameters_22.csv` under a `vw-flash` component and `*.odx`
+/// under an `mcd-diag-rs` component). Missing root is `Error::Io`; if no
+/// `box_codes.csv` or `dtcs.csv` is found, `Error::Protocol`.
+pub fn load_vag_flash(root: &str) -> Result<VagFlashDataset> {
+    let base = Path::new(root);
+    if !base.is_dir() {
+        return Err(Error::Io(format!("stat {root}: not a directory")));
+    }
+    let mut files = Vec::new();
+    collect_all_files(base, &mut files)?;
+    files.sort();
+    let mut box_codes = Vec::new();
+    let mut dtcs = Vec::new();
+    let mut params22 = Vec::new();
+    let mut params3e_files = 0usize;
+    let mut odx = Vec::new();
+    for path in &files {
+        let rel = path
+            .strip_prefix(base)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if under_component(path, "vw-flash") {
+            if name.eq_ignore_ascii_case("box_codes.csv") {
+                box_codes = parse_vw_flash_box_codes(&read_lossy(path)?)?;
+            } else if name.eq_ignore_ascii_case("dtcs.csv") {
+                dtcs = parse_vw_flash_dtcs(&read_lossy(path)?)?;
+            } else if name.eq_ignore_ascii_case("parameters_22.csv") {
+                params22 = parse_vw_flash_parameters_22(&read_lossy(path)?)?;
+            } else if name.to_ascii_lowercase().starts_with("parameters_3e_")
+                && name.to_ascii_lowercase().ends_with(".csv")
+            {
+                params3e_files += 1;
+            }
+        }
+        if under_component(path, "mcd-diag-rs")
+            && path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("odx"))
+        {
+            odx.push(parse_vag_flash_odx(&rel, &read_lossy(path)?)?);
+        }
+    }
+    if box_codes.is_empty() && dtcs.is_empty() {
+        return Err(Error::Protocol(format!(
+            "no vw-flash box_codes.csv/dtcs.csv found under {root}"
+        )));
+    }
+    Ok(VagFlashDataset {
+        box_codes,
+        dtcs,
+        params22,
+        params3e_files,
+        odx,
+    })
+}
+
+fn collect_all_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| Error::Io(format!("read_dir {}: {e}", dir.display())))?;
+    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    paths.sort();
+    for path in paths {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            collect_all_files(&path, out)?;
+        } else if meta.is_file() {
+            out.push(path);
+        }
+    }
+    Ok(())
 }
 
 /// Deterministic JSON report for the VAG catalog (and optionally scan
@@ -845,6 +1631,11 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
         // Caruspex files at any depth under a `caruspex` directory.
         tree.write("caruspex/vag.csv", b"brand,model\n");
         tree.write("caruspex/nested/porsche.csv", b"brand,model\n");
+        // OBDb signalset under an `obdb` component.
+        tree.write(
+            "obdb/Fixture-Repo/signalsets/v3/default.json",
+            br#"{"commands":[{"hdr":"7E0","cmd":{"22":"2001"},"signals":[{"id":"RPM","name":"Engine speed","fmt":{"len":16,"div":4,"unit":"rpm"}}]}]}"#,
+        );
         // Miscellaneous files.
         tree.write("README.md", b"notes");
         tree.write("opendbc/LICENSE", b"MIT");
@@ -862,13 +1653,16 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
                 dbc_messages: 2,
                 dbc_signals: 4,
                 caruspex_files: 2,
+                obdb_repos: 1,
+                obdb_commands: 1,
+                obdb_signals: 1,
                 other_files: 2,
             }
         );
 
         let json_value = sources.to_json();
         let object = json_value.as_object().expect("to_json returns an object");
-        assert_eq!(object.len(), 9);
+        assert_eq!(object.len(), 12);
         assert_eq!(json_value.get("root").and_then(Json::as_str), Some(root.as_str()));
         assert_eq!(json_value.get("label_files").and_then(Json::as_u32), Some(4));
         assert_eq!(json_value.get("labels_parsed").and_then(Json::as_u32), Some(3));
@@ -877,6 +1671,9 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
         assert_eq!(json_value.get("dbc_messages").and_then(Json::as_u32), Some(2));
         assert_eq!(json_value.get("dbc_signals").and_then(Json::as_u32), Some(4));
         assert_eq!(json_value.get("caruspex_files").and_then(Json::as_u32), Some(2));
+        assert_eq!(json_value.get("obdb_repos").and_then(Json::as_u32), Some(1));
+        assert_eq!(json_value.get("obdb_commands").and_then(Json::as_u32), Some(1));
+        assert_eq!(json_value.get("obdb_signals").and_then(Json::as_u32), Some(1));
         assert_eq!(json_value.get("other_files").and_then(Json::as_u32), Some(2));
 
         // Empty directory is a valid all-zero scan.
@@ -973,6 +1770,9 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
             dbc_messages: 7,
             dbc_signals: 21,
             caruspex_files: 3,
+            obdb_repos: 0,
+            obdb_commands: 0,
+            obdb_signals: 0,
             other_files: 1,
         };
         let with_sources = vag_report_json(Some(&sources));
@@ -986,7 +1786,7 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
             Some(VAG_MODELS.len() as u32)
         );
         assert!(json::stringify(&with_sources).contains(
-            "\"sources\":{\"root\":\"data/vag\",\"label_files\":5,\"labels_parsed\":4,\"label_blocks\":9,\"dbc_files\":2,\"dbc_messages\":7,\"dbc_signals\":21,\"caruspex_files\":3,\"other_files\":1}"
+            "\"sources\":{\"root\":\"data/vag\",\"label_files\":5,\"labels_parsed\":4,\"label_blocks\":9,\"dbc_files\":2,\"dbc_messages\":7,\"dbc_signals\":21,\"caruspex_files\":3,\"obdb_repos\":0,\"obdb_commands\":0,\"obdb_signals\":0,\"other_files\":1}"
         ));
     }
 
@@ -1112,5 +1912,170 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
             )]
         );
         assert!(vag_dtc_lookup(&auto9, "P99999").is_empty());
+    }
+
+    #[test]
+    fn ross_tech_community_flash_and_obdb_parsers() {
+        let faults = parse_ross_tech_fault_codes(
+            r#"{"count":2,"codes":[
+              {"title":"00003 - Control Module","summary":"Control Module faulty"},
+              {"title":"16706 - Engine Speed Sensor","summary":"G28 implausible"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(faults.len(), 2);
+        assert_eq!(faults[0].code, "00003");
+        assert_eq!(faults[0].title, "00003 - Control Module");
+        assert_eq!(faults[1].code, "16706");
+        let procs = parse_ross_tech_procedures(
+            r#"{"count":1,"pages":[{"title":"1.2L CR TDI (CFWA)","summary":"Security Access and coding"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(procs.len(), 1);
+        let ross = RossTechDataset {
+            fault_codes: faults,
+            procedures: procs,
+        };
+        assert_eq!(ross.search_fault_codes("g28", 0).len(), 1);
+        assert_eq!(ross.search_fault_codes("", 1).len(), 1);
+        assert_eq!(ross.search_procedures("cfwa", 0).len(), 1);
+        assert!(ross.search_procedures("nomatch", 0).is_empty());
+        assert_eq!(ross.summary_json().get("fault_codes").and_then(Json::as_u32), Some(2));
+        assert!(parse_ross_tech_fault_codes("{}").is_err());
+        assert!(parse_ross_tech_procedures("[]").is_err());
+
+        let tmp = std::env::temp_dir().join(format!(
+            "openlaunch-vag-local-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let comm = tmp.join("community_coding");
+        std::fs::create_dir_all(&comm).unwrap();
+        std::fs::write(
+            comm.join("carscanner_coding_guides.json"),
+            r#"{"source":"https://carscanner.info","pages":[{"url":"u1","text":"MQB guide text"},{"url":"u2","text":"PQ26 guide text"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            comm.join("mrfix_vag_posts.json"),
+            r#"{"source":"https://mr-fix.info","posts":[{"slug":"s1","title":"VAG coding","url":"u3","text":"hello world"}]}"#,
+        )
+        .unwrap();
+        let community = load_community_coding(&tmp.to_string_lossy()).unwrap();
+        assert_eq!(community.files, 2);
+        assert_eq!(community.guides, 2);
+        assert_eq!(community.posts, 1);
+        assert_eq!(community.entries.len(), 3);
+        assert_eq!(community.search("hello", 0).len(), 1);
+        assert_eq!(community.search("", 1).len(), 1);
+        assert_eq!(community.summary_json().get("guides").and_then(Json::as_u32), Some(2));
+
+        let box_codes = parse_vw_flash_box_codes(
+            "box_code,box_version,engine_name,cboot_version,asw_version,cal_version,ecm3_address_start,ecm3_address_end,allowed_boxcodes\n\
+             03F906070A,9688,SIMOS10.10,SA161,SA161EB0,SA100EB0,535184512,535186716,[]\n\
+             03F906070AA,8919,SIMOS10.13,SA381,SA381I23,SA300I23,35144,37372,[]\n",
+        )
+        .unwrap();
+        assert_eq!(box_codes.len(), 2);
+        assert_eq!(box_codes[0].engine_name, "SIMOS10.10");
+        assert_eq!(box_codes[0].ecm3_address_start, 535184512);
+        let flash_dtcs = parse_vw_flash_dtcs(
+            "code,pcode,name,symbol\n14823,P060600,ECM/PCM Processor,SYM.14823\n14824,P157500,Engine Mount,,\n",
+        )
+        .unwrap();
+        assert_eq!(flash_dtcs.len(), 2);
+        assert_eq!(flash_dtcs[0].pcode, "P060600");
+        assert_eq!(flash_dtcs[0].name, "ECM/PCM Processor");
+        let params = parse_vw_flash_parameters_22(
+            "Name,Unit,Equation,Format,Address,Length,Signed,ProgMin,ProgMax,WarnMin,WarnMax,Smoothing,Enabled,Tabs,Assign To\n\
+             Airflow,kg/hr,x,%01.0f,0x2032,2,FALSE,0,2000,-1000,5000,0,TRUE,Airflow,air\n\
+             Dummy,%,x,%01.0f,0xffff,1,TRUE,0,100,0,100,0,TRUE,Tabs,\n",
+        )
+        .unwrap();
+        assert_eq!(params.len(), 2);
+        assert_eq!(params[0].address, Some(0x2032));
+        assert_eq!(params[0].length, Some(2));
+        assert!(!params[0].signed);
+        assert_eq!(params[1].address, None);
+        assert!(params[1].signed);
+        let odx = parse_vag_flash_odx(
+            "fixture.odx",
+            r#"<ODX><FLASH ID="FL_TEST"><SHORT-NAME>FL_TEST</SHORT-NAME><ECU-MEMS><ECU-MEM/></ECU-MEMS><DATABLOCKS><DATABLOCK/></DATABLOCKS><FLASHDATAS><FLASHDATA/></FLASHDATAS></FLASH></ODX>"#,
+        )
+        .unwrap();
+        assert_eq!(odx.flash_id, "FL_TEST");
+        assert_eq!(odx.ecu_mems, 1);
+        assert_eq!(odx.datablocks, 1);
+        assert_eq!(odx.flashdatas, 1);
+        assert!(parse_vag_flash_odx("bad.odx", "<ODX></ODX>").is_err());
+
+        let repo_dir = tmp.join("obdb").join("Fixture-Repo").join("signalsets").join("v3");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::write(
+            repo_dir.join("default.json"),
+            r#"{"commands":[{"hdr":"7E0","cmd":{"22":"2001"},"signals":[{"id":"RPM","fmt":{"len":16,"div":4}}]}]}"#,
+        )
+        .unwrap();
+        let obdb = load_vag_obdb_index(&tmp.to_string_lossy()).unwrap();
+        assert_eq!(obdb.len(), 1);
+        assert_eq!(obdb[0].repo, "Fixture-Repo");
+        assert_eq!(obdb[0].commands, 1);
+        assert_eq!(obdb[0].signals, 1);
+
+        // Real-data smoke (optional; early return when data/vag is absent).
+        for base in ["data", "../../data"] {
+            let vag_dir = Path::new(base).join("vag");
+            if !vag_dir.is_dir() {
+                continue;
+            }
+            let d = vag_dir.to_string_lossy().to_string();
+            let ross = load_ross_tech(&d).unwrap();
+            assert_eq!(ross.fault_codes.len(), 1096);
+            assert_eq!(ross.procedures.len(), 785);
+            assert_eq!(ross.fault_codes[0].code, "00003");
+            assert!(!ross.search_fault_codes("Control Module", 0).is_empty());
+            assert!(!ross.search_procedures("CFWA", 0).is_empty());
+            let community = load_community_coding(&d).unwrap();
+            assert_eq!(community.files, 4);
+            assert_eq!(community.guides, 7);
+            assert_eq!(community.posts, 62);
+            assert_eq!(community.entries.len(), 69);
+            assert!(!community.search("MQB", 0).is_empty());
+            let flash = load_vag_flash(&d).unwrap();
+            assert_eq!(flash.box_codes.len(), 435);
+            assert_eq!(flash.dtcs.len(), 657);
+            assert_eq!(flash.params22.len(), 53);
+            assert_eq!(flash.valid_param_addresses(), 48);
+            assert_eq!(flash.params3e_files, 6);
+            assert_eq!(flash.odx.len(), 2);
+            assert_eq!(flash.box_codes[0].engine_name, "SIMOS10.10");
+            assert_eq!(flash.dtcs[0].pcode, "P060600");
+            let airflow = flash.params22.iter().find(|p| p.name == "Airflow").unwrap();
+            assert_eq!(airflow.address, Some(0x2032));
+            assert!(flash.odx.iter().any(|o| o.flash_id == "FL_TEST0002"));
+            assert!(flash.odx.iter().any(|o| o.ecu_mems > 0 && o.datablocks > 0));
+            let obdb = load_vag_obdb_index(&d).unwrap();
+            assert_eq!(obdb.len(), 90);
+            assert_eq!(obdb.iter().map(|r| r.commands).sum::<usize>(), 52218);
+            assert_eq!(obdb.iter().map(|r| r.signals).sum::<usize>(), 58373);
+            assert!(obdb.iter().any(|r| r.repo == "Volkswagen-Golf" && r.commands > 0));
+            eprintln!(
+                "vag local smoke: ross codes={} procedures={}; community files={} guides={} posts={}; flash box={} dtcs={} params22={} valid={} odx={}; obdb repos={} commands={} signals={}",
+                ross.fault_codes.len(),
+                ross.procedures.len(),
+                community.files,
+                community.guides,
+                community.posts,
+                flash.box_codes.len(),
+                flash.dtcs.len(),
+                flash.params22.len(),
+                flash.valid_param_addresses(),
+                flash.odx.len(),
+                obdb.len(),
+                obdb.iter().map(|r| r.commands).sum::<usize>(),
+                obdb.iter().map(|r| r.signals).sum::<usize>()
+            );
+            break;
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
