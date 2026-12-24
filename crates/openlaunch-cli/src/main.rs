@@ -39,6 +39,8 @@ commands:\n\
   kwp1281-dtc <brand>                                KWP1281 read fault codes (0x07)\n\
   kwp1281-live <brand> <group>                       KWP1281 group read (0x29) with sensor decode\n\
   kwp1281-clear <brand>                              KWP1281 delete fault codes (0x05, blocked in --mode real)\n\
+  obd-eval <expr> [bytes_hex]                        evaluate a Torque-style OBD equation (A B C D from up to 4 bytes)\n\
+  dbc <file.dbc> [message] [payload_hex]             summarize a DBC file or decode one CAN payload read-only\n\
   seedkeys                                           list SecurityAccess seed-key algorithms (UnlockECU ports)\n\
   seedkey <algo> <seed_hex> [param_hex]              derive a SecurityAccess key from a seed\n\
   health <brand> [out.json]                          read-only full vehicle health report\n\
@@ -2697,6 +2699,124 @@ fn run(parsed: &Parsed) -> Result<String> {
                 json_rows.join(",")
             ))
         }
+        "obd-eval" => {
+            let expr = args
+                .get(1)
+                .ok_or_else(|| Error::Protocol(format!("missing equation\n{USAGE}")))?;
+            let bytes = match args.get(2) {
+                Some(_) => parse_hex_bytes(args, 2, "bytes")?,
+                None => Vec::new(),
+            };
+            if bytes.len() > 4 {
+                return Err(Error::Protocol(
+                    "obd-eval takes at most 4 bytes (A B C D)".into(),
+                ));
+            }
+            let equation = openlaunch_core::equation::Equation::parse(expr)?;
+            let value = equation.eval(&bytes)?;
+            if !value.is_finite() {
+                return Err(Error::Protocol(format!(
+                    "equation '{expr}' produced non-finite value {value}"
+                )));
+            }
+            Ok(format!(
+                "{{\"command\":\"obd-eval\",\"expr\":\"{}\",\"bytes\":\"{}\",\"value\":{}}}",
+                esc(equation.source()),
+                hex_spaced(&bytes),
+                value
+            ))
+        }
+        "dbc" => {
+            let path = args
+                .get(1)
+                .ok_or_else(|| Error::Protocol(format!("missing DBC file path\n{USAGE}")))?;
+            let input = std::fs::read_to_string(path)
+                .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+            let db = openlaunch_core::dbc::DbcDatabase::parse(&input)?;
+            if let Some(selector) = args.get(2) {
+                let payload = parse_hex_bytes(args, 3, "payload")?;
+                let msg = match selector
+                    .strip_prefix("0x")
+                    .or_else(|| selector.strip_prefix("0X"))
+                {
+                    Some(hex) => {
+                        let id = u32::from_str_radix(hex, 16).map_err(|_| {
+                            Error::Protocol(format!("bad CAN id '{selector}'"))
+                        })?;
+                        db.message_by_id(id)
+                    }
+                    None => match selector.parse::<u32>() {
+                        Ok(id) => db.message_by_id(id),
+                        Err(_) => db.message_by_name(selector),
+                    },
+                }
+                .ok_or_else(|| {
+                    Error::Protocol(format!("message '{selector}' not found in {path}"))
+                })?;
+                let readings = msg.decode(&payload)?;
+                let items: Vec<String> = readings
+                    .iter()
+                    .map(|r| {
+                        format!(
+                            "{{\"name\":\"{}\",\"raw\":{},\"value\":{},\"unit\":\"{}\",\"text\":\"{}\"}}",
+                            esc(&r.name),
+                            r.raw,
+                            r.value,
+                            esc(&r.unit),
+                            esc(&r.text)
+                        )
+                    })
+                    .collect();
+                Ok(format!(
+                    "{{\"command\":\"dbc-decode\",\"file\":\"{}\",\"message\":\"{}\",\"id\":\"0x{:X}\",\"extended\":{},\"payload\":\"{}\",\"signals\":[{}]}}",
+                    esc(path),
+                    esc(&msg.name),
+                    msg.id,
+                    msg.extended,
+                    hex_spaced(&payload),
+                    items.join(",")
+                ))
+            } else {
+                let messages: Vec<String> = db
+                    .messages
+                    .iter()
+                    .map(|m| {
+                        let sigs: Vec<String> = m
+                            .signals
+                            .iter()
+                            .map(|s| {
+                                format!(
+                                    "{{\"name\":\"{}\",\"start_bit\":{},\"length\":{},\"little_endian\":{},\"signed\":{},\"scale\":{},\"offset\":{},\"unit\":\"{}\"}}",
+                                    esc(&s.name),
+                                    s.start_bit,
+                                    s.length,
+                                    s.little_endian,
+                                    s.signed,
+                                    s.scale,
+                                    s.offset,
+                                    esc(&s.unit)
+                                )
+                            })
+                            .collect();
+                        format!(
+                            "{{\"id\":\"0x{:X}\",\"extended\":{},\"name\":\"{}\",\"dlc\":{},\"sender\":\"{}\",\"signals\":[{}]}}",
+                            m.id,
+                            m.extended,
+                            esc(&m.name),
+                            m.dlc,
+                            esc(&m.sender),
+                            sigs.join(",")
+                        )
+                    })
+                    .collect();
+                Ok(format!(
+                    "{{\"command\":\"dbc\",\"file\":\"{}\",\"count\":{},\"messages\":[{}]}}",
+                    esc(path),
+                    messages.len(),
+                    messages.join(",")
+                ))
+            }
+        }
         "battery-test" => {
             let brand = brand(args.get(1))?;
             let samples = match args.get(2) {
@@ -4776,6 +4896,49 @@ mod tests {
         let out = run(&parsed).unwrap();
         assert!(!out.contains("\"pending\""), "{out}");
         assert!(!out.contains("new_pending"), "{out}");
+    }
+
+    #[test]
+    fn equation_and_dbc_commands_smoke() {
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec!["obd-eval".into(), "(A*256+B)/4".into(), "0C30".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"value\":780"), "{out}");
+        // Malformed expression is rejected cleanly.
+        parsed.args = vec!["obd-eval".into(), "A +".into(), "0C".into()];
+        assert!(run(&parsed).is_err());
+
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("openlaunch-cli-dbc-{}.dbc", std::process::id()));
+        std::fs::write(
+            &path,
+            "VERSION \"\"\nBO_ 256 EngineData: 8 ECM\n SG_ Rpm : 0|16@0+ (0.25,0) [0|16383.75] \"rpm\" ECU\n SG_ Temp : 16|8@0+ (1,-40) [0|215] \"degC\" ECU\nBO_ 2452903544 ExtMsg: 4 ECU\n SG_ Big16 : 7|16@1+ (1,0) [0|65535] \"raw\" ECU\n",
+        )
+        .unwrap();
+        let p = path.to_string_lossy().to_string();
+
+        // Summary mode lists both messages.
+        parsed.args = vec!["dbc".into(), p.clone()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"count\":2"), "{out}");
+        assert!(out.contains("\"name\":\"EngineData\""), "{out}");
+        assert!(out.contains("\"id\":\"0x12345678\""), "{out}");
+        assert!(out.contains("\"extended\":true"), "{out}");
+
+        // Decode by name: little-endian Rpm 0x0C30 * 0.25 = 780, Temp 0x50 - 40 = 40.
+        parsed.args = vec!["dbc".into(), p.clone(), "EngineData".into(), "300C50".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"text\":\"780 rpm\""), "{out}");
+        assert!(out.contains("\"text\":\"40 degC\""), "{out}");
+
+        // Decode extended frame by hex id: big-endian 16-bit 0x1234.
+        parsed.args = vec!["dbc".into(), p.clone(), "0x12345678".into(), "1234".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"raw\":4660"), "{out}");
+
+        parsed.args = vec!["dbc".into(), p.clone(), "NoSuchMsg".into(), "00".into()];
+        assert!(run(&parsed).is_err());
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

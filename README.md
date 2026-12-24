@@ -662,6 +662,31 @@ The simulator answers `21 61` with a synthetic battery-health record
 (79.95 %) so the path is smoke-tested end to end; Mode 0x21 is
 read-only and therefore also allowed in `--mode real`.
 
+### Torque equations and DBC decoding (read-only)
+
+`equation.rs` evaluates Torque-style OBD-II PID equations
+(`obd-eval "(A*256+B)/4" 0C30` → 780): variables A–D from up to 4 bytes
+(missing bytes default to 0), decimal and `0x` hex literals, unary
+`- + ~`, precedence `| < ^ < & < << >> < + - < * / %`, parentheses,
+f64 arithmetic with i64 bitwise/shift operators (shift counts clamped
+to 0–63), division/modulo-by-zero errors, 500-char input limit and a
+32-level nesting guard.
+
+`dbc.rs` is a minimal read-only Vector DBC parser/decoder (`BO_`/`SG_`):
+standard and extended message ids (bit 31 stripped, `extended` flag),
+mux tokens skipped, scale/offset/min/max/unit/receivers, Intel
+little-endian (`@0`, start = LSB) and Motorola big-endian (`@1`,
+start = MSB, `pos%8==0 → +15 else -1`) bit extraction, two's-complement
+sign extension and `text` formatting. `dbc <file>` summarizes messages;
+`dbc <file> <message|0xID> <payload_hex>` decodes one payload and has no
+transport/TX path at all.
+
+```sh
+cargo run -p openlaunch-cli --bin openlaunch-cli -- obd-eval '(A*256+B)/4' 0C30
+cargo run -p openlaunch-cli --bin openlaunch-cli -- dbc path/to/vehicle.dbc
+cargo run -p openlaunch-cli --bin openlaunch-cli -- dbc path/to/vehicle.dbc EngineData 300C50
+```
+
 ### J2534 Pass-Thru (Windows)
 
 On Windows, `--j2534 <dll>` loads any SAE J2534 Pass-Thru driver DLL at

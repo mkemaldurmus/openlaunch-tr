@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **HEAD:** `2645018` (CI `51485073410` green: Linux + Windows) · **Tests:** 187 core + 18 CLI
+**Last updated:** 2026-12-24 · **Tests:** 227 core + 19 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 
@@ -76,6 +76,8 @@ milestone and keep the numbers honest.
 | `kwp1281.rs` | KWP1281 (legacy VAG KKL) subset: block codec `[len][counter][title][body][03]`, complement handshake, 5-baud init/keyword, `Kwp1281Client` (ident/faults/clear/group-read/end, safety-gated), `Kwp1281Sim`, VAG sensor-type 1..56 decode table (MIT kw1281test port); simulator-tested only |
 | `seedkey.rs` + `psa_keys.inc` | 16 seed-key algos (13 UnlockECU MIT ports, PSA transform GPL-3.0, `vw-sa2`, internal `sim`); 139-entry PSA per-ECU app-key table |
 | `sa2.rs` | VW/Audi SA2 seed-key bytecode VM (bri3d/sa2_seed_key MIT port): RSL/RSR/ADD/SUB/EOR/FOR/NEXT/BCC/BRA/FINISH, carry semantics, runaway guard; upstream vectors 0x1a1b1c1d→0x6a37f02e, 0xa04eb1ed→0x3c7876d8 |
+| `equation.rs` | Torque-style OBD equation evaluator (A–D, decimal/hex, unary/binary precedence, f64 arithmetic + i64 bitwise/shift, depth/length guards, div-by-zero errors) |
+| `dbc.rs` | Minimal read-only DBC parser/decoder (BO_/SG_, extended id bit, mux tokens skipped, scale/offset/unit, Intel/Motorola bit extraction, sign extension); no TX path |
 | `ddt4all.rs` | ddt4all `projects.json` importer |
 | `ddt4all_ecu.rs` | ddt4all XML/JSON ECU importer, `ImportedTransport` simulator, `EcuIndex` auto-ident (5,674 files in ~39 s), guided `run_service_request` |
 | `obdb.rs` | OBDb signalset importer (Mode $22 + any-mode `request_payload`/`read_live_command`, bit signals, `battery_signals`, `live_command_matching`) |
@@ -92,7 +94,9 @@ milestone and keep the numbers honest.
 - OBD-II: `obd-pids`, `obd-status`, `obd-read`, `obd-live`, `obd-log`
   (`--watch-pending` polls Mode 07 per sample), `obd-dtc`, `obd-mode06`,
   `obd-clear-dtc`, `obd-freeze`, `obd-info`, `obd-raw`, `battery-test`
-  (4-stage guided battery/alternator test).
+  (4-stage guided battery/alternator test), `obd-eval` (Torque equation).
+- DBC: `dbc <file.dbc> [message|0xID] [payload_hex]` (read-only summary/decode).
+- Launcher: `./openlaunch.sh` (web GUI by default, pauses before closing).
 - KWP: `kwp-start`, `kwp-dtc`, `kwp-live`, `kwp-clear`.
 - Imported data: `service-catalog`, `run-file`, `function-file`, `live-file`,
   `obdb`, `live-obdb`, `obdex`, `ddt4all-list`, `ddt4all-ecus`, `ddt4all-ecu`,
@@ -154,6 +158,13 @@ milestone and keep the numbers honest.
       (first Mode 07 poll = baseline, later polls report newly appeared
       codes) wired to `obd-live`/`obd-log` via `--watch-pending`
       (`pending:{codes,new}` per sample, `new_pending` summary).
+- [x] Torque equation evaluator (`equation.rs`, 24 tests) + CLI
+      `obd-eval <expr> [bytes_hex]` (A–D from up to 4 bytes; `(A*256+B)/4`
+      with 0C30 → 780) and minimal read-only DBC parser/decoder (`dbc.rs`,
+      16 tests) + CLI `dbc <file> [message|0xID] [payload_hex]`
+      (Intel/Motorola, signed, scale/offset → "780 rpm", "4660 raw";
+      no transport/TX path). Built by two parallel subagents, integrated
+      and smoke-tested.
 - [x] KWP1281 (legacy VAG KKL) subset (`kwp1281.rs`, TDD): block codec
       `[len][counter][title][body][0x03]`, per-byte complement handshake,
       5-baud init/keyword (`01 8A` → 1281), shared counter; `Kwp1281Client`
@@ -359,13 +370,13 @@ OBDb Mode `0x21` live support, the 4-step battery/alternator test, the
 Caruspex patterns (unconfirmed marks, pending-DTC monitor), the web live
 chart, the second TR DTC batch (257 codes), ODX-D depth (TEXTTABLE + `.pdx`
 dir/archive), the health imported OBDb any-mode support, the KWP1281
-simulator subset and the VW/Audi SA2 seed-key VM are done. Next:
-**ODX variant inheritance / truncation** (P0 #2), **TR batches** (P0 #1),
-then the reconciled items from the 2026-12 report in §9 (3-tier DTC family
-resolver, UDS robustness/NRC 0x78, DBC reader, torque equation evaluator);
-each with TDD red → green, simulator/fixture smoke, README + CI updates,
-commit+push, and both-OS CI verification. Everything P1 waits on physical
-hardware.
+simulator subset, the VW/Audi SA2 seed-key VM, the Torque equation
+evaluator and the read-only DBC decoder are done. Next from §9/P0:
+**3-tier DTC family resolver**, **UDS robustness (NRC 0x78 pending /
+session restore)**, **ODX variant inheritance / truncation**, **TR batches**,
+then hidden-signal byte correlation; each with TDD red → green,
+simulator/fixture smoke, README + CI updates, commit+push, and both-OS CI
+verification. Everything P1 waits on physical hardware.
 
 ---
 
@@ -400,8 +411,8 @@ was downloaded this session.
 | Faz 4: PSA ECU_KEYS sync | 🟡 partial | 139-entry table from earlier sync; re-sync check open |
 | Faz 4: Safe service template engine (preconditions, `--allow-write` double confirm, no auto-retry) | ❌ open | conflicts with locked real-mode read-only; needs explicit user policy decision |
 | Faz 5: Deterministic hidden-signal byte correlation tool | ❌ open | planned (no ML) |
-| Faz 5: Torque equation evaluator | ❌ open | planned |
-| Faz 5: Minimal DBC reader (read-only, no TX) | ❌ open | planned |
+| Faz 5: Torque equation evaluator | ✅ done | `equation.rs` + CLI `obd-eval` (A–D, hex, bitwise/shift, guards) |
+| Faz 5: Minimal DBC reader (read-only, no TX) | ✅ done | `dbc.rs` + CLI `dbc` summary/decode; no transport path |
 | Faz 5: `.x431`/`.dzx` log import | ❌ open | reference `ucukertz/x431-to-csv` unverified license |
 | Faz 5: MCP HTTP/JSON-RPC endpoint on the web server | ❌ open | optional, read-only + activity log planned |
 | Faz 5: copyright hygiene (no closed OEM containers e.g. SMR) | ✅ policy | do not parse OEM containers; nothing embedded |
