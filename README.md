@@ -530,12 +530,14 @@ definitions end-to-end without hardware.
 
 ### SecurityAccess seed-key algorithms
 
-`seedkey.rs` ports 13 seed→key algorithms from
+`seedkey.rs` ports 14 seed→key algorithms from
 [UnlockECU](https://github.com/jglim/UnlockECU) (MIT, attributed in the
 module header) — ESP9212/ESP level-1, VGS, Daimler standard, Honda,
 Hyundai SIMK, Marquardt, Bosch/Continental powertrain, the VW matrix
-powertrain algorithm and generic XOR/reverse/identity — plus this
-crate's `sim` simulator key. They plug straight into the existing flow:
+powertrain algorithm and generic XOR/reverse/identity — plus the
+PSA/Stellantis transform with its published per-ECU app-key table
+([ludwig-v/psa-seedkey-algorithm](https://github.com/ludwig-v/psa-seedkey-algorithm),
+GPL-3.0; `psa_app_key("MED17_4")` etc.) and this crate's `sim` key. They plug straight into the existing flow:
 `UdsClient::security_access(id, level, |seed| unlock(algo, seed, params))`.
 Test vectors were cross-checked against the upstream C# logic.
 
