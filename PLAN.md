@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 252 core + 27 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 253 core + 27 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 
@@ -57,7 +57,7 @@ milestone and keep the numbers honest.
 | `uds.rs` | `UdsClient` (used by every command/scanner), sessions, SecurityAccess + custom key deriver, DID read/write, DTC records, routines; `DtcRecord` with snapshot/extended + OBDex fields |
 | `sim.rs` | `MockTransport`: 10 brands × 8–9 ECUs, session/security gating (seed `12 34 56 78`, key `B7 6E F3 22`), writable DID `F199`, 21 routines, 12 signal DIDs with tick drift, OBD handler (39 Mode 01 PIDs, Mode 06 table), synthetic `0x21 61` record (79.95 %) |
 | `obd.rs` | SAE J1979 client: Modes 01/02/03/04/07/09/0A, PID table/decoders, supported-PID bitmap walk, readiness, freeze frame, VIN/CalID/CVN; Mode $06 fixed-point codec; `PendingMonitor` (Mode 07 baseline + new-code diff) |
-| `dtc.rs` | SAE J2012 + UDS 3-byte DTC codecs; EN table (833 codes) + TR table (833 codes, set-equality + sorted tested); `describe_tr_enriched` (builtin TR → OBDex EN title → generic TR); FTB names EN/TR |
+| `dtc.rs` | SAE J2012 + UDS 3-byte DTC codecs; EN table (929 codes) + TR table (929 codes, set-equality + sorted tested); `describe_tr_enriched` (builtin TR → OBDex EN title → generic TR); FTB names EN/TR |
 | `actuation.rs` | 10 actuators via UDS `0x2F` IO control |
 | `battery.rs` | Guided 4-step battery/alternator test over OBD PID `0x42` (rest / crank min / idle charge / loaded charge; generic 12 V thresholds; verdict + notes) |
 | `provenance.rs` | Unconfirmed-data markers: `Simulator` / `Vehicle` / `Imported` with `unconfirmed()` + note; wired into health JSON/HTML and imported-data CLI outputs |
@@ -153,12 +153,26 @@ milestone and keep the numbers honest.
 - [x] Brand packs 10 brands × 8–9 ECUs; VIN autoscan; ECU sweep; DID-range
       scan; auto-VIN WMI/model-year decode + `identify`.
 - [x] Health report JSON + printable HTML; DTC snapshot/extended; TR/EN DTC
-      descriptions (833 builtin, OBDex fallback); OBD section with Mode $06.
+      descriptions (929 builtin, OBDex fallback); OBD section with Mode $06.
 - [x] 21 guided service functions + 10 actuation tests.
 - [x] Guided 4-step battery/alternator test (`battery-test`, PID `0x42`);
       simulator's PID `0x42` cycles a 12-sample profile (12.6 / 9.8 / 14.2
       / 13.6 V) so the default 3-samples-per-stage run reports `pass`; works
       in `--mode real` (read-only).
+- [x] Turkish DTC table expanded to 929 builtin codes (ninth batch of 96
+      from OBDex EN+DE: fuel fill door unlock/lock/open-request circuits
+      and position sensors, EGR temperature C/D, exhaust brake input,
+      closed-loop EGR entry time/flow limits, crankcase ventilation
+      system/hose connection sensor, cold-start EGR A flow, EVAP purge
+      control valve A, EVAP small/large/very-small leaks on fuel-tank and
+      fresh-air sides, purge line performance, catalyst heater supply
+      voltage/circuit/performance, EGR A high temperature, EGR actuator
+      processor, vehicle speed sensor A intermittent/high, brake switch
+      A/B correlation, idle air control/cold-start idle & timing, brake
+      assist vacuum, throttle closed switch, starter request, immobilizer
+      key, battery temperature sensor, crankcase pressure sensor A, PCV
+      filter restriction, engine oil pressure low, cruise servo control
+      and fan speed sensor circuits).
 - [x] Turkish DTC table expanded to 833 builtin codes (eighth batch of 96
       from OBDex EN+DE: EGR B control/flow and stuck open/closed, fuel
       level sensor A intermittent, EVAP purge flow sensor A circuit,
@@ -413,7 +427,7 @@ v04.04 headers, filter format cross-checked against MIT-licensed
 | :--- | :--- | :--- |
 | Multi-brand auto-scan (UDS + OBD + KWP) | ✅ have | 10 brand packs, sweep, identify, dual-bus |
 | DTC read/clear, freeze frames, snapshots, Mode $06 | ✅ have | UDS/OBD/KWP; clear sim-only in real mode |
-| DTC descriptions EN + TR + guided causes | 🟡 partial | 833 builtin TR (8 batches from OBDex EN+DE); OBDex fallback gives EN title; 8,700 OBDex codes not fully translated |
+| DTC descriptions EN + TR + guided causes | 🟡 partial | 929 builtin TR (9 batches from OBDex EN+DE); OBDex fallback gives EN title; 8,604 OBDex codes not fully translated |
 | Live data: signals, OBD PIDs, imported signals, graphing | ✅ have | batch reads + JSONL logs; embedded web canvas chart (`collectSeries`/`renderChart`) draws samples arrays (obd-live, live, live-file/obdb/odx) with per-series scale + legend |
 | Special/guided functions | 🟡 partial | 21 builtin + imported ddt4all/ODX routines + guided 4-step battery/alternator test; no verified OEM-brand routines beyond pack |
 | Actuator tests (bi-directional) | ✅ have | 10 actuators via `0x2F` |
@@ -434,18 +448,21 @@ v04.04 headers, filter format cross-checked against MIT-licensed
 ## 6. Prioritized backlog (next steps)
 
 ### P0 — simulator-side, no hardware, no big downloads
-1. **OBDex Turkish expansion** (medium, incremental; 833 done, 8,700 to go)
+1. **OBDex Turkish expansion** (medium, incremental; 929 done, 8,604 to go)
    - Grow builtin TR table in batches from OBDex EN+DE context; keep EN/TR
-     set-equality + sorted tests. Next batches: P04C0+ / P04Cx–P04Fx (fuel
-     fill door unlock/lock sensors, speed control, P05xx speed/idle/
-     transmission), P06xx electrical, P21xx–P2xxx powertrain, B/C/U body/
-     chassis/network codes. Optional `tr` field in OBDex importer when local
-     YAML has one.
+     set-equality + sorted tests. Next batches: P052A+ / P053x–P05Fx (cam
+     timing, idle/EVAP/transmission), P06xx electrical, P07xx transmission,
+     P21xx–P2xxx powertrain, B/C/U body/chassis/network codes. Optional `tr`
+     field in OBDex importer when local YAML has one.
 2. **KWP1281 real KKL serial link** (medium; hardware-dependent)
    - A bit-bang 5-baud init + 10.4k serial KKL backend behind `Kwp1281Line`
      (needs a real FTDI KKL 409.1 adapter to validate; simulator is done).
    - ODX-D depth is complete: TEXTTABLE compu, variant inheritance +
      truncation, `.pdx`/dir reading and DTC-DOP descriptions are done.
+3. **`.x431`/`.dzx` log importer** (medium; license cleared → MIT)
+   - Port the MIT `ucukertz/x431-to-csv` reader logic into a std-only
+     `x431.rs` with attribution (header/channel table + binary records), CLI
+     `x431 <file>` JSON summary/samples, fixture tests, no transport path.
 
 ### P1 — hardware validation (blocked until adapter/DLL/vehicle exists)
 - Run `--elm /dev/ttyUSB0@115200` against a real vLinker FS/OBDLink adapter;
@@ -507,14 +524,14 @@ simulator subset, the VW/Audi SA2 seed-key VM, the Torque equation
 evaluator, the read-only DBC decoder, the UDS robustness work (NRC 0x78
 pending, session/SecurityAccess restore after reset), the 3-tier DTC
 resolver, the hidden-signal correlation tool, ODX variant inheritance /
-truncation, the eight TR DTC batches (833 builtin codes), the VCDS
+truncation, the nine TR DTC batches (929 builtin codes), the VCDS
 `.lbl` parser with `REDIRECT` chains, ODX DTC-DOP descriptions and the
 read-only MCP endpoint (`POST /mcp`, whitelist + activity log) are done.
-Next from §9/P0: **another TR DTC batch** (or the remaining optional
-items: Automotive-9 data / `.x431` import after license checks); each with
-TDD red → green, simulator/fixture smoke, README + CI updates,
-commit+push, and both-OS CI verification. Everything P1 waits on physical
-hardware.
+Next from §9/P0: **another TR DTC batch**, or the now MIT-licensed `.x431`/`.dzx`
+log importer (port with attribution; Automotive-9 data stays blocked —
+no license anywhere, do not import); each with TDD red → green,
+simulator/fixture smoke, README + CI updates, commit+push, and both-OS
+CI verification. Everything P1 waits on physical hardware.
 
 ---
 
@@ -537,8 +554,8 @@ was downloaded this session.
 | Faz 1: OBDb CC BY-SA attribution + contact notice | ✅ done | README + PLAN data ledger; OBDb notice preserved in `obdb` output |
 | Faz 2: 3-tier corporate-family DTC resolver (brand → family → OBDex) with source label | ✅ done | `dtc_resolver.rs` + `--dtc-table`; family chains; `dtc_tier`/`dtc_source` in `read-dtc`/`dtc-info`/`kwp-dtc` |
 | Faz 2: OBDex causes/symptoms/flags in CLI/web | ✅ done | `obdex` JSON object in `read-dtc`/`dtc-info`, health guide lines |
-| Faz 2: OBDex `tr` key with EN+DE context | 🟡 partial | `obdex.rs` parses optional `tr` title/description and the resolver prefers it; 833 builtin TR codes translated so far |
-| Faz 2: Automotive-9/dtc-codes or kierandrewett/obd data | ❌ open | licenses unverified → do not import until checked |
+| Faz 2: OBDex `tr` key with EN+DE context | 🟡 partial | `obdex.rs` parses optional `tr` title/description and the resolver prefers it; 929 builtin TR codes translated so far |
+| Faz 2: Automotive-9/dtc-codes or kierandrewett/obd data | ❌ blocked (license) | checked 2026-12-24: `Automotive-9/dtc-codes` GitHub API license `null`, no LICENSE file; README says moved to GitLab `GhostTypes/dtc-codes`, whose tree (JSONs + README + script) has no LICENSE and README has no license terms → all rights reserved, do not import. `kierandrewett/obd` still unverified |
 | Faz 3: UDS robustness — NRC 0x78 pending, session restore after reset, hooks | ✅ done | `uds.rs`: 0x78 awaited (max 64), 0x7F/0x33 → restore remembered session + SecurityAccess → one retry; reset→write flow verified on simulator |
 | Faz 3: SAE J1979-2 (OBD on UDS) auto-detect | ❌ open | OBDb Mode-$22 importer is partial groundwork |
 | Faz 3: KWP1281 + .lbl parser | 🟡 partial | KWP1281 simulator subset + CLI done; VCDS `.lbl` parser with `REDIRECT` chains + `lbl` CLI done (`lbl.rs`, verified on real label file); real KKL serial link open |
@@ -551,6 +568,6 @@ was downloaded this session.
 | Faz 5: Deterministic hidden-signal byte correlation tool | ✅ done | `correlate.rs` + CLI `correlate` (Pearson r ranking across logs; verified on real CLI logs) |
 | Faz 5: Torque equation evaluator | ✅ done | `equation.rs` + CLI `obd-eval` (A–D, hex, bitwise/shift, guards) |
 | Faz 5: Minimal DBC reader (read-only, no TX) | ✅ done | `dbc.rs` + CLI `dbc` summary/decode; no transport path |
-| Faz 5: `.x431`/`.dzx` log import | ❌ open | reference `ucukertz/x431-to-csv` unverified license |
+| Faz 5: `.x431`/`.dzx` log import | 🟡 license cleared, importer open | checked 2026-12-24: reference `ucukertz/x431-to-csv` is MIT (LICENSE © 2025 ucukertz; supports `.x431` and `.dzx`; reads channel count at 0x134 and header/records — port with attribution); std-only reader still to implement |
 | Faz 5: MCP HTTP/JSON-RPC endpoint on the web server | ✅ done | `POST /mcp`: initialize/ping/tools/list/tools/call (`openlaunch` args whitelist, `dtc_lookup`); forced RealReadOnly, blocked `--mode`/`--html`/`--unsafe-write`, optional `OPENLAUNCH_MCP_LOG` activity JSONL; CLI tests + curl smoke |
 | Faz 5: copyright hygiene (no closed OEM containers e.g. SMR) | ✅ policy | do not parse OEM containers; nothing embedded |

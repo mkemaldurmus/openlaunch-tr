@@ -771,16 +771,112 @@ const DTC_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P04BD", "Fuel Fill Door Lock Control Circuit Low"),
     ("P04BE", "Fuel Fill Door Lock Control Circuit High"),
     ("P04BF", "Fuel Fill Door Unlock Control Circuit/Open"),
+    ("P04C0", "Fuel Fill Door Unlock Control Range/Performance"),
+    ("P04C1", "Fuel Fill Door Unlock Control Circuit Low"),
+    ("P04C2", "Fuel Fill Door Unlock Control Circuit High"),
+    ("P04C3", "Fuel Fill Door Lock Position Sensor/Switch Circuit"),
+    ("P04C4", "Fuel Fill Door Lock Position Sensor/Switch Circuit Range/Performance"),
+    ("P04C5", "Fuel Fill Door Lock Position Sensor/Switch Circuit Low"),
+    ("P04C6", "Fuel Fill Door Lock Position Sensor/Switch Circuit High"),
+    ("P04C7", "Fuel Fill Door Lock Position Sensor/Switch Circuit Intermittent/Erratic"),
+    ("P04C8", "Fuel Fill Door Open Request Sensor/Switch Circuit"),
+    ("P04C9", "Fuel Fill Door Open Request Sensor/Switch Performance/Stuck Off"),
+    ("P04CA", "Fuel Fill Door Open Request Sensor/Switch Circuit Low"),
+    ("P04CB", "Fuel Fill Door Open Request Sensor/Switch Circuit High"),
+    ("P04CC", "Fuel Fill Door Open Request Sensor/Switch Circuit Intermittent/Erratic"),
+    ("P04CD", "Fuel Fill Door Open Request Sensor/Switch Stuck On"),
+    ("P04CE", "EGR Temperature Sensor C Circuit"),
+    ("P04CF", "EGR Temperature Sensor C Circuit Range/Performance"),
+    ("P04D0", "EGR Temperature Sensor C Circuit Low"),
+    ("P04D1", "EGR Temperature Sensor C Circuit High"),
+    ("P04D2", "EGR Temperature Sensor C Circuit Intermittent/Erratic"),
+    ("P04D3", "Exhaust Brake Input Circuit"),
+    ("P04D4", "Exhaust Brake Input Circuit Range/Performance"),
+    ("P04D5", "Exhaust Brake Input Circuit Low"),
+    ("P04D6", "Exhaust Brake Input Circuit High"),
+    ("P04D7", "Exhaust Brake Input Circuit Intermittent/Erratic"),
+    ("P04D8", "Excessive Time To Enter Closed Loop EGR Control"),
+    ("P04D9", "Closed Loop EGR Control At Limit - Flow Too Low"),
+    ("P04DA", "Closed Loop EGR Control At Limit - Flow Too High"),
+    ("P04DB", "Crankcase Ventilation System Disconnected"),
+    ("P04DC", "Fuel Fill Door Position Sensor/Switch Circuit Range/Performance"),
+    ("P04DD", "Cold Start EGR A Flow Insufficient Detected"),
+    ("P04DE", "Cold Start EGR A Flow Excessive Detected"),
+    ("P04DF", "EVAP System Purge Control Valve A Performance/Stuck Open"),
+    ("P04E0", "EVAP System Purge Control Valve A Stuck Closed"),
+    ("P04E1", "Crankcase Ventilation Hose Connection Sensor Circuit"),
+    ("P04E2", "Crankcase Ventilation Hose Connection Sensor Circuit Low"),
+    ("P04E3", "Crankcase Ventilation Hose Connection Sensor Circuit High"),
+    ("P04E4", "Crankcase Ventilation Hose Connection Sensor Circuit Intermittent/Erratic"),
+    ("P04E5", "EGR Temperature Sensor D Circuit"),
+    ("P04E6", "EGR Temperature Sensor D Circuit Range/Performance"),
+    ("P04E7", "EGR Temperature Sensor D Circuit Low"),
+    ("P04E8", "EGR Temperature Sensor D Circuit High"),
+    ("P04E9", "EGR Temperature Sensor D Circuit Intermittent/Erratic"),
+    ("P04EA", "EVAP System Small Leak Detected - Fuel Tank Side"),
+    ("P04EB", "EVAP System Small Leak Detected - Fresh Air Side"),
+    ("P04EC", "EVAP System Large Leak Detected - Fuel Tank Side"),
+    ("P04ED", "EVAP System Large Leak Detected - Fresh Air Side"),
+    ("P04EE", "EVAP System Very Small Leak Detected - Fuel Tank Side"),
+    ("P04EF", "EVAP System Very Small Leak Detected - Fresh Air Side"),
+    ("P04F0", "EVAP System High Load Purge Line A Performance"),
+    ("P04F1", "EVAP System Purge Line Performance"),
+    ("P04F2", "Catalyst Heater Supply Voltage Bank 1"),
+    ("P04F3", "Catalyst Heater Supply Voltage Bank 2"),
+    ("P04F4", "Catalyst Heater Circuit Low Bank 1"),
+    ("P04F5", "Catalyst Heater Circuit Low Bank 2"),
+    ("P04F6", "Catalyst Heater Circuit High Bank 1"),
+    ("P04F7", "Catalyst Heater Circuit High Bank 2"),
+    ("P04F8", "Catalyst Heater Circuit Intermittent Bank 1"),
+    ("P04F9", "Catalyst Heater Circuit Intermittent Bank 2"),
+    ("P04FA", "EGR A Control Temperature Too High"),
+    ("P04FB", "Crankcase Ventilation Hose Connection Sensor Range/Performance"),
+    ("P04FC", "Crankcase Ventilation System Performance"),
+    ("P04FD", "EGR Actuator A Control Processor Performance"),
+    ("P04FE", "Catalyst Heater Circuit Performance Bank 1"),
+    ("P04FF", "Catalyst Heater Circuit Performance Bank 2"),
     ("P0500", "Vehicle speed sensor malfunction"),
     ("P0501", "Vehicle Speed Sensor A Circuit Range/Performance"),
     ("P0502", "Vehicle Speed Sensor A Circuit Low"),
+    ("P0503", "Vehicle Speed Sensor A Circuit Intermittent/Erratic/High"),
+    ("P0504", "Brake Switch A/B Correlation"),
     ("P0505", "Idle control system malfunction"),
     ("P0506", "Idle control system RPM lower than expected"),
     ("P0507", "Idle control system RPM higher than expected"),
+    ("P0508", "Idle Air Control System Circuit Low"),
+    ("P0509", "Idle Air Control System Circuit High"),
+    ("P050A", "Cold Start Idle Control System Performance"),
+    ("P050B", "Cold Start Ignition Timing Performance"),
+    ("P050C", "Cold Start Engine Coolant Temperature Performance"),
+    ("P050D", "Cold Start Rough Idle"),
+    ("P050E", "Cold Start Engine Exhaust Temperature Too Low"),
+    ("P050F", "Brake Assist Vacuum Too Low"),
+    ("P0510", "Closed Throttle Position Switch"),
+    ("P0511", "Idle Air Control Circuit"),
+    ("P0512", "Starter Request Circuit"),
+    ("P0513", "Incorrect Immobilizer Key"),
+    ("P0514", "Battery Temperature Sensor Circuit Range/Performance"),
+    ("P0515", "Battery Temperature Sensor Circuit"),
+    ("P0516", "Battery Temperature Sensor Circuit Low"),
+    ("P0517", "Battery Temperature Sensor Circuit High"),
+    ("P0518", "Idle Air Control Circuit Intermittent"),
+    ("P0519", "Idle Air Control System Performance"),
+    ("P051A", "Crankcase Pressure Sensor A Circuit"),
+    ("P051B", "Crankcase Pressure Sensor A Circuit Range/Performance"),
+    ("P051C", "Crankcase Pressure Sensor A Circuit Low"),
+    ("P051D", "Crankcase Pressure Sensor A Circuit High"),
+    ("P051E", "Crankcase Pressure Sensor A Circuit Intermittent/Erratic"),
+    ("P051F", "PCV Filter Restriction"),
     ("P0520", "Engine Oil Pressure Sensor/Switch A Circuit"),
     ("P0521", "Engine Oil Pressure Sensor/Switch A Range/Performance"),
     ("P0522", "Engine Oil Pressure Sensor/Switch A Low"),
     ("P0523", "Engine Oil Pressure Sensor/Switch A High"),
+    ("P0524", "Engine Oil Pressure Too Low"),
+    ("P0525", "Cruise Control Servo Control Circuit Range/Performance"),
+    ("P0526", "Fan Speed Sensor Circuit"),
+    ("P0527", "Fan Speed Sensor Circuit Range/Performance"),
+    ("P0528", "Fan Speed Sensor Circuit No Signal"),
+    ("P0529", "Fan Speed Sensor Circuit Intermittent"),
     ("P0532", "A/C Refrigerant Pressure Sensor A Circuit Low"),
     ("P0533", "A/C Refrigerant Pressure Sensor A Circuit High"),
     ("P0560", "System voltage malfunction"),
@@ -1649,16 +1745,112 @@ const DTC_TR_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P04BD", "Yakıt Dolum Kapağı Kilit Kontrol Devresi Düşük"),
     ("P04BE", "Yakıt Dolum Kapağı Kilit Kontrol Devresi Yüksek"),
     ("P04BF", "Yakıt Dolum Kapağı Kilit Açma Kontrol Devresi/Açık Devre"),
+    ("P04C0", "Yakıt Dolum Kapağı Kilit Açma Kontrolü Aralık/Performans"),
+    ("P04C1", "Yakıt Dolum Kapağı Kilit Açma Kontrol Devresi Düşük"),
+    ("P04C2", "Yakıt Dolum Kapağı Kilit Açma Kontrol Devresi Yüksek"),
+    ("P04C3", "Yakıt Dolum Kapağı Kilit Konum Sensörü/Şalteri Devresi"),
+    ("P04C4", "Yakıt Dolum Kapağı Kilit Konum Sensörü/Şalteri Devresi Aralık/Performans"),
+    ("P04C5", "Yakıt Dolum Kapağı Kilit Konum Sensörü/Şalteri Devresi Düşük"),
+    ("P04C6", "Yakıt Dolum Kapağı Kilit Konum Sensörü/Şalteri Devresi Yüksek"),
+    ("P04C7", "Yakıt Dolum Kapağı Kilit Konum Sensörü/Şalteri Devresi Aralıklı/Düzensiz"),
+    ("P04C8", "Yakıt Dolum Kapağı Açma İsteği Sensörü/Şalteri Devresi"),
+    ("P04C9", "Yakıt Dolum Kapağı Açma İsteği Sensörü/Şalteri Performansı/Kapalı Takılı Kaldı"),
+    ("P04CA", "Yakıt Dolum Kapağı Açma İsteği Sensörü/Şalteri Devresi Düşük"),
+    ("P04CB", "Yakıt Dolum Kapağı Açma İsteği Sensörü/Şalteri Devresi Yüksek"),
+    ("P04CC", "Yakıt Dolum Kapağı Açma İsteği Sensörü/Şalteri Devresi Aralıklı/Düzensiz"),
+    ("P04CD", "Yakıt Dolum Kapağı Açma İsteği Sensörü/Şalteri Açık Takılı Kaldı"),
+    ("P04CE", "EGR Sıcaklık Sensörü C Devresi"),
+    ("P04CF", "EGR Sıcaklık Sensörü C Devresi Aralık/Performans"),
+    ("P04D0", "EGR Sıcaklık Sensörü C Devresi Düşük"),
+    ("P04D1", "EGR Sıcaklık Sensörü C Devresi Yüksek"),
+    ("P04D2", "EGR Sıcaklık Sensörü C Devresi Aralıklı/Düzensiz"),
+    ("P04D3", "Egzoz Freni Giriş Devresi"),
+    ("P04D4", "Egzoz Freni Giriş Devresi Aralık/Performans"),
+    ("P04D5", "Egzoz Freni Giriş Devresi Düşük"),
+    ("P04D6", "Egzoz Freni Giriş Devresi Yüksek"),
+    ("P04D7", "Egzoz Freni Giriş Devresi Aralıklı/Düzensiz"),
+    ("P04D8", "Kapalı Çevrim EGR Kontrolüne Giriş Süresi Aşırı Uzun"),
+    ("P04D9", "Kapalı Çevrim EGR Kontrolü Limitte - Akış Çok Düşük"),
+    ("P04DA", "Kapalı Çevrim EGR Kontrolü Limitte - Akış Çok Yüksek"),
+    ("P04DB", "Karter Havalandırma Sistemi Bağlantısı Kesik"),
+    ("P04DC", "Yakıt Dolum Kapağı Konum Sensörü/Şalteri Devresi Aralık/Performans"),
+    ("P04DD", "Soğuk Başlatma EGR A Yetersiz Akış Algılandı"),
+    ("P04DE", "Soğuk Başlatma EGR A Aşırı Akış Algılandı"),
+    ("P04DF", "EVAP Sistemi Purj Kontrol Valfi A Performans/Açık Takılı Kaldı"),
+    ("P04E0", "EVAP Sistemi Purj Kontrol Valfi A Kapalı Takılı Kaldı"),
+    ("P04E1", "Karter Havalandırma Hortumu Bağlantı Sensörü Devresi"),
+    ("P04E2", "Karter Havalandırma Hortumu Bağlantı Sensörü Devresi Düşük"),
+    ("P04E3", "Karter Havalandırma Hortumu Bağlantı Sensörü Devresi Yüksek"),
+    ("P04E4", "Karter Havalandırma Hortumu Bağlantı Sensörü Devresi Aralıklı/Düzensiz"),
+    ("P04E5", "EGR Sıcaklık Sensörü D Devresi"),
+    ("P04E6", "EGR Sıcaklık Sensörü D Devresi Aralık/Performans"),
+    ("P04E7", "EGR Sıcaklık Sensörü D Devresi Düşük"),
+    ("P04E8", "EGR Sıcaklık Sensörü D Devresi Yüksek"),
+    ("P04E9", "EGR Sıcaklık Sensörü D Devresi Aralıklı/Düzensiz"),
+    ("P04EA", "EVAP Sisteminde Küçük Kaçak Algılandı - Yakıt Tankı Tarafı"),
+    ("P04EB", "EVAP Sisteminde Küçük Kaçak Algılandı - Temiz Hava Tarafı"),
+    ("P04EC", "EVAP Sisteminde Büyük Kaçak Algılandı - Yakıt Tankı Tarafı"),
+    ("P04ED", "EVAP Sisteminde Büyük Kaçak Algılandı - Temiz Hava Tarafı"),
+    ("P04EE", "EVAP Sisteminde Çok Küçük Kaçak Algılandı - Temiz Hava Tarafı"),
+    ("P04EF", "EVAP Sisteminde Çok Küçük Kaçak Algılandı - Temiz Hava Tarafı"),
+    ("P04F0", "EVAP Sistemi Yüksek Yük Purj Hattı A Performansı"),
+    ("P04F1", "EVAP Sistemi Purj Hattı Performansı"),
+    ("P04F2", "Katalizör Isıtıcı Besleme Gerilimi Bank 1"),
+    ("P04F3", "Katalizör Isıtıcı Besleme Gerilimi Bank 2"),
+    ("P04F4", "Katalizör Isıtıcı Devresi Düşük Bank 1"),
+    ("P04F5", "Katalizör Isıtıcı Devresi Düşük Bank 2"),
+    ("P04F6", "Katalizör Isıtıcı Devresi Yüksek Bank 1"),
+    ("P04F7", "Katalizör Isıtıcı Devresi Yüksek Bank 2"),
+    ("P04F8", "Katalizör Isıtıcı Devresi Aralıklı Bank 1"),
+    ("P04F9", "Katalizör Isıtıcı Devresi Aralıklı Bank 2"),
+    ("P04FA", "EGR A Kontrolü Sıcaklığı Çok Yüksek"),
+    ("P04FB", "Karter Havalandırma Hortumu Bağlantı Sensörü Aralık/Performans"),
+    ("P04FC", "Karter Havalandırma Sistemi Performansı"),
+    ("P04FD", "EGR Aktüatörü A Kontrol İşlemcisi Performansı"),
+    ("P04FE", "Katalizör Isıtıcı Devresi Performansı Bank 1"),
+    ("P04FF", "Katalizör Isıtıcı Devresi Performansı Bank 2"),
     ("P0500", "Araç hız sensörü arızası"),
     ("P0501", "Araç Hız Sensörü A Devresi Aralık/Performans"),
     ("P0502", "Araç Hız Sensörü A Devresi Düşük"),
+    ("P0503", "Araç Hız Sensörü A Devresi Aralıklı/Düzensiz/Yüksek"),
+    ("P0504", "Fren Şalteri A/B Korelasyonu"),
     ("P0505", "Rölanti kontrol sistemi arızası"),
     ("P0506", "Rölanti kontrol sistemi devri beklenenden düşük"),
     ("P0507", "Rölanti kontrol sistemi devri beklenenden yüksek"),
+    ("P0508", "Rölanti Hava Kontrol Sistemi Devresi Düşük"),
+    ("P0509", "Rölanti Hava Kontrol Sistemi Devresi Yüksek"),
+    ("P050A", "Soğuk Başlatma Rölanti Kontrol Sistemi Performansı"),
+    ("P050B", "Soğuk Başlatma Ateşleme Zamanlaması Performansı"),
+    ("P050C", "Soğuk Başlatma Motor Soğutma Sıvısı Sıcaklığı Performansı"),
+    ("P050D", "Soğuk Başlatma Düzensiz Rölanti"),
+    ("P050E", "Soğuk Başlatma Egzoz Sıcaklığı Çok Düşük"),
+    ("P050F", "Fren Desteği Vakumu Çok Düşük"),
+    ("P0510", "Kapalı Gaz Kelebeği Konum Şalteri"),
+    ("P0511", "Rölanti Hava Kontrol Devresi"),
+    ("P0512", "Marş İsteği Devresi"),
+    ("P0513", "Yanlış İmmobilizer Anahtarı"),
+    ("P0514", "Akü Sıcaklık Sensörü Devresi Aralık/Performans"),
+    ("P0515", "Akü Sıcaklık Sensörü Devresi"),
+    ("P0516", "Akü Sıcaklık Sensörü Devresi Düşük"),
+    ("P0517", "Akü Sıcaklık Sensörü Devresi Yüksek"),
+    ("P0518", "Rölanti Hava Kontrol Devresi Aralıklı"),
+    ("P0519", "Rölanti Hava Kontrol Sistemi Performansı"),
+    ("P051A", "Karter Basınç Sensörü A Devresi"),
+    ("P051B", "Karter Basınç Sensörü A Devresi Aralık/Performans"),
+    ("P051C", "Karter Basınç Sensörü A Devresi Düşük"),
+    ("P051D", "Karter Basınç Sensörü A Devresi Yüksek"),
+    ("P051E", "Karter Basınç Sensörü A Devresi Aralıklı/Düzensiz"),
+    ("P051F", "PCV Filtresi Kısıtlı"),
     ("P0520", "Motor Yağ Basıncı Sensörü/Şalteri A Devresi"),
     ("P0521", "Motor Yağ Basıncı Sensörü/Şalteri A Aralık/Performans"),
     ("P0522", "Motor Yağ Basıncı Sensörü/Şalteri A Düşük"),
     ("P0523", "Motor Yağ Basıncı Sensörü/Şalteri A Yüksek"),
+    ("P0524", "Motor Yağ Basıncı Çok Düşük"),
+    ("P0525", "Hız Sabitleyici Servo Kontrol Devresi Aralık/Performans"),
+    ("P0526", "Fan Hız Sensörü Devresi"),
+    ("P0527", "Fan Hız Sensörü Devresi Aralık/Performans"),
+    ("P0528", "Fan Hız Sensörü Devresi Sinyal Yok"),
+    ("P0529", "Fan Hız Sensörü Devresi Aralıklı"),
     ("P0532", "A/C Soğutucu Akışkan Basınç Sensörü A Devresi Düşük"),
     ("P0533", "A/C Soğutucu Akışkan Basınç Sensörü A Devresi Yüksek"),
     ("P0560", "Sistem voltajı arızası"),
@@ -2289,17 +2481,107 @@ mod tests {
     }
 
     #[test]
+    fn turkish_covers_ninth_batch_from_obdex() {
+        // Ninth batch translated from OBDex (CC0) EN+DE titles.
+        assert!(describe("P04C0")
+            .unwrap()
+            .contains("Fuel Fill Door Unlock Control Range/Performance"));
+        assert!(describe_tr("P04C0")
+            .unwrap()
+            .contains("Yakıt Dolum Kapağı Kilit Açma Kontrolü Aralık/Performans"));
+        assert!(describe_tr("P04C3")
+            .unwrap()
+            .contains("Yakıt Dolum Kapağı Kilit Konum Sensörü/Şalteri Devresi"));
+        assert!(describe_tr("P04C9")
+            .unwrap()
+            .contains("Yakıt Dolum Kapağı Açma İsteği Sensörü/Şalteri Performansı/Kapalı Takılı Kaldı"));
+        assert!(describe_tr("P04CD")
+            .unwrap()
+            .contains("Yakıt Dolum Kapağı Açma İsteği Sensörü/Şalteri Açık Takılı Kaldı"));
+        assert!(describe_tr("P04CE")
+            .unwrap()
+            .contains("EGR Sıcaklık Sensörü C Devresi"));
+        assert!(describe_tr("P04D3")
+            .unwrap()
+            .contains("Egzoz Freni Giriş Devresi"));
+        assert!(describe("P04D8")
+            .unwrap()
+            .contains("Excessive Time To Enter Closed Loop EGR Control"));
+        assert!(describe_tr("P04D8")
+            .unwrap()
+            .contains("Kapalı Çevrim EGR Kontrolüne Giriş Süresi Aşırı Uzun"));
+        assert!(describe_tr("P04DB")
+            .unwrap()
+            .contains("Karter Havalandırma Sistemi Bağlantısı Kesik"));
+        assert!(describe_tr("P04DF")
+            .unwrap()
+            .contains("EVAP Sistemi Purj Kontrol Valfi A Performans/Açık Takılı Kaldı"));
+        assert!(describe_tr("P04E1")
+            .unwrap()
+            .contains("Karter Havalandırma Hortumu Bağlantı Sensörü Devresi"));
+        assert!(describe_tr("P04E5")
+            .unwrap()
+            .contains("EGR Sıcaklık Sensörü D Devresi"));
+        assert!(describe("P04EA")
+            .unwrap()
+            .contains("EVAP System Small Leak Detected - Fuel Tank Side"));
+        assert!(describe_tr("P04EA")
+            .unwrap()
+            .contains("EVAP Sisteminde Küçük Kaçak Algılandı - Yakıt Tankı Tarafı"));
+        assert!(describe_tr("P04EE")
+            .unwrap()
+            .contains("EVAP Sisteminde Çok Küçük Kaçak Algılandı - Temiz Hava Tarafı"));
+        assert!(describe_tr("P04F0")
+            .unwrap()
+            .contains("EVAP Sistemi Yüksek Yük Purj Hattı A Performansı"));
+        assert!(describe_tr("P04F2")
+            .unwrap()
+            .contains("Katalizör Isıtıcı Besleme Gerilimi Bank 1"));
+        assert!(describe_tr("P04F4")
+            .unwrap()
+            .contains("Katalizör Isıtıcı Devresi Düşük Bank 1"));
+        assert!(describe_tr("P04FA")
+            .unwrap()
+            .contains("EGR A Kontrolü Sıcaklığı Çok Yüksek"));
+        assert!(describe_tr("P04FD")
+            .unwrap()
+            .contains("EGR Aktüatörü A Kontrol İşlemcisi Performansı"));
+        assert!(describe("P0503")
+            .unwrap()
+            .contains("Vehicle Speed Sensor A Circuit Intermittent/Erratic/High"));
+        assert!(describe_tr("P0503")
+            .unwrap()
+            .contains("Araç Hız Sensörü A Devresi Aralıklı/Düzensiz/Yüksek"));
+        assert!(describe_tr("P0504").unwrap().contains("Fren Şalteri A/B Korelasyonu"));
+        assert!(describe_tr("P050D").unwrap().contains("Soğuk Başlatma Düzensiz Rölanti"));
+        assert!(describe_tr("P0513").unwrap().contains("Yanlış İmmobilizer Anahtarı"));
+        assert!(describe_tr("P051F").unwrap().contains("PCV Filtresi Kısıtlı"));
+        assert!(describe("P0524").unwrap().contains("Engine Oil Pressure Too Low"));
+        assert!(describe_tr("P0524").unwrap().contains("Motor Yağ Basıncı Çok Düşük"));
+        assert!(describe_tr("P0528")
+            .unwrap()
+            .contains("Fan Hız Sensörü Devresi Sinyal Yok"));
+        for code in [
+            "P04C2", "P04CB", "P04D2", "P04E9", "P04F9", "P0508", "P0510", "P0518",
+            "P051E", "P0527", "P0529",
+        ] {
+            assert!(describe(code).is_some(), "EN missing {code}");
+            assert!(describe_tr(code).is_some(), "TR missing {code}");
+        }
+    }
+
+    #[test]
     fn describe_tr_enriched_falls_back_to_obdex_title() {
         let db = crate::obdex::ObdexDb::parse_yaml(
-            "- code: P04C0\n  title:\n    en: Fuel Fill Door Unlock Control Range/Performance\n",
+            "- code: P052A\n  title:\n    en: Cold Start A Camshaft Position Timing Over-Advanced Bank 1\n",
         )
         .unwrap();
         // Built-in TR wins when present.
         assert!(describe_tr_enriched("P0301", Some(&db)).contains("Silindir"));
         // OBDex title used when no built-in TR translation exists.
         assert_eq!(
-            describe_tr_enriched("P04C0", Some(&db)),
-            "Fuel Fill Door Unlock Control Range/Performance"
+            describe_tr_enriched("P052A", Some(&db)),
+            "Cold Start A Camshaft Position Timing Over-Advanced Bank 1"
         );
         // Generic TR fallback without a database.
         assert!(describe_tr_enriched("P9999", None).contains("Güç"));
