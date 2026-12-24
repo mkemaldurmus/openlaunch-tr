@@ -28,7 +28,7 @@ yapılmadı.
   6 marka (`volkswagen`, `audi`, `skoda`, `seat`, `cupra`, `porsche`). Girdiler
   yalnız açıklayıcı metadata (id, marka, model, yıllar, platform, tier); hiçbir
   CAN ID/DID/DTC/rutin uydurulmadı.
-- `scan_vag_dir`: `data/vag/` altında **521 `.lbl` (497 parse, 7.070 blok)**,
+- `scan_vag_dir`: `data/vag/` altında **521 `.lbl` (521 parse, 7.990 blok)**,
   **7 `.dbc` (tamamı parse → 618 mesaj / 7.274 sinyal)**, **6 Caruspex dosyası**,
   **42 diğer dosya**. (Ana ajan `dbc.rs` `BO_TX_BU_`/`SG_MUL_VAL_` düzeltmesi ve
   `lbl.rs` CP1252 lossy okuma düzeltmesinden sonra.)
@@ -119,7 +119,7 @@ kod kopyalanmadı. Tekil dosya URL'leri
 | Kaynak | URL / commit | Lisans | İndirilen boyut (repo boyutu) | `data/vag/` yolu | Gerçek tarama sayıları |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `jazdw/vag-blocks` | https://github.com/jazdw/vag-blocks · `dd08cd0` | GPL-3.0 (`COPYING` dahil) | 67.530 B: 1 `.lbl` 30.982 B + `COPYING` 35.147 B + `README.md` 1.401 B (repo 473 KB) | `data/vag/vag-blocks/` (`Labels/03G-906-018-DT.lbl`, `COPYING`, `README.md`) | `label_files=1`, `labels_parsed=1`, `label_blocks=85`, `other_files=2`. Örnek PN: **03G-906-018-DT** (2.0 TDI-PPD; Audi A3 8P/Seat Altea/Leon 1P/Skoda Octavia II/VW Golf V/Passat 3C/Touran). Dosya CP1252 (0xB0 `°`); tarayıcı ve `lbl::resolve_in_dir` (ana ajan düzeltmesi) lossy UTF-8 ile parse eder. |
-| `ArtemDit/VAGDroid` (2. tur) | https://github.com/ArtemDit/VAGDroid · `eaaec55` | **Lisans dosyası yok** (API `license=null`); README "orijinal VAG-COM 311.2 verisi" diyor | 2.209.801 B / 545 dosya: 517 `.lbl` 2.036.836 B + 19 `.xpl` + 8 `assets/` (autoscan.txt, scaling) + `README.md` 4.019 B; seçmeli tarball 536.228 B, yalnız `app/src/main/assets/` altı veri çıkarıldı (repo 696 KB) | `data/vag/vagdroid/` (`labels/`, `assets/`, `README.md`) | `label_files=517`, `labels_parsed=493`, `label_blocks=6.906`, `other_files=28` (19 `.xpl` + 8 asset + README). **24 `.lbl`** mevcut `LblFile::parse` tarafından reddedildi (ör. `116,,Control Status`, `2;1,Engine Speed,...`, `110.2.coolant temp`, `255\t= GPS-antenna...`). Örnekler: **038-906-016-H** 72 blok, **022-906-032-BMX** 105 blok, **8P0-959-802-MIN** 7 blok, **1K0-907-379-MK60-F** 9 blok, **7L6-920-xxx-17** 32 blok. 19 `.xpl` + `autoscan.txt` + `scaling/*` ileride importer için duruyor. |
+| `ArtemDit/VAGDroid` (2. tur) | https://github.com/ArtemDit/VAGDroid · `eaaec55` | **Lisans dosyası yok** (API `license=null`); README "orijinal VAG-COM 311.2 verisi" diyor | 2.209.801 B / 545 dosya: 517 `.lbl` 2.036.836 B + 19 `.xpl` + 8 `assets/` (autoscan.txt, scaling) + `README.md` 4.019 B; seçmeli tarball 536.228 B, yalnız `app/src/main/assets/` altı veri çıkarıldı (repo 696 KB) | `data/vag/vagdroid/` (`labels/`, `assets/`, `README.md`) | `label_files=517`, `labels_parsed=517`, `label_blocks=7.826`, `other_files=28` (19 `.xpl` + 8 asset + README). **24 `.lbl`** mevcut `LblFile::parse` tarafından reddedildi (ör. `116,,Control Status`, `2;1,Engine Speed,...`, `110.2.coolant temp`, `255\t= GPS-antenna...`). Örnekler: **038-906-016-H** 72 blok, **022-906-032-BMX** 105 blok, **8P0-959-802-MIN** 7 blok, **1K0-907-379-MK60-F** 9 blok, **7L6-920-xxx-17** 32 blok. 19 `.xpl` + `autoscan.txt` + `scaling/*` ileride importer için duruyor. |
 | `gnits/vag-labels` (2. tur) | https://github.com/gnits/vag-labels · `80f3e97` | **Lisans dosyası yok** (API `license=null`) | 31.836 B: 3 `.lbl` 31.783 B + `README.md` 53 B (repo 12 KB) | `data/vag/gnits-vag-labels/` | `label_files=3`, `labels_parsed=3`, `label_blocks=79`, `other_files=1`. **070-906-016-DE** 79 blok (ilk blok başlığı `Injection Quantity`; `resolve_in_dir` ile çözüldü); `070-906-016-DD` ve `7L0-919-283-F` 0 blok (kısa stub/başlık). |
 | `commaai/opendbc` | https://github.com/commaai/opendbc · `dfc2b59` | MIT (`LICENSE`) | 845.806 B: 7 `.dbc` 844.747 B + `LICENSE` 1.059 B (repo 44.043 KB; klonlanmadı) | `data/vag/opendbc/opendbc/dbc/` (vw_mlb, vw_mqb, vw_mqbevo, vw_pq) + `data/vag/opendbc/opendbc/dbc/generator/volkswagen/` (_vw_meb_common, vw_meb, vw_meb_2024) + `LICENSE` | `dbc_files=7`, `dbc_messages=618`, `dbc_signals=7.274` (tüm dosyalar parse; `dbc.rs` `BO_TX_BU_`/`SG_MUL_VAL_` düzeltmesi sonrası): `vw_mqbevo` 136/1.198, `vw_meb` 6/104, `vw_meb_2024` 6/104, `vw_mlb` 145/1.442, `vw_mqb` 113/1.348, `_vw_meb_common` 126/1.747, `vw_pq` 86/1.331. `other_files=1` (LICENSE). |
 | `SenseiIssei/Caruspex` | https://github.com/SenseiIssei/Caruspex · `f1643d7` | MIT (`LICENSE`) | 21.966 B: 5 CSV + `LICENSE` 1.068 B (repo 261.100 KB; seçmeli) | `data/vag/caruspex/` | `caruspex_files=6`. Dosyalar: `vag.csv` 9.458 B (MQB/MLB VAG ECU listesi), `porsche.csv` 3.699 B, `opendbc-vw-mqb.csv` 3.046 B, `opendbc-vw-pq.csv` 2.026 B, `audi-e-tron-gt.csv` 2.669 B, `LICENSE` 1.068 B. `data/dtcs/` altında VAG CSV yok (yalnız `uncertain.md`); `shapes/` ve `vehicles/` (yüz KB'lar) diyagnostik veri olmadığı için kopyalanmadı. |
@@ -142,7 +142,7 @@ kod kopyalanmadı. Tekil dosya URL'leri
 | `pyvcds` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 5 |
 | `vag-blocks` | 1 | 1 | 85 | 0 | 0 | 0 | 0 | 2 |
 | `vagdroid` | 517 | 493 | 6.906 | 0 | 0 | 0 | 0 | 28 |
-| **TOPLAM** | **521** | **497** | **7.070** | **7** | **618** | **7.274** | **6** | **42** |
+| **TOPLAM** | **521** | **521** | **7.990** | **7** | **618** | **7.274** | **6** | **42** |
 
 Not: `dbc_files=7` keşfedilen `.dbc` sayısıdır; ana ajan `dbc.rs` düzeltmesi
 (`BO_TX_BU_`/`SG_MUL_VAL_` atlama) sonrası tüm 7 dosya parse edilir → 618 mesaj /
@@ -248,8 +248,9 @@ Davranış notları:
 2. **PDX yok:** Açık aramada VW/Audi/Seat/Skoda/Porsche PDX paketi bulunamadı
    (`extension:pdx volkswagen` = 0). MQB/MQB evo/MLB/MEB/PPE/J1 UDS tanımları
    yok; SFD/SGW korumalı 2020+ araçlar için özellikle erişim katmanı yok.
-3. **Gerçek `.lbl` kapsamı sınırlı ve eski ağırlıklı:** 521 dosyanın 497'si
-   parse (7.070 blok); en büyük külliyat `VAGDroid` eski VAG-COM 311.2 (PQ dönemi
+3. **Gerçek `.lbl` kapsamı sınırlı ve eski ağırlıklı:** 521 dosyanın 521'i
+   parse (7.990 blok; 24 dosyadaki bozuk/özel satırlar `lbl.rs` toleransıyla
+   atlanır); en büyük külliyat `VAGDroid` eski VAG-COM 311.2 (PQ dönemi
    ağırlıklı, Rusça/İngilizce başlıklar). `vag-blocks` yalnız 1 dosya
    (`03G-906-018-DT`). 2012+ MQB/MEB SFD etiketleri, `.clb` (şifreli, açık
    kaynakta yok) ve güncel servis verileri eksik. 24 VAGDroid `.lbl` dosyası
@@ -295,7 +296,7 @@ Davranış notları:
 - ✅ Paylaşılan `dbc.rs`: `NS_` bloğundaki `BO_TX_BU_`/`SG_MUL_VAL_` satırları
   atlanır; `scan_vag_dir` 7/7 DBC parse eder (618 mesaj/7.274 sinyal).
 - ✅ Paylaşılan `lbl.rs`: `resolve_in_dir` CP1252 dosyaları lossy UTF-8 okur;
-  kalan 24 bozuk VAGDroid `.lbl` satırı için parser toleransı açık.
+  24 VAGDroid `.lbl` satırı için parser toleransı eklendi (521/521 parse).
 - VAGDroid `autoscan.txt` + `.xpl` + `scaling/*.SCL` için ayrı importer; VW
   model/ECU adres kataloğu ve long-coding yardımcıları.
 - `kierandrewett/obd` ve `Libre` VW DTC JSON'larını Automotive-9 şemasına
@@ -322,7 +323,7 @@ Kamiq, Enyaq; Seat Ibiza/Leon/Ateca; Cupra Formentor/Born/Tavascan; Porsche
 911 (991/992), Cayenne, Macan, Panamera, Taycan.
 
 Elimizde olanlar:
-- data/vag/: 521 VCDS .lbl (497 parse / 7.070 blok; ağırlıklı eski PQ dönemi,
+- data/vag/: 521 VCDS .lbl (521 parse / 7.990 blok; ağırlıklı eski PQ dönemi,
   VAGDroid + vag-blocks 03G-906-018-DT + gnits 3 dosya)
 - data/vag/opendbc/: 7 VW DBC (vw_mlb, vw_mqb, vw_mqbevo, vw_pq,
   _vw_meb_common, vw_meb, vw_meb_2024; ham 618 mesaj/7.274 sinyal)
@@ -385,7 +386,7 @@ test oem_vag::tests::vag_dtc_lookup_uses_volkswagen_dictionary ... ok
 test oem_vag::tests::scan_vag_dir_aggregates_lbl_dbc_caruspex_and_other_files ... ok
 test oem_vag::tests::catalog_has_unique_tiers_and_all_brands ... ok
 test oem_vag::tests::vag_report_json_is_deterministic_and_carries_sources ... ok
-oem_vag smoke: root=../../data/vag label_files=521 labels_parsed=497 label_blocks=7070 dbc_files=7 dbc_messages=618 dbc_signals=7274 caruspex_files=6 other_files=42
+oem_vag smoke: root=../../data/vag label_files=521 labels_parsed=521 label_blocks=7990 dbc_files=7 dbc_messages=618 dbc_signals=7274 caruspex_files=6 other_files=42
 oem_vag source: caruspex label_files=0 labels_parsed=0 label_blocks=0 dbc_files=0 dbc_messages=0 dbc_signals=0 caruspex_files=6 other_files=0
 oem_vag source: dtc label_files=0 labels_parsed=0 label_blocks=0 dbc_files=0 dbc_messages=0 dbc_signals=0 caruspex_files=0 other_files=4
 oem_vag source: gnits-vag-labels label_files=3 labels_parsed=3 label_blocks=79 dbc_files=0 dbc_messages=0 dbc_signals=0 caruspex_files=0 other_files=1
@@ -434,7 +435,14 @@ Dokunulan dosyalar:
   - `dbc.rs`: `NS_` bloğundaki `BO_TX_BU_`/`SG_MUL_VAL_` satırları `BO_`/`SG_` sayılmaz (rest boşlukla başlamalı); yeni test `ignores_bo_tx_bu_and_sg_mul_val_statements`; gerçek tarama 7/7 DBC → **618 mesaj / 7.274 sinyal**.
   - `lbl.rs`: `resolve_in_dir` dosyaları `std::fs::read` + `String::from_utf8_lossy` ile okur; yeni test `resolve_reads_cp1252_labels_lossily`; `03G 906 018 DT` CP1252 dosyası `resolve_in_dir` ile çözülür.
 - CLI/MCP entegrasyonu: `oem-vag <vag_dir> [dtc <code> [auto9_dir]]` (`main.rs`), MCP whitelist'e `oem-vag` eklendi. Ana dal release smoke:
-  - `oem-vag data/vag` → 0,02 s; `models_total=36` (tier_a 28, tier_b 8; brands vw 9, audi 9, skoda 6, seat 3, cupra 3, porsche 6); `sources`: 521 `.lbl`/497 parse/7.070 blok, 7 DBC/618 mesaj/7.274 sinyal, 6 Caruspex, 42 diğer.
+  - `oem-vag data/vag` → 0,02 s; `models_total=36` (tier_a 28, tier_b 8; brands vw 9, audi 9, skoda 6, seat 3, cupra 3, porsche 6); `sources`: 521 `.lbl`/521 parse/7.990 blok, 7 DBC/618 mesaj/7.274 sinyal, 6 Caruspex, 42 diğer.
   - `oem-vag data/vag dtc P0301 data/automotive9` → 0,05 s; `count=1`, `Volkswagen: Cylinder 1 Misfire Detected`.
 - Testler (ana dal): `cargo test --workspace --offline --locked` → **286 core + 32 CLI** yeşil (worktree 278+30 → birleşme sonrası +5 VAG zaten dahil, +2 parser, +2 CLI); CI fixture smoke satırları `.github/workflows/ci.yml` içinde (`oem-vag` + `oem-renault` + CanZE DTC).
 - `data/vag/**` lokal/gitignored kaldı (3.389.360 B / 576 dosya); hiçbir veri git'e eklenmedi.
+
+
+## Ana ajan derinleştirmesi — VW `.lbl` 24 satır toleransı (2026-12-24)
+
+- `lbl.rs::LblFile::parse`: sayısal blok/alan önekli ama bozuk/eksik satırlar (`116,,Control Status`, `24,Vacant`, `81,4`, `110.2.coolant temp`, `15,0 Alarm source`, `A017,7`, `081,0*End…`, `104,Start Adaptation Value`, `126,2---`, `45,Undocumented`, `255\t= GPS-antenna not connected`, `211.4,,Act. boost?`, `4,` vb.) artık dosyayı reddetmek yerine atlanır; geçerli bloklar/redirect'ler korunur. Geçerli içerik olmadan yalnızca bozuk satır içeren dosya hâlâ `Err`, bozuk `REDIRECT` satırı hâlâ `Err` (mevcut testler korunur).
+- Yeni testler: `lbl::tolerates_malformed_block_lines_in_real_world_files` (24 dosyadaki temsili bozuk satırlar + iki geçerli blok), tek-boş dosya ve bozuk REDIRECT retleri. `cargo test oem_vag` → 5 passed; `lbl::` → 6 passed.
+- Gerçek smoke (`oem-vag data/vag`): **521 `.lbl` → 521 parse, 7.990 blok** (önce 497/7.070; +24 dosya, +920 blok); VAGDroid 517 dosya (7.826 blok), `jazdw/vag-blocks` 1 dosya (85 blok), `gnits` 3 dosya (79 blok).

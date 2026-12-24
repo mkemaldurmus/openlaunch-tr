@@ -82,9 +82,17 @@ pub struct LblFile {
 
 impl LblFile {
     /// Parse one `.lbl` document.
+    ///
+    /// Real-world label archives (especially legacy community dumps) contain
+    /// occasional malformed block lines such as `116,,Control Status`,
+    /// `24,Vacant`, `081,0*End …` or a bare `2`. Those lines are skipped so
+    /// one bad line does not reject an otherwise valid file. A file with no
+    /// valid blocks or redirects and at least one malformed block line is
+    /// still rejected, and malformed `REDIRECT` lines remain hard errors.
     pub fn parse(input: &str) -> Result<Self> {
         let mut blocks: Vec<LabelBlock> = Vec::new();
         let mut redirects: Vec<Redirect> = Vec::new();
+        let mut malformed = 0usize;
         for (idx, raw) in input.lines().enumerate() {
             let line_no = idx + 1;
             let line = raw.trim_start_matches('\u{feff}');
@@ -141,17 +149,18 @@ impl LblFile {
             let block_digits = block_str
                 .strip_prefix(['A', 'a'])
                 .unwrap_or(block_str);
-            let block: u16 = block_digits.parse().map_err(|_| {
-                Error::Protocol(format!("lbl line {line_no}: bad block number '{block_str}'"))
-            })?;
+            let Ok(block) = block_digits.parse::<u16>() else {
+                malformed += 1;
+                continue;
+            };
             let field_str = parts.get(1).copied().unwrap_or("");
-            let field: u8 = field_str.parse().map_err(|_| {
-                Error::Protocol(format!("lbl line {line_no}: bad field number '{field_str}'"))
-            })?;
+            let Ok(field) = field_str.parse::<u8>() else {
+                malformed += 1;
+                continue;
+            };
             if parts.len() < 3 {
-                return Err(Error::Protocol(format!(
-                    "lbl line {line_no}: missing label text"
-                )));
+                malformed += 1;
+                continue;
             }
             let mut extra: Vec<String> = parts[3..].iter().map(|s| s.to_string()).collect();
             while extra.last().is_some_and(|s| s.is_empty()) {
@@ -178,6 +187,11 @@ impl LblFile {
                     fields: vec![label_field],
                 });
             }
+        }
+        if blocks.is_empty() && redirects.is_empty() && malformed > 0 {
+            return Err(Error::Protocol(format!(
+                "lbl: no valid blocks or redirects ({malformed} malformed line(s) skipped)"
+            )));
         }
         Ok(LblFile { blocks, redirects })
     }
@@ -437,6 +451,48 @@ mod tests {
         let lbl = LblFile::parse("Some header text\n\n; comment\n").unwrap();
         assert!(lbl.blocks.is_empty());
         assert!(lbl.redirects.is_empty());
+    }
+
+    #[test]
+    fn tolerates_malformed_block_lines_in_real_world_files() {
+        // Representative malformed lines from the 24 rejected VAGDroid `.lbl`
+        // files; all are skipped while the surrounding valid blocks parse.
+        let text = "\
+; legacy label dump
+001,0,General
+001,1,Engine Speed
+116,,Control Status
+2
+24,Vacant
+81,4
+110.2.coolant temp
+15,0 Alarm source
+A017,7
+081,0*End of documented measuring blocks for this module.
+104,Start Adaptation Value
+126,2---
+45,Undocumented
+255\t= GPS-antenna not connected
+211.4,,Act. boost?
+142,2
+4,
+002,0,Second Block
+002,1,Coolant Temperature
+";
+        let lbl = LblFile::parse(text).unwrap();
+        assert_eq!(lbl.blocks.len(), 2);
+        assert_eq!(lbl.block(1).unwrap().title(), Some("General"));
+        assert_eq!(lbl.block(1).unwrap().text(1), Some("Engine Speed"));
+        assert_eq!(lbl.block(2).unwrap().title(), Some("Second Block"));
+        assert_eq!(lbl.block(2).unwrap().text(1), Some("Coolant Temperature"));
+        assert!(lbl.redirects.is_empty());
+
+        // A file with only malformed block lines is still rejected.
+        assert!(LblFile::parse("116,,Control Status\n").is_err());
+        assert!(LblFile::parse("24,Vacant\n").is_err());
+        assert!(LblFile::parse("81,4\n").is_err());
+        // Malformed REDIRECT lines remain hard errors even next to valid blocks.
+        assert!(LblFile::parse("001,0,Ok\nREDIRECT,only-target.LBL\n").is_err());
     }
 
     #[test]
