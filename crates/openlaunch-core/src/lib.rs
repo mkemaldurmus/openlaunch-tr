@@ -6,6 +6,7 @@ pub mod correlate;
 pub mod dbc;
 pub mod ddt4all;
 pub mod ddt4all_ecu;
+pub mod delphi_catalog;
 pub mod doip;
 pub mod dtc;
 pub mod dtc_resolver;
