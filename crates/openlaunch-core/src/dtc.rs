@@ -1291,6 +1291,62 @@ const DTC_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P06C5", "Cylinder 1 Glow Plug Incorrect"),
     ("P06C6", "Cylinder 2 Glow Plug Incorrect"),
     ("P06C7", "Cylinder 3 Glow Plug Incorrect"),
+    ("P06C8", "Cylinder 4 Glow Plug Incorrect"),
+    ("P06C9", "Cylinder 5 Glow Plug Incorrect"),
+    ("P06CA", "Cylinder 6 Glow Plug Incorrect"),
+    ("P06CB", "Cylinder 7 Glow Plug Incorrect"),
+    ("P06CC", "Cylinder 8 Glow Plug Incorrect"),
+    ("P06CD", "Cylinder 9 Glow Plug Incorrect"),
+    ("P06CE", "Cylinder 10 Glow Plug Incorrect"),
+    ("P06CF", "Cylinder 11 Glow Plug Incorrect"),
+    ("P06D0", "Cylinder 12 Glow Plug Incorrect"),
+    ("P06D1", "Internal Control Module Ignition Coil Control Performance"),
+    ("P06D2", "Sensor Reference Voltage E Circuit/Open"),
+    ("P06D3", "Sensor Reference Voltage E Circuit Low"),
+    ("P06D4", "Sensor Reference Voltage E Circuit High"),
+    ("P06D5", "Sensor Reference Voltage E Circuit Range/Performance"),
+    ("P06D6", "Sensor Reference Voltage F Circuit/Open"),
+    ("P06D7", "Sensor Reference Voltage F Circuit Low"),
+    ("P06D8", "Sensor Reference Voltage F Circuit High"),
+    ("P06D9", "Sensor Reference Voltage F Circuit Range/Performance"),
+    ("P06DA", "Engine Oil Pressure Control Circuit/Open"),
+    ("P06DB", "Engine Oil Pressure Control Circuit Low"),
+    ("P06DC", "Engine Oil Pressure Control Circuit High"),
+    ("P06DD", "Engine Oil Pressure Control Circuit Performance/Stuck Off"),
+    ("P06DE", "Engine Oil Pressure Control Circuit Stuck On"),
+    ("P06DF", "Glow Plug Control Module 1 Memory Checksum Error"),
+    ("P06E0", "Cylinder 11 Glow Plug Control Circuit Low"),
+    ("P06E1", "Cylinder 11 Glow Plug Control Circuit High"),
+    ("P06E2", "Cylinder 12 Glow Plug Control Circuit Low"),
+    ("P06E3", "Cylinder 12 Glow Plug Control Circuit High"),
+    ("P06E4", "Control Module Wake-up Circuit Performance"),
+    ("P06E5", "Glow Plug Control Module 1 Performance"),
+    ("P06E6", "Sensor Power Supply C Circuit/Open"),
+    ("P06E7", "Sensor Power Supply C Circuit Low"),
+    ("P06E8", "Sensor Power Supply C Circuit High"),
+    ("P06E9", "Engine Starter Performance"),
+    ("P06EA", "NOx Sensor Processor Performance Bank 1 Sensor 1"),
+    ("P06EB", "NOx Sensor Processor Performance Bank 1 Sensor 2"),
+    ("P06EC", "Fuel Injector Control Module Requested MIL Illumination"),
+    ("P06ED", "Engine RPM Output Circuit Low"),
+    ("P06EE", "Engine RPM Output Circuit High"),
+    ("P06EF", "Engine Restart Performance"),
+    ("P06F0", "Reductant Control Module Internal Temperature Sensor Circuit"),
+    ("P06F1", "Reductant Control Module Internal Temperature Sensor Range/Performance"),
+    ("P06F2", "Reductant Control Module Internal Temperature Sensor Circuit Low"),
+    ("P06F3", "Reductant Control Module Internal Temperature Sensor Circuit High"),
+    ("P06F4", "Stop-Start Mode Lamp Control Circuit"),
+    ("P06F5", "Glow Plug Control Module 2"),
+    ("P06F6", "Glow Plug Control Module 2 Control Circuit/Open"),
+    ("P06F7", "Glow Plug Control Module 2 Control Circuit Low"),
+    ("P06F8", "Glow Plug Control Module 2 Control Circuit High"),
+    ("P06F9", "Glow Plug Control Module 2 System Voltage"),
+    ("P06FA", "Glow Plug Control Module 2 Performance"),
+    ("P06FB", "Glow Plug Control Module 2 Memory Checksum Error"),
+    ("P06FC", "Glow Plug Control Module 2 to PCM Communication Circuit"),
+    ("P06FD", "Glow Plug Control Module 2 to PCM Communication Circuit Range/Performance"),
+    ("P06FE", "Cold Start Diesel Intake Air Flow Control Performance"),
+    ("P06FF", "Economy Mode Lamp Control Circuit"),
     ("P0700", "Transmission control system malfunction (MIL request)"),
     ("P0705", "Transmission range sensor circuit malfunction"),
     ("P0706", "Transmission Range Sensor A Circuit Range/Performance"),
@@ -2649,6 +2705,62 @@ const DTC_TR_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P06C5", "Silindir 1 Kızdırma Bujisi Hatalı"),
     ("P06C6", "Silindir 2 Kızdırma Bujisi Hatalı"),
     ("P06C7", "Silindir 3 Kızdırma Bujisi Hatalı"),
+    ("P06C8", "Silindir 4 Kızdırma Bujisi Hatalı"),
+    ("P06C9", "Silindir 5 Kızdırma Bujisi Hatalı"),
+    ("P06CA", "Silindir 6 Kızdırma Bujisi Hatalı"),
+    ("P06CB", "Silindir 7 Kızdırma Bujisi Hatalı"),
+    ("P06CC", "Silindir 8 Kızdırma Bujisi Hatalı"),
+    ("P06CD", "Silindir 9 Kızdırma Bujisi Hatalı"),
+    ("P06CE", "Silindir 10 Kızdırma Bujisi Hatalı"),
+    ("P06CF", "Silindir 11 Kızdırma Bujisi Hatalı"),
+    ("P06D0", "Silindir 12 Kızdırma Bujisi Hatalı"),
+    ("P06D1", "Kontrol Modülü Dahili Ateşleme Bobini Kontrol Performansı"),
+    ("P06D2", "Sensör Referans Gerilimi E Devresi/Açık Devre"),
+    ("P06D3", "Sensör Referans Gerilimi E Devresi Düşük"),
+    ("P06D4", "Sensör Referans Gerilimi E Devresi Yüksek"),
+    ("P06D5", "Sensör Referans Gerilimi E Devresi Aralık/Performans"),
+    ("P06D6", "Sensör Referans Gerilimi F Devresi/Açık Devre"),
+    ("P06D7", "Sensör Referans Gerilimi F Devresi Düşük"),
+    ("P06D8", "Sensör Referans Gerilimi F Devresi Yüksek"),
+    ("P06D9", "Sensör Referans Gerilimi F Devresi Aralık/Performans"),
+    ("P06DA", "Motor Yağ Basıncı Kontrol Devresi/Açık Devre"),
+    ("P06DB", "Motor Yağ Basıncı Kontrol Devresi Düşük"),
+    ("P06DC", "Motor Yağ Basıncı Kontrol Devresi Yüksek"),
+    ("P06DD", "Motor Yağ Basıncı Kontrol Devresi Performans/Sürekli Kapalı"),
+    ("P06DE", "Motor Yağ Basıncı Kontrol Devresi Sürekli Açık"),
+    ("P06DF", "Kızdırma Bujisi Kontrol Modülü 1 Bellek Sağlama Toplamı Hatası"),
+    ("P06E0", "Silindir 11 Kızdırma Bujisi Kontrol Devresi Düşük"),
+    ("P06E1", "Silindir 11 Kızdırma Bujisi Kontrol Devresi Yüksek"),
+    ("P06E2", "Silindir 12 Kızdırma Bujisi Kontrol Devresi Düşük"),
+    ("P06E3", "Silindir 12 Kızdırma Bujisi Kontrol Devresi Yüksek"),
+    ("P06E4", "Kontrol Modülü Uyandırma Devresi Performansı"),
+    ("P06E5", "Kızdırma Bujisi Kontrol Modülü 1 Performansı"),
+    ("P06E6", "Sensör Güç Beslemesi C Devresi/Açık Devre"),
+    ("P06E7", "Sensör Güç Beslemesi C Devresi Düşük"),
+    ("P06E8", "Sensör Güç Beslemesi C Devresi Yüksek"),
+    ("P06E9", "Motor Marş Performansı"),
+    ("P06EA", "NOx Sensörü İşlemci Performansı Bank 1 Sensör 1"),
+    ("P06EB", "NOx Sensörü İşlemci Performansı Bank 1 Sensör 2"),
+    ("P06EC", "Yakıt Enjektörü Kontrol Modülü Tarafından İstenen Arıza Lambası Yakma"),
+    ("P06ED", "Motor Devri Çıkış Devresi Düşük"),
+    ("P06EE", "Motor Devri Çıkış Devresi Yüksek"),
+    ("P06EF", "Motor Yeniden Başlatma Performansı"),
+    ("P06F0", "İndirgeyici Kontrol Modülü Dahili Sıcaklık Sensörü Devresi"),
+    ("P06F1", "İndirgeyici Kontrol Modülü Dahili Sıcaklık Sensörü Aralık/Performans"),
+    ("P06F2", "İndirgeyici Kontrol Modülü Dahili Sıcaklık Sensörü Devresi Düşük"),
+    ("P06F3", "İndirgeyici Kontrol Modülü Dahili Sıcaklık Sensörü Devresi Yüksek"),
+    ("P06F4", "Durdur-Başlat Modu Lamba Kontrol Devresi"),
+    ("P06F5", "Kızdırma Bujisi Kontrol Modülü 2"),
+    ("P06F6", "Kızdırma Bujisi Kontrol Modülü 2 Kontrol Devresi/Açık Devre"),
+    ("P06F7", "Kızdırma Bujisi Kontrol Modülü 2 Kontrol Devresi Düşük"),
+    ("P06F8", "Kızdırma Bujisi Kontrol Modülü 2 Kontrol Devresi Yüksek"),
+    ("P06F9", "Kızdırma Bujisi Kontrol Modülü 2 Sistem Gerilimi"),
+    ("P06FA", "Kızdırma Bujisi Kontrol Modülü 2 Performansı"),
+    ("P06FB", "Kızdırma Bujisi Kontrol Modülü 2 Bellek Sağlama Toplamı Hatası"),
+    ("P06FC", "Kızdırma Bujisi Kontrol Modülü 2 - PCM İletişim Devresi"),
+    ("P06FD", "Kızdırma Bujisi Kontrol Modülü 2 - PCM İletişim Devresi Aralık/Performans"),
+    ("P06FE", "Soğuk Marş Dizel Emme Hava Akışı Kontrol Performansı"),
+    ("P06FF", "Ekonomi Modu Lamba Kontrol Devresi"),
     ("P0700", "Şanzıman kontrol sistemi arızası (MIL isteği)"),
     ("P0705", "Şanzıman konum sensörü devresi arızası"),
     ("P0706", "Şanzıman Menzil Sensörü A Devresi Aralık/Performans"),
@@ -3696,6 +3808,21 @@ mod tests {
         assert!(describe_tr("P06C7")
             .unwrap()
             .contains("Silindir 3 Kızdırma Bujisi Hatalı"));
+        assert!(describe("P06C8")
+            .unwrap()
+            .contains("Cylinder 4 Glow Plug Incorrect"));
+        assert!(describe_tr("P06C8")
+            .unwrap()
+            .contains("Silindir 4 Kızdırma Bujisi Hatalı"));
+        assert!(describe_tr("P06DD")
+            .unwrap()
+            .contains("Motor Yağ Basıncı Kontrol Devresi Performans/Sürekli Kapalı"));
+        assert!(describe("P06FF")
+            .unwrap()
+            .contains("Economy Mode Lamp Control Circuit"));
+        assert!(describe_tr("P06FF")
+            .unwrap()
+            .contains("Ekonomi Modu Lamba Kontrol Devresi"));
         for code in [
             "P0669", "P0674", "P068F", "P0695", "P0699", "P06A2", "P06AC", "P06B2",
             "P06B7", "P06C0",
@@ -3708,14 +3835,14 @@ mod tests {
     #[test]
     fn describe_tr_enriched_falls_back_to_obdex_title() {
         let db = crate::obdex::ObdexDb::parse_yaml(
-            "- code: P06C8\n  title:\n    en: Cylinder 4 Glow Plug Incorrect\n",
+            "- code: P2ABC\n  title:\n    en: Cylinder 4 Glow Plug Incorrect\n",
         )
         .unwrap();
         // Built-in TR wins when present.
         assert!(describe_tr_enriched("P0301", Some(&db)).contains("Silindir"));
         // OBDex title used when no built-in TR translation exists.
         assert_eq!(
-            describe_tr_enriched("P06C8", Some(&db)),
+            describe_tr_enriched("P2ABC", Some(&db)),
             "Cylinder 4 Glow Plug Incorrect"
         );
         // Generic TR fallback without a database.

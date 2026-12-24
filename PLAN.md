@@ -72,7 +72,7 @@ milestone and keep the numbers honest.
 | `uds.rs` | `UdsClient` (used by every command/scanner), sessions, SecurityAccess + custom key deriver, DID read/write, DTC records, routines; `DtcRecord` with snapshot/extended + OBDex fields |
 | `sim.rs` | `MockTransport`: 10 brands × 8–9 ECUs, session/security gating (seed `12 34 56 78`, key `B7 6E F3 22`), writable DID `F199`, 21 routines, 12 signal DIDs with tick drift, OBD handler (39 Mode 01 PIDs, Mode 06 table), synthetic `0x21 61` record (79.95 %) |
 | `obd.rs` | SAE J1979 client: Modes 01/02/03/04/07/09/0A, PID table/decoders, supported-PID bitmap walk, readiness, freeze frame, VIN/CalID/CVN; Mode $06 fixed-point codec; `PendingMonitor` (Mode 07 baseline + new-code diff) |
-| `dtc.rs` | SAE J2012 + UDS 3-byte DTC codecs; EN table (1313 codes) + TR table (1313 codes, set-equality + sorted tested); `describe_tr_enriched` (builtin TR → OBDex EN title → generic TR); FTB names EN/TR |
+| `dtc.rs` | SAE J2012 + UDS 3-byte DTC codecs; EN table (1369 codes) + TR table (1369 codes, set-equality + sorted tested); `describe_tr_enriched` (builtin TR → OBDex EN title → generic TR); FTB names EN/TR |
 | `actuation.rs` | 10 actuators via UDS `0x2F` IO control |
 | `battery.rs` | Guided 4-step battery/alternator test over OBD PID `0x42` (rest / crank min / idle charge / loaded charge; generic 12 V thresholds; verdict + notes) |
 | `provenance.rs` | Unconfirmed-data markers: `Simulator` / `Vehicle` / `Imported` with `unconfirmed()` + note; wired into health JSON/HTML and imported-data CLI outputs |
@@ -208,7 +208,7 @@ milestone and keep the numbers honest.
 - [x] Brand packs 10 brands × 8–9 ECUs; VIN autoscan; ECU sweep; DID-range
       scan; auto-VIN WMI/model-year decode + `identify`.
 - [x] Health report JSON + printable HTML; DTC snapshot/extended; TR/EN DTC
-      descriptions (1313 builtin, OBDex fallback); OBD section with Mode $06.
+      descriptions (1369 builtin, OBDex fallback); OBD section with Mode $06.
 - [x] 21 guided service functions + 10 actuation tests.
 - [x] Guided 4-step battery/alternator test (`battery-test`, PID `0x42`);
       simulator's PID `0x42` cycles a 12-sample profile (12.6 / 9.8 / 14.2
@@ -225,6 +225,20 @@ milestone and keep the numbers honest.
       "auto9:<Manufacturer>"`, builtin/OBDex fallback korunur) ve `dtc-code`
       (`auto9_matches` + `dtc_source`). Fixture testleri + gerçek veri lokal
       smoke (10 marka / 31.268 kod; P1172, 00003, GM P2453).
+- [x] Turkish DTC table expanded to 1369 builtin codes (fourteenth batch of
+      56 from OBDex EN+DE: cylinder 4–12 glow plug incorrect, internal control
+      module ignition coil control performance, sensor reference voltages
+      E/F, engine oil pressure control circuit open/low/high/performance-stuck
+      off/stuck on, glow plug control module 1 memory checksum error,
+      cylinder 11/12 glow plug control low/high, control module wake-up
+      performance, glow plug control module 1 performance, sensor power supply
+      C open/low/high, engine starter/restart performance, NOx sensor processor
+      bank 1 sensors 1–2, fuel injector control module requested MIL, engine
+      RPM output low/high, reductant control module internal temperature
+      sensor circuit/range/low/high, stop-start mode lamp control, glow plug
+      control module 2 (circuit open/low/high, system voltage, performance,
+      checksum, PCM communication circuit/range), cold start diesel intake
+      air flow control performance, economy mode lamp control circuit).
 - [x] Turkish DTC table expanded to 1313 builtin codes (thirteenth batch of
       96 from OBDex EN+DE: intake manifold tuning valve bank 2 high, control
       module internal temperature sensor A, cylinder 1–12 glow plug control/
@@ -755,7 +769,7 @@ from `ucukertz/x431-to-csv` (MIT, © 2025 ucukertz).
 | :--- | :--- | :--- |
 | Multi-brand auto-scan (UDS + OBD + KWP) | ✅ have | 10 brand packs, sweep, identify, dual-bus |
 | DTC read/clear, freeze frames, snapshots, Mode $06 | ✅ have | UDS/OBD/KWP; clear sim-only in real mode |
-| DTC descriptions EN + TR + guided causes | 🟡 partial | 1313 builtin TR (13 batches from OBDex EN+DE); OBDex fallback gives EN title; 8,220 OBDex codes not fully translated |
+| DTC descriptions EN + TR + guided causes | 🟡 partial | 1369 builtin TR (14 batches from OBDex EN+DE); OBDex fallback gives EN title; 8,164 OBDex codes not fully translated |
 | Automotive-9 OEM DTC dictionaries | ✅ done | `data/automotive9/` 10 marka: 31.272 ham → **31.268 normalize tekil kod** (4 atlandı); `automotive9.rs` + CLI `automotive9` + resolver `--auto9` (`dtc_source:"auto9:<Manufacturer>"`); fixture testleri + lokal smoke |
 | Live data: signals, OBD PIDs, imported signals, graphing | ✅ have | batch reads + JSONL logs; embedded web canvas chart (`collectSeries`/`renderChart`) draws samples arrays (obd-live, live, live-file/obdb/odx) with per-series scale + legend |
 | Special/guided functions | 🟡 partial | 21 builtin + imported ddt4all/ODX routines + guided 4-step battery/alternator test; no verified OEM-brand routines beyond pack |
@@ -870,10 +884,9 @@ from `ucukertz/x431-to-csv` (MIT, © 2025 ucukertz).
      donanım doğrulaması (`BLOCKED-HARDWARE`).
    - **Marka kapısı:** tüm deep search + entegrasyon + eksik raporu bitmeden sonraki markaya geçilmez; eksik kalırsa ikinci tur arama → hâlâ yoksa kullanıcıya deep-search prompt'u (`BLOCKED-USER-SEARCH`).
    - Paralel araştırma şeritleri/subagent'lar serbest; entegrasyon/test/commit/CI ana ajanda seri.
-1. **OBDex Turkish expansion** (medium, incremental; 1313 done, 8,220 to go)
+1. **OBDex Turkish expansion** (medium, incremental; 1369 done, 8,164 to go)
    - Grow builtin TR table in batches from OBDex EN+DE context; keep EN/TR
-     set-equality + sorted tests. Next batches: P06C8+ / P06Cx–P06Fx
-     (control module I/O, transmission/electrical), P07xx transmission,
+     set-equality + sorted tests. Next batches: P07xx transmission,
      P21xx–P2xxx powertrain, B/C/U body/chassis/network codes. Optional `tr`
      field in OBDex importer when local YAML has one.
 2. **KWP1281 real KKL serial link** (medium; hardware-dependent)
@@ -1051,7 +1064,7 @@ was downloaded this session.
 | Faz 1: OBDb CC BY-SA attribution + contact notice | ✅ done | README + PLAN data ledger; OBDb notice preserved in `obdb` output |
 | Faz 2: 3-tier corporate-family DTC resolver (brand → family → OBDex) with source label | ✅ done | `dtc_resolver.rs` + `--dtc-table`; family chains; `dtc_tier`/`dtc_source` in `read-dtc`/`dtc-info`/`kwp-dtc` |
 | Faz 2: OBDex causes/symptoms/flags in CLI/web | ✅ done | `obdex` JSON object in `read-dtc`/`dtc-info`, health guide lines |
-| Faz 2: OBDex `tr` key with EN+DE context | 🟡 partial | `obdex.rs` parses optional `tr` title/description and the resolver prefers it; 1313 builtin TR codes translated so far |
+| Faz 2: OBDex `tr` key with EN+DE context | 🟡 partial | `obdex.rs` parses optional `tr` title/description and the resolver prefers it; 1369 builtin TR codes translated so far |
 | Faz 2: Automotive-9/dtc-codes or kierandrewett/obd data | ✅ Automotive-9 done (WP1/WP2) | 2026-12-24 user decision: personal/noncommercial → kullanıldı. `Automotive-9` (GitLab `GhostTypes/dtc-codes`, no license, 10 marka / 31.272 ham → 31.268 normalize tekil kod) → lokal `data/automotive9/` + `automotive9.rs` + CLI `automotive9` + resolver `--auto9`; `kierandrewett/obd` (MIT 7.2 MB) WP4 taraması |
 | Faz 2: ddt4all OEM catalog/search engine (WP3) | ✅ done | `oem.rs`: cached index (`oem-stats`: 185 proje / 5.673 ECU + 5.673 `db.json` manifesti / 4.137.982 istek), 179 araç kataloğu (`brands`/`identify`/`health --oem-dir`), **165/179 araç manifest ile bağlı**, guided OEM rutinleri + simülatör testi, MCP whitelist (cache yazmaz); testler 273 core + 30 CLI |
 | Faz 2/6: WP4 marka derinliği — 15/15 grup: Renault/Dacia + VW + Stellantis + GM + Hyundai + Toyota + Mercedes + BMW + Honda + Mitsubishi + Nissan + Lada + Global #15a + Rising #15b + EV #14 + Ford | 🟡 partial (Tier A sim ✅; ECU/ODX/DTC promptları) | `oem_renault.rs`: 78 model (23 A + 55 B, 149/149 kod), 23/23 Tier A `ImportedTransport` sim doğrulandı, CanZE parser (4 araç/1.065 alan/3.456 DTC), OBDb/Caruspex özeti; `oem_vag.rs`: 36 model (28 A + 8 B), `data/vag` 521 `.lbl`/497 parse/7.070 blok, 7 DBC/618 mesaj/7.274 sinyal, 9.137 VW DTC; `oem_stellantis.rs`: 50 model (30 A + 20 B, 13 marka), `data/stellantis` 555 dosya/14,40 MiB: 9 DBC/273 mesaj/1.200 sinyal, 111 OBDb repo/16.774 komut/28.581 sinyal, 37 DTC JSON, PyPSADiag 53 ECU JSON, Fiat/AlfaRomeo/Chrysler/GM DTC; `oem_ford.rs`: 22 model (12 A + 10 B), `data/ford` 11 DBC/993 mesaj/7.954 sinyal, 22 OBDb repo/5.016 komut/5.477 sinyal, 7 DTC JSON, 3.315 Ford DTC; `oem_gm.rs`: 30 model (11 A + 19 B; Opel/Vauxhall/Chevrolet/Cadillac/GMC/Buick), `data/gm` 289 dosya/6,09 MiB: 12 DBC/855 mesaj/6.894 sinyal, 65 OBDb repo/11.209 komut/12.919 sinyal, 6 DTC JSON, GM 5.323 DTC; `oem_hyundai.rs`: 37 model (22 A + 15 B; Hyundai 16, Kia 13, Genesis 8), `data/hyundai` 415 dosya/10,37 MiB: 15 DBC/856 mesaj/6.427 sinyal, 72 OBDb repo/5.392 komut/33.420 sinyal, 6 DTC JSON; `oem_toyota.rs`: 28 model (14 A + 14 B; Toyota 16, Lexus 9, Daihatsu 3), `data/toyota` 454 dosya/13,95 MiB: 13 DBC/368 mesaj/2.447 sinyal, 92 OBDb repo/17.289 komut/43.356 sinyal, 5 DTC JSON, PID CSV'leri; `oem_mercedes.rs`: 22 model (11 A + 11 B; mercedes-benz 19, smart 1, maybach 2), ddt4all 6/6 proje (737 atama/724 tekil dosya; 5/5 bağlı model sim doğrulandı), `data/mercedes` 221 dosya/1,64 MiB: 1 DBC/16 mesaj/97 sinyal, 48 OBDb repo/699 komut/1.461 sinyal, 3 Caruspex, 4 DTC JSON; `oem_bmw.rs`: 28 model (15 A + 13 B; BMW 19, MINI 5, Rolls-Royce 4), `data/bmw` 274 dosya/10,89 MiB: 1 DBC/326 mesaj/165 sinyal, 58 OBDb repo/18.144 komut/24.626 sinyal, 8 Caruspex, 8 DTC JSON; `oem_honda.rs`: 26 model (12 A + 14 B; Honda 20, Acura 6), `data/honda` 217 dosya/3,16 MiB: 32 DBC/119 mesaj/684 sinyal, 40 OBDb repo/2.679 komut/5.822 sinyal, 8 Caruspex, 4 DTC JSON; `oem_mitsubishi.rs`: 18 model (11 A + 7 B), `data/mitsubishi` 175 dosya/1,78 MiB: 5 DBC/120 mesaj/454 sinyal, 15 OBDb repo/898 komut/2.420 sinyal, 5 Caruspex, 2 DTC JSON; `oem_nissan.rs`: 47 model (15 A + 32 B; Nissan 37, Infiniti 7, Datsun 3), 22 ddt4all kodu → 20 bağlı model (1.208 tekil dosya; 18/20 sim doğrulandı), `data/nissan` 200 dosya/3,22 MiB: 4 DBC/45 mesaj/210 sinyal, 45 OBDb repo/4.896 komut/7.571 sinyal, 5 Caruspex, 7 DTC JSON; `oem_lada.rs`: 19 model (10 A + 9 B), 5 ddt4all projesi (299 atama/208 dosya; 4/5 bağlı model sim doğrulandı), `data/lada` 8 dosya/0,23 MiB (2 DTC JSON/CarLab VAZ); `oem_global.rs` (#15a): 49 model (37 A + 12 B; 7 marka), `data/global` 372 dosya/9,53 MiB: 25 DBC/1.672 mesaj/37.603 sinyal, 72 OBDb repo/7.192 komut/10.540 sinyal, 29 Caruspex, 10 DTC JSON; `oem_rising.rs` (#15b): 46 model (26 A + 20 B; 7 marka), `data/rising` 198 dosya/2,77 MiB: 7 DBC/163 mesaj/1.064 sinyal, 34 OBDb repo/1.674 komut/2.596 sinyal, 18 Caruspex, 2 DTC JSON; `oem_ev.rs` (#14): 11 model (5 A + 6 B; Tata 4, Renault 3, Nissan 4), `data/ev` 90 dosya/2,83 MiB: 6 DBC/181 mesaj/1.147 sinyal, 3 OBDb dosyası/345 komut/676 sinyal/428 batarya sinyali, 2 PID CSV/29 satır, 14 Caruspex, 8 DTC JSON; Automotive-9 BMW 4.781 + Honda 365 + Mitsubishi 3.998 + Nissan 3.409 DTC; `docs/gaps_{renault,vag,stellantis,gm,hyundai,toyota,mercedes,bmw,honda,mitsubishi,nissan,lada,global,rising,ev,ford}.md` + deep-search promptları; `dbc.rs` NS_ + `lbl.rs` CP1252 düzeltmeleri; testler **366 core + 46 CLI** |
@@ -1149,7 +1162,7 @@ yüzdeler:** `VEHICLE_COVERAGE.md`.
 | Ortak motor düzeltmeleri | `dbc.rs` `BO_TX_BU_`/`SG_MUL_VAL_` atlama (7/7 VW DBC parse), `lbl.rs` CP1252 lossy okuma (`03G 906 018 DT` çözülür) |
 | Mevcut statik paketler | 10 marka × 8–9 ECU: `renault, fiat, ford, vag, hyundai, kia, toyota, opel, bmw, mercedes` |
 | Rehberli fonksiyon / actuation | 21 guided + 10 actuation + battery test; ddt4all/ODX rutinleri `--ecu-file` ile |
-| DTC | OBDex 9.533 (EN/TR builtin 1313); Automotive-9 10 marka: 31.272 ham → 31.268 normalize tekil kod; `automotive9` CLI + resolver `--auto9` |
+| DTC | OBDex 9.533 (EN/TR builtin 1369); Automotive-9 10 marka: 31.272 ham → 31.268 normalize tekil kod; `automotive9` CLI + resolver `--auto9` |
 | Diğer hazır | OBDb Leaf, ODX/PDX, `.lbl` parser, `.x431` reader, MCP, 16 seedkey, SA2 VM |
 
 ### 10.3 Ara hedef A — Tüm marka grupları hedef tablosu
