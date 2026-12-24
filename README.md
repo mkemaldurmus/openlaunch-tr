@@ -788,6 +788,32 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp1281-clear vag           
 cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp1281-clear vag --mode real # blocked
 ```
 
+### VCDS `.lbl` label files (blocks, fields, REDIRECT chains)
+
+`lbl.rs` parses Ross-Tech VCDS label files (`.lbl`/`.LBL`): `;` comments,
+measurement blocks (`BBB,F,Text[,extra…]` with `F=0` block title and
+`1..=N` field labels; extra columns such as sensor ids and `Range:` notes
+kept as `extra`) and adaptation channels (`A`-prefixed block numbers).
+`REDIRECT,<target>,<pattern>[,<pattern>…]` lines are parsed; patterns
+without `-` match the part-number suffix (e.g. `BH`), wildcard-free
+patterns match the full normalized part number, `?` matches one character
+and `*` any run. `resolve_in_dir(dir, part_number, address)` searches
+`<PN>.LBL` first, then the generic `<PN without suffix>.LBL`, then
+`<first two chars>-<address>.LBL` when an address is supplied, and follows
+matching redirects up to 10 hops with cycle detection (missing redirect
+targets and cycles are errors; when no pattern matches the file's own
+blocks apply). `lbl <labels_dir> <part_number> [address]` resolves a
+label file and emits its blocks/fields/redirects as JSON. Verified against
+a real GPL-3.0 VCDS label file (`jazdw/vag-blocks` `03G-906-018-DT.lbl`,
+local-only download): 85 blocks (69 measuring, 16 adaptation), and a
+generic-file redirect to it matched via a real `REDIRECT` pattern; the
+in-tree tests use fixtures only.
+
+```sh
+cargo run -p openlaunch-cli --bin openlaunch-cli -- lbl path/to/labels "03G 906 018 DT"
+cargo run -p openlaunch-cli --bin openlaunch-cli -- lbl path/to/labels "1J0 919 837 B" 17
+```
+
 ### 3-tier DTC resolver (brand → corporate family → generic)
 
 `dtc_resolver.rs` resolves a DTC description in three tiers and always

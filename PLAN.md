@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 240 core + 22 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 244 core + 23 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 
@@ -85,6 +85,7 @@ milestone and keep the numbers honest.
 | `obdb.rs` | OBDb signalset importer (Mode $22 + any-mode `request_payload`/`read_live_command`, bit signals, `battery_signals`, `live_command_matching`) |
 | `obdex.rs` | OBDex enriched YAML importer + lookup (9,533 entries) |
 | `odx.rs` | ODX-D importer: base/ECU variants (parent refs, NOT-INHERITED lists, `flatten_variant`), DATA-OBJECT-PROP (LINEAR + TEXTTABLE compu, units), requests/responses/services, payload builder, `decode_service_response` (TEXTTABLE labels, truncated-response prefix rule), `run_service` guided execution, routine extraction, `parse_dir` (unpacked `.pdx`) + `parse_pdx` (system `unzip`) |
+| `lbl.rs` | VCDS `.lbl` parser (blocks/fields/extra columns, adaptation `A`-blocks, `REDIRECT` lines), `normalize_part_number`, `pattern_matches` (`?`/`*`, suffix vs full PN), `resolve_in_dir` (specific → generic → `XX-addr` fallback, chains ≤10 hops, cycle/missing-target errors) |
 
 ### CLI surface (see `USAGE` in `crates/openlaunch-cli/src/main.rs`)
 
@@ -103,7 +104,7 @@ milestone and keep the numbers honest.
 - KWP: `kwp-start`, `kwp-dtc`, `kwp-live`, `kwp-clear`.
 - Imported data: `service-catalog`, `run-file`, `function-file`, `live-file`,
   `obdb`, `live-obdb`, `obdex`, `ddt4all-list`, `ddt4all-ecus`, `ddt4all-ecu`,
-  `ecu-index`, `odx`, `live-odx`, `run-odx`.
+  `ecu-index`, `odx`, `live-odx`, `run-odx`, `lbl <dir> <part_number> [address]`.
 - Macros: `macro` (`macros/{oil_reset,coding_write,obd_read,routine_echo}.json`).
 - DoIP: `doip-info`.
 - Security: `seedkeys`, `seedkey`.
@@ -260,6 +261,16 @@ milestone and keep the numbers honest.
       the real `somersault` sample (lazy: 6 services after excluding
       `do_backward_flips`/`set_operation_params`; assiduous: 9 services
       incl. `headstand`).
+- [x] VCDS `.lbl` label-file parser + REDIRECT chains (`lbl.rs`, TDD):
+      blocks/fields/extra columns, `A`-prefixed adaptation blocks, `;`
+      comments, BOM, malformed-line errors; `normalize_part_number` and
+      wildcard/suffix/full-PN `pattern_matches`; `resolve_in_dir` lookup
+      order specific → generic → `<2 chars>-<address>.LBL`, matching
+      redirect chains (cycle/missing-target/deep-chain errors). CLI `lbl
+      <dir> <part-number> [address]` JSON. Verified against a real GPL-3.0
+      VCDS label (`jazdw/vag-blocks` `03G-906-018-DT.lbl`, local-only):
+      85 blocks (69 measuring, 16 adaptation) and redirect from generic
+      `03G-906-018.LBL` via `BMN` → real DT file.
 - [x] ODX-D depth: TEXTTABLE compu-methods (raw ranges → labels, applied as
       `text` in `run-odx`/`live-odx` via `decode_service_response`, verified
       on the `park/reverse/drive` fixture and the simulator 0x2002 raw 129 →
@@ -392,7 +403,7 @@ v04.04 headers, filter format cross-checked against MIT-licensed
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
 cd openlaunch-tr
-cargo test --workspace --offline --locked          # 187 core + 18 CLI tests
+cargo test --workspace --offline --locked          # 244 core + 23 CLI tests
 cargo build --workspace --release --offline --locked
 ./target/release/openlaunch-cli brands
 ./target/release/openlaunch-cli seedkey vw-sa2 1a1b1c1d 6802814993a55a55aa4a05878105952668058249845aa5aa558703f7806a4c
@@ -402,6 +413,7 @@ cargo build --workspace --release --offline --locked
 ./target/release/openlaunch-cli obdb data/obdb/nissan-leaf.json
 ./target/release/openlaunch-cli odx /tmp/opencode/odx-fixture.odx-d
 ./target/release/openlaunch-cli run-odx /tmp/opencode/odx-fixture.odx-d renault 0 read_rpm
+./target/release/openlaunch-cli lbl /tmp/opencode/vag-blocks-labels "03G 906 018 DT"
 git push origin main
 gh run list --limit 2 && gh run watch <run-id> --exit-status
 ```
@@ -421,12 +433,12 @@ simulator subset, the VW/Audi SA2 seed-key VM, the Torque equation
 evaluator, the read-only DBC decoder, the UDS robustness work (NRC 0x78
 pending, session/SecurityAccess restore after reset), the 3-tier DTC
 resolver, the hidden-signal correlation tool, ODX variant inheritance /
-truncation and the third TR DTC batch (353 builtin codes) are done. Next
-from §9/P0: **.lbl parser** (VCDS label files with REDIRECT chains), then
-remaining items (ODX DTC-DOP, further TR batches, Automotive-9 data after
-license check, `.x431` import, optional MCP endpoint); each with TDD red →
-green, simulator/fixture smoke, README + CI updates, commit+push, and
-both-OS CI verification. Everything P1 waits on physical hardware.
+truncation, the third TR DTC batch (353 builtin codes) and the VCDS `.lbl`
+parser with `REDIRECT` chains are done. Next from §9/P0: **another TR DTC
+batch**, then remaining items (ODX DTC-DOP, Automotive-9 data after license
+check, `.x431` import, optional MCP endpoint); each with TDD red → green,
+simulator/fixture smoke, README + CI updates, commit+push, and both-OS CI
+verification. Everything P1 waits on physical hardware.
 
 ---
 
@@ -453,7 +465,7 @@ was downloaded this session.
 | Faz 2: Automotive-9/dtc-codes or kierandrewett/obd data | ❌ open | licenses unverified → do not import until checked |
 | Faz 3: UDS robustness — NRC 0x78 pending, session restore after reset, hooks | ✅ done | `uds.rs`: 0x78 awaited (max 64), 0x7F/0x33 → restore remembered session + SecurityAccess → one retry; reset→write flow verified on simulator |
 | Faz 3: SAE J1979-2 (OBD on UDS) auto-detect | ❌ open | OBDb Mode-$22 importer is partial groundwork |
-| Faz 3: KWP1281 + .lbl parser | 🟡 partial | KWP1281 simulator subset + CLI done; real KKL serial link and `.lbl` parser open |
+| Faz 3: KWP1281 + .lbl parser | 🟡 partial | KWP1281 simulator subset + CLI done; VCDS `.lbl` parser with `REDIRECT` chains + `lbl` CLI done (`lbl.rs`, verified on real label file); real KKL serial link open |
 | Faz 3: Ford MS-CAN module scan | 🟡 partial | MS-CAN range sweep (`--bus auto`, 0x700–0x77F) + STP53; no named BCM/IPC/APIM/HVAC/DSM/PAM profiles |
 | Faz 3: multi-ECU response separation | ❌ open | single-responder reads only (never merges frames, but no multi-ECU collector API) |
 | Faz 4: VW/Audi SA2 bytecode VM | ✅ done | `sa2.rs` + `seedkey vw-sa2`, upstream vectors verified |

@@ -106,6 +106,7 @@ flags:\n\
   --dtc-table <file>     brand/family DTC table JSON for the 3-tier resolver (read-dtc/dtc-info/kwp-dtc)\n\
   obdex <path> [code]    look up one OBDex entry, or summarize the database\n\
   odx <file|dir|pdx> [variant]                       summarize an ODX-D database or a flattened variant (inheritance/exclusions)\n\
+  lbl <labels_dir> <part_number> [address]           resolve a VCDS .lbl label file (REDIRECT chains, blocks/fields)\n\
   live-odx <file> <brand> <ecu_index> [service] [samples]  live-read ODX service signals via batch 0x22\n\
   run-odx <file> <brand> <ecu_index> <service> [start|stop|results|template]  execute an ODX service guided\n\
   --iso9141              KWP commands speak ISO 9141-2 (ATSP3 / sim iso9141 mode)\n\
@@ -3894,6 +3895,85 @@ fn run(parsed: &Parsed) -> Result<String> {
                 routines.join(",")
             ))
         }
+        "lbl" => {
+            use openlaunch_core::lbl::resolve_in_dir;
+            let dir = args
+                .get(1)
+                .ok_or_else(|| Error::Protocol("lbl needs a label directory".into()))?;
+            let part_number = args
+                .get(2)
+                .ok_or_else(|| Error::Protocol("lbl needs a part number".into()))?;
+            let address = args.get(3).map(|s| s.as_str());
+            let r = resolve_in_dir(dir, part_number, address)?;
+            let blocks: Vec<String> = r
+                .label
+                .blocks
+                .iter()
+                .map(|b| {
+                    let fields: Vec<String> = b
+                        .fields
+                        .iter()
+                        .map(|f| {
+                            let extra: Vec<String> =
+                                f.extra.iter().map(|e| format!("\"{}\"", esc(e))).collect();
+                            format!(
+                                "{{\"field\":{},\"text\":\"{}\",\"extra\":[{}]}}",
+                                f.field,
+                                esc(&f.text),
+                                extra.join(",")
+                            )
+                        })
+                        .collect();
+                    format!(
+                        "{{\"block\":{},\"adaptation\":{},\"title\":{},\"fields\":[{}],\"summary\":\"{}\"}}",
+                        b.block,
+                        b.adaptation,
+                        match b.title() {
+                            Some(t) => format!("\"{}\"", esc(t)),
+                            None => "null".to_string(),
+                        },
+                        fields.join(","),
+                        esc(&b.summary())
+                    )
+                })
+                .collect();
+            let redirects: Vec<String> = r
+                .label
+                .redirects
+                .iter()
+                .map(|rd| {
+                    let pats: Vec<String> = rd
+                        .patterns
+                        .iter()
+                        .map(|p| format!("\"{}\"", esc(p)))
+                        .collect();
+                    format!(
+                        "{{\"target\":\"{}\",\"patterns\":[{}]}}",
+                        esc(&rd.target),
+                        pats.join(",")
+                    )
+                })
+                .collect();
+            let chain: Vec<String> = r.chain.iter().map(|c| format!("\"{}\"", esc(c))).collect();
+            Ok(format!(
+                "{{\"command\":\"lbl\",\"dir\":\"{}\",\"part_number\":\"{}\",\"address\":{},\"file\":\"{}\",\"suffix\":{},\"redirected\":{},\"chain\":[{}],\"blocks\":[{}],\"redirects\":[{}]}}",
+                esc(dir),
+                esc(part_number),
+                match address {
+                    Some(a) => format!("\"{}\"", esc(a)),
+                    None => "null".to_string(),
+                },
+                esc(&r.file),
+                match &r.suffix {
+                    Some(s) => format!("\"{}\"", esc(s)),
+                    None => "null".to_string(),
+                },
+                r.redirected,
+                chain.join(","),
+                blocks.join(","),
+                redirects.join(",")
+            ))
+        }
         "live-odx" => {
             let path = args
                 .get(1)
@@ -5232,6 +5312,51 @@ mod tests {
             assert!(out.contains("9.80"), "{out}");
             assert!(out.contains("\"voltage\":12.60"), "{out}");
         }
+    }
+
+    #[test]
+    fn lbl_resolve_cli() {
+        let dir = std::env::temp_dir().join(format!("openlaunch-cli-lbl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("038-906-019.LBL"),
+            "001,0,Base\n001,1,Engine Speed,(G28),Range: 0...6800 RPM\nREDIRECT,038-906-019-130.LBL,BH,BP ; ASZ\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("038-906-019-130.LBL"),
+            "001,0,ASZ 130HP\nA001,0,Adapt\nA001,1,Injection Quantity\n",
+        )
+        .unwrap();
+        let d = dir.to_string_lossy().to_string();
+
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec!["lbl".into(), d.clone(), "038 906 019 BH".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"redirected\":true"), "{out}");
+        assert!(out.contains("\"file\":\"038-906-019-130.LBL\""), "{out}");
+        assert!(
+            out.contains("\"chain\":[\"038-906-019.LBL\",\"038-906-019-130.LBL\"]"),
+            "{out}"
+        );
+        assert!(out.contains("\"suffix\":\"BH\""), "{out}");
+        assert!(out.contains("\"title\":\"ASZ 130HP\""), "{out}");
+        assert!(out.contains("\"adaptation\":true"), "{out}");
+        assert!(out.contains("\"text\":\"Injection Quantity\""), "{out}");
+
+        // Non-matching suffix keeps the generic file's own blocks.
+        parsed.args = vec!["lbl".into(), d.clone(), "038 906 019 ZZ".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"redirected\":false"), "{out}");
+        assert!(out.contains("\"file\":\"038-906-019.LBL\""), "{out}");
+        assert!(out.contains("\"summary\":\"Base: Engine Speed\""), "{out}");
+        assert!(out.contains("\"extra\":[\"(G28)\",\"Range: 0...6800 RPM\"]"), "{out}");
+
+        // Unknown part number errors.
+        parsed.args = vec!["lbl".into(), d.clone(), "999 999 999 ZZ".into()];
+        assert!(run(&parsed).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
