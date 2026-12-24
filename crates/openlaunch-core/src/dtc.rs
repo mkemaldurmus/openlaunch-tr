@@ -877,13 +877,109 @@ const DTC_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P0527", "Fan Speed Sensor Circuit Range/Performance"),
     ("P0528", "Fan Speed Sensor Circuit No Signal"),
     ("P0529", "Fan Speed Sensor Circuit Intermittent"),
+    ("P052A", "Cold Start A Camshaft Position Timing Over-Advanced Bank 1"),
+    ("P052B", "Cold Start A Camshaft Position Timing Over-Retarded Bank 1"),
+    ("P052C", "Cold Start A Camshaft Position Timing Over-Advanced Bank 2"),
+    ("P052D", "Cold Start A Camshaft Position Timing Over-Retarded Bank 2"),
+    ("P052E", "PCV Regulator Valve Performance"),
+    ("P052F", "Glow Plug Control Module 1 System Voltage"),
+    ("P0530", "A/C Refrigerant Pressure Sensor A Circuit"),
+    ("P0531", "A/C Refrigerant Pressure Sensor A Circuit Range/Performance"),
     ("P0532", "A/C Refrigerant Pressure Sensor A Circuit Low"),
     ("P0533", "A/C Refrigerant Pressure Sensor A Circuit High"),
+    ("P0534", "A/C Refrigerant Charge Loss"),
+    ("P0535", "A/C Evaporator Temperature Sensor Circuit"),
+    ("P0536", "A/C Evaporator Temperature Sensor Circuit Range/Performance"),
+    ("P0537", "A/C Evaporator Temperature Sensor Circuit Low"),
+    ("P0538", "A/C Evaporator Temperature Sensor Circuit High"),
+    ("P0539", "A/C Evaporator Temperature Sensor Circuit Intermittent"),
+    ("P053A", "PCV Heater A Control Circuit/Open"),
+    ("P053B", "PCV Heater A Control Circuit Low"),
+    ("P053C", "PCV Heater A Control Circuit High"),
+    ("P053D", "PCV Heater A Performance"),
+    ("P053E", "Crankcase Pressure Too High"),
+    ("P053F", "Cold Start Fuel Pressure Performance Bank 1"),
+    ("P0540", "Intake Air Heater A Circuit"),
+    ("P0541", "Intake Air Heater A Circuit Low"),
+    ("P0542", "Intake Air Heater A Circuit High"),
+    ("P0543", "Intake Air Heater A Circuit Open"),
+    ("P0544", "Exhaust Gas Temperature Sensor Circuit Bank 1 Sensor 1"),
+    ("P0545", "Exhaust Gas Temperature Sensor Circuit Low Bank 1 Sensor 1"),
+    ("P0546", "Exhaust Gas Temperature Sensor Circuit High Bank 1 Sensor 1"),
+    ("P0547", "Exhaust Gas Temperature Sensor Circuit Bank 2 Sensor 1"),
+    ("P0548", "Exhaust Gas Temperature Sensor Circuit Low Bank 2 Sensor 1"),
+    ("P0549", "Exhaust Gas Temperature Sensor Circuit High Bank 2 Sensor 1"),
+    ("P054A", "Cold Start B Camshaft Position Timing Over-Advanced Bank 1"),
+    ("P054B", "Cold Start B Camshaft Position Timing Over-Retarded Bank 1"),
+    ("P054C", "Cold Start B Camshaft Position Timing Over-Advanced Bank 2"),
+    ("P054D", "Cold Start B Camshaft Position Timing Over-Retarded Bank 2"),
+    ("P054E", "Idle Control System Fuel Quantity Lower Than Expected"),
+    ("P054F", "Idle Control System Fuel Quantity Higher Than Expected"),
+    ("P0550", "Power Steering Pressure Sensor/Switch Circuit"),
+    ("P0551", "Power Steering Pressure Sensor/Switch Circuit Range/Performance"),
+    ("P0552", "Power Steering Pressure Sensor/Switch Circuit Low"),
+    ("P0553", "Power Steering Pressure Sensor/Switch Circuit High"),
+    ("P0554", "Power Steering Pressure Sensor/Switch Circuit Intermittent"),
+    ("P0555", "Brake Booster Pressure Sensor Circuit"),
+    ("P0556", "Brake Booster Pressure Sensor Circuit Range/Performance"),
+    ("P0557", "Brake Booster Pressure Sensor Circuit Low"),
+    ("P0558", "Brake Booster Pressure Sensor Circuit High"),
+    ("P0559", "Brake Booster Pressure Sensor Circuit Intermittent"),
+    ("P055A", "Engine Oil Pressure Sensor/Switch B Circuit"),
+    ("P055B", "Engine Oil Pressure Sensor/Switch B Range/Performance"),
+    ("P055C", "Engine Oil Pressure Sensor/Switch B Low"),
+    ("P055D", "Engine Oil Pressure Sensor/Switch B High"),
+    ("P055E", "Oxygen Sensor Control Module System Voltage"),
+    ("P055F", "Engine Oil Pressure Out of Range"),
     ("P0560", "System voltage malfunction"),
     ("P0561", "System Voltage Unstable"),
     ("P0562", "System voltage low"),
     ("P0563", "System voltage high"),
+    ("P0564", "Cruise Control Multi-Function Input A Circuit"),
+    ("P0565", "Cruise Control On Signal"),
+    ("P0566", "Cruise Control Off Signal"),
+    ("P0567", "Cruise Control Resume Signal"),
+    ("P0568", "Cruise Control Set Signal"),
+    ("P0569", "Cruise Control Coast Signal"),
+    ("P056A", "Cruise Control Increase Distance Signal"),
+    ("P056B", "Cruise Control Decrease Distance Signal"),
+    ("P056C", "Cruise Control Cancel Signal"),
+    ("P056D", "Reductant Control Module System Voltage"),
+    ("P056E", "Cold Start Turbocharger/Supercharger Boost Control A Performance"),
+    ("P056F", "Cold Start Turbocharger/Supercharger Boost Control B Performance"),
+    ("P0570", "Cruise Control Accelerate Signal"),
     ("P0571", "Brake switch A circuit malfunction"),
+    ("P0572", "Brake Switch A Circuit Low"),
+    ("P0573", "Brake Switch A Circuit High"),
+    ("P0574", "Cruise Control System Vehicle Speed Too High"),
+    ("P0575", "Cruise Control Input Circuit"),
+    ("P0576", "Cruise Control Input Circuit Low"),
+    ("P0577", "Cruise Control Input Circuit High"),
+    ("P0578", "Cruise Control Multi-Function Input A Circuit Stuck"),
+    ("P0579", "Cruise Control Multi-Function Input A Circuit Range/Performance"),
+    ("P057A", "Brake Pedal Position Sensor A Circuit/Open"),
+    ("P057B", "Brake Pedal Position Sensor A Circuit Range/Performance"),
+    ("P057C", "Brake Pedal Position Sensor A Circuit Low"),
+    ("P057D", "Brake Pedal Position Sensor A Circuit High"),
+    ("P057E", "Brake Pedal Position Sensor A Circuit Intermittent/Erratic"),
+    ("P057F", "Battery A State of Charge Performance"),
+    ("P0580", "Cruise Control Multi-Function Input A Circuit Low"),
+    ("P0581", "Cruise Control Multi-Function Input A Circuit High"),
+    ("P0582", "Cruise Control Vacuum Control Circuit/Open"),
+    ("P0583", "Cruise Control Vacuum Control Circuit Low"),
+    ("P0584", "Cruise Control Vacuum Control Circuit High"),
+    ("P0585", "Cruise Control Multi-Function Input A/B Correlation"),
+    ("P0586", "Cruise Control Vent Control Circuit/Open"),
+    ("P0587", "Cruise Control Vent Control Circuit Low"),
+    ("P0588", "Cruise Control Vent Control Circuit High"),
+    ("P0589", "Cruise Control Multi-Function Input B Circuit"),
+    ("P058A", "Battery Monitor Module Performance"),
+    ("P058B", "Battery Monitor Module Current Monitoring Performance"),
+    ("P058C", "Battery Monitor Module Temperature Monitoring Performance"),
+    ("P058D", "Battery Monitor Module Voltage Monitoring Performance"),
+    ("P058E", "Battery Monitor Module Temperature Too High"),
+    ("P058F", "Battery Monitor Module Temperature Too Low"),
+    ("P0590", "Cruise Control Multi-Function Input B Circuit Stuck"),
     ("P0600", "Serial communication link malfunction"),
     ("P0601", "Internal control module memory check sum error"),
     ("P0602", "Control Module Programming Error"),
@@ -1851,13 +1947,109 @@ const DTC_TR_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P0527", "Fan Hız Sensörü Devresi Aralık/Performans"),
     ("P0528", "Fan Hız Sensörü Devresi Sinyal Yok"),
     ("P0529", "Fan Hız Sensörü Devresi Aralıklı"),
+    ("P052A", "Soğuk Başlatma A Eksantrik Mili Konum Zamanlaması Aşırı Erken Bank 1"),
+    ("P052B", "Soğuk Başlatma A Eksantrik Mili Konum Zamanlaması Aşırı Geç Bank 1"),
+    ("P052C", "Soğuk Başlatma A Eksantrik Mili Konum Zamanlaması Aşırı Erken Bank 2"),
+    ("P052D", "Soğuk Başlatma A Eksantrik Mili Konum Zamanlaması Aşırı Geç Bank 2"),
+    ("P052E", "PCV Düzenleyici Valf Performansı"),
+    ("P052F", "Kızdırma Bujisi Kontrol Modülü 1 Sistem Gerilimi"),
+    ("P0530", "A/C Soğutucu Akışkan Basınç Sensörü A Devresi"),
+    ("P0531", "A/C Soğutucu Akışkan Basınç Sensörü A Devresi Aralık/Performans"),
     ("P0532", "A/C Soğutucu Akışkan Basınç Sensörü A Devresi Düşük"),
     ("P0533", "A/C Soğutucu Akışkan Basınç Sensörü A Devresi Yüksek"),
+    ("P0534", "A/C Soğutucu Akışkan Şarj Kaybı"),
+    ("P0535", "A/C Evaporatör Sıcaklık Sensörü Devresi"),
+    ("P0536", "A/C Evaporatör Sıcaklık Sensörü Devresi Aralık/Performans"),
+    ("P0537", "A/C Evaporatör Sıcaklık Sensörü Devresi Düşük"),
+    ("P0538", "A/C Evaporatör Sıcaklık Sensörü Devresi Yüksek"),
+    ("P0539", "A/C Evaporatör Sıcaklık Sensörü Devresi Aralıklı"),
+    ("P053A", "PCV Isıtıcı A Kontrol Devresi/Açık Devre"),
+    ("P053B", "PCV Isıtıcı A Kontrol Devresi Düşük"),
+    ("P053C", "PCV Isıtıcı A Kontrol Devresi Yüksek"),
+    ("P053D", "PCV Isıtıcı A Performansı"),
+    ("P053E", "Karter Basıncı Çok Yüksek"),
+    ("P053F", "Soğuk Başlatma Yakıt Basıncı Performansı Bank 1"),
+    ("P0540", "Emme Havası Isıtıcısı A Devresi"),
+    ("P0541", "Emme Havası Isıtıcısı A Devresi Düşük"),
+    ("P0542", "Emme Havası Isıtıcısı A Devresi Yüksek"),
+    ("P0543", "Emme Havası Isıtıcısı A Devresi Açık"),
+    ("P0544", "Egzoz Gazı Sıcaklık Sensörü Devresi Bank 1 Sensör 1"),
+    ("P0545", "Egzoz Gazı Sıcaklık Sensörü Devresi Düşük Bank 1 Sensör 1"),
+    ("P0546", "Egzoz Gazı Sıcaklık Sensörü Devresi Yüksek Bank 1 Sensör 1"),
+    ("P0547", "Egzoz Gazı Sıcaklık Sensörü Devresi Bank 2 Sensör 1"),
+    ("P0548", "Egzoz Gazı Sıcaklık Sensörü Devresi Düşük Bank 2 Sensör 1"),
+    ("P0549", "Egzoz Gazı Sıcaklık Sensörü Devresi Yüksek Bank 2 Sensör 1"),
+    ("P054A", "Soğuk Başlatma B Eksantrik Mili Konum Zamanlaması Aşırı Erken Bank 1"),
+    ("P054B", "Soğuk Başlatma B Eksantrik Mili Konum Zamanlaması Aşırı Geç Bank 1"),
+    ("P054C", "Soğuk Başlatma B Eksantrik Mili Konum Zamanlaması Aşırı Erken Bank 2"),
+    ("P054D", "Soğuk Başlatma B Eksantrik Mili Konum Zamanlaması Aşırı Geç Bank 2"),
+    ("P054E", "Rölanti Kontrol Sistemi Yakıt Miktarı Beklenenden Düşük"),
+    ("P054F", "Rölanti Kontrol Sistemi Yakıt Miktarı Beklenenden Yüksek"),
+    ("P0550", "Hidrolik Direksiyon Basınç Sensörü/Şalteri Devresi"),
+    ("P0551", "Hidrolik Direksiyon Basınç Sensörü/Şalteri Devresi Aralık/Performans"),
+    ("P0552", "Hidrolik Direksiyon Basınç Sensörü/Şalteri Devresi Düşük"),
+    ("P0553", "Hidrolik Direksiyon Basınç Sensörü/Şalteri Devresi Yüksek"),
+    ("P0554", "Hidrolik Direksiyon Basınç Sensörü/Şalteri Devresi Aralıklı"),
+    ("P0555", "Fren Desteği Basınç Sensörü Devresi"),
+    ("P0556", "Fren Desteği Basınç Sensörü Devresi Aralık/Performans"),
+    ("P0557", "Fren Desteği Basınç Sensörü Devresi Düşük"),
+    ("P0558", "Fren Desteği Basınç Sensörü Devresi Yüksek"),
+    ("P0559", "Fren Desteği Basınç Sensörü Devresi Aralıklı"),
+    ("P055A", "Motor Yağ Basıncı Sensörü/Şalteri B Devresi"),
+    ("P055B", "Motor Yağ Basıncı Sensörü/Şalteri B Aralık/Performans"),
+    ("P055C", "Motor Yağ Basıncı Sensörü/Şalteri B Düşük"),
+    ("P055D", "Motor Yağ Basıncı Sensörü/Şalteri B Yüksek"),
+    ("P055E", "Oksijen Sensörü Kontrol Modülü Sistem Gerilimi"),
+    ("P055F", "Motor Yağ Basıncı Aralık Dışında"),
     ("P0560", "Sistem voltajı arızası"),
     ("P0561", "Sistem Gerilimi Kararsız"),
     ("P0562", "Sistem voltajı düşük"),
     ("P0563", "Sistem voltajı yüksek"),
+    ("P0564", "Hız Sabitleyici Çok Fonksiyonlu Giriş A Devresi"),
+    ("P0565", "Hız Sabitleyici Açma Sinyali"),
+    ("P0566", "Hız Sabitleyici Kapatma Sinyali"),
+    ("P0567", "Hız Sabitleyici Devam Ettirme Sinyali"),
+    ("P0568", "Hız Sabitleyici Ayarlama Sinyali"),
+    ("P0569", "Hız Sabitleyici Yavaşlama (Coast) Sinyali"),
+    ("P056A", "Hız Sabitleyici Mesafe Artırma Sinyali"),
+    ("P056B", "Hız Sabitleyici Mesafe Azaltma Sinyali"),
+    ("P056C", "Hız Sabitleyici İptal Sinyali"),
+    ("P056D", "Redüktan (AdBlue) Kontrol Modülü Sistem Gerilimi"),
+    ("P056E", "Soğuk Başlatma Turbo/Süperşarj Basınç Kontrolü A Performansı"),
+    ("P056F", "Soğuk Başlatma Turbo/Süperşarj Basınç Kontrolü B Performansı"),
+    ("P0570", "Hız Sabitleyici Hızlanma Sinyali"),
     ("P0571", "Fren müşiri A devresi arızası"),
+    ("P0572", "Fren Şalteri A Devresi Düşük"),
+    ("P0573", "Fren Şalteri A Devresi Yüksek"),
+    ("P0574", "Hız Sabitleyici Sistemi Araç Hızı Çok Yüksek"),
+    ("P0575", "Hız Sabitleyici Giriş Devresi"),
+    ("P0576", "Hız Sabitleyici Giriş Devresi Düşük"),
+    ("P0577", "Hız Sabitleyici Giriş Devresi Yüksek"),
+    ("P0578", "Hız Sabitleyici Çok Fonksiyonlu Giriş A Devresi Takılı Kaldı"),
+    ("P0579", "Hız Sabitleyici Çok Fonksiyonlu Giriş A Devresi Aralık/Performans"),
+    ("P057A", "Fren Pedalı Konum Sensörü A Devresi/Açık Devre"),
+    ("P057B", "Fren Pedalı Konum Sensörü A Devresi Aralık/Performans"),
+    ("P057C", "Fren Pedalı Konum Sensörü A Devresi Düşük"),
+    ("P057D", "Fren Pedalı Konum Sensörü A Devresi Yüksek"),
+    ("P057E", "Fren Pedalı Konum Sensörü A Devresi Aralıklı/Düzensiz"),
+    ("P057F", "Akü A Şarj Durumu Performansı"),
+    ("P0580", "Hız Sabitleyici Çok Fonksiyonlu Giriş A Devresi Düşük"),
+    ("P0581", "Hız Sabitleyici Çok Fonksiyonlu Giriş A Devresi Yüksek"),
+    ("P0582", "Hız Sabitleyici Vakum Kontrol Devresi/Açık Devre"),
+    ("P0583", "Hız Sabitleyici Vakum Kontrol Devresi Düşük"),
+    ("P0584", "Hız Sabitleyici Vakum Kontrol Devresi Yüksek"),
+    ("P0585", "Hız Sabitleyici Çok Fonksiyonlu Giriş A/B Korelasyonu"),
+    ("P0586", "Hız Sabitleyici Havalandırma Kontrol Devresi/Açık Devre"),
+    ("P0587", "Hız Sabitleyici Havalandırma Kontrol Devresi Düşük"),
+    ("P0588", "Hız Sabitleyici Havalandırma Kontrol Devresi Yüksek"),
+    ("P0589", "Hız Sabitleyici Çok Fonksiyonlu Giriş B Devresi"),
+    ("P058A", "Akü İzleme Modülü Performansı"),
+    ("P058B", "Akü İzleme Modülü Akım İzleme Performansı"),
+    ("P058C", "Akü İzleme Modülü Sıcaklık İzleme Performansı"),
+    ("P058D", "Akü İzleme Modülü Gerilim İzleme Performansı"),
+    ("P058E", "Akü İzleme Modülü Sıcaklığı Çok Yüksek"),
+    ("P058F", "Akü İzleme Modülü Sıcaklığı Çok Düşük"),
+    ("P0590", "Hız Sabitleyici Çok Fonksiyonlu Giriş B Devresi Takılı Kaldı"),
     ("P0600", "Seri iletişim hattı arızası"),
     ("P0601", "İç kontrol modülü bellek sağlama toplamı hatası"),
     ("P0602", "Kontrol Modülü Programlama Hatası"),
@@ -2571,17 +2763,108 @@ mod tests {
     }
 
     #[test]
+    fn turkish_covers_tenth_batch_from_obdex() {
+        // Tenth batch translated from OBDex (CC0) EN+DE titles.
+        assert!(describe("P052A")
+            .unwrap()
+            .contains("Cold Start A Camshaft Position Timing Over-Advanced Bank 1"));
+        assert!(describe_tr("P052A")
+            .unwrap()
+            .contains("Soğuk Başlatma A Eksantrik Mili Konum Zamanlaması Aşırı Erken Bank 1"));
+        assert!(describe_tr("P052D")
+            .unwrap()
+            .contains("Soğuk Başlatma A Eksantrik Mili Konum Zamanlaması Aşırı Geç Bank 2"));
+        assert!(describe_tr("P052E")
+            .unwrap()
+            .contains("PCV Düzenleyici Valf Performansı"));
+        assert!(describe_tr("P052F")
+            .unwrap()
+            .contains("Kızdırma Bujisi Kontrol Modülü 1 Sistem Gerilimi"));
+        assert!(describe("P0530")
+            .unwrap()
+            .contains("A/C Refrigerant Pressure Sensor A Circuit"));
+        assert!(describe_tr("P0530")
+            .unwrap()
+            .contains("A/C Soğutucu Akışkan Basınç Sensörü A Devresi"));
+        assert!(describe_tr("P0534").unwrap().contains("A/C Soğutucu Akışkan Şarj Kaybı"));
+        assert!(describe_tr("P0539")
+            .unwrap()
+            .contains("A/C Evaporatör Sıcaklık Sensörü Devresi Aralıklı"));
+        assert!(describe_tr("P053A")
+            .unwrap()
+            .contains("PCV Isıtıcı A Kontrol Devresi/Açık Devre"));
+        assert!(describe_tr("P053E").unwrap().contains("Karter Basıncı Çok Yüksek"));
+        assert!(describe_tr("P0540")
+            .unwrap()
+            .contains("Emme Havası Isıtıcısı A Devresi"));
+        assert!(describe("P0544")
+            .unwrap()
+            .contains("Exhaust Gas Temperature Sensor Circuit Bank 1 Sensor 1"));
+        assert!(describe_tr("P0544")
+            .unwrap()
+            .contains("Egzoz Gazı Sıcaklık Sensörü Devresi Bank 1 Sensör 1"));
+        assert!(describe_tr("P054C")
+            .unwrap()
+            .contains("Soğuk Başlatma B Eksantrik Mili Konum Zamanlaması Aşırı Erken Bank 2"));
+        assert!(describe_tr("P054E")
+            .unwrap()
+            .contains("Rölanti Kontrol Sistemi Yakıt Miktarı Beklenenden Düşük"));
+        assert!(describe_tr("P0550")
+            .unwrap()
+            .contains("Hidrolik Direksiyon Basınç Sensörü/Şalteri Devresi"));
+        assert!(describe_tr("P0555")
+            .unwrap()
+            .contains("Fren Desteği Basınç Sensörü Devresi"));
+        assert!(describe_tr("P055A")
+            .unwrap()
+            .contains("Motor Yağ Basıncı Sensörü/Şalteri B Devresi"));
+        assert!(describe_tr("P055F").unwrap().contains("Motor Yağ Basıncı Aralık Dışında"));
+        assert!(describe_tr("P0564")
+            .unwrap()
+            .contains("Hız Sabitleyici Çok Fonksiyonlu Giriş A Devresi"));
+        assert!(describe("P056D")
+            .unwrap()
+            .contains("Reductant Control Module System Voltage"));
+        assert!(describe_tr("P056D")
+            .unwrap()
+            .contains("Redüktan (AdBlue) Kontrol Modülü Sistem Gerilimi"));
+        assert!(describe_tr("P0578")
+            .unwrap()
+            .contains("Hız Sabitleyici Çok Fonksiyonlu Giriş A Devresi Takılı Kaldı"));
+        assert!(describe_tr("P057A")
+            .unwrap()
+            .contains("Fren Pedalı Konum Sensörü A Devresi/Açık Devre"));
+        assert!(describe_tr("P0585")
+            .unwrap()
+            .contains("Hız Sabitleyici Çok Fonksiyonlu Giriş A/B Korelasyonu"));
+        assert!(describe("P058A").unwrap().contains("Battery Monitor Module Performance"));
+        assert!(describe_tr("P058A")
+            .unwrap()
+            .contains("Akü İzleme Modülü Performansı"));
+        assert!(describe_tr("P0590")
+            .unwrap()
+            .contains("Hız Sabitleyici Çok Fonksiyonlu Giriş B Devresi Takılı Kaldı"));
+        for code in [
+            "P052C", "P0531", "P053F", "P0543", "P0549", "P054F", "P0552", "P056C",
+            "P0574", "P058A", "P058E", "P0590",
+        ] {
+            assert!(describe(code).is_some(), "EN missing {code}");
+            assert!(describe_tr(code).is_some(), "TR missing {code}");
+        }
+    }
+
+    #[test]
     fn describe_tr_enriched_falls_back_to_obdex_title() {
         let db = crate::obdex::ObdexDb::parse_yaml(
-            "- code: P052A\n  title:\n    en: Cold Start A Camshaft Position Timing Over-Advanced Bank 1\n",
+            "- code: P0591\n  title:\n    en: Cruise Control Multi-Function Input B Circuit Range/Performance\n",
         )
         .unwrap();
         // Built-in TR wins when present.
         assert!(describe_tr_enriched("P0301", Some(&db)).contains("Silindir"));
         // OBDex title used when no built-in TR translation exists.
         assert_eq!(
-            describe_tr_enriched("P052A", Some(&db)),
-            "Cold Start A Camshaft Position Timing Over-Advanced Bank 1"
+            describe_tr_enriched("P0591", Some(&db)),
+            "Cruise Control Multi-Function Input B Circuit Range/Performance"
         );
         // Generic TR fallback without a database.
         assert!(describe_tr_enriched("P9999", None).contains("Güç"));

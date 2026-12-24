@@ -893,7 +893,7 @@ reports where the text came from (`dtc_tier`, `dtc_source`):
    tables (`builtin`), else generic category text (`generic`).
 
 A row without `description_tr` falls back to the builtin TR translation
-(929 codes), then the OBDex title, then generic TR. `read-dtc`,
+(1025 codes), then the OBDex title, then generic TR. `read-dtc`,
 `dtc-info` and `kwp-dtc` emit `dtc_tier` and `dtc_source` next to
 `description` / `description_tr`; `obdex.rs` now parses optional `de`
 and `tr` title (and `tr` description) keys.
@@ -916,8 +916,8 @@ object (title, description, causes, symptoms, difficulty, related
 codes), and the `obdex` command looks a single code up directly.
 Descriptions are English (upstream EN/DE; a local file may add `tr`
 title/description keys, parsed when present). The built-in tables now
-cover 929 codes with Turkish translations (the original ~111 plus 40
-from a first batch, 106 from a second and 96 each from third–ninth
+cover 1025 codes with Turkish translations (the original ~111 plus 40
+from a first batch, 106 from a second and 96 each from third–tenth
 batches translated using OBDex EN+DE context — fuel/boost, EGR, EVAP,
 sensors, charging/transmission, O2 sensors, fuel trim/temperature/
 rail pressure, injectors, throttle/pedal, turbo boost/wastegate, charge
@@ -933,7 +933,11 @@ fan 3/overspeed, refueling vapor / fuel fill door circuits, EGR
 temperature C/D, exhaust brake input, closed-loop EGR limits, crankcase
 ventilation hose/sensor, EVAP leak sides, catalyst heater circuits,
 idle air control/cold-start idle, brake switch/vacuum, crankcase
-pressure, PCV filter, oil pressure and fan speed sensor codes);
+pressure, PCV filter, oil pressure, fan speed sensor, cold-start camshaft
+timing A/B, PCV valve/heater, A/C refrigerant/evaporator sensors,
+intake air heater, exhaust gas temperature sensors, power steering,
+brake booster, oil pressure B sensor, cruise control signals/inputs,
+reductant module, brake pedal position and battery monitor codes);
 `describe_tr_enriched` falls
 back to the OBDex English title when no Turkish translation exists yet,
 and that fallback is what `read-dtc`, `dtc-info`, KWP DTC output and the
