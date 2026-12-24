@@ -3033,8 +3033,24 @@ fn run(parsed: &Parsed) -> Result<String> {
                     )
                 })
                 .collect();
+            let battery: Vec<String> = file
+                .battery_signals()
+                .iter()
+                .map(|b| {
+                    format!(
+                        "{{\"id\":\"{}\",\"name\":\"{}\",\"mode\":\"0x{:02X}\",\"did\":{}}}",
+                        esc(&b.id),
+                        esc(&b.name),
+                        b.mode,
+                        match b.did {
+                            Some(did) => format!("\"0x{did:04X}\""),
+                            None => "null".to_string(),
+                        }
+                    )
+                })
+                .collect();
             Ok(format!(
-                "{{\"command\":\"obdb\",\"file\":\"{}\",\"notice\":{},\"commands\":{},\"mode22\":{},\"signals\":{},\"converted\":{},\"command_list\":[{}]}}",
+                "{{\"command\":\"obdb\",\"file\":\"{}\",\"notice\":{},\"commands\":{},\"mode22\":{},\"signals\":{},\"converted\":{},\"battery_signals\":[{}],\"command_list\":[{}]}}",
                 esc(path),
                 match &file.notice {
                     Some(n) => format!("\"{}\"", esc(n)),
@@ -3044,6 +3060,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 file.mode22_commands().len(),
                 total_signals,
                 total_converted,
+                battery.join(","),
                 cmds.join(",")
             ))
         }

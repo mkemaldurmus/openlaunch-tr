@@ -583,6 +583,14 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- obdb data/obdb/bolt.json
 cargo run -p openlaunch-cli --bin openlaunch-cli -- live-obdb data/obdb/bolt.json vag 0 RPM 5
 ```
 
+EV battery profiles use the same importer: the `obdb` summary lists
+`battery_signals` (SOH/health/capacity matches by id, name or path) for
+any signalset. Verified locally against OBDb/Nissan-Leaf
+(CC BY-SA 4.0, kept under local `data/obdb/` like the Bolt file):
+130 commands / 309 signals / 111 converted, including
+`LEAF_HVBAT_SOH` — note the Leaf SOH is a legacy Mode-$21 signal, so it
+is catalogued but not live-readable through the Mode-$22 path yet.
+
 ### J2534 Pass-Thru (Windows)
 
 On Windows, `--j2534 <dll>` loads any SAE J2534 Pass-Thru driver DLL at

@@ -37,6 +37,17 @@ pub struct ObdbSignal {
     pub map: Vec<(i64, String)>,
 }
 
+/// One battery/EV-health signal located by [`ObdbFile::battery_signals`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct BatterySignal {
+    /// Service id byte of the owning command (0x22, 0x21, …).
+    pub mode: u8,
+    /// DID when the command is Mode-$22, else `None`.
+    pub did: Option<u16>,
+    pub id: String,
+    pub name: String,
+}
+
 /// One OBDb command (typically one `0x22` DID read).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObdbCommand {
@@ -252,6 +263,32 @@ impl ObdbFile {
         self.commands.iter().filter(|c| c.did().is_some()).collect()
     }
 
+    /// EV battery-health signals (SOH, capacity, …) found by scanning
+    /// signal ids, names and paths case-insensitively. Works for any
+    /// OBDb signalset, e.g. OBDb/Nissan-Leaf's `LEAF_HVBAT_SOH`.
+    pub fn battery_signals(&self) -> Vec<BatterySignal> {
+        const KEYWORDS: [&str; 4] = ["SOH", "HVBAT", "HEALTH", "CAPACITY"];
+        let mut out = Vec::new();
+        for command in &self.commands {
+            for signal in &command.signals {
+                let haystack = format!(
+                    "{} {} {}",
+                    signal.id, signal.name, signal.path
+                )
+                .to_ascii_uppercase();
+                if KEYWORDS.iter().any(|k| haystack.contains(k)) {
+                    out.push(BatterySignal {
+                        mode: command.mode,
+                        did: command.did(),
+                        id: signal.id.clone(),
+                        name: signal.name.clone(),
+                    });
+                }
+            }
+        }
+        out
+    }
+
     /// First Mode-$22 command with at least one convertible signal,
     /// optionally restricted to a CAN request id (`hdr`).
     pub fn first_live_command(&self, hdr: Option<u32>) -> Option<&ObdbCommand> {
@@ -283,6 +320,32 @@ mod tests {
     ]}
   ]
 }"#;
+
+    #[test]
+    fn battery_signals_detect_soh_by_id_name_or_path() {
+        // Leaf-style fixture (signal shape from OBDb/Nissan-Leaf).
+        let file = ObdbFile::parse(
+            r#"{"commands":[
+              {"hdr":"79B","rax":"7BB","cmd":{"21":"61"},"signals":[
+                {"id":"LEAF_HVBAT_SOH","name":"High voltage battery health","fmt":{"len":8,"unit":"%"}}]},
+              {"hdr":"7E0","rax":"7E8","cmd":{"22":"2001"},"signals":[
+                {"id":"RPM","path":"Engine","name":"Engine speed","fmt":{"len":16,"div":4,"unit":"rpm"}},
+                {"id":"BATT_CAP","path":"Battery","name":"Usable capacity","fmt":{"len":16,"unit":"kWh"}}]}
+            ]}"#,
+        )
+        .unwrap();
+        let hits = file.battery_signals();
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        assert_eq!(hits[0].id, "LEAF_HVBAT_SOH");
+        assert_eq!(hits[0].mode, 0x21);
+        assert_eq!(hits[0].did, None);
+        assert_eq!(hits[1].id, "BATT_CAP");
+        assert_eq!(hits[1].did, Some(0x2001));
+
+        // No battery signals in the generic fixture.
+        let generic = ObdbFile::parse(FIXTURE).unwrap();
+        assert!(generic.battery_signals().is_empty());
+    }
 
     #[test]
     fn parses_commands_signals_and_scaling() {
