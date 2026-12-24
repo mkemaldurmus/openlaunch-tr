@@ -46,6 +46,7 @@ pub mod oem_vag;
 pub mod odx;
 pub mod provenance;
 pub mod pypsadiag;
+pub mod renault_wp9;
 pub mod sa2;
 pub mod serial;
 pub mod signals;
