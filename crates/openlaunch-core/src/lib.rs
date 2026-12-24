@@ -15,6 +15,7 @@ pub mod dtc_bulk;
 pub mod dtc_resolver;
 pub mod elm327;
 pub mod equation;
+pub mod fault_sim;
 pub mod fiat_tr_extra;
 pub mod functions;
 pub mod health;
