@@ -20,8 +20,8 @@ Atölye fonksiyonları & aktüatör   ██████████████
 Veri import & analiz              ██████████████████░░░  ✅ ddt4all/OBDb/OBDex/ODX/.lbl/.x431/DBC
 CLI · REPL · Web GUI · MCP        ████████████████░░░░░  ✅ web GUI + canlı grafik + salt-okunur MCP
 OEM araç/model derinliği          ██████████████░░░░░░░░  🟡 Renault/Dacia Tier A 23/23 sim doğrulandı;
-                                                          VW 36, Stellantis 50, GM 30, Hyundai/Kia 37, Toyota/Lexus 28, Mercedes/Smart 22, BMW/MINI 28, Honda/Acura 26, Mitsubishi 18, Nissan/Infiniti 47, Ford/Mazda 22;
-                                                          sıradaki gruplar (Lada, EV, global, …)
+                                                          VW 36, Stellantis 50, GM 30, Hyundai/Kia 37, Toyota/Lexus 28, Mercedes/Smart 22, BMW/MINI 28, Honda/Acura 26, Mitsubishi 18, Nissan/Infiniti 47, Lada 19, Ford/Mazda 22;
+                                                          sıradaki gruplar (EV, global, …)
 Gerçek donanım doğrulaması        ░░░░░░░░░░░░░░░░░░░░░  🔴 henüz gerçek araç/ELM/J2534/KKL yok
 Native tablet/masaüstü UI         ░░░░░░░░░░░░░░░░░░░░░  ⬜ ertelendi — şu an web GUI ön planda
 ```
@@ -61,6 +61,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 ./target/release/openlaunch-cli oem-honda data/honda                 # Honda/Acura 26 model katalog + tarama
 ./target/release/openlaunch-cli oem-mitsubishi data/mitsubishi       # Mitsubishi 18 model katalog + tarama
 ./target/release/openlaunch-cli oem-nissan data/ddt4all all data/nissan # Nissan/Infiniti/Datsun 47 model katalog + 22 proje sim doğrulama
+./target/release/openlaunch-cli oem-lada data/ddt4all all data/lada       # Lada/VAZ 19 model katalog + 5 proje sim doğrulama
 ./target/release/openlaunch-cli web 127.0.0.1:8080   # tarayıcı: http://127.0.0.1:8080/
 ```
 
@@ -123,6 +124,7 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
 - **Renault / Dacia / Alpine / RSM / Mobilize (öncelik #1):** `oem-renault data/ddt4all all data/renault` **23/23 Tier A model ailesini içe aktarılmış ECU simülatöründe doğrular** (her modelde bir canlı `0x22` okuma + bir `0x31` rutini, `ImportedTransport`); 149 proje 78 model girdisine eşlendi (23 Tier A + 55 Tier B, 135/149 ECU dosyasına bağlı). Lokal harici veri (`data/renault/`, ~1,0 MB): OBDb 6 repo (ZOE 215 komut/367 sinyal/190 converted; Clio 746/1.238/655; Megane E-Tech 22/34/12; Kadjar 1/1/1), CanZE 4 araç (82 ECU, 1.065 alan, 3.456 DTC; `oem-renault dtc <kod>`), Caruspex 4 CSV (MIT/CC BY-SA notlu). Kalanlar: 14 yeni/EV proje (`BLOCKED-USER-SEARCH`) ve Renault/Dacia ICE OEM DTC sözlükleri — **[docs/gaps_renault.md](docs/gaps_renault.md)**.
 - **Volkswagen Grubu (öncelik #2):** `oem-vag data/vag` **36 model ailesi** (28 Tier A + 8 Tier B, 6 marka), **521 VCDS `.lbl`** (497 parse, 7.070 blok), **7 DBC** (618 mesaj / 7.274 sinyal), 6 Caruspex dosyası ve 3 VW DTC kaynağı tarar; Automotive-9 `Volkswagen` **9.137 DTC** lookup bağlı (`oem-vag data/vag dtc P0301 data/automotive9`). Ortak parser'lar iyileştirildi: `dbc.rs` `BO_TX_BU_`/`SG_MUL_VAL_` atlar, `lbl.rs` CP1252 etiketleri lossy okur. ECU JSON/ODX/PDX tanımları hâlâ yok (`BLOCKED-USER-SEARCH`) — **[docs/gaps_vag.md](docs/gaps_vag.md)**.
 - **Fiat / Stellantis (öncelik #3):** `oem-stellantis data/stellantis` **50 model ailesi** (30 Tier A + 20 Tier B; 13 marka: Fiat, Alfa Romeo, Lancia, Jeep, Chrysler, Dodge, RAM, Maserati, Peugeot, Citroën, DS, Opel, Vauxhall), **9 DBC** (273 mesaj / 1.200 sinyal), **111 OBDb repo** (16.774 komut / 28.581 sinyal), 12 Caruspex dosyası ve 37 DTC JSON kaynağı (PyPSADiag PSA DTC/ECU dışa aktarımları, Pacifica, Esco e-CMP dahil) tarar; Automotive-9 `Fiat` 246 / `AlfaRomeo` 29 / `Chrysler` 665 / `GM` (Opel) 5.323 DTC lookup bağlı (`oem-stellantis data/stellantis dtc P1172 data/automotive9` → 4 üretici); lokal veri 555 dosya / 14,4 MiB; PSA seed-key tablosu çekirdekte hazır. ECU JSON/ODX/PDX yok → `BLOCKED-USER-SEARCH` — **[docs/gaps_stellantis.md](docs/gaps_stellantis.md)**.
+- **Lada / VAZ (öncelik #13):** `oem-lada data/ddt4all all data/lada` **19 model ailesi** (10 Tier A + 9 Tier B), **5/5 ddt4all projesi bağlı** (299 atama / 208 tekil ECU dosyası) ve **4/5 bağlı model imported-ECU simülatöründe doğrulandı** (Vesta XGF, BM Lada XGA, XJN, XJO; Largus RF90 yalnız 2 CAN ağ dosyası); harici veri (`data/lada/`, 0,23 MiB / 8 dosya): 2 DTC JSON kaynağı (parhipov Lada + CarLab VAZ türevi 500 tekil kod), 6 diğer dosya. Automotive-9'da Lada/VAZ sözlüğü yok (`oem-lada ... dtc` sözlük eklenene kadar 0 döner; `lada_dtc_lookup` bağlı). Ddt4all dışında ECU JSON/ODX yok → `BLOCKED-USER-SEARCH` — **[docs/gaps_lada.md](docs/gaps_lada.md)**.
 - **Nissan / Infiniti / Datsun (öncelik #10):** `oem-nissan data/ddt4all all data/nissan` **47 model ailesi** (15 Tier A + 32 Tier B; Nissan 37, Infiniti 7, Datsun 3), **22 ddt4all projesi** eşlendi (20 bağlı model, 1.208 tekil ECU dosyası / 1.986 atama) ve **18/20 bağlı model imported-ECU simülatöründe doğrulandı** (Tier A 6/7 bağlı doğrulandı; Primera ve PZ1C kullanılabilir `0x31` rutini olmadığı için başarısız); harici veri (`data/nissan/`, 3,22 MiB / 200 dosya): 4 DBC (45 mesaj / 210 sinyal), 45 OBDb repo (4.896 komut / 7.571 sinyal), 5 Caruspex, 7 DTC JSON kaynağı + Shindan notları; Automotive-9 `Nissan` **3.409 DTC** lookup bağlı (`oem-nissan data/ddt4all dtc B1200 data/automotive9` → Nissan "Climate Control Pushbutton Circuit Failure"). ECU JSON/ODX/PDX yok → `BLOCKED-USER-SEARCH` — **[docs/gaps_nissan.md](docs/gaps_nissan.md)**.
 - **Mitsubishi (öncelik #12):** `oem-mitsubishi data/mitsubishi` **18 model ailesi** (11 Tier A + 7 Tier B), **5 DBC** (120 mesaj / 454 sinyal; 5/5 parse), **15 OBDb repo** (898 komut / 2.420 sinyal), 5 Caruspex dosyası ve 2 DTC JSON kaynağı — **lokal veri 175 dosya / 1,78 MiB** tarar; Automotive-9 `Mitsubishi` **3.998 DTC** lookup bağlı (`oem-mitsubishi data/mitsubishi dtc B1000 data/automotive9` → Mitsubishi "Inside temp.sensor performance"). i-MiEV topluluk DBC/PID verileri referans olarak eklendi. ECU JSON/ODX/PDX yok → `BLOCKED-USER-SEARCH` — **[docs/gaps_mitsubishi.md](docs/gaps_mitsubishi.md)**.
 - **Honda / Acura (öncelik #11):** `oem-honda data/honda` **26 model ailesi** (12 Tier A + 14 Tier B; Honda 20 [8 A + 12 B], Acura 6 [4 A + 2 B]), **32 DBC** (119 mesaj / 684 sinyal; 32/32 parse, 24 dolu), **40 OBDb repo** (2.679 komut / 5.822 sinyal), 8 Caruspex dosyası ve 4 DTC JSON kaynağı — **lokal veri 217 dosya / 3,16 MiB** tarar; Automotive-9 `Honda` **365 normalize DTC** lookup bağlı (`oem-honda data/honda dtc P1253 data/automotive9` → Honda "VTEC System Circuit Fault"; ayrı Acura sözlüğü yok). ECU JSON/ODX/PDX yok → `BLOCKED-USER-SEARCH` — **[docs/gaps_honda.md](docs/gaps_honda.md)**.
@@ -151,7 +153,7 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
 | 10 | Nissan / Infiniti / Datsun | **47 model kataloğu** (15 Tier A) + 22 ddt4all projesi (18/20 bağlı model sim doğrulandı) + 4 DBC + 45 OBDb + 7 DTC JSON | ECU JSON/ODX/PDX deep search + eksik model fixture'ları (`BLOCKED-USER-SEARCH`) | ddt4all 22 proje, Automotive-9 Nissan (3.409 DTC), opendbc `nissan`, Caruspex, OBDb 45 repo, Shindan notları |
 | 11 | Honda / Acura | **26 model kataloğu** (12 Tier A) + 32 DBC + 40 OBDb + 4 DTC JSON | ECU JSON/ODX/PDX deep search (`BLOCKED-USER-SEARCH`) | Automotive-9 Honda (365 normalize DTC), opendbc `honda`, Caruspex, OBDb 40 repo, DTC JSON'ları |
 | 12 | Mitsubishi | **18 model kataloğu** (11 Tier A) + 5 DBC + 15 OBDb + 2 DTC JSON | ECU JSON/ODX/PDX deep search (`BLOCKED-USER-SEARCH`) | Automotive-9 Mitsubishi (3.998 DTC), opendbc/Caruspex/OBDb 15 repo, i-MiEV DBC/PID verileri |
-| 13 | Lada | 4 ddt4all | ≥6 model | ddt4all, public Lada verileri |
+| 13 | Lada / VAZ | **19 model kataloğu** (10 Tier A) + 5 ddt4all projesi (4/5 bağlı model sim doğrulandı) + 2 DTC JSON (CarLab 500 kodlu VAZ) | ECU JSON/ODX/PDX deep search + DTC sözlüğü (`BLOCKED-USER-SEARCH`) | ddt4all 5 proje, CarLab/parhipov Lada DTC, public Lada verileri |
 | 14 | EV özel (Tata Nexon EV, Renault Zoe, Nissan Leaf) | Zoe/Leaf kısmi | NexonEV + Zoe + Leaf batarya/SOH/PID | NexonEV-ECU-PIDs, CanZE, OBDb Leaf |
 | 15 | Diğer global (Subaru, Suzuki, Volvo/Polestar, JLR, Tesla, BYD, MG, Chery/Geely/GWM, Rivian) | 0 | opendbc marka klasörleri + online arama | opendbc, Caruspex, ODX |
 
@@ -188,19 +190,20 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
                  oem-bmw (28 model, 1 DBC / 326 mesaj / 165 sinyal, 58 OBDb repo, Automotive-9 BMW DTC),
                  oem-honda (26 model, 32 DBC / 119 mesaj / 684 sinyal, 40 OBDb repo, Automotive-9 Honda DTC),
                  oem-mitsubishi (18 model, 5 DBC / 120 mesaj / 454 sinyal, 15 OBDb repo, Automotive-9 Mitsubishi DTC),
-                 oem-nissan (47 model, 22 ddt4all proje, 18/20 bağlı model sim doğrulandı, 45 OBDb repo, Automotive-9 Nissan DTC), gap raporları
+                 oem-nissan (47 model, 22 ddt4all proje, 18/20 bağlı model sim doğrulandı, 45 OBDb repo, Automotive-9 Nissan DTC),
+                 oem-lada (19 model, 5 ddt4all proje, 4/5 bağlı model sim doğrulandı, CarLab VAZ DTC), gap raporları
 ✅ Analiz        JSON + yazdırılabilir HTML sağlık raporu · JSONL canlı loglar · Pearson korelasyon
 ✅ Güvenlik      16 seed-key algoritması (UnlockECU portları, PSA, VW/Audi SA2 VM) · salt-okunur kapı
 ✅ Arayüzler     CLI · REPL · canlı grafikli Web GUI · salt-okunur MCP endpoint (POST /mcp) · başlatıcı
-✅ Kalite        TDD, son yeşil commit'te 342 core + 42 CLI testi, Linux + Windows CI, çevrimdışı test/build
+✅ Kalite        TDD, son yeşil commit'te 350 core + 43 CLI testi, Linux + Windows CI, çevrimdışı test/build
 ```
 
 **Henüz bitmeyenler (dürüst liste):**
 
 ```text
-🟡 WP4  Renault/Dacia Tier A + VW + Stellantis + GM/Opel + Hyundai/Kia + Toyota/Lexus + Mercedes/Smart + BMW/MINI + Honda/Acura + Mitsubishi + Nissan/Infiniti + Ford/Mazda bitti; kalan:
+🟡 WP4  Renault/Dacia Tier A + VW + Stellantis + GM/Opel + Hyundai/Kia + Toyota/Lexus + Mercedes/Smart + BMW/MINI + Honda/Acura + Mitsubishi + Nissan/Infiniti + Lada/VAZ + Ford/Mazda bitti; kalan:
         14 Renault Tier B proje + ICE OEM DTC + ECU JSON/ODX (kullanıcı promptları docs/gaps_*.md);
-        sıradaki marka grupları: Lada → EV → global gruplar (sürüyor)
+        sıradaki marka grupları: EV → global gruplar (sürüyor)
 ⬜ Gerçek donanım doğrulaması: ELM/STN adaptör, J2534 DLL, KKL seri link, gerçek araçlar
 ⬜ Native masaüstü/tablet/Android UI (web GUI var; Tauri indirme onayı gerekli)
 ⬜ --unsafe-write / gerçek modda güvenli yazma motoru (açık politika kararı)
@@ -289,7 +292,7 @@ CLI / Web / MCP
 
 | ID | Ana hedef | Ne demek? | Durum |
 | :---: | :--- | :--- | :--- |
-| **H1** | **OEM içerik derinliği** | Marka → model → ECU → request → DTC/guided fonksiyon kapsamını grup grup genişletmek | 🟡 **aktif ana hedef** — 179 ddt4all aracı (%90,9); Renault Tier A 23/23 sim doğrulandı; VW 36 + Stellantis 50 + GM 30 + Hyundai/Kia 37 + Toyota/Lexus 28 + Mercedes/Smart 22 + BMW/MINI 28 + Honda/Acura 26 + Mitsubishi 18 + Nissan/Infiniti 47 + Ford/Mazda 22 model kataloğu; sıradaki gruplar |
+| **H1** | **OEM içerik derinliği** | Marka → model → ECU → request → DTC/guided fonksiyon kapsamını grup grup genişletmek | 🟡 **aktif ana hedef** — 179 ddt4all aracı (%90,9); Renault Tier A 23/23 sim doğrulandı; VW 36 + Stellantis 50 + GM 30 + Hyundai/Kia 37 + Toyota/Lexus 28 + Mercedes/Smart 22 + BMW/MINI 28 + Honda/Acura 26 + Mitsubishi 18 + Nissan/Infiniti 47 + Lada 19 + Ford/Mazda 22 model kataloğu; sıradaki gruplar |
 | **H2** | **Özellik genişliği & atölye** | Protokoller, teşhis, 21 rehberli fonksiyon, 10 aktüatör, akü testi, makrolar, simülasyon | ✅ simülatörde geniş; OEM importlarıyla büyüyor |
 | **H3** | **Donanım-doğrulanmış güvenilirlik** | Gerçek ELM/STN, J2534 DLL, KKL seri link, gerçek araçlar | 🔴 bloke — araç/donanım gerekli |
 | **H4** | **Kullanılabilir arayüzler & native UI** | CLI, REPL, Web GUI, MCP → native masaüstü/tablet/Android | 🟡 CLI/Web/MCP hazır; native UI ertelendi (indirme onayı) |
@@ -327,7 +330,7 @@ Puanlama rubriği (araç/marka başına): envanter+topoloji 20 · ECU tanımı 2
 | **WP1** | Lokal OEM veri toplama — ✅ Automotive-9 bitti | `data/automotive9/` (10 marka, 31.272 ham / 31.268 tekil); VCDS etiketleri/Nexon/opendbc sırada |
 | **WP2** | Automotive-9 importer — ✅ bitti | `automotive9.rs` + CLI `automotive9` + DTC resolver (`--auto9`, `dtc_source:"auto9:<Manufacturer>"`) |
 | **WP3** | ddt4all OEM motoru — ✅ bitti | `oem-stats`/`oem-search`/`oem-vehicle`, cache'li dizin (7,5 MB), `brands`/`identify`/`health` içinde 179 araç kataloğu, guided OEM fonksiyonlar + sim testi, `db.json` manifest (165/179 araç) |
-| **WP4** | Marka sıralı deep search & import — 🟡 Renault/VW/Stellantis/GM/Hyundai/Toyota/Mercedes/BMW/Honda/Mitsubishi/Nissan/Ford bitti | `oem-renault.rs` (23 Tier A sim doğrulandı, 78 model girdisi, CanZE parser) + `oem-vag.rs` (36 model) + `oem_stellantis.rs` (50 model) + `oem_gm.rs` (30 model) + `oem_hyundai.rs` (37 model) + `oem_toyota.rs` (28 model, DBC/OBDb/Caruspex/DTC tarayıcı) + `oem_mercedes.rs` (22 model, ddt4all coverage + sim doğrulama + harici tarayıcı) + `oem_bmw.rs` (28 model, DBC/OBDb/Caruspex/DTC tarayıcı + Automotive-9 BMW DTC) + `oem_honda.rs` (26 model, DBC/OBDb/Caruspex/DTC tarayıcı + Automotive-9 Honda DTC) + `oem_mitsubishi.rs` (18 model, DBC/OBDb/Caruspex/DTC tarayıcı + Automotive-9 Mitsubishi DTC) + `oem_nissan.rs` (47 model, 22 ddt4all proje coverage/sim doğrulama + harici tarayıcı + Automotive-9 Nissan DTC) + `oem_ford.rs` (22 model) + `docs/gaps_*.md`; sırada: Nissan → … |
+| **WP4** | Marka sıralı deep search & import — 🟡 Renault/VW/Stellantis/GM/Hyundai/Toyota/Mercedes/BMW/Honda/Mitsubishi/Nissan/Lada/Ford bitti | `oem-renault.rs` (23 Tier A sim doğrulandı, 78 model girdisi, CanZE parser) + `oem-vag.rs` (36 model) + `oem_stellantis.rs` (50 model) + `oem_gm.rs` (30 model) + `oem_hyundai.rs` (37 model) + `oem_toyota.rs` (28 model, DBC/OBDb/Caruspex/DTC tarayıcı) + `oem_mercedes.rs` (22 model, ddt4all coverage + sim doğrulama + harici tarayıcı) + `oem_bmw.rs` (28 model, DBC/OBDb/Caruspex/DTC tarayıcı + Automotive-9 BMW DTC) + `oem_honda.rs` (26 model, DBC/OBDb/Caruspex/DTC tarayıcı + Automotive-9 Honda DTC) + `oem_mitsubishi.rs` (18 model, DBC/OBDb/Caruspex/DTC tarayıcı + Automotive-9 Mitsubishi DTC) + `oem_nissan.rs` (47 model, 22 ddt4all proje coverage/sim doğrulama + harici tarayıcı + Automotive-9 Nissan DTC) + `oem_lada.rs` (19 model, 5 ddt4all proje coverage/sim doğrulama + harici tarayıcı) + `oem_ford.rs` (22 model) + `docs/gaps_*.md`; sırada: Nissan → … |
 | **WP5** | Doğrulama & dokümantasyon | TDD, çevrimdışı testler, release build, fixture CI smoke, README/PLAN/ledger, iki OS CI |
 | **WP6** | Donanım/UI kararları | Gerçek adaptör/araç/DLL/KKL, native UI onayı, `--unsafe-write` politikası |
 
@@ -339,7 +342,7 @@ Puanlama rubriği (araç/marka başına): envanter+topoloji 20 · ECU tanımı 2
 | **M1** | ✅ Automotive-9 importer + DTC resolver 31.268 tekil kodla (31.272 ham) çalışıyor |
 | **M2** | ✅ ddt4all OEM motoru: 185 proje / 5.673 ECU + 5.673 kayıtlı `db.json` manifesti / 4,14M istek aranabilir; 179 model kataloğu; 165/179 araç bağlı; kapsam %44,3 → %90,9 |
 | **M3** | 🟡 VW Grubu + VCDS `.lbl` külliyatı: 36 model ailesi (28 Tier A), 521 `.lbl` (497 parse/7.070 blok), 7 DBC (618 mesaj/7.274 sinyal), 9.137 VW DTC; ECU JSON/ODX eksik (`BLOCKED-USER-SEARCH`) |
-| **M4** | 🟡 Diğer marka grupları: ✅ Ford/Mazda (22 model) + ✅ Fiat/Stellantis (50 model) + ✅ GM/Opel (30 model) + ✅ Hyundai/Kia/Genesis (37 model) + ✅ Toyota/Lexus/Daihatsu (28 model, 13 DBC/368 mesaj, 92 OBDb repo, 5 DTC JSON) + ✅ Mercedes-Benz/Smart/Maybach (22 model, 6 ddt4all proje, 5/5 bağlı model sim doğrulandı, 48 OBDb repo, 4 DTC JSON) + ✅ BMW/MINI/Rolls-Royce (28 model, 15 Tier A, 1 DBC/326 mesaj, 58 OBDb repo/18.144 komut, 8 DTC JSON, Automotive-9 BMW 4.781 DTC) + ✅ Honda/Acura (26 model, 12 Tier A, 32 DBC/119 mesaj/684 sinyal, 40 OBDb repo/2.679 komut/5.822 sinyal, 4 DTC JSON, Automotive-9 Honda 365 DTC) + ✅ Mitsubishi (18 model, 11 Tier A, 5 DBC/120 mesaj/454 sinyal, 15 OBDb repo/898 komut/2.420 sinyal, 2 DTC JSON, Automotive-9 Mitsubishi 3.998 DTC) + ✅ Nissan/Infiniti/Datsun (47 model, 22 ddt4all proje, 18/20 bağlı model sim doğrulandı, 4 DBC/45 mesaj, 45 OBDb repo/4.896 komut, 7 DTC JSON, Automotive-9 Nissan 3.409 DTC); kalan: Lada, EV, global gruplar |
+| **M4** | 🟡 Diğer marka grupları: ✅ Ford/Mazda (22 model) + ✅ Fiat/Stellantis (50 model) + ✅ GM/Opel (30 model) + ✅ Hyundai/Kia/Genesis (37 model) + ✅ Toyota/Lexus/Daihatsu (28 model, 13 DBC/368 mesaj, 92 OBDb repo, 5 DTC JSON) + ✅ Mercedes-Benz/Smart/Maybach (22 model, 6 ddt4all proje, 5/5 bağlı model sim doğrulandı, 48 OBDb repo, 4 DTC JSON) + ✅ BMW/MINI/Rolls-Royce (28 model, 15 Tier A, 1 DBC/326 mesaj, 58 OBDb repo/18.144 komut, 8 DTC JSON, Automotive-9 BMW 4.781 DTC) + ✅ Honda/Acura (26 model, 12 Tier A, 32 DBC/119 mesaj/684 sinyal, 40 OBDb repo/2.679 komut/5.822 sinyal, 4 DTC JSON, Automotive-9 Honda 365 DTC) + ✅ Mitsubishi (18 model, 11 Tier A, 5 DBC/120 mesaj/454 sinyal, 15 OBDb repo/898 komut/2.420 sinyal, 2 DTC JSON, Automotive-9 Mitsubishi 3.998 DTC) + ✅ Nissan/Infiniti/Datsun (47 model, 22 ddt4all proje, 18/20 bağlı model sim doğrulandı, 4 DBC/45 mesaj, 45 OBDb repo/4.896 komut, 7 DTC JSON, Automotive-9 Nissan 3.409 DTC) + ✅ Lada/VAZ (19 model, 10 Tier A, 5/5 ddt4all proje bağlı, 4/5 bağlı model sim doğrulandı, 2 DTC JSON/CarLab 500 VAZ kodu); kalan: EV, global #15a/#15b |
 | **M5** | Donanım doğrulaması (sağlanınca) + tüm büyük gruplarda yüksek OEM kapsamı |
 
 ### Paralel çalışma & subagent
@@ -404,6 +407,7 @@ Ayrıntılı plan ve araç takibi: **[PLAN.md](PLAN.md) §10–§11** · **[VEHI
 | [docs/gaps_honda.md](docs/gaps_honda.md) | Honda/Acura WP4 gap raporu: 26 model kataloğu, 40 OBDb repo/DBC/DTC ledger, Automotive-9 Honda kanıtı, deep-search promptu |
 | [docs/gaps_mitsubishi.md](docs/gaps_mitsubishi.md) | Mitsubishi WP4 gap raporu: 18 model kataloğu, 15 OBDb repo/DBC/i-MiEV ledger, Automotive-9 Mitsubishi kanıtı, deep-search promptu |
 | [docs/gaps_nissan.md](docs/gaps_nissan.md) | Nissan/Infiniti/Datsun WP4 gap raporu: 47 model kataloğu, 22 ddt4all proje coverage/sim doğrulama, 45 OBDb repo ledger, deep-search promptu |
+| [docs/gaps_lada.md](docs/gaps_lada.md) | Lada/VAZ WP4 gap raporu: 19 model kataloğu, 5 ddt4all proje coverage/sim doğrulama, CarLab/parhipov DTC ledger, deep-search promptu |
 | [OpenLaunch_TR_Implementation_Guide.md](OpenLaunch_TR_Implementation_Guide.md) | Orijinal donanım kiti ve marka bazlı mühendislik planı |
 | [README.md](README.md) | Bu README'nin İngilizcesi |
 | [LICENSE](LICENSE) | GPL-3.0 |

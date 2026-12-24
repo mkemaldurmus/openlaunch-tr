@@ -380,3 +380,12 @@ için `dtc_files=2`, `other_files=6`, diğer sınıflar 0 verir.
 - **#15:** diğerleri (kalan markalar / jenerik derinleştirme).
 - Lada için 2. tur: lisanslı ECU JSON/ODX/PDX + `XJN`/`XJO` üretim model eşleşmesi + DTC
   sözlüğünün `Auto9Db`'ye bağlanması + gerçek araç doğrulaması (BLOCKED-HARDWARE).
+
+## Ana ajan entegrasyonu (2026-12-24, main)
+
+- Worktree branch `feat/lada` -> `main` merge (`lib.rs` çakışması `oem_bmw` + `oem_honda` + `oem_mitsubishi` + `oem_nissan` + `oem_lada` birlikte çözüldü); ana ajan CLI/MCP entegrasyonu: `oem-lada <oem_dir> [all|model_id|code] [lada_dir]` (+ `dtc <code> [auto9_dir]`) (`main.rs`), MCP whitelist'e `oem-lada` eklendi; CI fixture smoke satırları (`.github/workflows/ci.yml`).
+- Ana dal gerçek smoke:
+  - `oem-lada data/ddt4all all data/lada` -> `models_total=19` (10 Tier A + 9 Tier B), `linked_models=5`, `verified_models=4`; 5 ddt4all projesi bağlı (299 atama → 208 tekil ECU JSON): Vesta XGF ✅ (live `0x8005`, routine `0x0000`), Largus RF90 ❌ (yalnız 2 CAN ağ dosyası), BM Lada XGA ✅ (live `0x7001`, routine `0x8001`), XJN ✅ (live `0xF180`, routine `0x0000`), XJO ✅ (live `0x20CB`, routine `0x021E`).
+  - `sources`: 0 DBC, 0 Caruspex, 0 OBDb, 2 DTC JSON, 6 diğer (8 dosya / 244.272 B ≈ 0,23 MiB: parhipov Lada JSON + CarLab VAZ DTC türevleri).
+  - `oem-lada data/ddt4all dtc P0301 data/automotive9` -> `count=0` (Automotive-9'da Lada/VAZ sözlüğü yok; `lada_dtc_lookup` eşleme eklenince otomatik).
+- Toplam ana dal testleri: **350 core + 43 CLI** yeşil.

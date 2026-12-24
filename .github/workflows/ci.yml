@@ -221,6 +221,19 @@ jobs:
           ./target/release/openlaunch-cli oem-nissan /tmp/nissan-oem | grep -q '"verified_models":1'
           ./target/release/openlaunch-cli oem-nissan /tmp/nissan-oem all /tmp/nissan-fixture | grep -q '"dbc_messages":1,"dbc_signals":1'
           ./target/release/openlaunch-cli oem-nissan /tmp/nissan-oem dtc P0300 /tmp/nissan-auto9 | grep -q 'Random/Multiple Cylinder Misfire Detected'
+          mkdir -p /tmp/lada-oem/ecu-json /tmp/lada-fixture/opendbc /tmp/lada-fixture/caruspex /tmp/lada-fixture/obdb/Lada-Vesta /tmp/lada-fixture/dtc /tmp/lada-auto9
+          printf '%s\n' '{"projects":{"All":{"code":"ALL","addressing":{},"snat":{},"dnat":{},"snat_ext":{},"dnat_ext":{},"DoIP":{}},"[XGF] - Lada Vesta":{"code":"XGF","addressing":{"02":["Injection","Engine"]},"snat":{"02":"7E0"},"dnat":{"02":"7E8"},"snat_ext":{},"dnat_ext":{},"DoIP":{}}}}' > /tmp/lada-oem/projects.json
+          printf '%s\n' '{"endian":"Big","ecuname":"EMS_XGF","obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8","baudrate":500000},"autoidents":[],"devices":[],"requests":[{"name":"ReadEngineSpeed","sentbytes":"22 20 01","receivebyte_dataitems":{"EngineSpeed":{"firstbyte":4}}},{"name":"DpfRegeneration","sentbytes":"31 01 02 01","receivebyte_dataitems":{"RegenStatus":{"firstbyte":5}}}],"data":{"EngineSpeed":{"bitscount":16,"bytescount":2,"scaled":true,"step":1,"offset":0,"divideby":4,"unit":"rpm"},"RegenStatus":{"bitscount":8,"bytescount":1,"lists":{"0":"idle","1":"active"}}}}' > /tmp/lada-oem/ecu-json/XGF_EMS.json
+          printf '%s\n' '{"XGF_EMS.json":{"projects":["xgf"]}}' > /tmp/lada-oem/ecu-json/db.json
+          printf '%s\n' 'BO_ 256 ECU: 8 ECU' ' SG_ Rpm : 0|16@1+ (0.25,0) [0|16383.75] "rpm" ECU' > /tmp/lada-fixture/opendbc/sample.dbc
+          printf '%s\n' '# header' > /tmp/lada-fixture/caruspex/lada.csv
+          printf '%s\n' '{"commands":[{"hdr":"7E0","cmd":{"22":"2001"},"signals":[{"id":"RPM","name":"Engine speed","fmt":{"len":16,"div":4,"unit":"rpm"}}]}]}' > /tmp/lada-fixture/obdb/Lada-Vesta/default.json
+          printf '%s\n' '{}' > /tmp/lada-fixture/dtc/lada.json
+          printf '%s\n' '{"P0301":"GM misfire"}' > /tmp/lada-auto9/GM.json
+          ./target/release/openlaunch-cli oem-lada /tmp/lada-oem | grep -q '"models_total":19'
+          ./target/release/openlaunch-cli oem-lada /tmp/lada-oem | grep -q '"verified_models":1'
+          ./target/release/openlaunch-cli oem-lada /tmp/lada-oem all /tmp/lada-fixture | grep -q '"dbc_messages":1,"dbc_signals":1'
+          ./target/release/openlaunch-cli oem-lada /tmp/lada-oem dtc P0301 /tmp/lada-auto9 | grep -q '"count":0'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":1,"dtc_source":"brand:renault"'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":2,"dtc_source":"family:dacia"'
           ./target/release/openlaunch-cli dtc-info renault 0 | grep -q '"dtc_tier":3,"dtc_source":"builtin"'
