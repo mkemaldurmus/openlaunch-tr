@@ -117,6 +117,8 @@ jobs:
           ./target/release/openlaunch-cli dtc-code P029A | grep -q '"description":"Cylinder 1 - Fuel Trim at Max Limit"'
           ./target/release/openlaunch-cli dtc-code P033F | grep -q '"description_tr":"Krank Mili/Eksantrik Mili Senkronizasyon Kaybı"'
           ./target/release/openlaunch-cli dtc-code P037E | grep -q '"description_tr":"Kızdırma Bujisi Algılama Devresi Düşük"'
+          ./target/release/openlaunch-cli dtc-code P038A | grep -q '"description_tr":"Ateşleme I Kontrol Sinyali Devresi/Açık Devre"'
+          ./target/release/openlaunch-cli dtc-code P03DE | grep -q '"description_tr":"Silindir 8 Basınç Sensörü Devresi Yüksek"'
           ./target/release/openlaunch-cli dtc-code P9999 | grep -q '"known":false'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":1,"dtc_source":"brand:renault"'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":2,"dtc_source":"family:dacia"'

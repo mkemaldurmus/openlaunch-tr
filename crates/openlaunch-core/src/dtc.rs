@@ -450,6 +450,102 @@ const DTC_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P037C", "Cold Start Camshaft Profile System Performance"),
     ("P037D", "Glow Plug Sense Circuit"),
     ("P037E", "Glow Plug Sense Circuit Low"),
+    ("P037F", "Glow Plug Sense Circuit High"),
+    ("P0380", "Glow Plug/Heater Circuit A"),
+    ("P0381", "Glow Plug/Heater Indicator Control Circuit/Open"),
+    ("P0382", "Glow Plug/Heater Circuit B"),
+    ("P0383", "Glow Plug Control Module 1 Control Circuit Low"),
+    ("P0384", "Glow Plug Control Module 1 Control Circuit High"),
+    ("P0385", "Crankshaft Position Sensor B Circuit"),
+    ("P0386", "Crankshaft Position Sensor B Circuit Range/Performance"),
+    ("P0387", "Crankshaft Position Sensor B Circuit Low"),
+    ("P0388", "Crankshaft Position Sensor B Circuit High"),
+    ("P0389", "Crankshaft Position Sensor B Circuit Intermittent"),
+    ("P038A", "Ignition I Control Signal Circuit/Open"),
+    ("P038B", "Ignition I Control Signal Circuit Low"),
+    ("P038C", "Ignition I Control Signal Circuit High"),
+    ("P038D", "Ignition J Control Signal Circuit/Open"),
+    ("P038E", "Ignition J Control Signal Circuit Low"),
+    ("P038F", "Ignition J Control Signal Circuit High"),
+    ("P0390", "Camshaft Position Sensor B Circuit Bank 2"),
+    ("P0391", "Camshaft Position Sensor B Circuit Range/Performance Bank 2"),
+    ("P0392", "Camshaft Position Sensor B Circuit Low Bank 2"),
+    ("P0393", "Camshaft Position Sensor B Circuit High Bank 2"),
+    ("P0394", "Camshaft Position Sensor B Circuit Intermittent Bank 2"),
+    ("P0395", "Cylinder 1 Pressure Sensor Circuit"),
+    ("P0396", "Cylinder 1 Pressure Sensor Circuit Range/Performance"),
+    ("P0397", "Cylinder 1 Pressure Sensor Circuit Low"),
+    ("P0398", "Cylinder 1 Pressure Sensor Circuit High"),
+    ("P0399", "Cylinder 1 Pressure Sensor Circuit Intermittent/Erratic"),
+    ("P039A", "Cylinder 1 Pressure Too Low"),
+    ("P039B", "Cylinder 1 Pressure Too High"),
+    ("P039C", "Cylinder 1 Pressure Variation Low"),
+    ("P039D", "Cylinder 1 Pressure Variation High"),
+    ("P039E", "Cylinder 1 Combustion Performance"),
+    ("P039F", "Cylinder 2 Pressure Sensor Circuit"),
+    ("P03A0", "Cylinder 2 Pressure Sensor Circuit Range/Performance"),
+    ("P03A1", "Cylinder 2 Pressure Sensor Circuit Low"),
+    ("P03A2", "Cylinder 2 Pressure Sensor Circuit High"),
+    ("P03A3", "Cylinder 2 Pressure Sensor Circuit Intermittent/Erratic"),
+    ("P03A4", "Cylinder 2 Pressure Too Low"),
+    ("P03A5", "Cylinder 2 Pressure Too High"),
+    ("P03A6", "Cylinder 2 Pressure Variation Low"),
+    ("P03A7", "Cylinder 2 Pressure Variation High"),
+    ("P03A8", "Cylinder 2 Combustion Performance"),
+    ("P03A9", "Cylinder 3 Pressure Sensor Circuit"),
+    ("P03AA", "Cylinder 3 Pressure Sensor Circuit Range/Performance"),
+    ("P03AB", "Cylinder 3 Pressure Sensor Circuit Low"),
+    ("P03AC", "Cylinder 3 Pressure Sensor Circuit High"),
+    ("P03AD", "Cylinder 3 Pressure Sensor Circuit Intermittent/Erratic"),
+    ("P03AE", "Cylinder 3 Pressure Too Low"),
+    ("P03AF", "Cylinder 3 Pressure Too High"),
+    ("P03B0", "Cylinder 3 Pressure Variation Low"),
+    ("P03B1", "Cylinder 3 Pressure Variation High"),
+    ("P03B2", "Cylinder 3 Combustion Performance"),
+    ("P03B3", "Cylinder 4 Pressure Sensor Circuit"),
+    ("P03B4", "Cylinder 4 Pressure Sensor Circuit Range/Performance"),
+    ("P03B5", "Cylinder 4 Pressure Sensor Circuit Low"),
+    ("P03B6", "Cylinder 4 Pressure Sensor Circuit High"),
+    ("P03B7", "Cylinder 4 Pressure Sensor Circuit Intermittent/Erratic"),
+    ("P03B8", "Cylinder 4 Pressure Too Low"),
+    ("P03B9", "Cylinder 4 Pressure Too High"),
+    ("P03BA", "Cylinder 4 Pressure Variation Low"),
+    ("P03BB", "Cylinder 4 Pressure Variation High"),
+    ("P03BC", "Cylinder 4 Combustion Performance"),
+    ("P03BD", "Cylinder 5 Pressure Sensor Circuit"),
+    ("P03BE", "Cylinder 5 Pressure Sensor Circuit Range/Performance"),
+    ("P03BF", "Cylinder 5 Pressure Sensor Circuit Low"),
+    ("P03C0", "Cylinder 5 Pressure Sensor Circuit High"),
+    ("P03C1", "Cylinder 5 Pressure Sensor Circuit Intermittent/Erratic"),
+    ("P03C2", "Cylinder 5 Pressure Too Low"),
+    ("P03C3", "Cylinder 5 Pressure Too High"),
+    ("P03C4", "Cylinder 5 Pressure Variation Low"),
+    ("P03C5", "Cylinder 5 Pressure Variation High"),
+    ("P03C6", "Cylinder 5 Combustion Performance"),
+    ("P03C7", "Cylinder 6 Pressure Sensor Circuit"),
+    ("P03C8", "Cylinder 6 Pressure Sensor Circuit Range/Performance"),
+    ("P03C9", "Cylinder 6 Pressure Sensor Circuit Low"),
+    ("P03CA", "Cylinder 6 Pressure Sensor Circuit High"),
+    ("P03CB", "Cylinder 6 Pressure Sensor Circuit Intermittent/Erratic"),
+    ("P03CC", "Cylinder 6 Pressure Too Low"),
+    ("P03CD", "Cylinder 6 Pressure Too High"),
+    ("P03CE", "Cylinder 6 Pressure Variation Low"),
+    ("P03CF", "Cylinder 6 Pressure Variation High"),
+    ("P03D0", "Cylinder 6 Combustion Performance"),
+    ("P03D1", "Cylinder 7 Pressure Sensor Circuit"),
+    ("P03D2", "Cylinder 7 Pressure Sensor Circuit Range/Performance"),
+    ("P03D3", "Cylinder 7 Pressure Sensor Circuit Low"),
+    ("P03D4", "Cylinder 7 Pressure Sensor Circuit High"),
+    ("P03D5", "Cylinder 7 Pressure Sensor Circuit Intermittent/Erratic"),
+    ("P03D6", "Cylinder 7 Pressure Too Low"),
+    ("P03D7", "Cylinder 7 Pressure Too High"),
+    ("P03D8", "Cylinder 7 Pressure Variation Low"),
+    ("P03D9", "Cylinder 7 Pressure Variation High"),
+    ("P03DA", "Cylinder 7 Combustion Performance"),
+    ("P03DB", "Cylinder 8 Pressure Sensor Circuit"),
+    ("P03DC", "Cylinder 8 Pressure Sensor Circuit Range/Performance"),
+    ("P03DD", "Cylinder 8 Pressure Sensor Circuit Low"),
+    ("P03DE", "Cylinder 8 Pressure Sensor Circuit High"),
     ("P0400", "Exhaust gas recirculation flow malfunction"),
     ("P0401", "Exhaust gas recirculation flow insufficient detected"),
     ("P0402", "Exhaust gas recirculation flow excessive detected"),
@@ -1040,6 +1136,102 @@ const DTC_TR_DESCRIPTIONS: &[(&str, &str)] = &[
     ("P037C", "Soğuk Başlatma Eksantrik Mili Profili Sistemi Performansı"),
     ("P037D", "Kızdırma Bujisi Algılama Devresi"),
     ("P037E", "Kızdırma Bujisi Algılama Devresi Düşük"),
+    ("P037F", "Kızdırma Bujisi Algılama Devresi Yüksek"),
+    ("P0380", "Kızdırma Bujisi/Isıtıcı Devresi A"),
+    ("P0381", "Kızdırma Bujisi/Isıtıcı Gösterge Kontrol Devresi/Açık Devre"),
+    ("P0382", "Kızdırma Bujisi/Isıtıcı Devresi B"),
+    ("P0383", "Kızdırma Bujisi Kontrol Modülü 1 Kontrol Devresi Düşük"),
+    ("P0384", "Kızdırma Bujisi Kontrol Modülü 1 Kontrol Devresi Yüksek"),
+    ("P0385", "Krank Mili Konum Sensörü B Devresi"),
+    ("P0386", "Krank Mili Konum Sensörü B Devresi Aralık/Performans"),
+    ("P0387", "Krank Mili Konum Sensörü B Devresi Düşük"),
+    ("P0388", "Krank Mili Konum Sensörü B Devresi Yüksek"),
+    ("P0389", "Krank Mili Konum Sensörü B Devresi Aralıklı"),
+    ("P038A", "Ateşleme I Kontrol Sinyali Devresi/Açık Devre"),
+    ("P038B", "Ateşleme I Kontrol Sinyali Devresi Düşük"),
+    ("P038C", "Ateşleme I Kontrol Sinyali Devresi Yüksek"),
+    ("P038D", "Ateşleme J Kontrol Sinyali Devresi/Açık Devre"),
+    ("P038E", "Ateşleme J Kontrol Sinyali Devresi Düşük"),
+    ("P038F", "Ateşleme J Kontrol Sinyali Devresi Yüksek"),
+    ("P0390", "Eksantrik Mili Konum Sensörü B Devresi Bank 2"),
+    ("P0391", "Eksantrik Mili Konum Sensörü B Devresi Aralık/Performans Bank 2"),
+    ("P0392", "Eksantrik Mili Konum Sensörü B Devresi Düşük Bank 2"),
+    ("P0393", "Eksantrik Mili Konum Sensörü B Devresi Yüksek Bank 2"),
+    ("P0394", "Eksantrik Mili Konum Sensörü B Devresi Aralıklı Bank 2"),
+    ("P0395", "Silindir 1 Basınç Sensörü Devresi"),
+    ("P0396", "Silindir 1 Basınç Sensörü Devresi Aralık/Performans"),
+    ("P0397", "Silindir 1 Basınç Sensörü Devresi Düşük"),
+    ("P0398", "Silindir 1 Basınç Sensörü Devresi Yüksek"),
+    ("P0399", "Silindir 1 Basınç Sensörü Devresi Aralıklı/Düzensiz"),
+    ("P039A", "Silindir 1 Basınç Çok Düşük"),
+    ("P039B", "Silindir 1 Basınç Çok Yüksek"),
+    ("P039C", "Silindir 1 Basınç Sapması Düşük"),
+    ("P039D", "Silindir 1 Basınç Sapması Yüksek"),
+    ("P039E", "Silindir 1 Yanma Performansı"),
+    ("P039F", "Silindir 2 Basınç Sensörü Devresi"),
+    ("P03A0", "Silindir 2 Basınç Sensörü Devresi Aralık/Performans"),
+    ("P03A1", "Silindir 2 Basınç Sensörü Devresi Düşük"),
+    ("P03A2", "Silindir 2 Basınç Sensörü Devresi Yüksek"),
+    ("P03A3", "Silindir 2 Basınç Sensörü Devresi Aralıklı/Düzensiz"),
+    ("P03A4", "Silindir 2 Basınç Çok Düşük"),
+    ("P03A5", "Silindir 2 Basınç Çok Yüksek"),
+    ("P03A6", "Silindir 2 Basınç Sapması Düşük"),
+    ("P03A7", "Silindir 2 Basınç Sapması Yüksek"),
+    ("P03A8", "Silindir 2 Yanma Performansı"),
+    ("P03A9", "Silindir 3 Basınç Sensörü Devresi"),
+    ("P03AA", "Silindir 3 Basınç Sensörü Devresi Aralık/Performans"),
+    ("P03AB", "Silindir 3 Basınç Sensörü Devresi Düşük"),
+    ("P03AC", "Silindir 3 Basınç Sensörü Devresi Yüksek"),
+    ("P03AD", "Silindir 3 Basınç Sensörü Devresi Aralıklı/Düzensiz"),
+    ("P03AE", "Silindir 3 Basınç Çok Düşük"),
+    ("P03AF", "Silindir 3 Basınç Çok Yüksek"),
+    ("P03B0", "Silindir 3 Basınç Sapması Düşük"),
+    ("P03B1", "Silindir 3 Basınç Sapması Yüksek"),
+    ("P03B2", "Silindir 3 Yanma Performansı"),
+    ("P03B3", "Silindir 4 Basınç Sensörü Devresi"),
+    ("P03B4", "Silindir 4 Basınç Sensörü Devresi Aralık/Performans"),
+    ("P03B5", "Silindir 4 Basınç Sensörü Devresi Düşük"),
+    ("P03B6", "Silindir 4 Basınç Sensörü Devresi Yüksek"),
+    ("P03B7", "Silindir 4 Basınç Sensörü Devresi Aralıklı/Düzensiz"),
+    ("P03B8", "Silindir 4 Basınç Çok Düşük"),
+    ("P03B9", "Silindir 4 Basınç Çok Yüksek"),
+    ("P03BA", "Silindir 4 Basınç Sapması Düşük"),
+    ("P03BB", "Silindir 4 Basınç Sapması Yüksek"),
+    ("P03BC", "Silindir 4 Yanma Performansı"),
+    ("P03BD", "Silindir 5 Basınç Sensörü Devresi"),
+    ("P03BE", "Silindir 5 Basınç Sensörü Devresi Aralık/Performans"),
+    ("P03BF", "Silindir 5 Basınç Sensörü Devresi Düşük"),
+    ("P03C0", "Silindir 5 Basınç Sensörü Devresi Yüksek"),
+    ("P03C1", "Silindir 5 Basınç Sensörü Devresi Aralıklı/Düzensiz"),
+    ("P03C2", "Silindir 5 Basınç Çok Düşük"),
+    ("P03C3", "Silindir 5 Basınç Çok Yüksek"),
+    ("P03C4", "Silindir 5 Basınç Sapması Düşük"),
+    ("P03C5", "Silindir 5 Basınç Sapması Yüksek"),
+    ("P03C6", "Silindir 5 Yanma Performansı"),
+    ("P03C7", "Silindir 6 Basınç Sensörü Devresi"),
+    ("P03C8", "Silindir 6 Basınç Sensörü Devresi Aralık/Performans"),
+    ("P03C9", "Silindir 6 Basınç Sensörü Devresi Düşük"),
+    ("P03CA", "Silindir 6 Basınç Sensörü Devresi Yüksek"),
+    ("P03CB", "Silindir 6 Basınç Sensörü Devresi Aralıklı/Düzensiz"),
+    ("P03CC", "Silindir 6 Basınç Çok Düşük"),
+    ("P03CD", "Silindir 6 Basınç Çok Yüksek"),
+    ("P03CE", "Silindir 6 Basınç Sapması Düşük"),
+    ("P03CF", "Silindir 6 Basınç Sapması Yüksek"),
+    ("P03D0", "Silindir 6 Yanma Performansı"),
+    ("P03D1", "Silindir 7 Basınç Sensörü Devresi"),
+    ("P03D2", "Silindir 7 Basınç Sensörü Devresi Aralık/Performans"),
+    ("P03D3", "Silindir 7 Basınç Sensörü Devresi Düşük"),
+    ("P03D4", "Silindir 7 Basınç Sensörü Devresi Yüksek"),
+    ("P03D5", "Silindir 7 Basınç Sensörü Devresi Aralıklı/Düzensiz"),
+    ("P03D6", "Silindir 7 Basınç Çok Düşük"),
+    ("P03D7", "Silindir 7 Basınç Çok Yüksek"),
+    ("P03D8", "Silindir 7 Basınç Sapması Düşük"),
+    ("P03D9", "Silindir 7 Basınç Sapması Yüksek"),
+    ("P03DA", "Silindir 7 Yanma Performansı"),
+    ("P03DB", "Silindir 8 Basınç Sensörü Devresi"),
+    ("P03DC", "Silindir 8 Basınç Sensörü Devresi Aralık/Performans"),
+    ("P03DD", "Silindir 8 Basınç Sensörü Devresi Düşük"),
+    ("P03DE", "Silindir 8 Basınç Sensörü Devresi Yüksek"),
     ("P0400", "Egzoz gaz devridaim (EGR) akış arızası"),
     ("P0401", "Egzoz gaz devridaim (EGR) akışı yetersiz algılandı"),
     ("P0402", "Egzoz gaz devridaim (EGR) akışı aşırı algılandı"),
@@ -1479,6 +1671,74 @@ mod tests {
         for code in [
             "P0317", "P031F", "P0321", "P0330", "P0334", "P033A", "P034B", "P0349",
             "P035F", "P0364", "P036F", "P037A", "P037D",
+        ] {
+            assert!(describe(code).is_some(), "EN missing {code}");
+            assert!(describe_tr(code).is_some(), "TR missing {code}");
+        }
+    }
+
+    #[test]
+    fn turkish_covers_sixth_batch_from_obdex() {
+        // Sixth batch translated from OBDex (CC0) EN+DE titles.
+        assert!(describe("P037F").unwrap().contains("Glow Plug Sense Circuit High"));
+        assert!(describe_tr("P037F")
+            .unwrap()
+            .contains("Kızdırma Bujisi Algılama Devresi Yüksek"));
+        assert!(describe_tr("P0380")
+            .unwrap()
+            .contains("Kızdırma Bujisi/Isıtıcı Devresi A"));
+        assert!(describe_tr("P0381")
+            .unwrap()
+            .contains("Kızdırma Bujisi/Isıtıcı Gösterge Kontrol Devresi/Açık Devre"));
+        assert!(describe_tr("P0383")
+            .unwrap()
+            .contains("Kızdırma Bujisi Kontrol Modülü 1 Kontrol Devresi Düşük"));
+        assert!(describe_tr("P0385")
+            .unwrap()
+            .contains("Krank Mili Konum Sensörü B Devresi"));
+        assert!(describe_tr("P038A")
+            .unwrap()
+            .contains("Ateşleme I Kontrol Sinyali Devresi/Açık Devre"));
+        assert!(describe_tr("P038F")
+            .unwrap()
+            .contains("Ateşleme J Kontrol Sinyali Devresi Yüksek"));
+        assert!(describe_tr("P0390")
+            .unwrap()
+            .contains("Eksantrik Mili Konum Sensörü B Devresi Bank 2"));
+        assert!(describe("P0395")
+            .unwrap()
+            .contains("Cylinder 1 Pressure Sensor Circuit"));
+        assert!(describe_tr("P0395")
+            .unwrap()
+            .contains("Silindir 1 Basınç Sensörü Devresi"));
+        assert!(describe_tr("P0399")
+            .unwrap()
+            .contains("Silindir 1 Basınç Sensörü Devresi Aralıklı/Düzensiz"));
+        assert!(describe_tr("P039E").unwrap().contains("Silindir 1 Yanma Performansı"));
+        assert!(describe_tr("P03A3")
+            .unwrap()
+            .contains("Silindir 2 Basınç Sensörü Devresi Aralıklı/Düzensiz"));
+        assert!(describe_tr("P03AE").unwrap().contains("Silindir 3 Basınç Çok Düşük"));
+        assert!(describe_tr("P03B7")
+            .unwrap()
+            .contains("Silindir 4 Basınç Sensörü Devresi Aralıklı/Düzensiz"));
+        assert!(describe_tr("P03C0")
+            .unwrap()
+            .contains("Silindir 5 Basınç Sensörü Devresi Yüksek"));
+        assert!(describe_tr("P03CC").unwrap().contains("Silindir 6 Basınç Çok Düşük"));
+        assert!(describe_tr("P03D9").unwrap().contains("Silindir 7 Basınç Sapması Yüksek"));
+        assert!(describe("P03DE")
+            .unwrap()
+            .contains("Cylinder 8 Pressure Sensor Circuit High"));
+        assert!(describe_tr("P03DC")
+            .unwrap()
+            .contains("Silindir 8 Basınç Sensörü Devresi Aralık/Performans"));
+        assert!(describe_tr("P03DE")
+            .unwrap()
+            .contains("Silindir 8 Basınç Sensörü Devresi Yüksek"));
+        for code in [
+            "P0382", "P0389", "P038D", "P0394", "P039B", "P03A0", "P03AF", "P03B2",
+            "P03BF", "P03C9", "P03D5", "P03DD",
         ] {
             assert!(describe(code).is_some(), "EN missing {code}");
             assert!(describe_tr(code).is_some(), "TR missing {code}");
