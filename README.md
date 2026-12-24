@@ -619,6 +619,25 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp-clear renault           
 cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp-clear renault --mode real # blocked
 ```
 
+### OBDex enriched DTC database
+
+[OBDex](https://github.com/foerbsnavi/OBDex) (CC0-1.0 data) provides
+9,533 reviewed generic DTC entries with titles, descriptions, likely
+causes, symptoms and repair difficulty in per-family
+`*_enriched.yaml` files (~33 MB total; keep local-only under
+`data/obdex/`). `--obdex <path-or-dir>` loads them (std-only targeted
+YAML parser); `read-dtc` then enriches each detail with an `obdex`
+object (title, description, causes, symptoms, difficulty, related
+codes), and the `obdex` command looks a single code up directly.
+Descriptions are English (upstream EN/DE); the built-in Turkish table
+still covers the common codes.
+
+```sh
+cargo run -p openlaunch-cli --bin openlaunch-cli -- obdex data/obdex
+cargo run -p openlaunch-cli --bin openlaunch-cli -- obdex data/obdex P0301
+cargo run -p openlaunch-cli --bin openlaunch-cli -- read-dtc renault 0 --obdex data/obdex
+```
+
 ## License
 
 GPL-3.0 (see `LICENSE`). External reference data/code (ddt4all projects

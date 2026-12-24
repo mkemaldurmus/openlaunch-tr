@@ -96,6 +96,8 @@ flags:\n\
   --fd                   CAN FD ISO-TP framing (SocketCAN FD interfaces)\n\
   --seedkey <algo[:hex]> seed-key algorithm for guided SecurityAccess (see: seedkeys)\n\
   --html <path>          also write a printable HTML health report to path (with health)\n\
+  --obdex <path|dir>     OBDex enriched DTC database (file or directory) for read-dtc/obdex\n\
+  obdex <path> [code]    look up one OBDex entry, or summarize the database\n\
   --iso9141              KWP commands speak ISO 9141-2 (ATSP3 / sim iso9141 mode)\n\
   --ecu-file <path>      imported ddt4all ECU file merged into functions/function catalogs\n\
   --ecu-dir <dir>        ddt4all data directory for identify auto-matching\n\
@@ -111,6 +113,7 @@ struct Parsed {
     fd: bool,
     seedkey: Option<(String, Vec<u8>)>,
     html: Option<String>,
+    obdex: Option<String>,
     iso9141: bool,
     ecu_dir: Option<String>,
     ecu_file: Option<String>,
@@ -129,6 +132,7 @@ fn parse_args() -> Result<Parsed> {
     let mut fd = false;
     let mut seedkey: Option<(String, Vec<u8>)> = None;
     let mut html: Option<String> = None;
+    let mut obdex: Option<String> = None;
     let mut iso9141 = false;
     let mut ecu_dir: Option<String> = None;
     let mut ecu_file = None;
@@ -162,6 +166,10 @@ fn parse_args() -> Result<Parsed> {
             }
             "--fd" => fd = true,
             "--iso9141" => iso9141 = true,
+            "--obdex" => {
+                let v = it.next().ok_or_else(|| Error::Protocol("missing value for --obdex".into()))?;
+                obdex = Some(v);
+            }
             "--seedkey" => {
                 let v = it
                     .next()
@@ -250,7 +258,7 @@ fn parse_args() -> Result<Parsed> {
             "use only one transport: --elm, --can, --doip or --j2534".into(),
         ));
     }
-    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, html, iso9141, ecu_dir, ecu_file, baud, bus, interval_ms, args })
+    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, html, obdex, iso9141, ecu_dir, ecu_file, baud, bus, interval_ms, args })
 }
 
 enum CliTransport {
@@ -308,6 +316,64 @@ fn split_elm_addr(raw: &str, default_baud: u32) -> Result<(String, u32)> {
 enum LoadedImported {
     Ddt4all(openlaunch_core::ddt4all_ecu::EcuDatabase),
     Obdb(openlaunch_core::obdb::ObdbFile),
+}
+
+/// Load an OBDex database from a YAML file or a directory of
+/// `*_enriched.yaml` files.
+fn load_obdex(path: &str) -> Result<openlaunch_core::obdex::ObdexDb> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| Error::Io(format!("stat {path}: {e}")))?;
+    if meta.is_dir() {
+        openlaunch_core::obdex::ObdexDb::from_dir(path)
+    } else {
+        let input = std::fs::read_to_string(path)
+            .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+        openlaunch_core::obdex::ObdexDb::parse_yaml(&input)
+    }
+}
+
+fn obdex_entry_json(entry: &openlaunch_core::obdex::ObdexEntry) -> String {
+    let list = |items: &[String]| -> String {
+        items
+            .iter()
+            .map(|s| format!("\"{}\"", esc(s)))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let causes: Vec<String> = entry
+        .causes
+        .iter()
+        .map(|c| {
+            format!(
+                "{{\"id\":\"{}\",\"likelihood\":\"{}\",\"label_en\":\"{}\"}}",
+                esc(&c.id),
+                esc(&c.likelihood),
+                esc(&c.label_en)
+            )
+        })
+        .collect();
+    let opt_bool = |v: Option<bool>| match v {
+        Some(b) => b.to_string(),
+        None => "null".to_string(),
+    };
+    let difficulty = match &entry.difficulty {
+        Some(d) => format!("\"{}\"", esc(d)),
+        None => "null".to_string(),
+    };
+    format!(
+        "{{\"code\":\"{}\",\"category\":\"{}\",\"title_en\":\"{}\",\"description_en\":\"{}\",\"affected_components\":[{}],\"causes\":[{}],\"symptoms\":[{}],\"difficulty\":{},\"mil\":{},\"emissions_relevant\":{},\"related_codes\":[{}]}}",
+        esc(&entry.code),
+        esc(&entry.category),
+        esc(&entry.title_en),
+        esc(&entry.description_en),
+        list(&entry.affected_components),
+        causes.join(","),
+        list(&entry.symptoms),
+        difficulty,
+        opt_bool(entry.mil),
+        opt_bool(entry.emissions_relevant),
+        list(&entry.related_codes)
+    )
 }
 
 /// Load an imported ECU file, auto-detecting ddt4all vs OBDb JSON shape
@@ -732,6 +798,38 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .map(|b| format!("\"{}\"", esc(b.id)))
                 .collect();
             Ok(format!("{{\"brands\":[{}]}}", ids.join(",")))
+        }
+        "obdex" => {
+            let path = args
+                .get(1)
+                .ok_or_else(|| Error::Protocol(format!("missing OBDex path\n{USAGE}")))?;
+            let db = load_obdex(path)?;
+            match args.get(2) {
+                Some(code) => match db.lookup(code) {
+                    Some(entry) => Ok(format!(
+                        "{{\"command\":\"obdex\",\"code\":\"{}\",\"found\":true,\"entry\":{}}}",
+                        esc(&entry.code),
+                        obdex_entry_json(entry)
+                    )),
+                    None => Ok(format!(
+                        "{{\"command\":\"obdex\",\"code\":\"{}\",\"found\":false}}",
+                        esc(code)
+                    )),
+                },
+                None => {
+                    let codes: Vec<String> = db
+                        .entries()
+                        .take(10)
+                        .map(|e| format!("\"{}\"", esc(&e.code)))
+                        .collect();
+                    Ok(format!(
+                        "{{\"command\":\"obdex\",\"path\":\"{}\",\"count\":{},\"sample_codes\":[{}]}}",
+                        esc(path),
+                        db.len(),
+                        codes.join(",")
+                    ))
+                }
+            }
         }
         "seedkeys" => {
             let list: Vec<String> = openlaunch_core::seedkey::SEEDKEY_ALGOS
@@ -1806,10 +1904,14 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .iter()
                 .map(|d| format!("\"{}\"", esc(&d.code)))
                 .collect();
+            let obdex_db = match &parsed.obdex {
+                Some(p) => Some(load_obdex(p)?),
+                None => None,
+            };
             let details: Vec<String> = records
                 .iter()
                 .map(|d| {
-                    format!(
+                    let mut s = format!(
                         "{{\"code\":\"{}\",\"description\":\"{}\",\"description_tr\":\"{}\",\"failure_type\":\"0x{:02X}\",\"failure_type_name\":\"{}\",\"failure_type_name_tr\":\"{}\",\"status\":\"0x{:02X}\"}}",
                         esc(&d.code),
                         esc(describe_or_generic(&d.code)),
@@ -1818,7 +1920,18 @@ fn run(parsed: &Parsed) -> Result<String> {
                         esc(failure_type_name(d.failure_type)),
                         esc(failure_type_name_tr(d.failure_type)),
                         d.status
-                    )
+                    );
+                    if let Some(entry) = obdex_db
+                        .as_ref()
+                        .and_then(|obdb| obdb.lookup(&d.code))
+                    {
+                        s.pop();
+                        s.push_str(&format!(
+                            ",\"obdex\":{}}}",
+                            obdex_entry_json(entry)
+                        ));
+                    }
+                    s
                 })
                 .collect();
             Ok(format!(
@@ -3189,7 +3302,7 @@ const $=id=>document.getElementById(id);
 async function run(args){
   const payload={args,mode:$('mode').value};
   const ef=($('ecufile')&&$('ecufile').value.trim())||'';
-  if(ef) payload.ecu_file=ef;
+  if(ef){ payload.ecu_file=ef; payload.obdex_file=ef; }
   const r=await fetch('/api/run',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify(payload)});
   const d=await r.json();
@@ -3324,6 +3437,9 @@ fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
             }
             if let Some(p) = value.get("html_file").and_then(Json::as_str) {
                 line_parsed.html = Some(p.to_string());
+            }
+            if let Some(p) = value.get("obdex_file").and_then(Json::as_str) {
+                line_parsed.obdex = Some(p.to_string());
             }
             match run(&line_parsed) {
                 Ok(output) => (200, format!("{{\"ok\":true,\"output\":{output}}}")),
@@ -3466,6 +3582,7 @@ mod tests {
             fd: false,
             seedkey: None,
             html: None,
+            obdex: None,
             iso9141: false,
             ecu_dir: None,
             ecu_file: None,
