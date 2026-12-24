@@ -144,6 +144,10 @@ flags:\n\
   bmw-extra <data_dir> bimmercode <code_or_query> [limit] | ms4x [filter] [limit] | mb-w203 [filter] [limit]  BMW BimmerCode DTCs + MS4x CAN + Mercedes W203/W204\n\
   renault-wp9 <data_renault_dir> spring [filter] [limit] | k9k [filter] [limit] | r5 [filter] [limit] | df <code>  Renault/Dacia Spring CanZE+, K9K, R5 E-Tech PIDs + DF/P map\n\
   community-sheets <data_dir> gmlan [filter] | fiesta [filter] | nissan [filter] | pids <brand> [filter]  GMLAN/Ford/Nissan sheets + Elantra/GR Yaris/VW PID loaders\n\
+  fiat-tr <dir> summary | pids [filter] | proxi [byte] | ducato | marelli [filter]  Fiat TR 29-bit UDS PIDs/PROXI bytes/Ducato CAN/Marelli catalog (vehicle_verified:false)\n\
+  seedkey-db <dir> summary | lookup <ecu> | psa-keys [filter] | beemuu [filter]  UnlockECU db + PSA keys + Beemuu BMW signal/DTC reference index\n\
+  manuals-kb <dir> summary | edc16 [code] | pq25 [filter] | reports [filter] | ssp [filter]  Fiat EDC16C39 / VAG PQ25 coding / diag reports / SSP manuals KB\n\
+  mqb-extra <dir> summary | mdf [filter] [limit] | j533 [code]  VAG MQB MDF_VW XML + J533 DTC catalog + KW1281 reference inventory\n\
   obdex <path> [code]    look up one OBDex entry, or summarize the database\n\
   odx <file|dir|pdx> [variant]                       summarize an ODX-D database or a flattened variant (inheritance/exclusions)\n\
   lbl <labels_dir> <part_number> [address]           resolve a VCDS .lbl label file (REDIRECT chains, blocks/fields)\n\
@@ -2157,6 +2161,121 @@ fn run(parsed: &Parsed) -> Result<String> {
             Err(Error::Protocol(format!(
                 "unknown community-sheets action '{action}' (try gmlan|fiesta|nissan|pids)\n{USAGE}"
             )))
+        }
+        "fiat-tr" => {
+            let dir = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing Fiat TR data dir\n{USAGE}")))?;
+            let mode = args
+                .get(2)
+                .map(String::as_str)
+                .unwrap_or("summary")
+                .to_ascii_lowercase();
+            let arg = args.get(3).map(String::as_str);
+            let dataset = openlaunch_core::fiat_tr_extra::FiatTrDataset::load(dir)?;
+            let body_text = dataset.cli_json(&mode, arg)?;
+            let body = json::parse(&body_text)?;
+            Ok(json::stringify(&Json::Object(vec![
+                ("command".into(), Json::String("fiat-tr".into())),
+                ("mode".into(), Json::String(mode)),
+                ("dir".into(), Json::String(dir.to_string())),
+                ("provenance".into(), Json::String("imported".into())),
+                ("vehicle_verified".into(), Json::Bool(false)),
+                ("result".into(), body),
+            ])))
+        }
+        "seedkey-db" => {
+            let dir = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing seedkey_and_routines dir\n{USAGE}")))?;
+            let mode = args
+                .get(2)
+                .map(String::as_str)
+                .unwrap_or("summary")
+                .to_ascii_lowercase();
+            let arg = args.get(3).map(String::as_str);
+            let body = openlaunch_core::seedkey_db::run_seedkey_db_command(dir, &mode, arg)?;
+            Ok(json::stringify(&Json::Object(vec![
+                ("command".into(), Json::String("seedkey-db".into())),
+                ("mode".into(), Json::String(mode)),
+                ("dir".into(), Json::String(dir.to_string())),
+                ("provenance".into(), Json::String("imported".into())),
+                ("vehicle_verified".into(), Json::Bool(false)),
+                ("result".into(), body),
+            ])))
+        }
+        "manuals-kb" => {
+            let dir = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing manuals_pipeline dir\n{USAGE}")))?;
+            let mode = args
+                .get(2)
+                .map(String::as_str)
+                .unwrap_or("summary")
+                .to_ascii_lowercase();
+            let arg = args.get(3).map(String::as_str);
+            let kb = openlaunch_core::manuals_kb::ManualsKb::load(dir)?;
+            let body = match mode.as_str() {
+                "summary" => kb.summary_json(),
+                "edc16" => kb.edc16_json(arg),
+                "pq25" => kb.pq25_json(arg),
+                "reports" => kb.reports_json(arg),
+                "ssp" => kb.ssp_json(arg),
+                other => {
+                    return Err(Error::Protocol(format!(
+                        "unknown manuals-kb mode '{other}' (try summary|edc16|pq25|reports|ssp)\n{USAGE}"
+                    )))
+                }
+            };
+            Ok(json::stringify(&Json::Object(vec![
+                ("command".into(), Json::String("manuals-kb".into())),
+                ("mode".into(), Json::String(mode)),
+                ("dir".into(), Json::String(dir.to_string())),
+                ("provenance".into(), Json::String("imported".into())),
+                ("vehicle_verified".into(), Json::Bool(false)),
+                ("result".into(), body),
+            ])))
+        }
+        "mqb-extra" => {
+            let dir = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing MQB data dir\n{USAGE}")))?;
+            let mode = args
+                .get(2)
+                .map(String::as_str)
+                .unwrap_or("summary")
+                .to_ascii_lowercase();
+            let arg = args.get(3).map(String::as_str);
+            let dataset = openlaunch_core::mqb_kw1281_extra::MqbExtraDataset::load(dir)?;
+            let body = match mode.as_str() {
+                "summary" => dataset.summary_json(),
+                "mdf" => {
+                    let limit: usize = args
+                        .get(4)
+                        .and_then(|v| v.parse().ok())
+                        .filter(|n: &usize| *n > 0)
+                        .unwrap_or(50);
+                    dataset.mdf_json(arg, limit)
+                }
+                "j533" => dataset.j533_json(arg),
+                other => {
+                    return Err(Error::Protocol(format!(
+                        "unknown mqb-extra mode '{other}' (try summary|mdf|j533)\n{USAGE}"
+                    )))
+                }
+            };
+            Ok(json::stringify(&Json::Object(vec![
+                ("command".into(), Json::String("mqb-extra".into())),
+                ("mode".into(), Json::String(mode)),
+                ("dir".into(), Json::String(dir.to_string())),
+                ("provenance".into(), Json::String("imported".into())),
+                ("vehicle_verified".into(), Json::Bool(false)),
+                ("result".into(), body),
+            ])))
         }
         "obdex" => {
             let path = args
@@ -8426,6 +8545,10 @@ const MCP_READ_ONLY_COMMANDS: &[&str] = &[
     "bmw-extra",
     "renault-wp9",
     "community-sheets",
+    "fiat-tr",
+    "seedkey-db",
+    "manuals-kb",
+    "mqb-extra",
 ];
 
 /// Flags that could escape read-only mode or write files; rejected in
@@ -10649,6 +10772,115 @@ mod tests {
         ];
         assert!(run(&parsed).is_err());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn wp10_cli_modes() {
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        // Missing-data errors must be explicit for every new command.
+        for cmd in ["fiat-tr", "seedkey-db", "manuals-kb", "mqb-extra"] {
+            parsed.args = vec![cmd.to_string()];
+            assert!(run(&parsed).is_err(), "{cmd} without dir");
+            parsed.args = vec![cmd.to_string(), "/nonexistent-wp10-dir".to_string()];
+            assert!(run(&parsed).is_err(), "{cmd} missing dir");
+        }
+        // Optional real-data smoke (CI without data/ skips).
+        for base in ["data", "../../data"] {
+            let root = std::path::Path::new(base);
+            let fiat = root.join("stellantis/fiat_tr");
+            let staged = root.join("staged/seedkey_and_routines");
+            let manuals = root.join("staged/manuals_pipeline");
+            if !fiat.join("parsed/fiat_proxi_bytes_verified.json").is_file()
+                || !staged.join("unlock-ecu/UnlockECU/db.json").is_file()
+                || !manuals.join("parsed/fiat_ducato_edc16c39_manual.json").is_file()
+            {
+                continue;
+            }
+            let f = fiat.to_string_lossy().to_string();
+            let s = staged.to_string_lossy().to_string();
+            let m = manuals.to_string_lossy().to_string();
+
+            parsed.args = vec!["fiat-tr".into(), f.clone(), "summary".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"command\":\"fiat-tr\""), "{out}");
+            assert!(out.contains("\"vehicle_verified\":false"), "{out}");
+            assert!(out.contains("\"total_records\":1122"), "{out}");
+            assert!(out.contains("\"proxi_bytes\":16"), "{out}");
+            parsed.args = vec!["fiat-tr".into(), f.clone(), "pids".into(), "DPF".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"danardi78_count\":22"), "{out}");
+            parsed.args = vec!["fiat-tr".into(), f.clone(), "proxi".into(), "157".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"byte\":157"), "{out}");
+            assert!(out.contains("\"count\":1"), "{out}");
+            parsed.args = vec!["fiat-tr".into(), f.clone(), "ducato".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"x250_rows\":40"), "{out}");
+            assert!(out.contains("\"ducato_2023_rows\":71"), "{out}");
+            parsed.args = vec!["fiat-tr".into(), f.clone(), "marelli".into(), "MJD6F3".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"total\":541"), "{out}");
+
+            parsed.args = vec!["seedkey-db".into(), s.clone(), "summary".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"command\":\"seedkey-db\""), "{out}");
+            assert!(out.contains("\"vehicle_verified\":false"), "{out}");
+            assert!(out.contains("\"entries\":3039"), "{out}");
+            assert!(out.contains("\"files\":43"), "{out}");
+            parsed.args = vec![
+                "seedkey-db".into(),
+                s.clone(),
+                "lookup".into(),
+                "acc_205_entriegeln".into(),
+            ];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"count\":1"), "{out}");
+            assert!(out.contains("EDIFF290"), "{out}");
+            parsed.args = vec!["seedkey-db".into(), s.clone(), "psa-keys".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"total_rows\":139"), "{out}");
+            parsed.args = vec!["seedkey-db".into(), s.clone(), "beemuu".into(), "4002".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"signal_count\":7"), "{out}");
+
+            parsed.args = vec!["manuals-kb".into(), m.clone(), "summary".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"command\":\"manuals-kb\""), "{out}");
+            assert!(out.contains("\"vehicle_verified\":false"), "{out}");
+            assert!(out.contains("\"dtc_count\":110"), "{out}");
+            assert!(out.contains("\"entry_count\":39"), "{out}");
+            assert!(out.contains("\"report_count\":49"), "{out}");
+            assert!(out.contains("\"ssp_count\":61"), "{out}");
+            parsed.args = vec!["manuals-kb".into(), m.clone(), "edc16".into(), "P0016".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"code\":\"P0016\""), "{out}");
+            assert!(out.contains("\"confidence\":\"oem_manual\""), "{out}");
+            parsed.args = vec!["manuals-kb".into(), m.clone(), "pq25".into(), "Seat".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("Seat Ibiza 6J"), "{out}");
+            parsed.args = vec!["manuals-kb".into(), m.clone(), "reports".into(), "DF025".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("DF025"), "{out}");
+            parsed.args = vec!["manuals-kb".into(), m.clone(), "ssp".into(), "DSG".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("DSG"), "{out}");
+
+            parsed.args = vec!["mqb-extra".into(), s.clone(), "summary".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"command\":\"mqb-extra\""), "{out}");
+            assert!(out.contains("\"vehicle_verified\":false"), "{out}");
+            assert!(out.contains("\"total_definitions\":528"), "{out}");
+            assert!(out.contains("\"total\":773"), "{out}");
+            assert!(out.contains("\"files\":121"), "{out}");
+            parsed.args = vec!["mqb-extra".into(), s.clone(), "mdf".into(), "CAN".into(), "3".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"returned\":3"), "{out}");
+            parsed.args = vec!["mqb-extra".into(), s.clone(), "j533".into(), "0x000101".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"display_code\":\"B200044 / B200000\""), "{out}");
+            eprintln!("wp10 real CLI smoke ok");
+            break;
+        }
     }
 
     #[test]
