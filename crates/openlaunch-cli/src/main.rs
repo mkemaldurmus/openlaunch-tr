@@ -4358,13 +4358,14 @@ mod tests {
 
         // The same commands work over the web API.
         let base = test_parsed(SafetyMode::Simulation);
+        let jpath = path.replace('\\', "\\\\");
         for (args_json, needle) in [
             (
-                format!(r#"{{"args":["run-odx","{}","renault","0","read_rpm"]}}"#, path),
+                format!(r#"{{"args":["run-odx","{}","renault","0","read_rpm"]}}"#, jpath),
                 "825 rpm",
             ),
             (
-                format!(r#"{{"args":["live-odx","{}","renault","0"]}}"#, path),
+                format!(r#"{{"args":["live-odx","{}","renault","0"]}}"#, jpath),
                 "780 rpm",
             ),
         ] {
