@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 360 core + 45 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 366 core + 46 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 **Active OEM content depth goal (2026-12-24):** brand-by-brand model/ECU/DTC/function depth with a brand gate + parallel research/subagents — see §10–§11 and `VEHICLE_COVERAGE.md`.
@@ -114,6 +114,7 @@ milestone and keep the numbers honest.
 | `oem_lada.rs` | Lada/VAZ OEM depth (WP4 brand #13): 19 model entries (10 Tier A + 9 Tier B), 5 ddt4all codes, `model_for_query`/`model_coverage`, `verify_model`/`verify_tier_a` (ImportedTransport 0x22 + 0x31 sim, sim-safe skip), `scan_lada_dir`, `lada_report_json`, `lada_dtc_lookup` (forward-compatible; no Automotive-9 dictionary yet); CLI `oem-lada` + MCP |
 | `oem_global.rs` | Global established brands #15a (Subaru, Suzuki, Volvo/Polestar, Land Rover/Jaguar, Tesla) OEM depth: 49 model entries (37 Tier A + 12 Tier B; Subaru 10, Suzuki 10, Volvo 8, Polestar 3, Land Rover 8, Jaguar 5, Tesla 5), `models_by_brand`/`model_by_id`, `scan_global_dir` (DBC/OBDb/Caruspex/DTC/other counts), `global_report_json`, `global_dtc_lookup` (forward-compatible; no Automotive-9 dictionaries yet); CLI `oem-global` + MCP |
 | `oem_rising.rs` | Rising brands #15b (BYD, MG, Chery, Geely, GWM, Hongqi, Rivian) OEM depth: 46 model entries (26 Tier A + 20 Tier B; BYD 8, MG 7, Chery 8, Geely 7, GWM 7, Hongqi 5, Rivian 4), `models_by_brand`/`model_by_id`, `scan_rising_dir` (DBC/OBDb/Caruspex/DTC/other counts), `rising_report_json`, `rising_dtc_lookup` (forward-compatible; no Automotive-9 dictionaries yet); CLI `oem-rising` + MCP |
+| `oem_ev.rs` | EV special #14 (Tata Nexon EV, Renault Zoe, Nissan Leaf) OEM depth: 11 model entries (5 Tier A + 6 Tier B; Tata 4, Renault 3, Nissan 4), `models_by_brand`/`model_by_id`, `scan_ev_dir` (DBC/OBDb/battery_signals/PID CSV/DTC/other counts), `ev_report_json`, `ev_dtc_lookup` (Automotive-9 Nissan 3,409 codes); CLI `oem-ev` + MCP |
 | `obdb.rs` | OBDb signalset importer (Mode $22 + any-mode `request_payload`/`read_live_command`, bit signals, `battery_signals`, `live_command_matching`) |
 | `obdex.rs` | OBDex enriched YAML importer + lookup (9,533 entries) |
 | `odx.rs` | ODX-D importer: base/ECU variants (parent refs, NOT-INHERITED lists, `flatten_variant`), DATA-OBJECT-PROP (LINEAR + TEXTTABLE compu, units), requests/responses/services, payload builder, `decode_service_response` (TEXTTABLE labels, truncated-response prefix rule), `run_service` guided execution, routine extraction, DTC-DOP descriptions (`dtc_dops`, DTC-REF, linked DOP inheritance with NOT-INHERITED-DTC-SNREFS, cycles error), `parse_dir` (unpacked `.pdx`) + `parse_pdx` (system `unzip`) |
@@ -148,7 +149,8 @@ milestone and keep the numbers honest.
   `oem-mercedes <oem_dir> [all|model_id|code] [mercedes_dir]` / `oem-bmw <dir>` /
   `oem-honda <dir>` / `oem-mitsubishi <dir>` / `oem-nissan <oem_dir> [all|model_id|code] [nissan_dir]` /
   `oem-lada <oem_dir> [all|model_id|code] [lada_dir]` / `oem-global <dir>` /
-  `oem-rising <dir>` (+ `dtc <code> [auto9_dir]`); `brands --oem-dir <dir>`
+  `oem-rising <dir>` / `oem-ev <dir>` (+ `dtc <code> [auto9_dir]`);
+  `brands --oem-dir <dir>`
   (179-vehicle catalog), `identify <brand> --oem-dir <dir>` (auto-ident
   part-number match → linked vehicles), `health <brand> --oem-dir <dir>`
   (JSON + HTML `oem` section); cache `<dir>/.oem-index.cache.json` (7.5 MB
@@ -162,7 +164,7 @@ milestone and keep the numbers honest.
   selector, actuate, HTML report; read-only MCP JSON-RPC 2.0 at `POST /mcp`
   with `initialize`/`ping`/`tools/list`/`tools/call` for the `openlaunch`
   and `dtc_lookup` tools, command whitelist (incl. `oem-stats`/`oem-search`/
-  `oem-vehicle`/`oem-renault`/`oem-vag`/`oem-ford`/`oem-stellantis`/`oem-gm`/`oem-hyundai`/`oem-toyota`/`oem-mercedes`/`oem-bmw`/`oem-honda`/`oem-mitsubishi`/`oem-nissan`/`oem-lada`/`oem-global`/`oem-rising`/`automotive9`) + forced `RealReadOnly` + blocked
+  `oem-vehicle`/`oem-renault`/`oem-vag`/`oem-ford`/`oem-stellantis`/`oem-gm`/`oem-hyundai`/`oem-toyota`/`oem-mercedes`/`oem-bmw`/`oem-honda`/`oem-mitsubishi`/`oem-nissan`/`oem-lada`/`oem-global`/`oem-rising`/`oem-ev`/`automotive9`) + forced `RealReadOnly` + blocked
   `--mode`/`--html`/`--unsafe-write` flags + OEM cache never written + `OPENLAUNCH_MCP_LOG`
   JSONL activity log).
 - Transports: `--elm host:port|/dev/ttyUSB0[@baud]`, `--baud`, `--bus hs|ms|auto`,
@@ -579,7 +581,15 @@ milestone and keep the numbers honest.
       Caruspex, 34 OBDb repo → 1.674 komut/2.596 sinyal, 2 DTC JSON, 137 diğer;
       198 dosya/2,77 MiB); `rising_dtc_lookup` (Automotive-9 sözlüğü yok → boş);
       CLI `oem-rising` + MCP + CI smoke; `docs/gaps_rising.md`. Toplam testler:
-      **360 core + 45 CLI**.
+      360 core + 45 CLI (Rising #15b sonrası).
+- [x] WP4 marka #14 — EV özel (Tata Nexon EV, Renault Zoe, Nissan Leaf;
+      `oem_ev.rs`, `oem-ev`, TDD): 11 model ailesi (5 Tier A + 6 Tier B; Tata 4,
+      Renault 3, Nissan 4); `scan_ev_dir` (`data/ev/`: 6 DBC → 181 mesaj/1.147
+      sinyal, 14 Caruspex, 3 OBDb dosyası → 345 komut/676 sinyal/**428 batarya
+      sinyali**, 2 PID CSV → 29 satır, 8 DTC JSON, 57 diğer; 90 dosya/2,83 MiB);
+      `ev_dtc_lookup` (Automotive-9 Nissan 3.409 kod; `P0300` → "Random/Multiple
+      Cylinder Misfire Detected"; Tata/Renault sözlüğü yok); CLI `oem-ev` + MCP +
+      CI smoke; `docs/gaps_ev.md`. Toplam testler: **366 core + 46 CLI**.
 - [x] Paylaşılan parser düzeltmeleri (WP4): `dbc.rs` `NS_` içindeki
       `BO_TX_BU_`/`SG_MUL_VAL_` satırlarını atlar (VW 7/7 DBC parse; yeni
       test); `lbl.rs::resolve_in_dir` CP1252 `.lbl` dosyalarını lossy UTF-8
@@ -684,6 +694,7 @@ milestone and keep the numbers honest.
 | OBDb Chevrolet Bolt (earlier) | local (if kept) | small | CC BY-SA 4.0 | importer verified earlier |
 | Automotive-9 DTC JSON (10 marka, 31.272 kod) | `data/automotive9/` (lokal, gitignored) | ~470 KB, 10 dosya | **yok** (`license: null`) | **WP1/WP2 ✅** kullanıcı kararı (kişisel/ticari olmayan) → 31.272 ham kayıt, 31.268 normalize tekil kod (4 atlandı: 2 GM tırnaklı duplicate, 2 Honda bozuk anahtar); `automotive9.rs` + CLI + `--auto9` resolver |
 | Renault/Dacia harici kaynaklar (`data/renault/`, lokal) | `data/renault/{obdb,caruspex,canze}/` | ~1,0 MB, 94 dosya | OBDb CC BY-SA 4.0 (6 repo); Caruspex MIT + Zoe Ph1 CC BY-SA notu; CanZE gpl.txt (GPL/NOASSERTION) | **WP4 ✅** OBDb 6 repo (ZOE 215 cmd/367 sinyal/190 conv.; Clio 746/1.238/655; Megane E-Tech 22/34/12; Kadjar 1/1/1); CanZE 4 araç (82 ECU/1.065 alan/3.456 DTC); Caruspex 4 CSV; `docs/gaps_renault.md` |
+| EV #14 kaynakları (`data/ev/`, lokal) | `data/ev/{nexon,opendbc,caruspex,obdb,dtc,pids,refs}/` | 2,83 MiB, 90 dosya | MIT (`Caruspex`, `kierandrewett/obd`, `parhipov/OBDScanner`), CC BY-SA 4.0 (OBDb Leaf/Zoe/Tata), GPL-3.0 (`openleaf`, `Battery-Emulator`, `leaf_can_bus_messages`), AGPL-3.0 (`Libre-Diagnosctic`), Apache-2.0 (`ev-obd-pids`), NexonEV-ECU-PIDs lisanssız topluluk (PLAN §10 kişisel/ticari olmayan) | **WP4 ✅** 6 DBC (181 mesaj/1.147 sinyal), 3 OBDb dosyası (345 komut/676 sinyal; 428 batarya sinyali), 2 PID CSV (29 satır), 8 DTC JSON, 14 Caruspex; `docs/gaps_ev.md` |
 | Rising #15b kaynakları (`data/rising/`, lokal) | `data/rising/{opendbc,caruspex,obdb,dtc,pids,refs}/` | 2,77 MiB, 198 dosya | MIT (`opendbc`, `Caruspex`, `parhipov/OBDScanner`, `MG-EV-OBD-PID`, `byd-atto3-openpilot-port`, `GWM-CAN-Tools`, `jaecoo-j5-wican`), CC BY-SA 4.0 (OBDb 34 repo, `Caruspex` PID'leri), GPL-3.0 (`Battery-Emulator` BYD/MG DTC), Apache-2.0 (`MG-EV-OBD-PID`) | **WP4 ✅** 7 DBC (163 mesaj/1.064 sinyal), 34 OBDb repo (1.674 komut/2.596 sinyal), 18 Caruspex, 2 DTC JSON (BYD 934 + MG 150 kayıt); `docs/gaps_rising.md` |
 | Global #15a kaynakları (`data/global/`, lokal) | `data/global/{opendbc,caruspex,obdb,dtc,pids}/` | 9,53 MiB, 372 dosya | MIT (`opendbc`, `model3dbc`, `ssm-logger`, `Caruspex`, `kierandrewett/obd`, `parhipov/OBDScanner`, `vehicle-db`), CC BY-SA 4.0 (OBDb 72 repo, tesLAX DBC'leri), GPL-3.0 (`Battery-Emulator`), GPL-2.0 (`DtcLookup`), Apache-2.0 (`ev-obd-pids`) | **WP4 ✅** 25 DBC (1.672 mesaj/37.603 sinyal), 72 OBDb repo (7.192 komut/10.540 sinyal), 29 Caruspex, 10 DTC JSON; `docs/gaps_global.md` |
 | Lada/VAZ kaynakları (`data/lada/`, lokal) | `data/lada/{dtc,carlab}/` | 0,23 MiB, 8 dosya | MIT (`parhipov/OBDScanner`, `weissvv/CarLab`; CarLab VAZ DTC türevi 500 tekil kod) | **WP4 ✅** 2 DTC JSON (parhipov + CarLab VAZ), 6 diğer; ddt4all 5/5 proje bağlı (299 atama/208 dosya; 4/5 bağlı model sim doğrulandı); `docs/gaps_lada.md` |
@@ -848,8 +859,15 @@ from `ucukertz/x431-to-csv` (MIT, © 2025 ucukertz).
      `data/rising` 198 dosya/2,77 MiB (7 DBC/163 mesaj/1.064 sinyal, 34 OBDb
      repo/1.674 komut/2.596 sinyal, 18 Caruspex, 2 DTC JSON); `oem-rising` CLI +
      MCP; `docs/gaps_rising.md`; testler **360 core + 45 CLI**.
-   - WP4 sıradaki marka: **EV özel (Nexon EV / Zoe / Leaf)** (marka kapısı:
-     deep search + entegrasyon + gap raporu).
+   - ✅ WP4 marka #14 (EV özel: Tata Nexon EV, Renault Zoe, Nissan Leaf)
+     tamamlandı: `oem_ev.rs` 11 model (5 Tier A + 6 Tier B; Tata 4, Renault 3,
+     Nissan 4), `data/ev` 90 dosya/2,83 MiB (6 DBC/181 mesaj/1.147 sinyal, 3
+     OBDb dosyası/345 komut/676 sinyal/428 batarya sinyali, 2 PID CSV/29 satır,
+     14 Caruspex, 8 DTC JSON); Automotive-9 Nissan 3.409 DTC; `oem-ev` CLI +
+     MCP; `docs/gaps_ev.md`; testler **366 core + 46 CLI**.
+   - ✅ **WP4 marka sıralı dalga tamam (15/15 grup).** Sıradaki iş: ECU
+     JSON/ODX/PDX + DTC sözlükleri deep search (`BLOCKED-USER-SEARCH`) ve gerçek
+     donanım doğrulaması (`BLOCKED-HARDWARE`).
    - **Marka kapısı:** tüm deep search + entegrasyon + eksik raporu bitmeden sonraki markaya geçilmez; eksik kalırsa ikinci tur arama → hâlâ yoksa kullanıcıya deep-search prompt'u (`BLOCKED-USER-SEARCH`).
    - Paralel araştırma şeritleri/subagent'lar serbest; entegrasyon/test/commit/CI ana ajanda seri.
 1. **OBDex Turkish expansion** (medium, incremental; 1313 done, 8,220 to go)
@@ -996,8 +1014,14 @@ next backlog item.
    46 model (26 Tier A + 20 Tier B), `data/rising` 198 dosya/2,77 MiB (7
    DBC/163 mesaj/1.064 sinyal, 34 OBDb repo/1.674 komut/2.596 sinyal, 18
    Caruspex, 2 DTC JSON), `oem-rising` CLI + MCP (`docs/gaps_rising.md`).
-4. **WP4 sıradaki marka (marka kapısı):**
-   EV özel (Nexon EV / Zoe / Leaf).
+   **EV özel #14** (Tata Nexon EV, Renault Zoe, Nissan Leaf) `oem_ev.rs` 11
+   model (5 Tier A + 6 Tier B; Tata 4, Renault 3, Nissan 4), `data/ev` 90
+   dosya/2,83 MiB (6 DBC/181 mesaj/1.147 sinyal, 3 OBDb dosyası/345 komut/676
+   sinyal/428 batarya sinyali, 2 PID CSV/29 satır, 14 Caruspex, 8 DTC JSON),
+   Automotive-9 Nissan 3.409 DTC, `oem-ev` CLI + MCP (`docs/gaps_ev.md`).
+4. **WP4 durumu:** 15/15 marka grubu tamam. Sıradaki iş: ECU JSON/ODX/PDX +
+   DTC sözlükleri için kullanıcı deep search promptları (`BLOCKED-USER-SEARCH`)
+   ve donanım sağlanınca gerçek araç doğrulaması (`BLOCKED-HARDWARE`).
    Her markada tam deep search →
    entegrasyon → gap raporu (`docs/gaps_<marka>.md` + `VEHICLE_COVERAGE.md`);
    eksik varsa ikinci tur arama → hâlâ yoksa kullanıcı deep-search prompt'u
@@ -1030,7 +1054,7 @@ was downloaded this session.
 | Faz 2: OBDex `tr` key with EN+DE context | 🟡 partial | `obdex.rs` parses optional `tr` title/description and the resolver prefers it; 1313 builtin TR codes translated so far |
 | Faz 2: Automotive-9/dtc-codes or kierandrewett/obd data | ✅ Automotive-9 done (WP1/WP2) | 2026-12-24 user decision: personal/noncommercial → kullanıldı. `Automotive-9` (GitLab `GhostTypes/dtc-codes`, no license, 10 marka / 31.272 ham → 31.268 normalize tekil kod) → lokal `data/automotive9/` + `automotive9.rs` + CLI `automotive9` + resolver `--auto9`; `kierandrewett/obd` (MIT 7.2 MB) WP4 taraması |
 | Faz 2: ddt4all OEM catalog/search engine (WP3) | ✅ done | `oem.rs`: cached index (`oem-stats`: 185 proje / 5.673 ECU + 5.673 `db.json` manifesti / 4.137.982 istek), 179 araç kataloğu (`brands`/`identify`/`health --oem-dir`), **165/179 araç manifest ile bağlı**, guided OEM rutinleri + simülatör testi, MCP whitelist (cache yazmaz); testler 273 core + 30 CLI |
-| Faz 2/6: WP4 marka derinliği — Renault/Dacia + VW + Stellantis + GM + Hyundai + Toyota + Mercedes + BMW + Honda + Mitsubishi + Nissan + Lada + Global #15a + Rising #15b + Ford | 🟡 partial (Tier A sim ✅; ECU/ODX/DTC promptları) | `oem_renault.rs`: 78 model (23 A + 55 B, 149/149 kod), 23/23 Tier A `ImportedTransport` sim doğrulandı, CanZE parser (4 araç/1.065 alan/3.456 DTC), OBDb/Caruspex özeti; `oem_vag.rs`: 36 model (28 A + 8 B), `data/vag` 521 `.lbl`/497 parse/7.070 blok, 7 DBC/618 mesaj/7.274 sinyal, 9.137 VW DTC; `oem_stellantis.rs`: 50 model (30 A + 20 B, 13 marka), `data/stellantis` 555 dosya/14,40 MiB: 9 DBC/273 mesaj/1.200 sinyal, 111 OBDb repo/16.774 komut/28.581 sinyal, 37 DTC JSON, PyPSADiag 53 ECU JSON, Fiat/AlfaRomeo/Chrysler/GM DTC; `oem_ford.rs`: 22 model (12 A + 10 B), `data/ford` 11 DBC/993 mesaj/7.954 sinyal, 22 OBDb repo/5.016 komut/5.477 sinyal, 7 DTC JSON, 3.315 Ford DTC; `oem_gm.rs`: 30 model (11 A + 19 B; Opel/Vauxhall/Chevrolet/Cadillac/GMC/Buick), `data/gm` 289 dosya/6,09 MiB: 12 DBC/855 mesaj/6.894 sinyal, 65 OBDb repo/11.209 komut/12.919 sinyal, 6 DTC JSON, GM 5.323 DTC; `oem_hyundai.rs`: 37 model (22 A + 15 B; Hyundai 16, Kia 13, Genesis 8), `data/hyundai` 415 dosya/10,37 MiB: 15 DBC/856 mesaj/6.427 sinyal, 72 OBDb repo/5.392 komut/33.420 sinyal, 6 DTC JSON; `oem_toyota.rs`: 28 model (14 A + 14 B; Toyota 16, Lexus 9, Daihatsu 3), `data/toyota` 454 dosya/13,95 MiB: 13 DBC/368 mesaj/2.447 sinyal, 92 OBDb repo/17.289 komut/43.356 sinyal, 5 DTC JSON, PID CSV'leri; `oem_mercedes.rs`: 22 model (11 A + 11 B; mercedes-benz 19, smart 1, maybach 2), ddt4all 6/6 proje (737 atama/724 tekil dosya; 5/5 bağlı model sim doğrulandı), `data/mercedes` 221 dosya/1,64 MiB: 1 DBC/16 mesaj/97 sinyal, 48 OBDb repo/699 komut/1.461 sinyal, 3 Caruspex, 4 DTC JSON; `oem_bmw.rs`: 28 model (15 A + 13 B; BMW 19, MINI 5, Rolls-Royce 4), `data/bmw` 274 dosya/10,89 MiB: 1 DBC/326 mesaj/165 sinyal, 58 OBDb repo/18.144 komut/24.626 sinyal, 8 Caruspex, 8 DTC JSON; `oem_honda.rs`: 26 model (12 A + 14 B; Honda 20, Acura 6), `data/honda` 217 dosya/3,16 MiB: 32 DBC/119 mesaj/684 sinyal, 40 OBDb repo/2.679 komut/5.822 sinyal, 8 Caruspex, 4 DTC JSON; `oem_mitsubishi.rs`: 18 model (11 A + 7 B), `data/mitsubishi` 175 dosya/1,78 MiB: 5 DBC/120 mesaj/454 sinyal, 15 OBDb repo/898 komut/2.420 sinyal, 5 Caruspex, 2 DTC JSON; `oem_nissan.rs`: 47 model (15 A + 32 B; Nissan 37, Infiniti 7, Datsun 3), 22 ddt4all kodu → 20 bağlı model (1.208 tekil dosya; 18/20 sim doğrulandı), `data/nissan` 200 dosya/3,22 MiB: 4 DBC/45 mesaj/210 sinyal, 45 OBDb repo/4.896 komut/7.571 sinyal, 5 Caruspex, 7 DTC JSON; `oem_lada.rs`: 19 model (10 A + 9 B), 5 ddt4all projesi (299 atama/208 dosya; 4/5 bağlı model sim doğrulandı), `data/lada` 8 dosya/0,23 MiB (2 DTC JSON/CarLab VAZ); `oem_global.rs` (#15a): 49 model (37 A + 12 B; 7 marka), `data/global` 372 dosya/9,53 MiB: 25 DBC/1.672 mesaj/37.603 sinyal, 72 OBDb repo/7.192 komut/10.540 sinyal, 29 Caruspex, 10 DTC JSON; `oem_rising.rs` (#15b): 46 model (26 A + 20 B; 7 marka), `data/rising` 198 dosya/2,77 MiB: 7 DBC/163 mesaj/1.064 sinyal, 34 OBDb repo/1.674 komut/2.596 sinyal, 18 Caruspex, 2 DTC JSON; Automotive-9 BMW 4.781 + Honda 365 + Mitsubishi 3.998 + Nissan 3.409 DTC; `docs/gaps_{renault,vag,stellantis,gm,hyundai,toyota,mercedes,bmw,honda,mitsubishi,nissan,lada,global,rising,ford}.md` + deep-search promptları; `dbc.rs` NS_ + `lbl.rs` CP1252 düzeltmeleri; testler **360 core + 45 CLI** |
+| Faz 2/6: WP4 marka derinliği — 15/15 grup: Renault/Dacia + VW + Stellantis + GM + Hyundai + Toyota + Mercedes + BMW + Honda + Mitsubishi + Nissan + Lada + Global #15a + Rising #15b + EV #14 + Ford | 🟡 partial (Tier A sim ✅; ECU/ODX/DTC promptları) | `oem_renault.rs`: 78 model (23 A + 55 B, 149/149 kod), 23/23 Tier A `ImportedTransport` sim doğrulandı, CanZE parser (4 araç/1.065 alan/3.456 DTC), OBDb/Caruspex özeti; `oem_vag.rs`: 36 model (28 A + 8 B), `data/vag` 521 `.lbl`/497 parse/7.070 blok, 7 DBC/618 mesaj/7.274 sinyal, 9.137 VW DTC; `oem_stellantis.rs`: 50 model (30 A + 20 B, 13 marka), `data/stellantis` 555 dosya/14,40 MiB: 9 DBC/273 mesaj/1.200 sinyal, 111 OBDb repo/16.774 komut/28.581 sinyal, 37 DTC JSON, PyPSADiag 53 ECU JSON, Fiat/AlfaRomeo/Chrysler/GM DTC; `oem_ford.rs`: 22 model (12 A + 10 B), `data/ford` 11 DBC/993 mesaj/7.954 sinyal, 22 OBDb repo/5.016 komut/5.477 sinyal, 7 DTC JSON, 3.315 Ford DTC; `oem_gm.rs`: 30 model (11 A + 19 B; Opel/Vauxhall/Chevrolet/Cadillac/GMC/Buick), `data/gm` 289 dosya/6,09 MiB: 12 DBC/855 mesaj/6.894 sinyal, 65 OBDb repo/11.209 komut/12.919 sinyal, 6 DTC JSON, GM 5.323 DTC; `oem_hyundai.rs`: 37 model (22 A + 15 B; Hyundai 16, Kia 13, Genesis 8), `data/hyundai` 415 dosya/10,37 MiB: 15 DBC/856 mesaj/6.427 sinyal, 72 OBDb repo/5.392 komut/33.420 sinyal, 6 DTC JSON; `oem_toyota.rs`: 28 model (14 A + 14 B; Toyota 16, Lexus 9, Daihatsu 3), `data/toyota` 454 dosya/13,95 MiB: 13 DBC/368 mesaj/2.447 sinyal, 92 OBDb repo/17.289 komut/43.356 sinyal, 5 DTC JSON, PID CSV'leri; `oem_mercedes.rs`: 22 model (11 A + 11 B; mercedes-benz 19, smart 1, maybach 2), ddt4all 6/6 proje (737 atama/724 tekil dosya; 5/5 bağlı model sim doğrulandı), `data/mercedes` 221 dosya/1,64 MiB: 1 DBC/16 mesaj/97 sinyal, 48 OBDb repo/699 komut/1.461 sinyal, 3 Caruspex, 4 DTC JSON; `oem_bmw.rs`: 28 model (15 A + 13 B; BMW 19, MINI 5, Rolls-Royce 4), `data/bmw` 274 dosya/10,89 MiB: 1 DBC/326 mesaj/165 sinyal, 58 OBDb repo/18.144 komut/24.626 sinyal, 8 Caruspex, 8 DTC JSON; `oem_honda.rs`: 26 model (12 A + 14 B; Honda 20, Acura 6), `data/honda` 217 dosya/3,16 MiB: 32 DBC/119 mesaj/684 sinyal, 40 OBDb repo/2.679 komut/5.822 sinyal, 8 Caruspex, 4 DTC JSON; `oem_mitsubishi.rs`: 18 model (11 A + 7 B), `data/mitsubishi` 175 dosya/1,78 MiB: 5 DBC/120 mesaj/454 sinyal, 15 OBDb repo/898 komut/2.420 sinyal, 5 Caruspex, 2 DTC JSON; `oem_nissan.rs`: 47 model (15 A + 32 B; Nissan 37, Infiniti 7, Datsun 3), 22 ddt4all kodu → 20 bağlı model (1.208 tekil dosya; 18/20 sim doğrulandı), `data/nissan` 200 dosya/3,22 MiB: 4 DBC/45 mesaj/210 sinyal, 45 OBDb repo/4.896 komut/7.571 sinyal, 5 Caruspex, 7 DTC JSON; `oem_lada.rs`: 19 model (10 A + 9 B), 5 ddt4all projesi (299 atama/208 dosya; 4/5 bağlı model sim doğrulandı), `data/lada` 8 dosya/0,23 MiB (2 DTC JSON/CarLab VAZ); `oem_global.rs` (#15a): 49 model (37 A + 12 B; 7 marka), `data/global` 372 dosya/9,53 MiB: 25 DBC/1.672 mesaj/37.603 sinyal, 72 OBDb repo/7.192 komut/10.540 sinyal, 29 Caruspex, 10 DTC JSON; `oem_rising.rs` (#15b): 46 model (26 A + 20 B; 7 marka), `data/rising` 198 dosya/2,77 MiB: 7 DBC/163 mesaj/1.064 sinyal, 34 OBDb repo/1.674 komut/2.596 sinyal, 18 Caruspex, 2 DTC JSON; `oem_ev.rs` (#14): 11 model (5 A + 6 B; Tata 4, Renault 3, Nissan 4), `data/ev` 90 dosya/2,83 MiB: 6 DBC/181 mesaj/1.147 sinyal, 3 OBDb dosyası/345 komut/676 sinyal/428 batarya sinyali, 2 PID CSV/29 satır, 14 Caruspex, 8 DTC JSON; Automotive-9 BMW 4.781 + Honda 365 + Mitsubishi 3.998 + Nissan 3.409 DTC; `docs/gaps_{renault,vag,stellantis,gm,hyundai,toyota,mercedes,bmw,honda,mitsubishi,nissan,lada,global,rising,ev,ford}.md` + deep-search promptları; `dbc.rs` NS_ + `lbl.rs` CP1252 düzeltmeleri; testler **366 core + 46 CLI** |
 | Faz 3: UDS robustness — NRC 0x78 pending, session restore after reset, hooks | ✅ done | `uds.rs`: 0x78 awaited (max 64), 0x7F/0x33 → restore remembered session + SecurityAccess → one retry; reset→write flow verified on simulator |
 | Faz 3: SAE J1979-2 (OBD on UDS) auto-detect | ❌ open | OBDb Mode-$22 importer is partial groundwork |
 | Faz 3: KWP1281 + .lbl parser | 🟡 partial | KWP1281 simulator subset + CLI done; VCDS `.lbl` parser with `REDIRECT` chains + `lbl` CLI done (`lbl.rs`, verified on real label file); real KKL serial link open |
@@ -1095,7 +1119,7 @@ yüzdeler:** `VEHICLE_COVERAGE.md`.
 
 | Metrik | Değer |
 | :--- | :--- |
-| Son test | **360 core + 45 CLI** yeşil; WP4 #1 Renault/Dacia (Tier A 23/23 sim) + #2 VW (36 model) + #3 Stellantis (50 model) + #5 GM/Opel (30 model) + #6 Hyundai/Kia (37 model) + #7 Toyota/Lexus (28 model) + #8 Mercedes/Smart (22 model, 5/5 bağlı model sim) + #9 BMW/MINI (28 model) + #10 Nissan/Infiniti (47 model, 18/20 bağlı model sim) + #11 Honda/Acura (26 model) + #12 Mitsubishi (18 model) + #13 Lada/VAZ (19 model, 4/5 bağlı model sim) + #15a Global (49 model) + #15b Rising (46 model) + #4 Ford/Mazda (22 model) |
+| Son test | **366 core + 46 CLI** yeşil; WP4 15/15 grup: #1 Renault/Dacia (Tier A 23/23 sim) + #2 VW (36 model) + #3 Stellantis (50 model) + #5 GM/Opel (30 model) + #6 Hyundai/Kia (37 model) + #7 Toyota/Lexus (28 model) + #8 Mercedes/Smart (22 model, 5/5 bağlı model sim) + #9 BMW/MINI (28 model) + #10 Nissan/Infiniti (47 model, 18/20 bağlı model sim) + #11 Honda/Acura (26 model) + #12 Mitsubishi (18 model) + #13 Lada/VAZ (19 model, 4/5 bağlı model sim) + #15a Global (49 model) + #15b Rising (46 model) + #14 EV (11 model, 428 batarya sinyali) + #4 Ford/Mazda (22 model) |
 | WP0 öncesi temel | `d4c9b06`, 260 core + 28 CLI, 1217 TR kod; Linux+Windows CI `51566839703` ✅ |
 | ddt4all `projects.json` | 185 anahtar = `All` + **184 proje** = **179 gerçek araç + 5 eğitim/test** |
 | ddt4all `ecu-json` | **5.673 ECU JSON (3,69 GB)** + **`db.json` manifesti (5.673 kayıt, 10,15 MB)**, 5.666 dosyada istek, 0 atlandı, **4.137.982 request**, **9.953.323 data**, **93.892 rutin**, **2.752.793 DID okuma**, **58.733 autoidents** |
@@ -1109,6 +1133,7 @@ yüzdeler:** `VEHICLE_COVERAGE.md`.
 | WP4 Renault/Dacia (2026-12-24) | 78 model girdisi (23 Tier A + 55 Tier B; 149/149 kod), 135/149 bağlı; **23/23 Tier A sim doğrulandı** (`oem-renault`, 1,6 s); CanZE 4 araç/82 ECU/1.065 alan/3.456 DTC; OBDb 6 repo (2.099 komut toplamı); Caruspex 4 CSV; 14 Tier B `BLOCKED-USER-SEARCH` (`docs/gaps_renault.md`) |
 | WP4 VW Grubu (2026-12-24) | 36 model (28 Tier A + 8 Tier B; 6 marka); `data/vag` 3,23 MiB/576 dosya: **521 `.lbl`** (497 parse/7.070 blok), **7 DBC** (618 mesaj/7.274 sinyal), 6 Caruspex, VW DTC JSON'ları (2.031+191), 1 ODX taslağı; Automotive-9 VW **9.137 DTC**; ECU JSON/ODX 0 (`BLOCKED-USER-SEARCH`, `docs/gaps_vag.md`) |
 | WP4 Ford/Mazda (2026-12-24) | 22 model (12 Tier A + 10 Tier B; Ford 13, Mazda 9); `data/ford` 4,03 MiB/124 dosya: **11 DBC** (993 mesaj/7.954 sinyal), **22 OBDb repo** (5.016 komut/5.477 sinyal), 9 Caruspex, 7 DTC JSON, 4 obd2-core; Automotive-9 Ford **3.315 DTC** (Mazda yok); ECU JSON/ODX 0 (`BLOCKED-USER-SEARCH`, `docs/gaps_ford.md`) |
+| WP4 EV #14 (2026-12-24) | 11 model (5 Tier A + 6 Tier B; Tata 4, Renault 3, Nissan 4); `data/ev` 2,83 MiB/90 dosya: 6 DBC (181 mesaj/1.147 sinyal), 3 OBDb dosyası (345 komut/676 sinyal/**428 batarya sinyali**), 2 PID CSV (29 satır), 14 Caruspex, 8 DTC JSON; Automotive-9 Nissan 3.409 DTC; ECU JSON/ODX 0 (`BLOCKED-USER-SEARCH`, `docs/gaps_ev.md`) |
 | WP4 Rising #15b (2026-12-24) | 46 model (26 Tier A + 20 Tier B; BYD 8, MG 7, Chery 8, Geely 7, GWM 7, Hongqi 5, Rivian 4); `data/rising` 2,77 MiB/198 dosya: 7 DBC (163 mesaj/1.064 sinyal), 34 OBDb repo (1.674 komut/2.596 sinyal), 18 Caruspex, 2 DTC JSON; Automotive-9 sözlüğü yok; ECU JSON/ODX 0 (`BLOCKED-USER-SEARCH`, `docs/gaps_rising.md`) |
 | WP4 Global #15a (2026-12-24) | 49 model (37 Tier A + 12 Tier B; Subaru 10, Suzuki 10, Volvo 8, Polestar 3, Land Rover 8, Jaguar 5, Tesla 5); `data/global` 9,53 MiB/372 dosya: 25 DBC (1.672 mesaj/37.603 sinyal), 72 OBDb repo (7.192 komut/10.540 sinyal), 29 Caruspex, 10 DTC JSON; Automotive-9 sözlüğü yok; ECU JSON/ODX 0 (`BLOCKED-USER-SEARCH`, `docs/gaps_global.md`) |
 | WP4 Lada/VAZ (2026-12-24) | 19 model (10 Tier A + 9 Tier B); 5/5 ddt4all projesi bağlı (299 atama/208 tekil dosya), **4/5 bağlı model sim doğrulandı** (Vesta, BM Lada XGA, XJN, XJO; Largus yalnız ağ dosyası); `data/lada` 0,23 MiB/8 dosya: 2 DTC JSON (CarLab VAZ türevi 500 tekil kod); Automotive-9 sözlüğü yok; ECU JSON sadece ddt4all, ODX 0 (`BLOCKED-USER-SEARCH`, `docs/gaps_lada.md`) |
@@ -1144,7 +1169,7 @@ yüzdeler:** `VEHICLE_COVERAGE.md`.
 | 11 | Honda / Acura | **26 model kataloğu** (12 Tier A + 14 Tier B; Honda 20, Acura 6; 32 DBC/40 OBDb/4 DTC JSON) | **≥6 model:** Civic FD/FB/FC/FE (2006–2025), City (2009–2025), Jazz/Fit (2008–2025), HR-V/CR-V (2007–2025), Accord (2008–2022), Insight, ZR-V; Acura Integra/TLX/MDX/RDX | Automotive-9 (`Honda`, 365 DTC), opendbc (`honda`), Caruspex, OBDb 40 repo, DTC JSON'ları |
 | 12 | Mitsubishi | **18 model kataloğu** (11 Tier A + 7 Tier B; 5 DBC/15 OBDb/2 DTC JSON) | **≥5 model:** L200/Triton (2006–2025), ASX (2010–2023), Outlander (2007–2024), Eclipse Cross (2017–2025), Space Star/Mirage (2013–2024), Attrage, Pajero/Montero, Pajero Sport, Lancer, Colt; i-MiEV/Outlander PHEV Tier B | Automotive-9 (`Mitsubishi`, 3.998 DTC), i-MiEV DBC/PID topluluk verileri, Caruspex, OBDb 15 repo, DTC JSON'ları |
 | 13 | Lada / VAZ | **19 model kataloğu** (10 Tier A + 9 Tier B; 5/5 ddt4all projesi bağlı, 4/5 bağlı model sim doğrulandı; 2 DTC JSON/CarLab 500 VAZ kodu) | **≥6 model:** Vesta (2015–2025), Granta (2011–2025), Largus (2012–2025), Niva/Legend (2006–2025), XRAY (2016–2022), Kalina, Priora, 4x4 Urban, Largus Cross, Samara; e-Largus/e-Niva/Aura/Azimut/Iskra Tier B | ddt4all 5 proje, CarLab/parhipov Lada DTC, public Lada verileri |
-| 14 | EV özel: Tata Nexon EV, Renault Zoe, Nissan Leaf | Zoe/Leaf kısmi | Nexon EV (2020–2025), Renault Zoe Ph1/Ph2 (2012–2024), Nissan Leaf ZE0/ZE1 (2010–2024) batarya/SOH/PID importer | `amethyst8118/NexonEV-ECU-PIDs`, `fesch/CanZE`, OBDb Leaf, ddt4all Zoe/Leaf |
+| 14 | EV özel: Tata Nexon EV, Renault Zoe, Nissan Leaf | **11 model kataloğu** (5 Tier A + 6 Tier B; 6 DBC/3 OBDb/428 batarya sinyali/2 PID CSV/8 DTC JSON) | Nexon EV (2020–2025), Nexon EV Max/Tiago EV/Punch EV; Renault Zoe Ph1/Ph2/E-Tech (2012–2024); Nissan Leaf ZE0/ZE1/40 kWh/62 kWh (2010–2024) batarya/SOH/PID importer | `amethyst8118/NexonEV-ECU-PIDs`, `Horizon-Digital-Engineering/openleaf`, OBDb Leaf/ZOE, Battery-Emulator, leaf_can_bus_messages, CanZE, Automotive-9 Nissan |
 | 15 | Diğer global: Subaru, Suzuki, Volvo/Polestar, JLR, Tesla, BYD, MG, Chery/Geely/GWM/Hongqi, Rivian | **#15a 49 model kataloğu** (37 Tier A + 12 Tier B; 25 DBC/72 OBDb/10 DTC JSON) + **#15b 46 model kataloğu** (26 Tier A + 20 Tier B; 7 DBC/34 OBDb/2 DTC JSON) | Türkiye'de yükselenler: Chery Tiggo 7/8 Pro & Omoda 5 (2022–2025), MG ZS/HS/MG4 (2020–2025), BYD Atto 3/Seal/Dolphin (2023–2025), Tesla Model Y/3 (2019–2025), Volvo XC40/XC60/XC90 (2010–2025), Suzuki Vitara/Swift (2015–2025) | opendbc (`subaru`, `tesla`, `byd`, `mg`, `rivian`), Caruspex, OBDb 72 repo, DTC JSON'ları, public data |
 
 **Doğrulanan kaynak envanteri:** `Automotive-9/dtc-codes` (GitLab `GhostTypes/dtc-codes`,
@@ -1301,7 +1326,7 @@ bulunan dosyaların listesi; bulunamayanlar için "bulunamadı" notu.
 | **M1** | ✅ WP1+WP2: Automotive-9 | `data/automotive9/` 10 dosya (31.272 ham → **31.268** normalize kod); `automotive9` CLI + `--auto9` DTC resolver; fixture testleri + lokal smoke; 264 core + 29 CLI | tamam |
 | **M2** | ✅ WP3: ddt4all OEM motoru + `db.json` manifest | `oem-stats` 185 proje / 5.673 ECU + 5.673 kayıtlı manifest / 4,14M istek; `oem-search`/`oem-vehicle`; **165 araç ECU dosyasına bağlı**; 179 araç model kataloğu (`brands`/`identify`/`health --oem-dir`); guided OEM rutinleri + sim testi; 273 core + 30 CLI; **araç kapsamı %44.3 → %90.9** | tamam |
 | **M3** | 🟡 WP4: VW Grubu + VCDS `.lbl` | 36 model (28 Tier A + 8 Tier B; 6 marka), 521 `.lbl` (497 parse/7.070 blok), 7 DBC (618 mesaj/7.274 sinyal), 6 Caruspex, 9.137 VW DTC; ECU JSON/ODX 0 → kullanıcı promptu (`docs/gaps_vag.md`); `oem-vag` + 5 test | kısmi — ECU/ODX verisi bekliyor |
-| **M4** | 🟡 WP4: diğer marka grupları | ✅ Fiat/Stellantis (50 model) + ✅ GM/Opel (30 model) + ✅ Hyundai/Kia (37 model) + ✅ Toyota/Lexus (28 model) + ✅ Mercedes/Smart (22 model, 6 ddt4all proje, 5/5 bağlı model sim) + ✅ BMW/MINI (28 model) + ✅ Nissan/Infiniti (47 model, 22 ddt4all proje, 18/20 bağlı model sim, 45 OBDb repo, 7 DTC JSON, Automotive-9 Nissan 3.409 DTC, `oem-nissan`) + ✅ Lada/VAZ (19 model, 5/5 ddt4all proje bağlı, 4/5 bağlı model sim doğrulandı, `oem-lada`) + ✅ Honda/Acura (26 model, `oem-honda`) + ✅ Mitsubishi (18 model, `oem-mitsubishi`) + ✅ Global #15a (49 model, 25 DBC/1.672 mesaj, 72 OBDb repo/7.192 komut, 10 DTC JSON, `oem-global`) + ✅ Rising #15b (46 model, 26 Tier A, 7 DBC/163 mesaj, 34 OBDb repo/1.674 komut, 2 DTC JSON, `oem-rising`, `docs/gaps_rising.md`) + ✅ Ford/Mazda (22 model, `oem-ford`); kalan: NexonEV/EV | devam ediyor |
+| **M4** | 🟡 WP4: diğer marka grupları | ✅ Fiat/Stellantis (50 model) + ✅ GM/Opel (30 model) + ✅ Hyundai/Kia (37 model) + ✅ Toyota/Lexus (28 model) + ✅ Mercedes/Smart (22 model, 6 ddt4all proje, 5/5 bağlı model sim) + ✅ BMW/MINI (28 model) + ✅ Nissan/Infiniti (47 model, 22 ddt4all proje, 18/20 bağlı model sim, 45 OBDb repo, 7 DTC JSON, Automotive-9 Nissan 3.409 DTC, `oem-nissan`) + ✅ Lada/VAZ (19 model, 5/5 ddt4all proje bağlı, 4/5 bağlı model sim doğrulandı, `oem-lada`) + ✅ Honda/Acura (26 model, `oem-honda`) + ✅ Mitsubishi (18 model, `oem-mitsubishi`) + ✅ Global #15a (49 model, 25 DBC/1.672 mesaj, 72 OBDb repo/7.192 komut, 10 DTC JSON, `oem-global`) + ✅ Rising #15b (46 model, 26 Tier A, 7 DBC/163 mesaj, 34 OBDb repo/1.674 komut, 2 DTC JSON, `oem-rising`) + ✅ EV #14 (11 model, 5 Tier A, 6 DBC/181 mesaj, 428 batarya sinyali, 3 OBDb dosyası, 2 PID CSV, 8 DTC JSON, Automotive-9 Nissan 3.409 DTC, `oem-ev`, `docs/gaps_ev.md`) + ✅ Ford/Mazda (22 model, `oem-ford`); **WP4 15/15 grup tamam** (kalan: ECU/ODX deep veri + gerçek donanım) | ✅ tamam |
 | **M5** | WP5/olgunluk | tüm testler/CI yeşil; `VEHICLE_COVERAGE.md` marka ortalamaları; gerçek donanım doğrulaması (araç sağlanınca) | PAD9 OEM derinliğine yakın |
 
 ### 10.9 Ara hedef B — İş paketleri özeti (WP0–WP6)
@@ -1335,9 +1360,11 @@ bulunan dosyaların listesi; bulunamayanlar için "bulunamadı" notu.
   model, 5/5 ddt4all proje bağlı, 4/5 bağlı model sim doğrulandı, CarLab 500
   VAZ kodu; `docs/gaps_lada.md`), ✅ **Global #15a** (49 model, 25 DBC/72 OBDb/
   10 DTC JSON; `docs/gaps_global.md`), ✅ **Rising #15b** (46 model, 7 DBC/34
-  OBDb/2 DTC JSON; `docs/gaps_rising.md`) ve ✅ **Ford/Mazda** (22 model, 11
-  DBC/22 OBDb/3.315 Ford DTC; `docs/gaps_ford.md`) tamamlandı; sırada **EV
-  özel (Nexon EV / Zoe / Leaf)**
+  OBDb/2 DTC JSON; `docs/gaps_rising.md`), ✅ **EV #14** (11 model, 6 DBC/3
+  OBDb dosyası/428 batarya sinyali, 2 PID CSV, 8 DTC JSON; `docs/gaps_ev.md`)
+  ve ✅ **Ford/Mazda** (22 model, 11 DBC/22 OBDb/3.315 Ford DTC;
+  `docs/gaps_ford.md`) tamamlandı — **WP4 15/15 marka grubu tamam**; kalan:
+  ECU JSON/ODX/PDX + DTC sözlükleri deep search ve gerçek donanım doğrulaması
   (her marka: deep search + importer + test + gap raporu + `VEHICLE_COVERAGE.md`).
 - **WP5:** her adımda TDD red→green, `cargo test --workspace --offline --locked`,
   release build, fixture CI smoke, README/PLAN/ledger, commit+push, iki OS CI.
@@ -1356,7 +1383,7 @@ bulunan dosyaların listesi; bulunamayanlar için "bulunamadı" notu.
   (`feat/vag`) + `wt-ford` (`feat/ford`) worktree'leri açıldı (her birinde `data` symlink + ayrı
   `target/`); subagent'lar yalnız `oem_renault.rs`/`oem_vag.rs`/`oem_ford.rs`,
   `docs/gaps_renault.md`/`docs/gaps_vag.md`/`docs/gaps_stellantis.md`/`docs/gaps_gm.md`/`docs/gaps_ford.md` ve lokal
-  `data/renault/`,`data/vag/`,`data/stellantis/`,`data/gm/`,`data/hyundai/`,`data/toyota/`,`data/mercedes/`,`data/bmw/`,`data/honda/`,`data/mitsubishi/`,`data/nissan/`,`data/lada/`,`data/global/`,`data/rising/`,`data/ford/` üzerinde çalıştı; `lib.rs`/`main.rs`/
+  `data/renault/`,`data/vag/`,`data/stellantis/`,`data/gm/`,`data/hyundai/`,`data/toyota/`,`data/mercedes/`,`data/bmw/`,`data/honda/`,`data/mitsubishi/`,`data/nissan/`,`data/lada/`,`data/global/`,`data/rising/`,`data/ev/`,`data/ford/` üzerinde çalıştı; `lib.rs`/`main.rs`/
   `dbc.rs`/`lbl.rs`/PLAN/README/`VEHICLE_COVERAGE.md`/CI birleştirmeleri ana
   ajanda seri yapıldı (`446dc55`, `c852009`, takip commit'leri; iki OS CI yeşil).
   Sonraki dalga `wt-stellantis` (`feat/stellantis`) worktree'siyle devam ediyor.

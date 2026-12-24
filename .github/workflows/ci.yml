@@ -242,6 +242,11 @@ jobs:
           ./target/release/openlaunch-cli oem-rising /tmp/rising-fixture | grep -q '"models_total":46'
           ./target/release/openlaunch-cli oem-rising /tmp/rising-fixture | grep -q '"dbc_messages":1,"dbc_signals":1'
           ./target/release/openlaunch-cli oem-rising /tmp/rising-fixture dtc P0301 /tmp/rising-auto9 | grep -q '"count":0'
+          mkdir -p /tmp/ev-fixture/caruspex /tmp/ev-fixture/dtc /tmp/ev-fixture/obdb/Nissan-Leaf /tmp/ev-fixture/pids /tmp/ev-auto9 && printf '%s\n' 'BO_ 256 ECU: 8 ECU' ' SG_ Rpm : 0|16@1+ (0.25,0) [0|16383.75] "rpm" ECU' > /tmp/ev-fixture/sample.dbc && printf '%s\n' '# header' > /tmp/ev-fixture/caruspex/ev.csv && printf '%s\n' '{}' > /tmp/ev-fixture/dtc/ev.json && printf '%s\n' '{"commands":[{"hdr":"7E0","cmd":{"22":"2001"},"signals":[{"id":"SOC","name":"State of Charge","fmt":{"len":8,"unit":"percent"}},{"id":"RPM","name":"Engine speed","fmt":{"len":16,"div":4,"unit":"rpm"}}]}]}' > /tmp/ev-fixture/obdb/Nissan-Leaf/default.json && printf 'name,pid,formula\nPackVoltage,0155,A*2\nSOC,015B,A/2\n' > /tmp/ev-fixture/pids/leaf.csv && printf '%s\n' '{"P0300":"Random/Multiple Cylinder Misfire Detected"}' > /tmp/ev-auto9/Nissan.json
+          ./target/release/openlaunch-cli oem-ev /tmp/ev-fixture | grep -q '"models_total":11'
+          ./target/release/openlaunch-cli oem-ev /tmp/ev-fixture | grep -q '"battery_signals":1'
+          ./target/release/openlaunch-cli oem-ev /tmp/ev-fixture | grep -q '"pid_csv_rows":2'
+          ./target/release/openlaunch-cli oem-ev /tmp/ev-fixture dtc P0300 /tmp/ev-auto9 | grep -q 'Random/Multiple Cylinder Misfire Detected'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":1,"dtc_source":"brand:renault"'
           ./target/release/openlaunch-cli read-dtc renault 0 --dtc-table /tmp/dtc-table.json | grep -q '"dtc_tier":2,"dtc_source":"family:dacia"'
           ./target/release/openlaunch-cli dtc-info renault 0 | grep -q '"dtc_tier":3,"dtc_source":"builtin"'

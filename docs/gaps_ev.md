@@ -363,3 +363,12 @@ cargo test --workspace --offline --locked
 | 88 | `dalathegreat/leaf_can_bus_messages` | `6eca0f8d2f2103412b160f241f7e14e9181fecad` | https://raw.githubusercontent.com/dalathegreat/leaf_can_bus_messages/6eca0f8d2f2103412b160f241f7e14e9181fecad/EV-can_ZE0.dbc | `data/ev/opendbc/leaf_can_bus_messages/EV-can_ZE0.dbc` | GPL-3.0 | 36,441 |
 | 89 | `dalathegreat/leaf_can_bus_messages` | `6eca0f8d2f2103412b160f241f7e14e9181fecad` | https://raw.githubusercontent.com/dalathegreat/leaf_can_bus_messages/6eca0f8d2f2103412b160f241f7e14e9181fecad/EV-can_ZE1.dbc | `data/ev/opendbc/leaf_can_bus_messages/EV-can_ZE1.dbc` | GPL-3.0 | 58,375 |
 | 90 | `dalathegreat/leaf_can_bus_messages` | `6eca0f8d2f2103412b160f241f7e14e9181fecad` | https://raw.githubusercontent.com/dalathegreat/leaf_can_bus_messages/6eca0f8d2f2103412b160f241f7e14e9181fecad/QC-CAN_ALL.dbc | `data/ev/opendbc/leaf_can_bus_messages/QC-CAN_ALL.dbc` | GPL-3.0 | 19,811 |
+
+## Ana ajan entegrasyonu (2026-12-24, main)
+
+- Worktree branch `feat/ev` -> `main` merge (`lib.rs` çakışması `oem_bmw` + `oem_honda` + `oem_mitsubishi` + `oem_nissan` + `oem_lada` + `oem_global` + `oem_rising` + `oem_ev` birlikte çözüldü); ana ajan CLI/MCP entegrasyonu: `oem-ev <dir> [dtc <code> [auto9_dir]]` (`main.rs`), MCP whitelist'e `oem-ev` eklendi; CI fixture smoke satırları (`.github/workflows/ci.yml`).
+- Ana dal gerçek smoke:
+  - `oem-ev data/ev` -> `models_total=11` (5 Tier A + 6 Tier B; tata 4 [1 A + 3 B], renault 3 [2 A + 1 B], nissan 4 [2 A + 2 B]); `sources`: 6 DBC -> 181 mesaj / 1.147 sinyal, 14 Caruspex, 3 OBDb dosyası -> 345 komut / 676 sinyal / **428 battery sinyali**, 2 PID CSV -> 29 satır, 8 DTC JSON, 57 diğer (90 dosya / 2,83 MiB).
+  - `oem-ev data/ev dtc P0300 data/automotive9` -> `count=1`, `manufacturer=Nissan`, `description="Random/Multiple Cylinder Misfire Detected"` (Automotive-9 Nissan 3.409 kod; Tata/Renault eşlemesi yok).
+- Lokal `data/obdb/nissan-leaf.json` (76.999 B, 130 komut / 309 sinyal; `oem_ev` battery keyword sayımı 149) ayrıca doğrulandı; kopyalanmadı.
+- Toplam ana dal testleri: **366 core + 46 CLI** yeşil.
