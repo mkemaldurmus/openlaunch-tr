@@ -636,3 +636,11 @@ MINI-Hardtop	d0eac8d0555e9c6a9a30a7e37b4164f762ebb37b	193560	ok
 MINI-JCW	39a89ddc4f06f5a9a2d4988e68f99ffb736811ea	21	EMPTY
 Rolls-Royce	e687eac3e2d83e9c842009f7b82129cc9a689f8b	20117	ok
 ```
+
+## Ana ajan entegrasyonu (2026-12-24, main)
+
+- Worktree branch `feat/bmw` -> `main` merge (temiz; `lib.rs` `pub mod oem_bmw;`); ana ajan CLI/MCP entegrasyonu: `oem-bmw <dir> [dtc <code> [auto9_dir]]` (`main.rs`), MCP whitelist'e `oem-bmw` eklendi; CI fixture smoke satırları (`.github/workflows/ci.yml`).
+- Ana dal gerçek smoke:
+  - `oem-bmw data/bmw` -> `models_total=28` (15 Tier A + 13 Tier B; bmw 19 [13 A + 6 B], mini 5 [2 A + 3 B], rolls-royce 4 [0 A + 4 B]); `sources`: 1 DBC -> 326 mesaj / 165 sinyal, 8 Caruspex, 58 OBDb repo -> 18.144 komut / 24.626 sinyal, 8 DTC JSON, 199 diğer (274 dosya / 10,89 MiB).
+  - `oem-bmw data/bmw dtc P0301 data/automotive9` -> `count=1`, `manufacturer=BMW`, `description="Cylinder 1 Misfire Detected"` (Automotive-9 `BMW` 4.781 kod; `bmw_dtc_lookup` P0171/P0420 için de BMW açıklaması döner, P99999 -> 0).
+- Toplam ana dal testleri: **324 core + 39 CLI** yeşil.
