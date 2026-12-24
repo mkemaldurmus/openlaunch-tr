@@ -112,6 +112,15 @@ pub struct VehicleAnnouncement {
     pub logical_address: u16,
 }
 
+fn parse_announcement(payload: &[u8]) -> Option<VehicleAnnouncement> {
+    if payload.len() < 19 {
+        return None;
+    }
+    let vin = String::from_utf8_lossy(&payload[..17]).trim().to_string();
+    let logical_address = u16::from_be_bytes([payload[17], payload[18]]);
+    Some(VehicleAnnouncement { vin, logical_address })
+}
+
 /// DoIP client transport: speaks ISO 13400-2 over TCP and adapts it to the
 /// frame-oriented [`Transport`] trait used by the UDS/OBD clients.
 pub struct DoipTransport {
@@ -124,11 +133,14 @@ pub struct DoipTransport {
 }
 
 impl DoipTransport {
-    /// Connect to a DoIP entity (vehicle gateway), optionally consume a
-    /// leading vehicle announcement, and perform routing activation with
-    /// the default activation type (`0x01`).
+    /// Connect to a DoIP entity (vehicle gateway) and perform routing
+    /// activation with the default activation type (`0x00`).
+    ///
+    /// No vehicle announcement is expected on a TCP connection (ISO 13400-2
+    /// announcements are UDP); if one still arrives before the routing
+    /// activation response it is recorded and skipped.
     pub fn connect(addr: &str, brand: &'static BrandProfile) -> Result<Self> {
-        let mut stream = TcpStream::connect(addr).map_err(io_error)?;
+        let stream = TcpStream::connect(addr).map_err(io_error)?;
         let _ = stream.set_nodelay(true);
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
@@ -137,30 +149,11 @@ impl DoipTransport {
             .set_write_timeout(Some(Duration::from_secs(5)))
             .map_err(io_error)?;
 
-        // A vehicle announcement (0x0001) may arrive first; accept it if it
-        // shows up promptly, otherwise continue without one. VIN is 17
-        // bytes followed by the gateway logical address.
-        let mut announcement = None;
-        if let Ok((msg_type, payload)) = read_packet(&mut stream) {
-            if msg_type == MSG_VEHICLE_ANNOUNCEMENT && payload.len() >= 19 {
-                let vin = String::from_utf8_lossy(&payload[..17]).trim().to_string();
-                let logical_address = u16::from_be_bytes([payload[17], payload[18]]);
-                announcement = Some(VehicleAnnouncement { vin, logical_address });
-            } else if msg_type != MSG_ROUTING_ACTIVATION_RESPONSE {
-                return Err(Error::Protocol(format!(
-                    "unexpected first DoIP message 0x{msg_type:04X}"
-                )));
-            }
-            // If we consumed a routing-activation-looking packet it did not
-            // come from our request; routing activation below will re-read.
-            let _ = msg_type;
-        }
-
         let mut transport = DoipTransport {
             stream,
             brand,
             tester: TESTER_LOGICAL_ADDRESS,
-            announcement,
+            announcement: None,
             tx_reasm: Reassembler::new(),
             pending: VecDeque::new(),
         };
@@ -169,29 +162,36 @@ impl DoipTransport {
     }
 
     fn routing_activation(&mut self) -> Result<()> {
+        // ISO 13400-2 Table 23: source LA (2), activation type (1),
+        // reserved (4); the optional OEM-specific 4 bytes are omitted.
         let mut payload = Vec::with_capacity(7);
         payload.extend_from_slice(&self.tester.to_be_bytes());
-        payload.push(0x01); // default activation type (ISO-TP over DoIP)
-        payload.extend_from_slice(&[0, 0, 0, 0]); // reserved
+        payload.push(0x00); // default activation type
+        payload.extend_from_slice(&[0, 0, 0, 0]); // reserved by ISO
         write_packet(&mut self.stream, MSG_ROUTING_ACTIVATION_REQUEST, &payload)?;
         // Read until the activation response; skip stray announcements.
         loop {
             let (msg_type, payload) = read_packet(&mut self.stream)?;
             match msg_type {
                 MSG_ROUTING_ACTIVATION_RESPONSE => {
-                    if payload.len() < 3 {
-                        return Err(Error::Protocol(
-                            "short routing activation response".into(),
-                        ));
-                    }
-                    let source = u16::from_be_bytes([payload[0], payload[1]]);
-                    if source != self.tester {
+                    // ISO 13400-2 Table 24: tester LA (2), entity LA (2),
+                    // response code (1), reserved (4) and optional OEM (4):
+                    // 9 bytes minimum, or 13 bytes with OEM-specific data.
+                    if payload.len() != 9 && payload.len() != 13 {
                         return Err(Error::Protocol(format!(
-                            "routing activation response for 0x{source:04X}, expected tester 0x{:04X}",
+                            "routing activation response must be 9 or 13 bytes, got {}",
+                            payload.len()
+                        )));
+                    }
+                    let tester_la = u16::from_be_bytes([payload[0], payload[1]]);
+                    if tester_la != self.tester {
+                        return Err(Error::Protocol(format!(
+                            "routing activation response for 0x{tester_la:04X}, expected tester 0x{:04X}",
                             self.tester
                         )));
                     }
-                    let code = payload[2];
+                    let _entity_la = u16::from_be_bytes([payload[2], payload[3]]);
+                    let code = payload[4];
                     if code == 0x10 {
                         return Ok(());
                     }
@@ -199,7 +199,12 @@ impl DoipTransport {
                         "routing activation denied, code 0x{code:02X}"
                     )));
                 }
-                MSG_VEHICLE_ANNOUNCEMENT => continue,
+                MSG_VEHICLE_ANNOUNCEMENT => {
+                    if let Some(announcement) = parse_announcement(&payload) {
+                        self.announcement = Some(announcement);
+                    }
+                    continue;
+                }
                 other => {
                     return Err(Error::Protocol(format!(
                         "unexpected DoIP message 0x{other:04X} during routing activation"
@@ -360,6 +365,7 @@ impl Transport for DoipTransport {
     }
 }
 
+#[cfg(test)]
 fn announcement_payload(brand: &BrandProfile) -> Vec<u8> {
     let mut payload = Vec::with_capacity(33);
     let vin = brand.vin.as_bytes();
@@ -380,16 +386,23 @@ fn announcement_payload(brand: &BrandProfile) -> Vec<u8> {
     payload
 }
 
+/// Encode an ISO 13400-2 Table 24 RoutingActivationResponse payload:
+/// `tester_la` (2) + `entity_la` (2) + response code (1) + reserved (4) =
+/// 9 bytes; the optional OEM-specific 4 bytes are omitted.
+fn encode_routing_activation_response(tester_la: u16, entity_la: u16, code: u8) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(9);
+    payload.extend_from_slice(&tester_la.to_be_bytes());
+    payload.extend_from_slice(&entity_la.to_be_bytes());
+    payload.push(code);
+    payload.extend_from_slice(&[0u8; 4]);
+    payload
+}
+
 /// Serve one DoIP connection against the in-memory vehicle simulator.
 /// Returns when the client disconnects or errors.
 pub fn serve_doip_one(mut stream: TcpStream, brand: &'static BrandProfile) -> Result<()> {
     let _ = stream.set_nodelay(true);
     let mut vehicle = MockTransport::new(brand);
-    write_packet(
-        &mut stream,
-        MSG_VEHICLE_ANNOUNCEMENT,
-        &announcement_payload(brand),
-    )?;
     loop {
         let (msg_type, payload) = match read_packet(&mut stream) {
             Ok(packet) => packet,
@@ -398,15 +411,17 @@ pub fn serve_doip_one(mut stream: TcpStream, brand: &'static BrandProfile) -> Re
         };
         match msg_type {
             MSG_ROUTING_ACTIVATION_REQUEST => {
-                if payload.len() < 2 {
-                    return Err(Error::Protocol("short routing activation request".into()));
+                // ISO 13400-2 Table 23: source LA (2), activation type (1),
+                // reserved (4) and optional OEM-specific (4) => 7 or 11 bytes.
+                if payload.len() != 7 && payload.len() != 11 {
+                    return Err(Error::Protocol(format!(
+                        "routing activation request must be 7 or 11 bytes, got {}",
+                        payload.len()
+                    )));
                 }
                 let source = u16::from_be_bytes([payload[0], payload[1]]);
                 let code = if source == TESTER_LOGICAL_ADDRESS { 0x10 } else { 0x00 };
-                let mut resp = Vec::with_capacity(7);
-                resp.extend_from_slice(&source.to_be_bytes());
-                resp.push(code);
-                resp.extend_from_slice(&[0, 0, 0, 0]);
+                let resp = encode_routing_activation_response(source, ecu_logical_address(0), code);
                 write_packet(&mut stream, MSG_ROUTING_ACTIVATION_RESPONSE, &resp)?;
             }
             MSG_ENTITY_STATUS_REQUEST => {
@@ -538,9 +553,8 @@ mod tests {
         let brand = by_id("renault").unwrap();
         let addr = spawn_server(brand);
         let mut transport = DoipTransport::connect(&addr, brand).unwrap();
-        let ann = transport.announcement().expect("vehicle announcement");
-        assert_eq!(ann.vin, brand.vin);
-        assert_eq!(ann.logical_address, 0x0100);
+        // The TCP server no longer sends a UDP-style vehicle announcement.
+        assert!(transport.announcement().is_none());
         assert_eq!(transport.entity_status().unwrap(), 0x00);
         transport.alive_check().unwrap();
 
@@ -564,6 +578,157 @@ mod tests {
         assert_eq!(obd.read_vin().unwrap(), brand.vin);
         let rpm = obd.read_pid(0x0C).unwrap();
         assert!(rpm.value.unwrap() > 0.0);
+    }
+
+    #[test]
+    fn server_sends_no_announcement_on_connect_and_table24_routing_response() {
+        let brand = by_id("renault").unwrap();
+        let addr = spawn_server(brand);
+        let mut stream = TcpStream::connect(&addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+
+        // TCP connect alone must not push an unsolicited announcement.
+        let mut probe = [0u8; 1];
+        match stream.read(&mut probe) {
+            Ok(n) => panic!("server sent {n} unsolicited byte(s) after TCP connect"),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(e) => panic!("unexpected read error after connect: {e}"),
+        }
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+
+        // Standard 7-byte Table 23 request with default activation type.
+        let request = [0x0E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+        write_packet(&mut stream, MSG_ROUTING_ACTIVATION_REQUEST, &request).unwrap();
+        let (msg_type, payload) = read_packet(&mut stream).unwrap();
+        assert_eq!(msg_type, MSG_ROUTING_ACTIVATION_RESPONSE);
+        assert_eq!(payload.len(), 9, "Table 24 minimum response is 9 bytes");
+        assert_eq!(&payload[0..2], &TESTER_LOGICAL_ADDRESS.to_be_bytes());
+        assert_eq!(&payload[2..4], &ecu_logical_address(0).to_be_bytes());
+        assert_eq!(payload[4], 0x10);
+        assert_eq!(&payload[5..9], &[0, 0, 0, 0]);
+
+        // Unknown source address is denied with the same Table 24 layout.
+        let denied = [0x0E, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00];
+        write_packet(&mut stream, MSG_ROUTING_ACTIVATION_REQUEST, &denied).unwrap();
+        let (msg_type, payload) = read_packet(&mut stream).unwrap();
+        assert_eq!(msg_type, MSG_ROUTING_ACTIVATION_RESPONSE);
+        assert_eq!(payload.len(), 9);
+        assert_eq!(&payload[0..2], &[0x0E, 0x01]);
+        assert_eq!(&payload[2..4], &ecu_logical_address(0).to_be_bytes());
+        assert_eq!(payload[4], 0x00);
+        assert_eq!(&payload[5..9], &[0, 0, 0, 0]);
+    }
+
+    fn table24_response(
+        tester_la: u16,
+        entity_la: u16,
+        code: u8,
+        oem: Option<[u8; 4]>,
+    ) -> Vec<u8> {
+        let mut payload = encode_routing_activation_response(tester_la, entity_la, code);
+        if let Some(oem) = oem {
+            payload.extend_from_slice(&oem);
+        }
+        payload
+    }
+
+    /// One-shot server: records the first client packet and replies with
+    /// `response` as a routing activation response.
+    fn spawn_routing_responder(
+        response: Vec<u8>,
+    ) -> (String, std::sync::mpsc::Receiver<(u16, Vec<u8>)>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            if let Ok((msg_type, payload)) = read_packet(&mut stream) {
+                let _ = tx.send((msg_type, payload));
+                let _ = write_packet(&mut stream, MSG_ROUTING_ACTIVATION_RESPONSE, &response);
+            }
+        });
+        (addr, rx)
+    }
+
+    #[test]
+    fn client_sends_default_activation_type_and_accepts_9_or_13_byte_responses() {
+        let brand = by_id("renault").unwrap();
+        for oem in [None, Some([0xDE, 0xAD, 0xBE, 0xEF])] {
+            let response = table24_response(
+                TESTER_LOGICAL_ADDRESS,
+                ecu_logical_address(0),
+                0x10,
+                oem,
+            );
+            assert_eq!(response.len(), if oem.is_some() { 13 } else { 9 });
+            let (addr, rx) = spawn_routing_responder(response);
+            let transport = DoipTransport::connect(&addr, brand).unwrap();
+            assert_eq!(transport.tester_logical_address(), TESTER_LOGICAL_ADDRESS);
+            assert!(transport.announcement().is_none());
+
+            let (msg_type, request) = rx.recv().unwrap();
+            assert_eq!(msg_type, MSG_ROUTING_ACTIVATION_REQUEST);
+            assert_eq!(request.len(), 7);
+            assert_eq!(&request[0..2], &TESTER_LOGICAL_ADDRESS.to_be_bytes());
+            assert_eq!(request[2], 0x00, "activation_type must be default 0x00");
+            assert_eq!(&request[3..7], &[0, 0, 0, 0]);
+        }
+    }
+
+    #[test]
+    fn client_rejects_malformed_routing_activation_responses() {
+        let brand = by_id("renault").unwrap();
+        let bad_payloads = [
+            // Legacy non-compliant 7-byte response.
+            vec![0x0E, 0x00, 0x10, 0, 0, 0, 0],
+            // Truncated 8-byte Table 24 payload.
+            vec![0x0E, 0x00, 0x01, 0x00, 0x10, 0, 0, 0],
+            // Wrong tester logical address in a 9-byte payload.
+            table24_response(0x0E01, ecu_logical_address(0), 0x10, None),
+            // Denied response code.
+            table24_response(TESTER_LOGICAL_ADDRESS, ecu_logical_address(0), 0x02, None),
+        ];
+        for bad in bad_payloads {
+            let (addr, _rx) = spawn_routing_responder(bad);
+            assert!(matches!(
+                DoipTransport::connect(&addr, brand),
+                Err(Error::Protocol(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn client_accepts_optional_announcement_before_routing_response() {
+        let brand = by_id("renault").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let announcement = announcement_payload(brand);
+        let response = table24_response(
+            TESTER_LOGICAL_ADDRESS,
+            ecu_logical_address(0),
+            0x10,
+            None,
+        );
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_packet(&mut stream);
+            let _ = write_packet(&mut stream, MSG_VEHICLE_ANNOUNCEMENT, &announcement);
+            let _ = write_packet(&mut stream, MSG_ROUTING_ACTIVATION_RESPONSE, &response);
+        });
+        let transport = DoipTransport::connect(&addr, brand).unwrap();
+        let ann = transport
+            .announcement()
+            .expect("optional announcement recorded");
+        assert_eq!(ann.vin, brand.vin);
+        assert_eq!(ann.logical_address, ecu_logical_address(0));
     }
 
     #[test]

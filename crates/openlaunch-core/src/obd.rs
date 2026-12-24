@@ -1025,17 +1025,36 @@ impl<'a, T: Transport> ObdClient<'a, T> {
     }
 }
 
+/// Decode the payload following the positive response SID for Mode 03
+/// (stored), Mode 07 (pending) and Mode 0A (permanent) DTCs.
+///
+/// ISO 15765-4 / SAE J1979 CAN responses prefix the list with a count byte:
+/// `[count, DTC1 hi, DTC1 lo, ...]` (for example `43 00` = zero DTCs), so
+/// the payload length is `1 + 2 * count` (always odd). Legacy K-line /
+/// ISO 9141 responses omit the count byte and contain bare 2-byte records
+/// (always even); those are still accepted.
 fn decode_dtc_list(bytes: &[u8]) -> Result<Vec<String>> {
-    if !bytes.len().is_multiple_of(2) {
+    if bytes.len().is_multiple_of(2) {
+        return Ok(decode_dtc_pairs(bytes));
+    }
+    let count = bytes[0] as usize;
+    let expected = 1 + count * 2;
+    if bytes.len() != expected {
         return Err(Error::Protocol(format!(
-            "OBD DTC list has odd byte count ({})",
+            "OBD DTC list count byte {count} expects {expected} payload byte(s), got {}",
             bytes.len()
         )));
     }
-    Ok(bytes
-        .as_chunks::<2>().0.iter()
+    Ok(decode_dtc_pairs(&bytes[1..]))
+}
+
+fn decode_dtc_pairs(bytes: &[u8]) -> Vec<String> {
+    bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| dtc::decode_sae(c[0], c[1]))
-        .collect())
+        .collect()
 }
 
 /// Split a Mode 09 response record list. On CAN the record is preceded by a
@@ -1233,7 +1252,116 @@ mod tests {
         assert!(decode_dtc_list(&[0x03, 0x01, 0x00]).is_err());
     }
 
-    /// Scripted OBD transport: every request gets the next Mode 07
+    #[test]
+    fn decodes_can_dtc_count_prefixed_lists() {
+        // 7E8 02 43 00 -> payload after SID is [0x00]: zero DTCs.
+        assert_eq!(decode_dtc_list(&[0x00]).unwrap(), Vec::<String>::new());
+        // One DTC (P0301): count byte 0x01 + 2 bytes.
+        assert_eq!(
+            decode_dtc_list(&[0x01, 0x03, 0x01]).unwrap(),
+            vec!["P0301"]
+        );
+        // Two DTCs: count byte 0x02 + 2 * 2 bytes.
+        assert_eq!(
+            decode_dtc_list(&[0x02, 0x03, 0x01, 0x01, 0x71]).unwrap(),
+            vec!["P0301", "P0171"]
+        );
+        // N DTCs: count byte 0x04 + 4 * 2 bytes.
+        assert_eq!(
+            decode_dtc_list(&[0x04, 0x03, 0x01, 0x01, 0x71, 0x04, 0x20, 0x01, 0x00]).unwrap(),
+            vec!["P0301", "P0171", "P0420", "P0100"]
+        );
+        // Legacy countless responses (even byte length) stay compatible.
+        assert_eq!(decode_dtc_list(&[]).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            decode_dtc_list(&[0x03, 0x01, 0x01, 0x71]).unwrap(),
+            vec!["P0301", "P0171"]
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_dtc_lists() {
+        // Count says 2 DTCs but only one 2-byte DTC follows.
+        assert!(matches!(
+            decode_dtc_list(&[0x02, 0x03, 0x01]),
+            Err(Error::Protocol(_))
+        ));
+        // Count says 1 DTC but no DTC bytes follow.
+        assert!(matches!(
+            decode_dtc_list(&[0x01]),
+            Err(Error::Protocol(_))
+        ));
+        // Count says 1 DTC but there are 4 DTC bytes (trailing garbage).
+        assert!(matches!(
+            decode_dtc_list(&[0x01, 0x03, 0x01, 0x01, 0x71]),
+            Err(Error::Protocol(_))
+        ));
+        // Count says 3 DTCs with only one DTC worth of bytes (truncated).
+        assert!(matches!(
+            decode_dtc_list(&[0x03, 0x03, 0x01]),
+            Err(Error::Protocol(_))
+        ));
+        // Legacy odd-length response (truncated pair) stays an error.
+        assert!(matches!(
+            decode_dtc_list(&[0x03, 0x01, 0x00]),
+            Err(Error::Protocol(_))
+        ));
+    }
+
+    #[test]
+    fn decodes_long_count_prefixed_dtc_list() {
+        let mut payload = vec![40u8];
+        let mut expected = Vec::new();
+        for lo in 0..40u8 {
+            payload.extend_from_slice(&[0x03, lo]);
+            expected.push(dtc::decode_sae(0x03, lo));
+        }
+        assert_eq!(decode_dtc_list(&payload).unwrap(), expected);
+        assert_eq!(expected.len(), 40);
+    }
+
+    #[test]
+    fn obd_client_decodes_can_count_prefixed_dtc_modes() {
+        let responses = vec![
+            vec![0x43, 0x00],                        // Mode 03: 0 stored DTCs
+            vec![0x47, 0x01, 0x01, 0x71],            // Mode 07: 1 pending DTC
+            vec![0x4A, 0x02, 0x03, 0x01, 0x01, 0x71], // Mode 0A: 2 permanent DTCs
+        ];
+        let mut transport = ScriptedObd {
+            responses: responses.into(),
+            sent: Vec::new(),
+            queue: Default::default(),
+        };
+        let mut obd = ObdClient::new(&mut transport, SafetyMode::RealReadOnly);
+        assert_eq!(obd.stored_dtcs().unwrap(), Vec::<String>::new());
+        assert_eq!(obd.pending_dtcs().unwrap(), vec!["P0171"]);
+        assert_eq!(obd.permanent_dtcs().unwrap(), vec!["P0301", "P0171"]);
+        assert_eq!(
+            transport.sent,
+            vec![vec![0x03], vec![0x07], vec![0x0A]]
+        );
+    }
+
+    #[test]
+    fn obd_client_reassembles_multiframe_can_dtc_list() {
+        // 5 stored DTCs: SID + count + 10 bytes = 12 bytes > 7 -> FF + CF.
+        let response = vec![
+            0x43, 0x05, 0x03, 0x01, 0x01, 0x71, 0x04, 0x20, 0x01, 0x00, 0x02, 0x00,
+        ];
+        let mut transport = ScriptedObd {
+            responses: vec![response].into(),
+            sent: Vec::new(),
+            queue: Default::default(),
+        };
+        let mut obd = ObdClient::new(&mut transport, SafetyMode::RealReadOnly);
+        assert_eq!(
+            obd.stored_dtcs().unwrap(),
+            vec!["P0301", "P0171", "P0420", "P0100", "P0200"]
+        );
+        assert_eq!(transport.sent, vec![vec![0x03]]);
+    }
+
+    /// Scripted OBD transport: every request gets the next OBD
     /// response payload queued in `responses`.
     struct ScriptedObd {
         responses: std::collections::VecDeque<Vec<u8>>,
@@ -1249,10 +1377,10 @@ mod tests {
                 .responses
                 .pop_front()
                 .unwrap_or_else(|| vec![0x7F, 0x07, 0x11]);
-            let mut data = vec![payload.len() as u8];
-            data.extend_from_slice(&payload);
-            self.queue
-                .push_back(crate::transport::Frame::for_id(0x7E8, data));
+            for data in crate::isotp::encode_frames(&payload)? {
+                self.queue
+                    .push_back(crate::transport::Frame::standard(0x7E8, data));
+            }
             Ok(())
         }
         fn recv(&mut self) -> Result<Option<crate::transport::Frame>> {
