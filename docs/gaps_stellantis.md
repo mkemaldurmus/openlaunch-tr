@@ -797,8 +797,10 @@ oluşturulmadı (paralel `wt-ford` çalışmasına bırakıldı).
 - **Lokal (0 MB indirme, bağlanacak — `WP7`):**
   - `data/stellantis/dtc/` (38 dosya / 952 KB, PyPSADiag 29 ECU = 10.052 kod + `kierandrewett` 8 marka) ortak DTC okuyucuya bağlanacak.
   - `data/stellantis/psa-ecu/pypsadiag/` (53 ECU JSON / 1.073 zone + `keys`), `data/stellantis/fca-ecu/pacifica-obd/pacifica.json` (48 modül, 35 DID grubu, 4.000 DTC), `data/stellantis/ev-ecu/esco-ev-obd/stellantis-ecmp.json` (11 e-CMP ECU) ve `data/stellantis/caruspex/pids/` (`alfa-giulia-stelvio-*`, `fiat-e-doblo.csv`, `ram-promaster-2022.csv`, `stellantis-ecmp.csv`) parser/simülatöre bağlanacak.
-- **Doğrulanmış yeni GitHub kaynakları (`WP8`):**
-  - `https://github.com/plagu-fin/stellantis-config-messer` (0.55 MB, GPL-3.0): `zones.json` (960 KB), `bsi-mapped-params.json` (188 KB), `bsi-open-zones.json` (22 KB), `dtc.json` (236 KB).
-  - `https://github.com/ludwig-v/arduino-psa-diag` (0.77 MB, GPL-3.0): 382 `.md` dosyası (`actuators/*.md`, `dtc/*.md`) — UDS `22`/`2E`/`31`/`2F` komutları.
-- **Kalıcı referans siteleri (`WP9`):** `https://www.multiecuscan.net/SupportedVehiclesList.aspx` (Fiat/Alfa/Jeep destek matrisi), `https://www.alfaobd.com`, `https://www.mittns.de` (PSA telecoding/zone rehberleri), `https://fcaproxitool.com` (FCA PROXI alignment).
+- **Doğrulanmış yeni kaynaklar (indirilip `data/stellantis/` altına konuldu — `WP8`):**
+  - `data/stellantis/stellantis-config-messer/` (`https://github.com/plagu-fin/stellantis-config-messer`, 1.7 MB, GPL-3.0): `zones.json` (960 KB), `bsi-mapped-params.json` (188 KB), `bsi-open-zones.json` (22 KB), `dtc.json` (236 KB).
+  - `data/stellantis/arduino-psa-diag/` (`https://github.com/ludwig-v/arduino-psa-diag`, 3.5 MB, GPL-3.0): 382 `.md` dosyası (`actuators/*.md`, `dtc/*.md`) — UDS `22`/`2E`/`31`/`2F` komutları.
+  - `data/stellantis/multiecuscan/supported_vehicles.json` (`https://www.multiecuscan.net/SupportedVehiclesList.aspx`, 452 KB): **520** Fiat/Alfa/Lancia/Jeep/Chrysler/Dodge/Suzuki araç + ECU + pin/kablo + PROXI/servis matrisi.
+  - `data/stellantis/obdb/` altına ek `Fiat-500`, `Fiat-500e`, `Fiat-Panda`, `Opel-Corsa` OBDb signalsetleri + `data/ev/ovms-vehicles/vehicle/OVMS.V3/components/{vehicle_fiat500,vehicle_fiatedoblo}/` indirildi.
+- **Kalıcı referans siteleri (`WP9`):** `https://www.multiecuscan.net/SupportedVehiclesList.aspx` (Fiat/Alfa/Jeep destek matrisi), `https://www.alfaobd.com`, `https://www.mittns.de` (PSA telecoding/zone rehberleri), `https://fcaproxitool.com` (FCA PROXI alignment), `https://www.fiatforum.com` (Fiat Tipo/Egea Uconnect CarPlay PROXI 157→160 byte prosedürü).
 - **Kesin sınır (`BLOCKED-HARDWARE`):** Fiat Egea/Tipo/Doblo/Fiorino PROXI Alignment, DPF/enjektör rutinleri ve 2018+ FCA SGW kapalı akışları açık kaynakta yoktur; gerçek araçta `MultiECUScan`/`AlfaOBD` + OBD Y-splitter (veya SGW bypass) ile yakalanacaktır.

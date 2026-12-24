@@ -1477,14 +1477,23 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
         let empty = Auto9Db::parse_json("Tesla", "{}").unwrap();
         assert!(global_dtc_lookup(&empty, "P0300").is_empty());
 
-        // Document the actual mapping state the test observed.
-        for brand in GLOBAL_BRANDS {
+        // Local flexible DTC dirs merge under these canonical manufacturers.
+        for (brand, expected) in [
+            ("subaru", "Subaru"),
+            ("suzuki", "Suzuki"),
+            ("volvo", "Volvo"),
+            ("polestar", "Polestar"),
+            ("land-rover", "LandRover"),
+            ("jaguar", "Jaguar"),
+            ("tesla", "Tesla"),
+        ] {
             assert_eq!(
                 crate::automotive9::brand_manufacturers(brand),
-                Vec::<&str>::new(),
-                "Automotive-9 has no {brand} manufacturer mapping yet"
+                vec![expected],
+                "unexpected mapping for {brand}"
             );
         }
+        let _ = GLOBAL_BRANDS;
     }
 
     #[test]

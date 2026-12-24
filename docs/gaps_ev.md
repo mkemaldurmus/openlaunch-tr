@@ -381,5 +381,8 @@ cargo test --workspace --offline --locked
 - **Lokal (0 MB indirme, bağlanacak — `WP7`):**
   - `data/ev/dtc/` (12 dosya / 150 KB — Renault Zoe Gen1/Gen2, Dacia Spring, Nissan Leaf/Ariya) ortak DTC okuyucuya bağlanacak.
   - `data/ev/nexon/data/TDS20_*.json` (8 Tata Nexon EV ECU: BCM, BMS, DCDC, IMMO, MCU, OBC, PEPS, VECU), `data/ev/pids/` (`nissan-leaf-ze0-aze0.csv`, `renault-zoe-ph1.csv`) ve `data/renault/canze/` (82 ECU / 1.065 alan / 3.456 DTC) simülatör/CLI'ya bağlanacak.
-- **Doğrulanmış yeni GitHub kaynakları (`WP8`):**
-  - `https://github.com/Iternio-Planning-AB/ev-obd-pids` (0.08 MB, Apache-2.0): **21 `.json`** ABRP topluluk EV PID listesi (Mini Cooper SE, Ford Mach-E, Opel/GM Bolt vb.).
+- **Doğrulanmış yeni kaynaklar (indirilip `data/ev/` altına konuldu — `WP8`):**
+  - `data/ev/ovms-vehicles/` (`https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3`, 72.55 MB sparse): **52 OVMS v3 araç modülü** (`vehicle_renaultzoe*`, `vehicle_fiat500`, `vehicle_fiatedoblo`, `vehicle_hyundai_ioniq5`, `vehicle_kianiroev`, `vehicle_mgev`, `vehicle_byd_atto3`, `vehicle_vwegolf`, `vehicle_vweup`, `vehicle_bmwi3`, `vehicle_smarteq`, `vehicle_toyota_bz4x`, `vehicle_nissanleaf`, `vehicle_teslamodel3` vb. — gerçek UDS/ISO-TP polling tabloları).
+  - `data/global/opendbc-car/` (`https://github.com/commaai/opendbc`, 1.26 MB sparse): 206 dosya (Toyota, Hyundai/Kia, VAG, Ford, Honda, Nissan, Chrysler, GM, Mazda UDS FW query adresleri).
+  - `data/ev/iternio-ev-obd-pids/` (`https://github.com/Iternio-Planning-AB/ev-obd-pids`, 164 KB, Apache-2.0): **21 `.json`** ABRP topluluk EV PID listesi (Mini Cooper SE, Ford Mach-E, Opel/GM Bolt vb.).
+  - `data/ev/zoeweb/` (`https://github.com/pjpetrov/zoeweb`, 7.8 MB, GPL-3.0): `assets/{Twingo_3_Ph2,Twizy,ZOE,ZOE_Ph2}/*_{Dtcs,Fields,Tests}.csv`.

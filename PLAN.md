@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 366 core + 46 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 370 core + 47 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 **Active OEM content depth goal (2026-12-24):** brand-by-brand model/ECU/DTC/function depth with a brand gate + parallel research/subagents — see §10–§11 and `VEHICLE_COVERAGE.md`.
@@ -1055,12 +1055,17 @@ next backlog item.
      `merge_local_dtc_dir`), PyPSADiag 53 ECU JSON (`1.073 zone`) + Pacifica
      (`48 modül`) + Esco e-CMP (`11 ECU`), Tata Nexon `TDS20_*.json` (8 ECU),
      CanZE (`82 ECU / 3.456 DTC`) ve Torque/Caruspex PID CSV'leri.
-   - **WP8 (doğrulanmış yeni dış kaynaklar, hepsi ≤300 MB):** `plagu-fin/stellantis-config-messer`,
-     `ludwig-v/arduino-psa-diag`, `bri3d/VW_Flash`, `bri3d/mcd-diag-rs`,
-     `JejuSoul/OBD-PIDs-for-HKMC-EVs`, `Iternio-Planning-AB/ev-obd-pids`,
-     `radelbro/BimmerJson`, `Expos-AI/Klemme15` (seçmeli), `rnd-ash/OpenVehicleDiag`
-     + `mercedes-hacking-docs`, `consp/apim-asbuilt-decode`, `TheTom/elm327_obd_for_mac`,
-     `entroview-team/gocan`.
+   - **WP8 (tüm yeni kaynaklar `data/` altına İNDİRİLDİ — toplam ~134 MB, hepsi ≤300 MB):**
+     `data/ev/ovms-vehicles/` (52 OVMS v3 araç modülü, 72.6 MB), `data/global/opendbc-car/`
+     (206 dosya — Toyota/Hyundai/VAG/Ford/Honda/Nissan/Chrysler UDS FW adresleri),
+     `data/vag/{obdb (38 model),ross-tech (1.096 kod + 785 prosedür),community_coding (CarScanner + Mr-Fix),vw-flash,mcd-diag-rs,vag-looker}`,
+     `data/renault/obdb/` (+9 Türkiye modeli: Megane, Captur, Trafic, Scenic, Twingo, Duster, Sandero, Spring, Dokker),
+     `data/stellantis/{stellantis-config-messer,arduino-psa-diag,multiecuscan,obdb/+4}`,
+     `data/ford/{cyanlabs (55 modül / 8.214 blok),apim-asbuilt-decode,elm327-obd-for-mac,libretuner-mazda}`,
+     `data/hyundai/jejusoul-hkmc-evs`, `data/ev/{iternio-ev-obd-pids,zoeweb}`,
+     `data/bmw/{bimmer-json,klemme15}`, `data/mercedes/{mercedes-hacking-docs,open-vehicle-diag}`,
+     `data/gm/gocan`, `data/honda/honda-diagnostic-suite`, `data/nissan/nisprog` —
+     uygulama ajanı ağ indirmesi yapmadan doğrudan bunları parse edip bağlayacak.
    - **WP9 (kalıcı referans siteleri + donanım sınırı):** §12.3'teki forum/wiki/AsBuilt
      linkleri dokümante edildi; internet araması bu noktada kapatılır ve açıkta kalan
      kapalı OEM verileri (`ODIS ODX/PDX`, `MultiECUScan PROXI`, `Techstream .ddb`,
@@ -1163,7 +1168,7 @@ yüzdeler:** `VEHICLE_COVERAGE.md`.
 
 | Metrik | Değer |
 | :--- | :--- |
-| Son test | **366 core + 46 CLI** yeşil; WP4 15/15 grup: #1 Renault/Dacia (Tier A 23/23 sim) + #2 VW (36 model) + #3 Stellantis (50 model) + #5 GM/Opel (30 model) + #6 Hyundai/Kia (37 model) + #7 Toyota/Lexus (28 model) + #8 Mercedes/Smart (22 model, 5/5 bağlı model sim) + #9 BMW/MINI (28 model) + #10 Nissan/Infiniti (47 model, 18/20 bağlı model sim) + #11 Honda/Acura (26 model) + #12 Mitsubishi (18 model) + #13 Lada/VAZ (19 model, 4/5 bağlı model sim) + #15a Global (49 model) + #15b Rising (46 model) + #14 EV (11 model, 428 batarya sinyali) + #4 Ford/Mazda (22 model) |
+| Son test | **370 core + 47 CLI** yeşil; WP4 15/15 grup: #1 Renault/Dacia (Tier A 23/23 sim) + #2 VW (36 model) + #3 Stellantis (50 model) + #5 GM/Opel (30 model) + #6 Hyundai/Kia (37 model) + #7 Toyota/Lexus (28 model) + #8 Mercedes/Smart (22 model, 5/5 bağlı model sim) + #9 BMW/MINI (28 model) + #10 Nissan/Infiniti (47 model, 18/20 bağlı model sim) + #11 Honda/Acura (26 model) + #12 Mitsubishi (18 model) + #13 Lada/VAZ (19 model, 4/5 bağlı model sim) + #15a Global (49 model) + #15b Rising (46 model) + #14 EV (11 model, 428 batarya sinyali) + #4 Ford/Mazda (22 model) |
 | WP0 öncesi temel | `d4c9b06`, 260 core + 28 CLI, 1217 TR kod; Linux+Windows CI `51566839703` ✅ |
 | ddt4all `projects.json` | 185 anahtar = `All` + **184 proje** = **179 gerçek araç + 5 eğitim/test** |
 | ddt4all `ecu-json` | **5.673 ECU JSON (3,69 GB)** + **`db.json` manifesti (5.673 kayıt, 10,15 MB)**, 5.666 dosyada istek, 0 atlandı, **4.137.982 request**, **9.953.323 data**, **93.892 rutin**, **2.752.793 DID okuma**, **58.733 autoidents** |
@@ -1488,7 +1493,7 @@ Diskteki `data/` klasöründe indirilmiş ancak henüz parser'lara veya `*_dtc_l
 canlı okuma akışlarına bağlanmamış yüksek değerli veriler mevcuttur (0 MB yeni
 indirme):
 
-1. **15 marka klasöründeki `data/*/dtc/` JSON'ları (çok-formatlı ortak DTC parser):**
+1. **15 marka klasöründeki `data/*/dtc/` JSON'ları (çok-formatlı ortak DTC parser) — ✅ tamamlandı:**
    - `data/{bmw,ev,ford,global,gm,honda,hyundai,lada,mercedes,mitsubishi,nissan,rising,stellantis,toyota,vag}/dtc/`
      altında toplam 181 adet yerel DTC JSON dosyası duruyor (özellikle `Toyota` ve
      `Hyundai/Kia` Automotive-9'da 0 koda sahipti; `Stellantis` PyPSADiag 29
@@ -1502,6 +1507,23 @@ indirme):
      `merge_local_dtc_dir` eklenir; `main.rs` içindeki tüm `oem_* dtc` komutları
      (ve `dtc_resolver.rs` istenirse) `data/<marka>/dtc` altını otomatik tarayıp
      Automotive-9 ile birleştirir.
+   - **✅ Uygulandı (2026-12-24):** `automotive9::parse_flexible_json` (düz map,
+     `dtcs`, `codes`/`en`, `{CODE:{name}}`, `dictionaries`, Battery-Emulator
+     `dtc/l_dsc`, opendiag `code/text`) + `Auto9Db::merge_local_dtc_dir`
+     (`LocalDtcStats`: files/parsed_files/skipped_files/raw_codes/codes_added;
+     mevcut resmi kayıtlar korunur, ilk dosya kazanır, bozuk dosya atlanır);
+     `brand_manufacturers` 15 marka + kanonik eşlemelerle genişletildi (Toyota/Kia/
+     Mercedes/Lada/Global/Rising/EV/Stellantis/Peugeot-Citroën vb.). `main.rs`
+     `load_auto9_for_brand(auto9_dir, slug, manufacturer)` yardımcısı 15 `oem-* dtc`
+     komutunda `data/<slug>/dtc` dizinini otomatik birleştirir. Testler:
+     `flexible_json_parser_handles_all_local_schemas`,
+     `merge_local_dtc_dir_merges_sorted_and_tolerates_bad_files`,
+     `oem_local_dtc_merge_cli`; gerçek smoke: Toyota `P1100` → "BARO Sensor Circuit
+     Malfunction", Hyundai `P1102` → "HO2S11 Heater Circuit High Voltage",
+     Stellantis `B1000` → Fiat + GM, BMW `B7F500` → "Microphone not calibrated",
+     EV `P0A0D` → Nissan "Interlock circuit not seated", Rising `B110811` → BYD
+     "PM2.5 Quick Tester Short-circuited", Lada `P0301` → lokal Rusça açıklama,
+     Mercedes `B1000` → "HRA Headlamp range adjustment…".
 2. **Stellantis hazır ECU / EV tanımları (`data/stellantis/`):**
    - `data/stellantis/psa-ecu/pypsadiag/` (53 ECU JSON = **1.073 zone**, `tx/rx` ID,
      `keys` alanı — `seedkey.rs`/`psa_keys.inc` ile çaprazlanabilir).
@@ -1527,37 +1549,51 @@ indirme):
      + Caruspex yorumlu CSV okuyucusu (`parse_torque_pid_csv`) ve CLI `pid-csv <dosya|dizin> [filtre]`
      + `obd-eval` köprüsü eklenir.
 
-### 12.2 WP8 — Doğrulanmış Yeni Dış Kaynaklar (GitHub API ile Boyut/Lisans Kanıtlı, Tümü ≤300 MB)
+### 12.2 WP8 — İndirilen Yeni Dış Kaynaklar (2026-12-24, Hepsi Lokal `data/` Altında Hazır)
 
-| Marka | Repo / URL | Boyut | Lisans | İçerik & Bağlanacak Dosyalar |
-| :--- | :--- | ---: | :--- | :--- |
-| Stellantis / Opel | `https://github.com/plagu-fin/stellantis-config-messer` | 0.55 MB | GPL-3.0 | `zones.json` (960 KB), `bsi-mapped-params.json` (188 KB), `bsi-open-zones.json` (22 KB), `dtc.json` (236 KB) — PSA/Opel BSI/NAC/telecoding haritası |
-| Stellantis / PSA | `https://github.com/ludwig-v/arduino-psa-diag` | 0.77 MB | GPL-3.0 | 382 `.md` dosyası (`actuators/*.md`, `dtc/*.md`) — UDS `22`/`2E`/`31`/`2F` aktüatör ve DTC tabloları |
-| VAG (VW/Audi/Seat/Skoda) | `https://github.com/bri3d/VW_Flash` | 2.99 MB | NOASSERTION | `data/box_codes.csv` (42 KB, Simos10/12/18 parça kodu eşleme), `data/dtcs.csv` (60 KB, VAG kod+sembol), `logs/csv/parameters_22.csv`, `extractodx.py` |
-| VAG | `https://github.com/bri3d/mcd-diag-rs` | 0.72 MB | BSD-3-Clause | `crates/mcd-flash/tests/fixtures/{legacy,modern}.odx` + Rust MCD/ODX mimari referansı |
-| VAG | `https://github.com/NinjaStyle82/dtcsweep` | 0.18 MB | MIT | MQB-Evo Mk8.5 11-bit/29-bit UDS tarayıcı referansı |
-| VAG | `https://github.com/kartoffelpflanze/ODIS-project-explorer` | 0.88 MB | None | ODIS MCD runtime veri çıkarma referansı |
-| Hyundai / Kia | `https://github.com/JejuSoul/OBD-PIDs-for-HKMC-EVs` | 7.79 MB | None | **60 `.csv`** Torque PID dosyası (Kona EV, Niro EV, Ioniq Electric, Soul EV — BMS hücre/SOH, HVAC, OBC, TPMS) |
-| EV (çoklu marka) | `https://github.com/Iternio-Planning-AB/ev-obd-pids` | 0.08 MB | Apache-2.0 | **21 `.json`** ABRP topluluk EV PID listesi (Mini Cooper SE, Ford Mach-E, Opel/GM Bolt vb.) |
-| BMW / MINI | `https://github.com/radelbro/BimmerJson` | 0.02 MB | None | Çözümlenmiş `.prg`/`.b1v` JSON örnekleri (`me9_4n_output_full.json`, `mev9n46_output_full.json` — ham hex request + `FACT_A`/`FACT_B`) |
-| BMW / MINI | `https://github.com/Expos-AI/Klemme15` | 156.44 MB | GPL-3.0 | E46/E90/E60/E70/X1/Z4 açık kaynak diyagnostik/kodlama/arıza JSON'ları (`sparse-checkout` ile seçmeli çekilebilir, 300 MB altında) |
-| BMW / MINI | `https://github.com/emdzej/ediabasx` | 26.68 MB | NOASSERTION | TypeScript/C BEST/BEST2 `.prg`/`.grp` ayrıştırıcı & ENET DoIP referansı |
-| Mercedes-Benz | `https://github.com/rnd-ash/OpenVehicleDiag` + `mercedes-hacking-docs` | 2.73 + 12.30 MB | GPL-3.0 / None | Rust `CBFParser` + J2534/SocketCAN + Mercedes protokol dokümanları |
-| Ford / Mazda | `https://github.com/consp/apim-asbuilt-decode` + `TheTom/elm327_obd_for_mac` | 0.50 + 0.15 MB | GPL-3.0 / Apache-2.0 | Ford SYNC3 APIM As-Built (`.ab`/`.abt`) çözücü + Mode `0x22` PID referansı |
-| GM / Opel | `https://github.com/entroview-team/gocan` | 2.80 MB | MIT | Go GMLAN (`$10`/`$28`/rutin) ve J2534 referansı |
-| Honda / Nissan | `https://github.com/huhwhatbruh/HondaDiagnosticSuite` + `fenugrec/nisprog` | 20.09 + 0.33 MB | GPL-3.0 | Rust Honda aracı (GD101 J2534) + Nissan ECU referansı |
+Aşağıdaki kaynakların tamamı GitHub API ve canlı site taramasıyla doğrulanmış ve
+uygulama ajanının ağa ihtiyaç duymadan doğrudan entegre edebilmesi için `data/`
+altına indirilmiştir (toplam ~48 MB, 300 MB sınırının çok altında; `data/`
+gitignored):
 
-*(Not: `gon7187/techstream` 19.18 MB / `docs/native-operations.json` 37.4 MB incelendi — Toyota araç PID/DID verisi değil, Techstream ikili DLL analiz çıktısı olduğu için elendi.)*
+| Marka | Kaynak / URL | Lokal Yol (`data/...`) | Disk Boyutu | Lisans | İçerik & Bağlanacak Dosyalar |
+| :--- | :--- | :--- | ---: | :--- | :--- |
+| EV / Çoklu Marka | `https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3` (sparse) | `data/ev/ovms-vehicles/` | 72.55 MB | GPL-3.0 / MIT | **52 OVMS v3 araç modülü** (`vehicle_vwegolf`, `vehicle_vweup`, `vehicle_fiat500`, `vehicle_fiatedoblo`, `vehicle_hyundai_ioniq5`, `vehicle_kianiroev`, `vehicle_mgev`, `vehicle_byd_atto3`, `vehicle_renaultzoe*`, `vehicle_bmwi3`, `vehicle_smarteq`, `vehicle_toyota_bz4x` vb. — gerçek UDS/ISO-TP polling tabloları) |
+| Tüm Ana Markalar | `https://github.com/commaai/opendbc` (`opendbc/car/`, sparse) | `data/global/opendbc-car/` | 1.26 MB | MIT | **206 dosya** — Toyota/Hyundai/Kia/VAG/Ford/Honda/Nissan/Chrysler/GM/Subaru/Mazda UDS `0x22` FW sorgu adresleri ve parmak izleri |
+| VAG (VW/Audi/Seat/Skoda/Porsche) | `https://github.com/OBDb` (`Volkswagen-*`, `Audi-*`, `Skoda-*`, `SEAT-*`, `Cupra-*`, `Porsche-*`) | `data/vag/obdb/` | 8.14 MB | CC BY-SA 4.0 | **38 VAG OBDb modeli** (Golf, Passat, Polo, Tiguan, T-Roc, Touareg, Transporter, Caddy, Jetta, ID.4, e-Up, Audi A1–A6/Q2–Q8/e-tron, Octavia, Enyaq, Leon, Ibiza, Ateca, Tarraco, Arona, Cupra, Porsche) — önce 0 idi! |
+| VAG | `https://wiki.ross-tech.com/wiki/api.php` (MediaWiki API) | `data/vag/ross-tech/` | 1.40 MB | — | **1.096 VAG arıza kodu** (`fault_codes_full.json`) + **785 VAG kodlama/temel ayar/prosedür sayfası** (`procedures_and_coding.json`) |
+| VAG & Çoklu Marka | `carscanner.info` + `mr-fix.info` | `data/vag/community_coding/` | 0.20 MB | — | `carscanner_coding_guides.json` (7 rehber: MQB, MLB-Evo, PQ26, Tiguan, Touareg) + `carscanner_posts.json` (11 yazı: Hyundai/Kia servis, VAG FAQ) + `mrfix_vag_posts.json` (50 VAG/MIB2 yazısı) |
+| Renault / Dacia | `https://github.com/OBDb` | `data/renault/obdb/` | 1.42 MB | CC BY-SA 4.0 | Önceki 6 modele ek **9 yeni Türkiye modeli** (`Renault-Megane`, `Captur`, `Trafic`, `Scenic`, `Twingo`, `Dacia-Duster`, `Sandero`, `Spring`, `Dokker`) |
+| Stellantis / Opel | `https://github.com/plagu-fin/stellantis-config-messer` | `data/stellantis/stellantis-config-messer/` | 1.7 MB | GPL-3.0 | `zones.json` (960 KB), `bsi-mapped-params.json` (188 KB), `bsi-open-zones.json` (22 KB), `dtc.json` (236 KB) |
+| Stellantis / PSA | `https://github.com/ludwig-v/arduino-psa-diag` | `data/stellantis/arduino-psa-diag/` | 3.5 MB | GPL-3.0 | 382 `.md` (`actuators/*.md`, `dtc/*.md`) — UDS `22`/`2E`/`31`/`2F` komutları |
+| Fiat / Alfa / Jeep | `https://www.multiecuscan.net/SupportedVehiclesList.aspx` + `OBDb` | `data/stellantis/multiecuscan/supported_vehicles.json` + `data/stellantis/obdb/` | 452 KB + 226 KB | — | **520** araç/ECU destek, pin/adaptör (`KL`/`ELM`/`A1`/`A2`/`3-Pin`) ve PROXI/servis matrisi + `Fiat-500`, `Fiat-500e`, `Fiat-Panda`, `Opel-Corsa` OBDb |
+| VAG (VW/Audi/Seat/Skoda) | `https://github.com/bri3d/VW_Flash` | `data/vag/vw-flash/` | 3.3 MB | NOASSERTION | `data/box_codes.csv` (42 KB), `data/dtcs.csv` (60 KB), `logs/csv/parameters_22.csv`, `extractodx.py` |
+| VAG | `https://github.com/bri3d/mcd-diag-rs` | `data/vag/mcd-diag-rs/` | 24 KB | BSD-3-Clause | `crates/mcd-flash/tests/fixtures/{legacy,modern}.odx` |
+| VAG | `https://github.com/klosik007/VAG-Looker` | `data/vag/vag-looker/` | 304 KB | — | `.lbl`/`.clb` ayrıştırma JS referansı |
+| Hyundai / Kia | `https://github.com/JejuSoul/OBD-PIDs-for-HKMC-EVs` | `data/hyundai/jejusoul-hkmc-evs/` | 8.6 MB | None | **60 `.csv`** Torque PID (Kona EV, Niro EV, Ioniq Electric, Soul EV — BMS/SOH/HVAC/TPMS) |
+| EV (çoklu marka) | `https://github.com/Iternio-Planning-AB/ev-obd-pids` | `data/ev/iternio-ev-obd-pids/` | 164 KB | Apache-2.0 | **21 `.json`** ABRP EV PID listesi (Mini Cooper SE, Ford Mach-E, Opel/GM Bolt vb.) |
+| EV (Renault Zoe/Twingo/Twizy) | `https://github.com/pjpetrov/zoeweb` | `data/ev/zoeweb/` | 7.8 MB | GPL-3.0 | `assets/{Twingo_3_Ph2,Twizy,ZOE,ZOE_Ph2}/*_{Dtcs,Fields,Tests}.csv` |
+| BMW / MINI | `https://github.com/radelbro/BimmerJson` | `data/bmw/bimmer-json/` | 256 KB | None | `assets/example/{me9_4n,mev9n46}_output_*.json` (çözümlenmiş `.prg`/`.b1v` JSON) |
+| BMW / MINI | `https://github.com/Expos-AI/Klemme15` (sparse) | `data/bmw/klemme15/` | 200 KB | GPL-3.0 | Referans doküman/lisans (büyük binary/fontlar hariç tutuldu) |
+| Mercedes-Benz | `https://github.com/rnd-ash/OpenVehicleDiag` + `mercedes-hacking-docs` | `data/mercedes/{open-vehicle-diag,mercedes-hacking-docs}/` | 2.8 + 14 MB | GPL-3.0 / None | Rust `CBFParser` + J2534/SocketCAN + Mercedes protokol dokümanları |
+| Ford | `https://cyanlabs.net/asbuilt-db/` + `wp-json/wp/v2/asbuilt-db` | `data/ford/cyanlabs/{asbuilt_db,asbuilt_blocks}.json` | 216 KB + 1.18 MB | — | **55 Ford AsBuilt modülü** ve kazınmış **8.214 temiz `7xx-xx-xx` hex bloğu** (`ABS`, `ACM`, `BCM`, `BMS`, `FCIM`, `IPC`, `PSCM`, `SCCM`, `Sync 3/4 APIM`, `TCU`) |
+| Ford / Mazda | `consp/apim-asbuilt-decode`, `TheTom/elm327_obd_for_mac`, `LibreTuner/LibreTuner` | `data/ford/{apim-asbuilt-decode,elm327-obd-for-mac,libretuner-mazda}/` | 640K + 392K + 6.2M | GPL-3.0 / Apache-2.0 | SYNC3 APIM çözücü + Mode `0x22` PID + Mazda `codes.xml` & `definitions/{mazdaspeed6,mx5_nc}/*.json` |
+| GM / Opel | `https://github.com/entroview-team/gocan` | `data/gm/gocan/` | 276 KB | MIT | GMLAN (`$10`/`$28`/rutin) ve J2534 Go referansı |
+| Honda / Nissan | `HondaDiagnosticSuite` (sparse) + `fenugrec/nisprog` | `data/honda/honda-diagnostic-suite/`, `data/nissan/nisprog/` | 2.2 MB + 380 KB | GPL-3.0 | Rust Honda aracı (`src/`) + Nissan ECU referansı |
+
+*(Ayrıca yalnız referans olan hafif depolar: `bri3d/mcd-diag-rs`, `NinjaStyle82/dtcsweep`, `kartoffelpflanze/ODIS-project-explorer`, `emdzej/ediabasx`. `gon7187/techstream` içindeki `native-operations.json` araç PID/DID verisi değil DLL analiz çıktısı olduğu için elendi. Güncel `ddt4all` topluluk `ecu.zip` paylaşımları için `cedricp/ddt4all` Discussions #912, #1494 ve #1853 kalıcı referans olarak kaydedildi.)*
 
 ### 12.3 WP9 — Kalıcı Referans Web Siteleri ve Forumlar (İleride Manuel Güncelleme / Yeni Dosya İçin)
 
 Açık repolarda bulunmayan yeni model/özellikler için ileride güncellemeler şu sitelerden takip edilmelidir (toplu indirme yapılmaz, model/DID gerektiğinde referans alınır):
 
-- **VAG:** `https://wiki.ross-tech.com` (arıza kodları, uzun kodlama, adaptasyon), `https://forums.ross-tech.com` (kullanıcı `amap.csv`/`bmap.csv` Controller Channel Maps paylaşımları), `https://obdeleven.com` (ODX sürüm kimlikleri).
-- **Fiat / Stellantis:** `https://www.multiecuscan.net/SupportedVehiclesList.aspx` (Fiat/Alfa/Jeep desteklenen ECU ve kablo matrisi), `https://www.alfaobd.com`, `https://www.mittns.de` (PSA NAC/RCC/BSI telecoding ve zone rehberleri), `https://fcaproxitool.com` (FCA PROXI alignment).
-- **Ford / Mazda:** `https://cyanlabs.net/asbuilt-db/` (`sync-3/`, `sync-4/` AsBuilt veritabanları; BCM `726-`, IPC `720-`, APIM `7D0-`), `https://forscan.org` (Motorcraft AsBuilt `.ab` & modül prosedürleri).
+- **VAG:** `https://wiki.ross-tech.com` (1.096 arıza kodu + 785 prosedür zaten kazındı), `https://forums.ross-tech.com` (kullanıcı `amap.csv`/`bmap.csv` Controller Channel Maps paylaşımları), `https://obdeleven.com` (ODX sürüm kimlikleri), `https://www.carscanner.info/coding/` (`MQB`/`MLB-Evo`/`PQ26`), `https://mr-fix.info`, `https://stemei.de`, `https://vag-coding.net`, `https://www.golfmk7.com`, `https://www.briskoda.net` (Güvenlik Erişim kodları: `09`=`31347`, `17`/`5F`/`A5`=`20103`, `44`=`19249`, `01`=`27971`/`79153`, `03`/`02`=`11966`, kilit durumu `IDE00323`).
+- **Renault / Dacia:** `https://github.com/cedricp/ddt4all/discussions/912`, `#1494`, `#1853` (güncel topluluk `ecu.zip` paylaşımları için kalıcı referans).
+- **Fiat / Stellantis:** `https://www.multiecuscan.net/SupportedVehiclesList.aspx` (520 araç/ECU zaten JSON'a çekildi), `https://www.alfaobd.com`, `https://www.mittns.de` (PSA NAC/RCC/BSI telecoding), `https://fcaproxitool.com`, `https://www.fiatforum.com` (Fiat Tipo/Egea Uconnect CarPlay PROXI 157→160 byte prosedürü).
+- **Ford / Mazda:** `https://cyanlabs.net/asbuilt-db/` (55 modül / 8.214 blok zaten çekildi), `https://forscan.org` (`CalibrationFiles.zip`, Motorcraft AsBuilt `.ab`).
 - **Toyota / Lexus / Subaru:** `https://priuschat.com` & Hybrid Assistant (Mode `0x21`/`0x22` hibrit batarya PID'leri), `https://www.romraider.com` (XML logger tanımları).
-- **BMW & Mercedes:** `https://www.bimmerfest.com`, `https://www.e90post.com`, `https://mbworld.org`, `https://cartechnology.co.uk`, `https://mhhauto.com` (yalnız referans; kapalı OEM konteynerları kopyalanmaz).
+- **BMW & Mercedes:** `https://www.bimmerpost.com` (F30/G20 BimmerCode/E-Sys hile sayfaları), `https://www.bimmerfest.com`, `https://www.e90post.com`, `https://mbworld.org`, `https://cartechnology.co.uk`, `https://mhhauto.com`.
+- **EV / Genel Açık:** `https://www.openvehicles.com` (`OVMS v3` zaten çekildi), `https://obdb.community` (`VAG`+`Renault`+`Stellantis` zaten çekildi).
 
 ### 12.4 Açık Kaynakta Bulunamayanların Kesin Sınırı (`BLOCKED-HARDWARE`)
 

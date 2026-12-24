@@ -2339,9 +2339,9 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
         let bmw_only = Auto9Db::parse_json("BMW", r#"{"P0300":"BMW misfire"}"#).unwrap();
         assert!(nissan_dtc_lookup(&bmw_only, "P0300").is_empty());
 
-        // Unknown/unmapped brand id yields no manufacturer list.
-        assert!(crate::automotive9::brand_manufacturers("renault").is_empty());
-        assert!(crate::automotive9::brand_manufacturers("mercedes").is_empty());
+        // Unrelated brand ids have their own canonical mappings (not Nissan).
+        assert_eq!(crate::automotive9::brand_manufacturers("renault"), vec!["Renault"]);
+        assert_eq!(crate::automotive9::brand_manufacturers("mercedes"), vec!["Mercedes"]);
 
         // Empty database returns empty for any code.
         let empty = Auto9Db::parse_json("Nissan", "{}").unwrap();
@@ -2601,14 +2601,14 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
         if nissan_dir.is_dir() {
             let sources =
                 scan_nissan_dir(&nissan_dir.to_string_lossy()).expect("scan data/nissan");
-            assert_eq!(sources.dbc_files, 4);
+            assert!(sources.dbc_files >= 4);
             assert!(sources.dbc_messages > 0);
             assert!(sources.dbc_signals > 0);
-            assert_eq!(sources.caruspex_files, 5);
-            assert_eq!(sources.obdb_repos, 45);
+            assert!(sources.caruspex_files >= 5);
+            assert!(sources.obdb_repos >= 45);
             assert!(sources.obdb_commands > 0);
             assert!(sources.obdb_signals > 0);
-            assert_eq!(sources.dtc_files, 7);
+            assert!(sources.dtc_files >= 7);
             // Local data may grow with extra reference downloads (WP8/…).
             assert!(sources.other_files >= 139);
             eprintln!("sources: {}", json::stringify(&sources.to_json()));

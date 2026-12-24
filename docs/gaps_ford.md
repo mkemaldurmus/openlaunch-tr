@@ -597,9 +597,11 @@ Dokunulan dosyalar:
 ## 7. Son Deep-Search Bulguları ve Kalıcı Kaynaklar (2026-12-24)
 
 - **Lokal (0 MB indirme, bağlanacak — `WP7`):** `data/ford/dtc/` (11 dosya / 262 KB) ve `data/ford/obd2core/` (4 dosya) ortak parser'a bağlanacak.
-- **Doğrulanmış yeni GitHub kaynakları (`WP8`):**
-  - `https://github.com/consp/apim-asbuilt-decode` (0.50 MB, GPL-3.0): Ford SYNC3 APIM As-Built (`.ab`/`.abt`) çözücü.
-  - `https://github.com/TheTom/elm327_obd_for_mac` (0.15 MB, Apache-2.0): Ford Mode `0x22` PID & modül tarama referansı.
-  - `https://github.com/LibreTuner/LibreTuner` (4.70 MB, GPL-3.0): Mazda platform tanımları.
+- **Doğrulanmış yeni kaynaklar (indirilip `data/ford/` altına konuldu — `WP8`):**
+  - `data/ford/cyanlabs/{asbuilt_db,asbuilt_blocks}.json` (`https://cyanlabs.net/asbuilt-db/`, 1.39 MB): **55 Ford AsBuilt modül veritabanı** ve kazınmış **8.214 temiz `7xx-xx-xx` hex bloğu** (`ABS`, `ACM`, `BCM`, `BMS`, `FCIM`, `IPC`, `PSCM`, `SCCM`, `Sync 3/4 APIM`, `TCU`).
+  - `data/ford/apim-asbuilt-decode/` (`https://github.com/consp/apim-asbuilt-decode`, 640 KB, GPL-3.0): Ford SYNC3 APIM As-Built (`.ab`/`.abt`) çözücü.
+  - `data/ford/elm327-obd-for-mac/` (`https://github.com/TheTom/elm327_obd_for_mac`, 392 KB, Apache-2.0): Ford Mode `0x22` PID & modül tarama referansı.
+  - `data/ford/libretuner-mazda/` (`https://github.com/LibreTuner/LibreTuner`, 6.2 MB, GPL-3.0): Mazda `codes.xml` ve `definitions/{mazdaspeed6,mx5_nc}/*.json`.
+  - Ayrıca `data/global/opendbc-car/opendbc/car/{ford,mazda}/` UDS `0x22` FW adresleri indirildi.
 - **Kalıcı referans siteleri (`WP9`):** `https://cyanlabs.net/asbuilt-db/` (`sync-3/`, `sync-4/` AsBuilt veritabanları; BCM `726-`, IPC `720-`, APIM `7D0-`), `https://forscan.org` (Motorcraft AsBuilt `.ab` & modül prosedürleri).
 - **Kesin sınır (`BLOCKED-HARDWARE`):** FORScan kapalı servis rutinleri (enjektör kodlama, DPF rejenerasyonu, modül kalibrasyonu) araçta `vLinker FS` + seri port tap (`IO Ninja` / `interceptty`) ile yakalanacaktır.

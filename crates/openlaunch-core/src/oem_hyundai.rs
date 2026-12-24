@@ -1281,12 +1281,12 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
         let empty = Auto9Db::parse_json("Hyundai", "{}").unwrap();
         assert!(hyundai_dtc_lookup(&empty, "P0300").is_empty());
 
-        // Document the actual mapping state the test observed.
+        // Local flexible DTC dirs merge under the canonical Hyundai entry.
         for brand in ["hyundai", "kia", "genesis"] {
             assert_eq!(
                 crate::automotive9::brand_manufacturers(brand),
-                Vec::<&str>::new(),
-                "Automotive-9 has no {brand} manufacturer mapping yet"
+                vec!["Hyundai"],
+                "unexpected mapping for {brand}"
             );
         }
     }

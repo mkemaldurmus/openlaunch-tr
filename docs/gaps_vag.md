@@ -453,10 +453,14 @@ Dokunulan dosyalar:
 ## 7. Son Deep-Search Bulguları ve Kalıcı Kaynaklar (2026-12-24)
 
 - **Lokal (0 MB indirme, bağlanacak):** `data/vag/dtc/` (4 dosya / 193 KB — `kierandrewett` + `libre` VW DTC JSON'ları ortak lokal DTC okuyucuya bağlanacak).
-- **Doğrulanmış yeni GitHub kaynakları (`WP8`, ≤300 MB):**
-  - `https://github.com/bri3d/VW_Flash` (2.99 MB): `data/box_codes.csv` (42 KB, Simos10/12/18 parça kodu eşleme), `data/dtcs.csv` (60 KB, VAG kod + sembol), `logs/csv/parameters_22.csv`, `extractodx.py`.
-  - `https://github.com/bri3d/mcd-diag-rs` (0.72 MB, BSD-3-Clause): `crates/mcd-flash/tests/fixtures/{legacy,modern}.odx` ve Rust MCD/ODX referansı.
-  - `https://github.com/NinjaStyle82/dtcsweep` (0.18 MB, MIT): MQB-Evo Mk8.5 11-bit/29-bit UDS tarama referansı.
-  - `https://github.com/kartoffelpflanze/ODIS-project-explorer` (0.88 MB): ODIS MCD runtime veri çıkarma referansı.
-- **Kalıcı referans siteleri (`WP9`, ileride yeni modeller için):** `https://wiki.ross-tech.com` (arıza kodları, kodlama, adaptasyon), `https://forums.ross-tech.com` (Controller Channel Maps `amap.csv`/`bmap.csv`), `https://obdeleven.com` (ODX sürüm bilgileri).
+- **Doğrulanmış yeni kaynaklar (indirilip `data/vag/` altına konuldu — `WP8`):**
+  - `data/vag/obdb/` (`https://github.com/OBDb`, **38 VAG modeli** / 8.14 MB — önce `0` idi): `Volkswagen-Golf`, `e-Golf`, `Passat`, `Polo`, `Tiguan`, `T-Roc`, `Touareg`, `Transporter`, `Caddy`, `Jetta`, `ID.4`, `e-Up`, `Audi-A1/A3/A4/A5/A6/Q2/Q3/Q4-e-tron/Q5/Q7/Q8/e-tron/e-tron-GT`, `Skoda-Octavia/Enyaq`, `SEAT-Leon/Ibiza/Ateca/Tarraco/Arona`, `Cupra-Born/Formentor`, `Porsche-Taycan/Cayenne/Macan/911`.
+  - `data/vag/ross-tech/` (`https://wiki.ross-tech.com/wiki/api.php`, 1.40 MB): **1.096 VAG arıza kodu** (`fault_codes_full.json`) + **785 VAG kodlama/temel ayar/prosedür sayfası** (`procedures_and_coding.json`).
+  - `data/vag/community_coding/` (200 KB): `carscanner_coding_guides.json` (`MQB`, `MLB-Evo`, `PQ26`, `Tiguan`, `Touareg`), `carscanner_posts.json`, `mrfix_vag_posts.json` (50 VAG/MIB2 yazısı).
+  - `data/vag/vw-flash/` (`https://github.com/bri3d/VW_Flash`, 3.3 MB): `data/box_codes.csv` (42 KB, Simos10/12/18 parça kodu eşleme), `data/dtcs.csv` (60 KB, VAG kod + sembol), `logs/csv/parameters_22.csv`, `extractodx.py`.
+  - `data/vag/mcd-diag-rs/` (`https://github.com/bri3d/mcd-diag-rs`, 24 KB, BSD-3-Clause): `crates/mcd-flash/tests/fixtures/{legacy,modern}.odx`.
+  - `data/vag/vag-looker/` (`https://github.com/klosik007/VAG-Looker`, 304 KB): `.lbl`/`.clb` ayrıştırma JS referansı.
+  - Ayrıca `data/ev/ovms-vehicles/vehicle/OVMS.V3/components/{vehicle_vwegolf,vehicle_vweup}/` ve `data/global/opendbc-car/opendbc/car/volkswagen/` indirildi.
+  - Ek referans depolar: `https://github.com/NinjaStyle82/dtcsweep` (0.18 MB, MIT — MQB-Evo Mk8.5), `https://github.com/kartoffelpflanze/ODIS-project-explorer` (0.88 MB).
+- **Kalıcı referans siteleri (`WP9`, ileride yeni modeller için):** `https://wiki.ross-tech.com`, `https://forums.ross-tech.com` (Controller Channel Maps `amap.csv`/`bmap.csv`), `https://obdeleven.com`, `https://www.carscanner.info/coding/`, `https://mr-fix.info`, `https://stemei.de`, `https://vag-coding.net`, `https://www.golfmk7.com`, `https://www.briskoda.net` (MQB Güvenlik Erişim: `09`=`31347`, `17`/`5F`/`A5`=`20103`, `44`=`19249`, `01`=`27971`/`79153`, `03`/`02`=`11966`, kilit durumu `IDE00323`).
 - **Kesin sınır (`BLOCKED-HARDWARE`):** 2015–2026 fabrika ODX/PDX arşivleri, şifreli `.clb` dosyaları ve 2020+ MQB-Evo/MEB SFD kilitli yazma rutinleri açık kaynakta ücretsiz yayınlanmamaktadır; internet araması kapatılmıştır, gerçek araçta `vLinker FS` / `CANable` Y-splitter ile yakalanacaktır.

@@ -1167,24 +1167,30 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
         );
         db.merge(&Auto9Db::parse_json("Ford", r#"{"P0300":"Ford misfire"}"#).unwrap());
 
-        // Current Automotive-9 mapping: `nissan` maps to `Nissan`, while
-        // `tata` and `renault` have no mapping (gap tracked in
-        // docs/gaps_ev.md), so only the Nissan dictionary may resolve.
-        assert_eq!(crate::automotive9::brand_manufacturers("tata"), Vec::<&str>::new());
+        // Brand mapping resolves all three brand dictionaries in order
+        // (Tata, Renault, Nissan) once local DTC directories are merged.
+        assert_eq!(crate::automotive9::brand_manufacturers("tata"), vec!["Tata"]);
         assert_eq!(
             crate::automotive9::brand_manufacturers("renault"),
-            Vec::<&str>::new()
+            vec!["Renault"]
         );
         assert_eq!(
             crate::automotive9::brand_manufacturers("nissan"),
             vec!["Nissan"]
         );
-        let expected = vec![("Nissan".to_string(), "Nissan misfire".to_string())];
+        let expected = vec![
+            ("Tata".to_string(), "Tata misfire".to_string()),
+            ("Renault".to_string(), "Renault misfire".to_string()),
+            ("Nissan".to_string(), "Nissan misfire".to_string()),
+        ];
         assert_eq!(ev_dtc_lookup(&db, "P0300"), expected);
         assert_eq!(ev_dtc_lookup(&db, " p0300 "), expected);
         assert_eq!(
             ev_dtc_lookup(&db, "u1000"),
-            vec![("Nissan".to_string(), "Nissan SCP data".to_string())]
+            vec![
+                ("Tata".to_string(), "Tata leaf".to_string()),
+                ("Nissan".to_string(), "Nissan SCP data".to_string()),
+            ]
         );
         assert!(ev_dtc_lookup(&db, "P9999").is_empty());
 

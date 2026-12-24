@@ -975,6 +975,33 @@ fn load_oem(parsed: &Parsed, dir: &str) -> Result<OemCatalog> {
     }
 }
 
+/// Load an Automotive-9 directory (or file) and merge the brand's local
+/// flexible-format DTC JSONs (`<parent-of-auto9>/<slug>/dtc` or
+/// `data/<slug>/dtc`) under `local_manufacturer`.
+fn load_auto9_for_brand(
+    auto9_dir: &str,
+    slug: &str,
+    local_manufacturer: &str,
+) -> Result<openlaunch_core::automotive9::Auto9Db> {
+    let mut db = openlaunch_core::automotive9::Auto9Db::load(auto9_dir)?;
+    let auto_path = std::path::Path::new(auto9_dir);
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(parent) = auto_path.parent() {
+        candidates.push(parent.join(slug).join("dtc"));
+    }
+    candidates.push(std::path::Path::new("data").join(slug).join("dtc"));
+    for candidate in candidates {
+        if candidate.is_dir() {
+            let _ = db.merge_local_dtc_dir(
+                local_manufacturer,
+                &candidate.to_string_lossy(),
+            )?;
+            break;
+        }
+    }
+    Ok(db)
+}
+
 fn opt_hex_value(v: Option<u32>, width: usize) -> Json {
     match v {
         Some(n) => Json::String(format!("0x{n:0width$X}", width = width)),
@@ -1606,7 +1633,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                     .get(4)
                     .map(String::as_str)
                     .unwrap_or("data/automotive9");
-                let db = openlaunch_core::automotive9::Auto9Db::load(auto9_dir)?;
+                let db = load_auto9_for_brand(auto9_dir, "vag", "Volkswagen")?;
                 let matches = openlaunch_core::oem_vag::vag_dtc_lookup(&db, code);
                 let list: Vec<Json> = matches
                     .iter()
@@ -1660,7 +1687,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                     .get(4)
                     .map(String::as_str)
                     .unwrap_or("data/automotive9");
-                let db = openlaunch_core::automotive9::Auto9Db::load(auto9_dir)?;
+                let db = load_auto9_for_brand(auto9_dir, "ford", "Ford")?;
                 let matches = openlaunch_core::oem_ford::ford_dtc_lookup(&db, code);
                 let list: Vec<Json> = matches
                     .iter()
@@ -1716,7 +1743,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                     .get(4)
                     .map(String::as_str)
                     .unwrap_or("data/automotive9");
-                let db = openlaunch_core::automotive9::Auto9Db::load(auto9_dir)?;
+                let db = load_auto9_for_brand(auto9_dir, "stellantis", "Fiat")?;
                 let matches =
                     openlaunch_core::oem_stellantis::stellantis_dtc_lookup(&db, code);
                 let list: Vec<Json> = matches
@@ -1820,7 +1847,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                     .get(4)
                     .map(String::as_str)
                     .unwrap_or("data/automotive9");
-                let db = openlaunch_core::automotive9::Auto9Db::load(auto9_dir)?;
+                let db = load_auto9_for_brand(auto9_dir, "gm", "GM")?;
                 let matches = openlaunch_core::oem_gm::gm_dtc_lookup(&db, code);
                 let list: Vec<Json> = matches
                     .iter()
@@ -1876,7 +1903,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                     .get(4)
                     .map(String::as_str)
                     .unwrap_or("data/automotive9");
-                let db = openlaunch_core::automotive9::Auto9Db::load(auto9_dir)?;
+                let db = load_auto9_for_brand(auto9_dir, "hyundai", "Hyundai")?;
                 let matches =
                     openlaunch_core::oem_hyundai::hyundai_dtc_lookup(&db, code);
                 let list: Vec<Json> = matches
@@ -1934,7 +1961,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                     .get(4)
                     .map(String::as_str)
                     .unwrap_or("data/automotive9");
-                let db = openlaunch_core::automotive9::Auto9Db::load(auto9_dir)?;
+                let db = load_auto9_for_brand(auto9_dir, "toyota", "Toyota")?;
                 let matches =
                     openlaunch_core::oem_toyota::toyota_dtc_lookup(&db, code);
                 let list: Vec<Json> = matches
@@ -1991,7 +2018,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                     .get(4)
                     .map(String::as_str)
                     .unwrap_or("data/automotive9");
-                let db = openlaunch_core::automotive9::Auto9Db::load(auto9_dir)?;
+                let db = load_auto9_for_brand(auto9_dir, "bmw", "BMW")?;
                 let matches = openlaunch_core::oem_bmw::bmw_dtc_lookup(&db, code);
                 let list: Vec<Json> = matches
                     .iter()
@@ -2045,7 +2072,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                     .get(4)
                     .map(String::as_str)
                     .unwrap_or("data/automotive9");
-                let db = openlaunch_core::automotive9::Auto9Db::load(auto9_dir)?;
+                let db = load_auto9_for_brand(auto9_dir, "honda", "Honda")?;
                 let matches = openlaunch_core::oem_honda::honda_dtc_lookup(&db, code);
                 let list: Vec<Json> = matches
                     .iter()
@@ -2099,7 +2126,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                     .get(4)
                     .map(String::as_str)
                     .unwrap_or("data/automotive9");
-                let db = openlaunch_core::automotive9::Auto9Db::load(auto9_dir)?;
+                let db = load_auto9_for_brand(auto9_dir, "mitsubishi", "Mitsubishi")?;
                 let matches =
                     openlaunch_core::oem_mitsubishi::mitsubishi_dtc_lookup(&db, code);
                 let list: Vec<Json> = matches
@@ -2154,7 +2181,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                     .get(4)
                     .map(String::as_str)
                     .unwrap_or("data/automotive9");
-                let db = openlaunch_core::automotive9::Auto9Db::load(auto9_dir)?;
+                let db = load_auto9_for_brand(auto9_dir, "nissan", "Nissan")?;
                 let matches =
                     openlaunch_core::oem_nissan::nissan_dtc_lookup(&db, code);
                 let list: Vec<Json> = matches
@@ -2241,7 +2268,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                     .get(4)
                     .map(String::as_str)
                     .unwrap_or("data/automotive9");
-                let db = openlaunch_core::automotive9::Auto9Db::load(auto9_dir)?;
+                let db = load_auto9_for_brand(auto9_dir, "lada", "Lada")?;
                 let matches = openlaunch_core::oem_lada::lada_dtc_lookup(&db, code);
                 let list: Vec<Json> = matches
                     .iter()
@@ -2328,7 +2355,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                     .get(4)
                     .map(String::as_str)
                     .unwrap_or("data/automotive9");
-                let db = openlaunch_core::automotive9::Auto9Db::load(auto9_dir)?;
+                let db = load_auto9_for_brand(auto9_dir, "global", "Subaru")?;
                 let matches = openlaunch_core::oem_global::global_dtc_lookup(&db, code);
                 let list: Vec<Json> = matches
                     .iter()
@@ -2382,7 +2409,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                     .get(4)
                     .map(String::as_str)
                     .unwrap_or("data/automotive9");
-                let db = openlaunch_core::automotive9::Auto9Db::load(auto9_dir)?;
+                let db = load_auto9_for_brand(auto9_dir, "rising", "BYD")?;
                 let matches = openlaunch_core::oem_rising::rising_dtc_lookup(&db, code);
                 let list: Vec<Json> = matches
                     .iter()
@@ -2436,7 +2463,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                     .get(4)
                     .map(String::as_str)
                     .unwrap_or("data/automotive9");
-                let db = openlaunch_core::automotive9::Auto9Db::load(auto9_dir)?;
+                let db = load_auto9_for_brand(auto9_dir, "ev", "Nissan")?;
                 let matches = openlaunch_core::oem_ev::ev_dtc_lookup(&db, code);
                 let list: Vec<Json> = matches
                     .iter()
@@ -2489,7 +2516,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                     .get(4)
                     .map(String::as_str)
                     .unwrap_or("data/automotive9");
-                let db = openlaunch_core::automotive9::Auto9Db::load(auto9_dir)?;
+                let db = load_auto9_for_brand(auto9_dir, "mercedes", "Mercedes")?;
                 let matches =
                     openlaunch_core::oem_mercedes::mercedes_dtc_lookup(&db, code);
                 let list: Vec<Json> = matches
@@ -9593,6 +9620,86 @@ mod tests {
         assert!(out.contains("\"mode\":\"dtc\""), "{out}");
         assert!(out.contains("\"count\":0"), "{out}");
         assert!(out.contains("\"matches\":[]"), "{out}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn oem_local_dtc_merge_cli() {
+        let tmp = std::env::temp_dir().join(format!(
+            "openlaunch-local-dtc-cli-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let auto9 = tmp.join("data").join("automotive9");
+        let toyota_dtc = tmp.join("data").join("toyota").join("dtc");
+        let bmw_dtc = tmp.join("data").join("bmw").join("dtc");
+        let stellantis_dtc = tmp.join("data").join("stellantis").join("dtc");
+        std::fs::create_dir_all(&auto9).unwrap();
+        std::fs::create_dir_all(&toyota_dtc).unwrap();
+        std::fs::create_dir_all(&bmw_dtc).unwrap();
+        std::fs::create_dir_all(&stellantis_dtc).unwrap();
+        std::fs::write(auto9.join("BMW.json"), r#"{"P0301":"BMW official"}"#).unwrap();
+        std::fs::write(toyota_dtc.join("local.json"), r#"{"P1100":"Local Toyota BARO"}"#).unwrap();
+        std::fs::write(
+            bmw_dtc.join("local.json"),
+            r#"{"P0301":"Local BMW shadowed","B0002":"Local BMW rear"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            stellantis_dtc.join("pypsa.json"),
+            r#"[{"dtc":"B1000","l_dsc":"Local PSA parking ECU"}]"#,
+        )
+        .unwrap();
+        let a = auto9.to_string_lossy().to_string();
+        let t = tmp.join("data").join("toyota").to_string_lossy().to_string();
+        let b = tmp.join("data").join("bmw").to_string_lossy().to_string();
+        let s = tmp.join("data").join("stellantis").to_string_lossy().to_string();
+
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec![
+            "oem-toyota".into(),
+            t.clone(),
+            "dtc".into(),
+            "P1100".into(),
+            a.clone(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"count\":1"), "{out}");
+        assert!(out.contains("\"manufacturer\":\"Toyota\""), "{out}");
+        assert!(out.contains("Local Toyota BARO"), "{out}");
+
+        parsed.args = vec![
+            "oem-bmw".into(),
+            b.clone(),
+            "dtc".into(),
+            "P0301".into(),
+            a.clone(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("BMW official"), "{out}");
+        assert!(!out.contains("Local BMW shadowed"), "{out}");
+        parsed.args = vec![
+            "oem-bmw".into(),
+            b.clone(),
+            "dtc".into(),
+            "B0002".into(),
+            a.clone(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"count\":1"), "{out}");
+        assert!(out.contains("Local BMW rear"), "{out}");
+
+        parsed.args = vec![
+            "oem-stellantis".into(),
+            s.clone(),
+            "dtc".into(),
+            "B1000".into(),
+            a.clone(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"count\":1"), "{out}");
+        assert!(out.contains("\"manufacturer\":\"Fiat\""), "{out}");
+        assert!(out.contains("Local PSA parking ECU"), "{out}");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

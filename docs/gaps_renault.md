@@ -236,3 +236,13 @@ test result: ok. 279 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fi
   - `oem-renault data/ddt4all X52` → 1,18 s; `dacia-sandero-logan` 1.005 dosya, `ok=true`, live `DataRead.diagnosticVersion` DID `0xF1A0` (`4GRIP_ECU_xJI_xJF_V1_20191112T171342.json`), routine `RoutineControl` `0x0000` (`5DH_DCDC_EXTID_V3.1_20201110T132310.json`).
   - `oem-renault data/ddt4all dtc 33E2 data/renault/canze` → `ZOE / LBC_Dtcs.csv / [P33E2]Battery High Temperature Diagnosis`.
 - `VEHICLE_COVERAGE.md` 149 Renault/Dacia satırı yıllar + Tier + sim doğrulama durumu ile güncellendi (Tier A 23 model `sim doğrulandı`, Tier B bağlı dosyalar `manifest bağlı`, 14 unmatched `BLOCKED-USER-SEARCH`); `docs/gaps_renault.md` lead olarak ana dal testleri: **286 core + 32 CLI** (worktree 279 core + CLI 30 + birleşme sonrası 5 VAG + 2 parser + 2 CLI testi).
+
+
+---
+
+## 9. Son Deep-Search Bulguları ve Kalıcı Kaynaklar (2026-12-24)
+
+- **Eklenen yeni OBDb Türkiye modelleri (`data/renault/obdb/` — 6 → 15 model):**
+  `Renault-Megane` (108 cmd), `Renault-Captur` (969 cmd), `Renault-Trafic` (294 cmd), `Renault-Scenic` (316 cmd), `Renault-Twingo` (297 cmd), `Dacia-Duster` (109 cmd), `Dacia-Sandero` (329 cmd), `Dacia-Spring` (217 cmd), `Dacia-Dokker` (269 cmd) indirildi (`CC BY-SA 4.0`).
+- **OVMS & OpenDBC (`data/ev/ovms-vehicles/`, `data/global/opendbc-car/`):** Renault Zoe PH1/PH2 & Twizy C++ polling tabloları da eklendi.
+- **Kalıcı referans (`ecu.zip` güncellemeleri için):** `https://github.com/cedricp/ddt4all/discussions/912`, `#1494`, `#1853` (güncel Duster III / Clio 5 Ph2 topluluk `ecu.zip` paylaşımları için tartışma bağlantıları).
