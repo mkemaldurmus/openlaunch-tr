@@ -36,6 +36,7 @@ pub mod oem_honda;
 pub mod oem_mitsubishi;
 pub mod oem_nissan;
 pub mod oem_lada;
+pub mod oem_global;
 pub mod oem_ford;
 pub mod oem_vag;
 pub mod odx;
