@@ -28,6 +28,7 @@ pub mod oem;
 pub mod oem_renault;
 pub mod oem_stellantis;
 pub mod oem_gm;
+pub mod oem_hyundai;
 pub mod oem_ford;
 pub mod oem_vag;
 pub mod odx;
