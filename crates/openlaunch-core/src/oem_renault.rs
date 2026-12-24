@@ -325,14 +325,14 @@ impl SimCheck {
             (
                 "did".into(),
                 match self.did {
-                    Some(v) => Json::Number(v as f64),
+                    Some(v) => Json::String(format!("0x{v:04X}")),
                     None => Json::Null,
                 },
             ),
             (
                 "routine_id".into(),
                 match self.routine_id {
-                    Some(v) => Json::Number(v as f64),
+                    Some(v) => Json::String(format!("0x{v:04X}")),
                     None => Json::Null,
                 },
             ),
@@ -1138,8 +1138,8 @@ mod tests {
         assert_eq!(routine.routine_id, Some(0x0201));
         assert!(routine.response_len >= 5);
         let v_text = json::stringify(&verification.to_json());
-        assert!(v_text.contains("\"did\":8193"), "{v_text}");
-        assert!(v_text.contains("\"routine_id\":513"), "{v_text}");
+        assert!(v_text.contains("\"did\":\"0x2001\""), "{v_text}");
+        assert!(v_text.contains("\"routine_id\":\"0x0201\""), "{v_text}");
         assert!(v_text.contains("\"ok\":true"), "{v_text}");
 
         // Routine status byte from ImportedTransport is 1 (accepted 0x71).

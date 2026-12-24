@@ -118,6 +118,8 @@ flags:\n\
   oem-stats <dir>                                    summarize a ddt4all OEM data root (projects/ECUs/requests/groups)\n\
   oem-search <dir> <query> [--kind all|vehicle|ecu|request|data] [--project code] [--limit N]  search OEM catalog + ECU content\n\
   oem-vehicle <dir> <code|name> [max_functions]      OEM vehicle detail: ECUs, linked ECU files, guided OEM routines\n\
+  oem-renault <oem_dir> [all|model_id|code] [renault_data_dir]  Renault/Dacia Tier A catalog + simulator verification (+ external data summary)\n\
+  oem-renault <oem_dir> dtc <code> [canze_dir]       CanZE EV DTC lookup (Renault Zoe/Twingo/Twizy)\n\
   obdex <path> [code]    look up one OBDex entry, or summarize the database\n\
   odx <file|dir|pdx> [variant]                       summarize an ODX-D database or a flattened variant (inheritance/exclusions)\n\
   lbl <labels_dir> <part_number> [address]           resolve a VCDS .lbl label file (REDIRECT chains, blocks/fields)\n\
@@ -1165,6 +1167,75 @@ fn oem_stats_json(cat: &OemCatalog, parsed: &Parsed) -> Json {
     ])
 }
 
+/// External Renault/Dacia data summary (OBDb signalsets, CanZE CSVs,
+/// Caruspex files) for `oem-renault ... <renault_data_dir>`.
+fn oem_renault_external_json(ext_dir: &str) -> Result<Json> {
+    let root = std::path::Path::new(ext_dir);
+    let canze = if root.join("canze").is_dir() {
+        match openlaunch_core::oem_renault::parse_canze_dir(
+            &root.join("canze").to_string_lossy(),
+        ) {
+            Ok(summary) => summary.to_json(),
+            Err(e) => Json::String(format!("error: {e}")),
+        }
+    } else {
+        Json::Null
+    };
+    let mut obdb: Vec<Json> = Vec::new();
+    let obdb_dir = root.join("obdb");
+    if let Ok(entries) = std::fs::read_dir(&obdb_dir) {
+        let mut dirs: Vec<std::path::PathBuf> = entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_dir())
+            .collect();
+        dirs.sort();
+        for dir in dirs {
+            let Some(repo) = dir.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let Ok(text) = std::fs::read_to_string(dir.join("default.json")) else {
+                continue;
+            };
+            let Ok(file) = openlaunch_core::obdb::ObdbFile::parse(&text) else {
+                continue;
+            };
+            let commands = file.commands.len();
+            let signals: usize = file.commands.iter().map(|c| c.signals.len()).sum();
+            let converted: usize = file
+                .commands
+                .iter()
+                .map(|c| c.to_signal_defs().len())
+                .sum();
+            obdb.push(Json::Object(vec![
+                ("repo".into(), Json::String(repo.to_string())),
+                ("commands".into(), Json::Number(commands as f64)),
+                ("signals".into(), Json::Number(signals as f64)),
+                ("converted".into(), Json::Number(converted as f64)),
+            ]));
+        }
+    }
+    let caruspex_files = if root.join("caruspex").is_dir() {
+        std::fs::read_dir(root.join("caruspex"))
+            .map(|it| {
+                it.filter_map(|e| e.ok())
+                    .filter(|e| e.path().is_file())
+                    .count()
+            })
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    Ok(Json::Object(vec![
+        ("dir".into(), Json::String(ext_dir.to_string())),
+        ("canze".into(), canze),
+        ("obdb".into(), Json::Array(obdb)),
+        (
+            "caruspex_files".into(),
+            Json::Number(caruspex_files as f64),
+        ),
+    ]))
+}
+
 fn run(parsed: &Parsed) -> Result<String> {
     let args = &parsed.args;
     let cmd = args
@@ -1418,6 +1489,94 @@ fn run(parsed: &Parsed) -> Result<String> {
                 ),
                 ("guided_functions".into(), Json::Array(guided_json)),
             ])))
+        }
+        "oem-renault" => {
+            let dir = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing ddt4all OEM dir\n{USAGE}")))?;
+            let query = args.get(2).map(String::as_str).unwrap_or("all");
+            let cat = load_oem(parsed, dir)?;
+            if query.eq_ignore_ascii_case("dtc") {
+                let code = args.get(3).map(String::as_str).ok_or_else(|| {
+                    Error::Protocol(format!("missing DTC code\n{USAGE}"))
+                })?;
+                let canze_dir = args
+                    .get(4)
+                    .map(String::as_str)
+                    .unwrap_or("data/renault/canze");
+                let matches =
+                    openlaunch_core::oem_renault::canze_dtc_lookup(canze_dir, code)?;
+                let canze_list: Vec<Json> = matches
+                    .iter()
+                    .map(|(vehicle, file, description)| {
+                        Json::Object(vec![
+                            ("vehicle".into(), Json::String(vehicle.clone())),
+                            ("file".into(), Json::String(file.clone())),
+                            (
+                                "description".into(),
+                                Json::String(description.clone()),
+                            ),
+                        ])
+                    })
+                    .collect();
+                Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-renault".into())),
+                    ("mode".into(), Json::String("dtc".into())),
+                    (
+                        "code".into(),
+                        Json::String(code.trim().to_ascii_uppercase()),
+                    ),
+                    (
+                        "canze_dir".into(),
+                        Json::String(canze_dir.to_string()),
+                    ),
+                    (
+                        "count".into(),
+                        Json::Number(canze_list.len() as f64),
+                    ),
+                    ("canze".into(), Json::Array(canze_list)),
+                ])))
+            } else if query.eq_ignore_ascii_case("all") {
+                let report =
+                    openlaunch_core::oem_renault::tier_a_report_json(&cat, 48);
+                let mut entries = vec![
+                    ("command".into(), Json::String("oem-renault".into())),
+                    ("root".into(), Json::String(cat.root.clone())),
+                    ("probe_cap".into(), Json::Number(48.0)),
+                ];
+                if let Json::Object(fields) = report {
+                    entries.extend(fields);
+                }
+                if let Some(ext) = args.get(3) {
+                    entries.push((
+                        "external".into(),
+                        oem_renault_external_json(ext)?,
+                    ));
+                }
+                Ok(json::stringify(&Json::Object(entries)))
+            } else {
+                let model = openlaunch_core::oem_renault::model_for_query(query)
+                    .ok_or_else(|| {
+                        Error::Protocol(format!(
+                            "unknown Renault/Dacia model or project code '{query}' (try: oem-renault <dir> all)"
+                        ))
+                    })?;
+                let coverage = openlaunch_core::oem_renault::model_coverage(&cat, model);
+                let verification =
+                    openlaunch_core::oem_renault::verify_model(&cat, model, 48);
+                let mut model_entries = match coverage.to_json() {
+                    Json::Object(e) => e,
+                    _ => Vec::new(),
+                };
+                model_entries.push(("verification".into(), verification.to_json()));
+                Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("oem-renault".into())),
+                    ("root".into(), Json::String(cat.root.clone())),
+                    ("query".into(), Json::String(query.to_string())),
+                    ("model".into(), Json::Object(model_entries)),
+                ])))
+            }
         }
         "seedkeys" => {
             let list: Vec<String> = openlaunch_core::seedkey::SEEDKEY_ALGOS
@@ -5412,6 +5571,7 @@ const MCP_READ_ONLY_COMMANDS: &[&str] = &[
     "oem-stats",
     "oem-search",
     "oem-vehicle",
+    "oem-renault",
 ];
 
 /// Flags that could escape read-only mode or write files; rejected in
@@ -7119,6 +7279,138 @@ mod tests {
         assert!(!cache_file.exists(), "MCP must not write the OEM cache");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn oem_renault_cli_report_and_dtc() {
+        let tmp = std::env::temp_dir().join(format!(
+            "openlaunch-oem-renault-cli-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let root = tmp.join("root");
+        let ext = tmp.join("renault");
+        let ecu_dir = root.join("ecu-json");
+        std::fs::create_dir_all(&ecu_dir).unwrap();
+        std::fs::create_dir_all(ext.join("canze").join("ZOE")).unwrap();
+        std::fs::create_dir_all(ext.join("obdb").join("Renault-ZOE")).unwrap();
+        std::fs::create_dir_all(ext.join("caruspex")).unwrap();
+        std::fs::write(
+            root.join("projects.json"),
+            r#"{"projects":{
+              "All":{"code":"ALL","addressing":{},"snat":{},"dnat":{},"snat_ext":{},"dnat_ext":{},"DoIP":{}},
+              "[X52] - Dacia Logan":{"code":"X52","addressing":{"02":["Injection","Engine"]},"snat":{"02":"7E0"},"dnat":{"02":"7E8"},"snat_ext":{},"dnat_ext":{},"DoIP":{}}
+            }}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ecu_dir.join("X52_EMS.json"),
+            r#"{
+              "endian":"Big","ecuname":"EMS_X52",
+              "obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8","baudrate":500000},
+              "autoidents":[],"devices":[],
+              "requests":[
+                {"name":"ReadEngineSpeed","sentbytes":"22 20 01","receivebyte_dataitems":{"EngineSpeed":{"firstbyte":4}}},
+                {"name":"DpfRegeneration","sentbytes":"31 01 02 01","receivebyte_dataitems":{"RegenStatus":{"firstbyte":5}}}
+              ],
+              "data":{
+                "EngineSpeed":{"bitscount":16,"bytescount":2,"scaled":true,"step":1,"offset":0,"divideby":4,"unit":"rpm"},
+                "RegenStatus":{"bitscount":8,"bytescount":1,"lists":{"0":"idle","1":"active"}}
+              }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ecu_dir.join("db.json"),
+            r#"{"X52_EMS.json":{"projects":["x52"]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ext.join("canze").join("ZOE").join("LBC_Dtcs.csv"),
+            "33E2,[P33E2]Battery High Temperature Diagnosis\n0A1F,[P0A1F]BATTERY ENERGY CONTROL MODULE\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ext.join("obdb").join("Renault-ZOE").join("default.json"),
+            r#"{"commands":[{"hdr":"743","cmd":{"22":"0207"},"signals":[{"id":"ZOE_ODO_CLU","name":"Odometer","fmt":{"len":24,"max":16777215,"unit":"kilometers"}}]}]}"#,
+        )
+        .unwrap();
+        std::fs::write(ext.join("caruspex").join("renault.csv"), "# header\n").unwrap();
+        let d = root.to_string_lossy().to_string();
+        let e = ext.to_string_lossy().to_string();
+        let canze = ext.join("canze").to_string_lossy().to_string();
+
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec!["oem-renault".into(), d.clone()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"command\":\"oem-renault\""), "{out}");
+        assert!(out.contains("\"tier_a_total\":23"), "{out}");
+        assert!(out.contains("\"tier_a_linked\":1"), "{out}");
+        assert!(out.contains("\"tier_a_verified\":1"), "{out}");
+        assert!(out.contains("\"model_id\":\"dacia-sandero-logan\""), "{out}");
+        assert!(out.contains("\"did\":\"0x2001\""), "{out}");
+        assert!(out.contains("\"routine_id\":\"0x0201\""), "{out}");
+        assert!(out.contains("\"ok\":true"), "{out}");
+
+        parsed.args = vec!["oem-renault".into(), d.clone(), "X52".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"model\":{\"model_id\":\"dacia-sandero-logan\""), "{out}");
+        assert!(out.contains("\"linked_files\":1"), "{out}");
+        assert!(out.contains("\"ok\":true"), "{out}");
+
+        parsed.args = vec!["oem-renault".into(), d.clone(), "renault-zoe".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"model_id\":\"renault-zoe\""), "{out}");
+        assert!(out.contains("\"ok\":false"), "{out}");
+        assert!(out.contains("no linked ECU files for model"), "{out}");
+
+        parsed.args = vec!["oem-renault".into(), d.clone(), "nope".into()];
+        assert!(run(&parsed).is_err());
+        parsed.args = vec!["oem-renault".into()];
+        assert!(run(&parsed).is_err());
+
+        parsed.args = vec!["oem-renault".into(), d.clone(), "all".into(), e.clone()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"external\":{\"dir\""), "{out}");
+        assert!(out.contains("\"total_dtcs\":2"), "{out}");
+        assert!(
+            out.contains("\"obdb\":[{\"repo\":\"Renault-ZOE\",\"commands\":1,\"signals\":1,\"converted\":1}]"),
+            "{out}"
+        );
+        assert!(out.contains("\"caruspex_files\":1"), "{out}");
+
+        parsed.args = vec![
+            "oem-renault".into(),
+            d.clone(),
+            "dtc".into(),
+            "p33e2".into(),
+            canze.clone(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"vehicle\":\"ZOE\""), "{out}");
+        assert!(out.contains("\"file\":\"LBC_Dtcs.csv\""), "{out}");
+        assert!(
+            out.contains("[P33E2]Battery High Temperature Diagnosis"),
+            "{out}"
+        );
+        parsed.args = vec![
+            "oem-renault".into(),
+            d.clone(),
+            "dtc".into(),
+            "9999".into(),
+            canze.clone(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"count\":0"), "{out}");
+        parsed.args = vec![
+            "oem-renault".into(),
+            d.clone(),
+            "dtc".into(),
+            "33E2".into(),
+            "/nonexistent-canze-dir-xyz".into(),
+        ];
+        assert!(run(&parsed).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
