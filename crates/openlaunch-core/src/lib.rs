@@ -3,6 +3,7 @@ pub mod automotive9;
 pub mod battery;
 pub mod bmw_mb_extra;
 pub mod brands;
+pub mod community_sheets;
 pub mod correlate;
 pub mod dbc;
 pub mod ddt4all;
