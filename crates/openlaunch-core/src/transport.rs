@@ -77,11 +77,13 @@ pub trait Transport {
 ///   only (UDS/KWP `0x14`, OBD Mode `04`, KWP1281 delete block `0x05`). Write
 ///   services remain blocked; the CLI saves current DTCs to a JSON backup
 ///   before clearing.
-/// * [`SafetyMode::RealWrite`] (`--allow-write`): explicit write tier for
-///   UDS `0x27`/`0x2E`/`0x2F`/`0x31`/`0x11`/`0x85`/`0x28` etc. Callers must
-///   still run the read-before-write backup guard and the battery voltage /
-///   engine-off (KOEO) preflight enforced by [`crate::uds::UdsClient`].
-///   Programming session `0x10 0x02` remains blocked.
+/// * [`SafetyMode::RealWrite`] (`--allow-write`): read-class/DTC-clear
+///   services plus SecurityAccess `0x27` and WriteDataByIdentifier `0x2E`
+///   only via the mandatory backup guard; the client also enforces the
+///   battery voltage / engine-off (KOEO) preflight. Unbacked mutating or
+///   control services (`0x11`, `0x28`, `0x2F`, `0x31`, `0x85`) remain blocked
+///   in RealWrite until snapshot/rollback support exists, and programming
+///   session `0x10 0x02` stays blocked in every real tier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SafetyMode {
     Simulation,
@@ -117,10 +119,7 @@ impl SafetyMode {
             }
             SafetyMode::RealWrite => {
                 Self::RealClearDtc.allows(service_id)
-                    || matches!(
-                        service_id,
-                        0x11 | 0x27 | 0x28 | 0x2E | 0x2F | 0x31 | 0x85
-                    )
+                    || matches!(service_id, 0x27 | 0x2E)
             }
         }
     }
@@ -216,6 +215,12 @@ mod tests {
         assert!(!SafetyMode::RealClearDtc.allows(0x2E));
         assert!(SafetyMode::RealWrite.allows(0x2E));
         assert!(SafetyMode::RealWrite.allows(0x27));
+        // RealWrite fail-closed: unbacked mutating/control services stay
+        // blocked until snapshot/rollback exists.
+        for sid in [0x11, 0x28, 0x2F, 0x31, 0x85] {
+            assert!(!SafetyMode::RealWrite.allows(sid), "sid 0x{sid:02X}");
+            assert!(!SafetyMode::RealWrite.allows_request(&[sid, 0x00]));
+        }
         assert!(!SafetyMode::RealWrite.allows_request(&[0x10, 0x02]));
     }
 }

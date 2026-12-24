@@ -712,12 +712,31 @@ fn make_client<'a, T: Transport>(transport: &'a mut T, parsed: &Parsed) -> UdsCl
     if let Some((algo, params)) = &parsed.seedkey {
         let algo = algo.clone();
         let params = params.clone();
+        let real = parsed.mode.is_real();
         client.set_key_deriver(Box::new(move |seed| {
-            openlaunch_core::seedkey::unlock(&algo, seed, &params)
-                .unwrap_or_else(|| sim_key_for_seed(seed))
+            match openlaunch_core::seedkey::unlock(&algo, seed, &params) {
+                Some(key) => key,
+                // Fail closed in real modes: never fall back to the simulator
+                // key. Returning an empty key lets UdsClient reject it before
+                // any key frame is sent.
+                None if real => Vec::new(),
+                None => sim_key_for_seed(seed),
+            }
         }));
     }
     client
+}
+
+/// Imported payload runners send user/imported payloads directly and cannot
+/// run the backup guard, so they are rejected fail-closed in RealWrite where
+/// an unbacked `0x2E` write could otherwise reach the bus.
+fn reject_imported_exec_in_real_write(parsed: &Parsed, command: &str) -> Result<()> {
+    if parsed.mode == SafetyMode::RealWrite {
+        return Err(Error::Blocked(format!(
+            "{command} is blocked in RealWrite mode because imported payloads could send unbacked 0x2E writes; use write-did (mandatory read-before-write backup guard + voltage/RPM preflight) or run in sim/read-only mode"
+        )));
+    }
+    Ok(())
 }
 
 fn open_raw_transport(parsed: &Parsed, brand: &'static BrandProfile) -> Result<CliTransport> {
@@ -2042,6 +2061,14 @@ fn run(parsed: &Parsed) -> Result<String> {
             };
             client.diagnostic_session_control(backup.request_id, SESSION_EXTENDED)?;
             client.security_access_auto(backup.request_id, 0x01)?;
+            let live_vin: Option<String> = match client.read_vin(backup.request_id) {
+                Ok(vin) => Some(vin),
+                Err(_) => brand_profile
+                    .ecus
+                    .first()
+                    .and_then(|ecu| client.read_vin(ecu.request_id).ok()),
+            };
+            backup_guard::verify_rollback_vin(&backup, live_vin.as_deref())?;
             let restored = backup_guard::rollback_from_file(
                 &mut client,
                 std::path::Path::new(path),
@@ -5961,6 +5988,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 // Unified catalog: fall back to an imported ddt4all
                 // request of the same name from --ecu-file.
                 if let Some(path) = &parsed.ecu_file {
+                    reject_imported_exec_in_real_write(parsed, "function (imported --ecu-file runner)")?;
                     let input = std::fs::read_to_string(path)
                         .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
                     if is_odx(&input) {
@@ -6706,7 +6734,18 @@ fn run(parsed: &Parsed) -> Result<String> {
             };
             client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
             client.security_access_auto(ecu.request_id, 0x01)?;
-            let meta = BackupMeta::new(brand.id, ecu.name, ecu_index, brand.vin);
+            let backup_vin = if parsed.mode.is_real() {
+                match client.read_vin(ecu.request_id) {
+                    Ok(vin) => vin,
+                    Err(_) => match brand.ecus.first() {
+                        Some(first) => client.read_vin(first.request_id).unwrap_or_default(),
+                        None => String::new(),
+                    },
+                }
+            } else {
+                brand.vin.to_string()
+            };
+            let meta = BackupMeta::new(brand.id, ecu.name, ecu_index, backup_vin);
             let record = backup_guard::backup_write_did(
                 &mut client,
                 ecu.request_id,
@@ -8032,6 +8071,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             ))
         }
         "run-file" => {
+            reject_imported_exec_in_real_write(parsed, "run-file")?;
             let path = args
                 .get(1)
                 .ok_or_else(|| Error::Protocol(format!("missing ECU file path\n{USAGE}")))?;
@@ -8102,6 +8142,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             ))
         }
         "function-file" => {
+            reject_imported_exec_in_real_write(parsed, "function-file")?;
             let path = args
                 .get(1)
                 .ok_or_else(|| Error::Protocol(format!("missing ECU file path\n{USAGE}")))?;
@@ -8309,6 +8350,11 @@ fn run(parsed: &Parsed) -> Result<String> {
                     ecu.request_id
                 ))
             })?;
+            if parsed.mode == SafetyMode::RealWrite && command.mode == 0x2E {
+                return Err(Error::Blocked(
+                    "live-obdb 0x2E write is blocked in RealWrite mode; use write-did (mandatory read-before-write backup guard + voltage/RPM preflight)".into(),
+                ));
+            }
             let samples = parse_samples(samples_raw)?;
             let mut transport = open_transport(parsed, brand)?;
             let mut client = make_client(&mut transport, parsed);
@@ -8477,6 +8523,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             ))
         }
         "run-odx" => {
+            reject_imported_exec_in_real_write(parsed, "run-odx")?;
             let path = args
                 .get(1)
                 .ok_or_else(|| Error::Protocol(format!("missing ODX file path\n{USAGE}")))?;
@@ -8850,6 +8897,11 @@ fn run(parsed: &Parsed) -> Result<String> {
                     "request '{}' has no parameters",
                     request.short_name
                 )));
+            }
+            if parsed.mode == SafetyMode::RealWrite && payload.first() == Some(&0x2E) {
+                return Err(Error::Blocked(
+                    "live-odx 0x2E write is blocked in RealWrite mode; use write-did (mandatory read-before-write backup guard + voltage/RPM preflight)".into(),
+                ));
             }
             let samples = parse_samples(samples_raw)?;
             let mut transport = open_transport(parsed, brand)?;
@@ -14363,6 +14415,31 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
         assert!(out.contains("\"backup\":"), "{out}");
         assert!(out.contains("\"dtcs_backed_up\":"), "{out}");
         let _ = std::fs::remove_dir_all(&backup_dir);
+    }
+
+    #[test]
+    fn real_write_blocks_imported_execution_paths() {
+        for args in [
+            vec!["run-file", "dummy.json", "renault", "0", "req"],
+            vec!["function-file", "dummy.json", "renault", "0", "req"],
+            vec!["run-odx", "dummy.odx-d", "renault", "0", "svc"],
+        ] {
+            let mut parsed = test_parsed(SafetyMode::RealWrite);
+            parsed.args = args.iter().map(|s| s.to_string()).collect();
+            let err = run(&parsed).unwrap_err();
+            assert!(
+                matches!(err, Error::Blocked(ref m) if m.contains("RealWrite") && m.contains("write-did")),
+                "{args:?}: {err:?}"
+            );
+        }
+        let mut parsed = test_parsed(SafetyMode::RealWrite);
+        parsed.ecu_file = Some("dummy.xml".into());
+        parsed.args = vec!["function".into(), "renault".into(), "custom_service".into()];
+        let err = run(&parsed).unwrap_err();
+        assert!(
+            matches!(err, Error::Blocked(ref m) if m.contains("RealWrite") && m.contains("write-did")),
+            "{err:?}"
+        );
     }
 
     #[test]
