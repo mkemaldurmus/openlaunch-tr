@@ -132,15 +132,15 @@ pub fn validate_pid_responses(
 
 /// Human-readable policy note for reports/docs.
 pub fn policy_note() -> &'static str {
-    "RealWrite requires >= 11.8 V battery voltage and 0 RPM (KOEO), checked via OBD-II Mode 01 PID 0x42/0x0C; vehicle_verified=false"
+    "RealWrite allows only explicit backup-guarded 0x2E writes and 0x27 SecurityAccess (other write/control services blocked) and requires >= 11.8 V battery voltage and 0 RPM (KOEO), checked via OBD-II Mode 01 PID 0x42/0x0C; vehicle_verified=false"
 }
 
-/// Whether a UDS service id is a mutating/control request that triggers the
-/// RealWrite battery/RPM preflight. Reads, DTC clearing and session control do
-/// not trigger it here (clear has its own DTC backup gate).
+/// Whether a UDS service id triggers the RealWrite battery/RPM preflight.
+/// With unbacked write/control services blocked by the RealWrite gate, only
+/// `0x27` SecurityAccess and backup-guarded `0x2E` writes require it; reads,
+/// DTC clearing and session control do not (clear has its own DTC backup gate).
 pub fn service_requires_preflight(mode: SafetyMode, sid: u8) -> bool {
-    mode == SafetyMode::RealWrite
-        && matches!(sid, 0x11 | 0x27 | 0x28 | 0x2E | 0x2F | 0x31 | 0x85)
+    mode == SafetyMode::RealWrite && matches!(sid, 0x27 | 0x2E)
 }
 
 #[cfg(test)]
@@ -193,8 +193,16 @@ mod tests {
         )
         .is_err());
         assert!(service_requires_preflight(SafetyMode::RealWrite, 0x2E));
+        assert!(service_requires_preflight(SafetyMode::RealWrite, 0x27));
         assert!(!service_requires_preflight(SafetyMode::RealReadOnly, 0x2E));
         assert!(!service_requires_preflight(SafetyMode::RealWrite, 0x14));
+        for sid in [0x31, 0x2F, 0x11, 0x85, 0x28] {
+            assert!(
+                !service_requires_preflight(SafetyMode::RealWrite, sid),
+                "sid 0x{sid:02X}"
+            );
+        }
         assert!(policy_note().contains("11.8"));
+        assert!(policy_note().contains("0x2E"));
     }
 }

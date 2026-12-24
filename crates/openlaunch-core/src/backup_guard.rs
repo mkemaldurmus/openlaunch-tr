@@ -282,7 +282,40 @@ fn ensure_write_allowed<T: Transport>(client: &UdsClient<T>) -> Result<()> {
     let mode = client.mode();
     if !mode.allows(0x2E) {
         return Err(Error::Blocked(format!(
-            "service 0x2E is blocked in {mode:?} mode (read-only); backup guard refused before any bus frame or backup file"
+            "service 0x2E is blocked in {mode:?} mode; RealWrite requires an explicit backup-guarded 0x2E write and blocks unbacked write/control services (0x11/0x28/0x2F/0x31/0x85); backup guard refused before any bus frame or backup file"
+        )));
+    }
+    Ok(())
+}
+
+fn normalize_vin(vin: &str) -> String {
+    vin.trim().to_ascii_uppercase()
+}
+
+/// Verify that a backup record belongs to the live vehicle before rollback.
+///
+/// An empty or `unknown` stored VIN carries no identity claim and is allowed.
+/// Otherwise the live VIN must be present, non-empty and equal to the stored
+/// VIN ignoring case and surrounding whitespace; failures return
+/// [`Error::Blocked`] before any `0x2E` rollback frame is sent.
+pub fn verify_rollback_vin(record: &BackupRecord, live_vin: Option<&str>) -> Result<()> {
+    let stored = normalize_vin(&record.vin);
+    if stored.is_empty() || stored == "UNKNOWN" {
+        return Ok(());
+    }
+    let Some(live) = live_vin.map(normalize_vin) else {
+        return Err(Error::Blocked(format!(
+            "rollback VIN verification failed: cannot verify stored VIN {stored} because live VIN is missing or unreadable"
+        )));
+    };
+    if live.is_empty() {
+        return Err(Error::Blocked(format!(
+            "rollback VIN verification failed: cannot verify stored VIN {stored} because live VIN is missing or unreadable"
+        )));
+    }
+    if live != stored {
+        return Err(Error::Blocked(format!(
+            "rollback VIN mismatch: backup stored {stored} but live vehicle VIN is {live}; refusing rollback"
         )));
     }
     Ok(())
@@ -1241,6 +1274,63 @@ mod tests {
         let listed = list_backups(&dir).unwrap();
         assert_eq!(listed, vec![dir.join("a.json"), dir.join("b.json")]);
     }
+    fn record_with_vin(vin: &str) -> BackupRecord {
+        BackupRecord {
+            version: BACKUP_VERSION,
+            created_utc: 1,
+            brand: "renault".to_string(),
+            ecu_name: "ECM".to_string(),
+            ecu_index: 0,
+            request_id: REQ,
+            vin: vin.to_string(),
+            did: DID,
+            old_hex: encode_hex(&OLD),
+            new_hex: encode_hex(&NEW),
+            sha256: String::new(),
+            vehicle_verified: false,
+            source: SOURCE_READ_BEFORE_WRITE.to_string(),
+            backup_path: None,
+        }
+    }
+
+    #[test]
+    fn rollback_vin_verification_matches_case_and_whitespace_insensitively() {
+        let record = record_with_vin(" vf112345678901234 ");
+        assert!(verify_rollback_vin(&record, Some("VF112345678901234")).is_ok());
+        assert!(verify_rollback_vin(&record, Some("  VF112345678901234 ")).is_ok());
+    }
+
+    #[test]
+    fn rollback_vin_verification_blocks_mismatch_and_missing_live_vin() {
+        let record = record_with_vin("VF112345678901234");
+        let mismatch = verify_rollback_vin(&record, Some("VF199999999999999")).unwrap_err();
+        assert!(matches!(mismatch, Error::Blocked(_)), "{mismatch:?}");
+        let message = mismatch.to_string();
+        assert!(message.contains("VF112345678901234"), "{message}");
+        assert!(message.contains("VF199999999999999"), "{message}");
+
+        for live in [None, Some(""), Some("   ")] {
+            let err = verify_rollback_vin(&record, live).unwrap_err();
+            assert!(matches!(err, Error::Blocked(_)), "{live:?}: {err:?}");
+            let message = err.to_string();
+            assert!(message.contains("cannot verify"), "{message}");
+            assert!(message.contains("VF112345678901234"), "{message}");
+        }
+    }
+
+    #[test]
+    fn rollback_vin_verification_allows_empty_or_unknown_stored_vin() {
+        for stored in ["", "   ", "unknown", " UNKNOWN "] {
+            let record = record_with_vin(stored);
+            assert!(verify_rollback_vin(&record, None).is_ok(), "{stored:?}");
+            assert!(verify_rollback_vin(&record, Some("")).is_ok(), "{stored:?}");
+            assert!(
+                verify_rollback_vin(&record, Some("VF112345678901234")).is_ok(),
+                "{stored:?}"
+            );
+        }
+    }
+
     /// Wraps `MockTransport` and answers OBD-II Mode 01 PID 0x42/0x0C with
     /// configurable voltage/RPM so RealWrite preflight can be exercised
     /// without a physical vehicle.
@@ -1328,7 +1418,7 @@ mod tests {
         let record = {
             let mut client = UdsClient::new(&mut transport, SafetyMode::RealWrite);
             client.diagnostic_session_control(req, crate::sim::SESSION_EXTENDED).unwrap();
-            client.security_access_auto(req, 0x01).unwrap();
+            client.security_access(req, 0x01, crate::sim::sim_key_for_seed).unwrap();
             let record = backup_write_did(&mut client, req, did, &new, &backup_dir, meta()).unwrap();
             let preflight = client.write_preflight_report().expect("cached preflight");
             assert!((preflight.voltage_v - 12.6).abs() < 1e-9);
