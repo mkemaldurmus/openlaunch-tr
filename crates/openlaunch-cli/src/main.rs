@@ -76,7 +76,7 @@ commands:\n\
   ddt4all-ecu <ecu.xml>                              parse one ddt4all ECU XML file (meta/data/requests)\n\
   live-file <ecu.json|xml> <brand> <ecu_index> [request] [samples]  live signals from an imported ECU file\n\
   run-file <ecu.json|xml> <brand> <ecu_index> <request>  run one imported request, decode the response\n\
-  service-catalog <ecu.json|xml>                     list RoutineControl requests in an imported ECU file\n\
+  service-catalog <ecu.json|xml|odx-d>               list RoutineControl requests in an imported ECU file (ddt4all or ODX)\n\
   function-file <ecu.json|xml> <brand> <ecu_index> <request> [start|stop|results|template]  run imported routine guided\n\
   obdb <file.json>                                   parse an OBDb signalset (commands/signals summary)\n\
   live-obdb <file.json> <brand> <ecu_index> [signal_csv] [samples]  live-read OBDb signals via batch 0x22\n\
@@ -3465,13 +3465,50 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .ok_or_else(|| Error::Protocol(format!("missing ECU file path\n{USAGE}")))?;
             let input = std::fs::read_to_string(path)
                 .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+            if is_odx(&input) {
+                let db = openlaunch_core::odx::OdxDatabase::parse(&input)?;
+                let list: Vec<String> = db
+                    .routine_services()
+                    .iter()
+                    .map(|(s, rid)| {
+                        let sent = db
+                            .request_by_id(&s.request_ref)
+                            .map(|r| db.build_request_payload(r))
+                            .unwrap_or_default();
+                        let (b, t) = db.service_signals(s);
+                        let category = if s.semantic.is_empty() {
+                            "routine".to_string()
+                        } else {
+                            s.semantic.to_ascii_lowercase()
+                        };
+                        format!(
+                            "{{\"name\":\"{}\",\"source\":\"odx\",\"category\":\"{}\",\"routine_id\":{},\"sent_bytes\":\"{}\",\"received\":{}}}",
+                            esc(&s.short_name),
+                            esc(&category),
+                            match rid {
+                                Some(v) => format!("\"0x{v:04X}\""),
+                                None => "null".to_string(),
+                            },
+                            hex_spaced(&sent),
+                            b.len() + t.len()
+                        )
+                    })
+                    .collect();
+                return Ok(format!(
+                    "{{\"command\":\"service-catalog\",\"file\":\"{}\",\"source\":\"odx\",\"ecu_name\":\"{}\",\"protocol\":\"ODX-D\",\"count\":{},\"services\":[{}]}}",
+                    esc(path),
+                    esc(&db.ecu_name),
+                    list.len(),
+                    list.join(",")
+                ));
+            }
             let db = load_ecu_db(&input)?;
             let services = db.service_requests();
             let list: Vec<String> = services
                 .iter()
                 .map(|s| {
                     format!(
-                        "{{\"name\":\"{}\",\"category\":\"{}\",\"routine_id\":{},\"sent_bytes\":\"{}\",\"received\":{}}}",
+                        "{{\"name\":\"{}\",\"source\":\"ddt4all\",\"category\":\"{}\",\"routine_id\":{},\"sent_bytes\":\"{}\",\"received\":{}}}",
                         esc(&s.request.name),
                         s.category,
                         match s.routine_id {
@@ -3484,7 +3521,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 })
                 .collect();
             Ok(format!(
-                "{{\"command\":\"service-catalog\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"protocol\":\"{}\",\"count\":{},\"services\":[{}]}}",
+                "{{\"command\":\"service-catalog\",\"file\":\"{}\",\"source\":\"ddt4all\",\"ecu_name\":\"{}\",\"protocol\":\"{}\",\"count\":{},\"services\":[{}]}}",
                 esc(path),
                 esc(&db.meta.name),
                 esc(&db.meta.protocol),
@@ -3759,16 +3796,20 @@ Mode <select id="mode"><option value="sim">sim</option><option value="real">real
 <div class="row">Macro <select id="macroSel">
 <option value="oil_reset.json">oil_reset.json</option>
 <option value="coding_write.json">coding_write.json</option>
-<option value="obd_read.json">obd_read.json</option></select>
+<option value="obd_read.json">obd_read.json</option>
+<option value="routine_echo.json">routine_echo.json</option></select>
 <button id="runMacro">Run macro</button></div>
 <div class="row">ECU file <input id="ecufile" size="42" placeholder="data/ddt4all/ecu-json/EMS3125.json">
-Request <input id="reqname" size="24" placeholder="request name (run-file/function-file)">
+Request <input id="reqname" size="24" placeholder="request/service name (run-file/run-odx)">
 <button id="btnCatalog">Service catalog</button>
 <button id="btnRunFile">Run request</button>
 <button id="btnFunctionFile">Function-file start</button>
 <button id="btnLiveFile">Live-file</button>
 <button id="btnObdb">OBDb summary</button>
-<button id="btnLiveObdb">Live-OBDb</button></div>
+<button id="btnLiveObdb">Live-OBDb</button>
+<button id="btnOdx">ODX summary</button>
+<button id="btnRunOdx">Run ODX service</button>
+<button id="btnLiveOdx">Live-ODX</button></div>
 <div class="row">Actuate <select id="actSel">
 <option value="horn">horn</option>
 <option value="cooling-fan">cooling-fan</option>
@@ -3825,6 +3866,9 @@ async function init(){
   $('btnLiveFile').onclick=()=>{ if(needFile()) run(['live-file',file(),sel(),'0']); };
   $('btnObdb').onclick=()=>{ if(needFile()) run(['obdb',file()]); };
   $('btnLiveObdb').onclick=()=>{ if(needFile()) run(['live-obdb',file(),sel(),'0']); };
+  $('btnOdx').onclick=()=>{ if(needFile()) run(['odx',file()]); };
+  $('btnRunOdx').onclick=()=>{ if(needFile()) run(['run-odx',file(),sel(),'0',req()]); };
+  $('btnLiveOdx').onclick=()=>{ if(needFile()) run(['live-odx',file(),sel(),'0']); };
   $('btnHtml').onclick=async()=>{
     const payload={args:['health',sel()],mode:$('mode').value,html_file:'health-report.html'};
     const ef=($('ecufile')&&$('ecufile').value.trim())||''; if(ef) payload.ecu_file=ef;
@@ -4281,6 +4325,58 @@ mod tests {
         parsed.args = ["live", "renault", "0"].iter().map(|s| s.to_string()).collect();
         let out = run(&parsed).unwrap();
         assert!(out.contains("rpm"), "live odx missing rpm: {out}");
+        let _ = std::fs::remove_file(&odx_path);
+    }
+
+    #[test]
+    fn service_catalog_and_web_cover_odx() {
+        // Web UI must expose the ODX commands next to the other file tools.
+        for marker in ["run-odx", "live-odx"] {
+            assert!(WEB_HTML.contains(marker), "UI missing control: {marker}");
+        }
+
+        let dir = std::env::temp_dir();
+        let odx_path = dir.join("openlaunch-web-smoke-catalog.odx-d");
+        std::fs::write(
+            &odx_path,
+            r##"<ODX><DIAG-LAYER-CONTAINER><BASE-VARIANTS><BASE-VARIANT><SHORT-NAME>EMS_TEST</SHORT-NAME><DIAG-DATA-DICTIONARY><DATA-OBJECT-PROPS><DATA-OBJECT-PROP ID="ems.DOP.rpm"><SHORT-NAME>rpm</SHORT-NAME><COMPU-METHOD><CATEGORY>LINEAR</CATEGORY><COMPU-INTERNAL-TO-PHYS><COMPU-SCALES><COMPU-SCALE><LOWER-LIMIT>0</LOWER-LIMIT><UPPER-LIMIT>65535</UPPER-LIMIT><FACTOR>1</FACTOR><DENOMINATOR>4</DENOMINATOR></COMPU-SCALE></COMPU-SCALES></COMPU-INTERNAL-TO-PHYS></COMPU-METHOD><DIAG-CODED-TYPE BASE-DATA-TYPE="A_UINT32"><BIT-LENGTH>16</BIT-LENGTH></DIAG-CODED-TYPE><PHYSICAL-TYPE BASE-DATA-TYPE="A_UINT32" /><UNIT-REF ID-REF="ems.unit.rpm" /></DATA-OBJECT-PROP></DATA-OBJECT-PROPS></DIAG-DATA-DICTIONARY><REQUESTS><REQUEST ID="ems.RQ.read_rpm"><SHORT-NAME>read_rpm</SHORT-NAME><PARAMS><PARAM xsi:type="CODED-CONST"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>34</CODED-VALUE></PARAM><PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_hi</SHORT-NAME><BYTE-POSITION>1</BYTE-POSITION><CODED-VALUE>32</CODED-VALUE></PARAM><PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_lo</SHORT-NAME><BYTE-POSITION>2</BYTE-POSITION><CODED-VALUE>1</CODED-VALUE></PARAM></PARAMS></REQUEST><REQUEST ID="ems.RQ.oil_reset"><SHORT-NAME>oil_reset</SHORT-NAME><PARAMS><PARAM xsi:type="CODED-CONST"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>49</CODED-VALUE></PARAM><PARAM xsi:type="CODED-CONST"><SHORT-NAME>sub</SHORT-NAME><BYTE-POSITION>1</BYTE-POSITION><CODED-VALUE>1</CODED-VALUE></PARAM><PARAM xsi:type="CODED-CONST"><SHORT-NAME>rid_hi</SHORT-NAME><BYTE-POSITION>2</BYTE-POSITION><CODED-VALUE>255</CODED-VALUE></PARAM><PARAM xsi:type="CODED-CONST"><SHORT-NAME>rid_lo</SHORT-NAME><BYTE-POSITION>3</BYTE-POSITION><CODED-VALUE>0</CODED-VALUE></PARAM></PARAMS></REQUEST></REQUESTS><POS-RESPONSES><POS-RESPONSE ID="ems.PR.read_rpm"><SHORT-NAME>read_rpm</SHORT-NAME><PARAMS><PARAM xsi:type="CODED-CONST"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>98</CODED-VALUE></PARAM><PARAM xsi:type="VALUE"><SHORT-NAME>rpm</SHORT-NAME><BYTE-POSITION>3</BYTE-POSITION><DOP-REF ID-REF="ems.DOP.rpm"/></PARAM></PARAMS></POS-RESPONSE></POS-RESPONSES><DIAG-SERVICES><DIAG-SERVICE ID="ems.service.read_rpm" SEMANTIC="READ"><SHORT-NAME>read_rpm</SHORT-NAME><REQUEST-REF ID-REF="ems.RQ.read_rpm"/><POS-RESPONSE-REFS><POS-RESPONSE-REF ID-REF="ems.PR.read_rpm"/></POS-RESPONSE-REFS></DIAG-SERVICE><DIAG-SERVICE ID="ems.service.oil_reset" SEMANTIC="ROUTINE"><SHORT-NAME>oil_reset</SHORT-NAME><REQUEST-REF ID-REF="ems.RQ.oil_reset"/></DIAG-SERVICE></DIAG-SERVICES></BASE-VARIANT></BASE-VARIANTS><UNITS><UNIT ID="ems.unit.rpm"><SHORT-NAME>rpm</SHORT-NAME></UNIT></UNITS></DIAG-LAYER-CONTAINER></ODX>"##,
+        )
+        .unwrap();
+        let path = odx_path.display().to_string();
+
+        // service-catalog auto-detects ODX and lists its routines.
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = ["service-catalog", &path]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"source\":\"odx\""), "catalog not odx: {out}");
+        assert!(out.contains("\"oil_reset\""), "routine missing: {out}");
+        assert!(out.contains("\"0xFF00\""), "routine id missing: {out}");
+        assert!(out.contains("\"ecu_name\":\"EMS_TEST\""), "{out}");
+
+        // The same commands work over the web API.
+        let base = test_parsed(SafetyMode::Simulation);
+        for (args_json, needle) in [
+            (
+                format!(r#"{{"args":["run-odx","{}","renault","0","read_rpm"]}}"#, path),
+                "825 rpm",
+            ),
+            (
+                format!(r#"{{"args":["live-odx","{}","renault","0"]}}"#, path),
+                "780 rpm",
+            ),
+        ] {
+            let req = format!(
+                "POST /api/run HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
+                args_json.len(),
+                args_json
+            );
+            let (status, resp) = handle_http_request(req.as_bytes(), &base);
+            assert_eq!(status, 200);
+            assert!(resp.contains(needle), "web {args_json} missing {needle}: {resp}");
+        }
         let _ = std::fs::remove_file(&odx_path);
     }
 

@@ -685,6 +685,9 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- run-odx path/to/database.odx
 # the health report imported section and `live`:
 cargo run -p openlaunch-cli --bin openlaunch-cli -- functions renault --ecu-file path/to/database.odx-d
 cargo run -p openlaunch-cli --bin openlaunch-cli -- function renault oil_reset --ecu-file path/to/database.odx-d
+# service-catalog auto-detects ODX-D vs ddt4all, and the web UI now has
+# ODX summary / run-service / live buttons next to the ECU-file tools:
+cargo run -p openlaunch-cli --bin openlaunch-cli -- service-catalog path/to/database.odx-d
 ```
 
 ## License
