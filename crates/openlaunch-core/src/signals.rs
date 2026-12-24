@@ -57,6 +57,96 @@ pub struct SignalReading<'a> {
     pub text: String,
 }
 
+/// One named bit-field signal inside a DID record (sub-byte fields such
+/// as switch states and gear positions that byte-aligned [`SignalDef`]
+/// cannot represent).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BitSignalDef<'a> {
+    pub did: u16,
+    pub name: &'a str,
+    pub unit: &'a str,
+    /// Bit offset within the DID data record. Big-endian fields are
+    /// MSB-first from the record start; little-endian fields are
+    /// LSB-first (bit 0 of the value is the lowest stream bit).
+    pub bit_offset: usize,
+    pub bit_length: usize,
+    pub signed: bool,
+    pub endian: Endian,
+    pub scale: f64,
+    pub offset: f64,
+}
+
+/// One decoded bit-field reading.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BitSignalReading<'a> {
+    pub def: &'a BitSignalDef<'a>,
+    pub raw_value: i64,
+    pub value: f64,
+    pub text: String,
+}
+
+/// Decode one bit-field from its DID data record (bytes after DID echo).
+pub fn decode_bit_signal<'a>(
+    def: &'a BitSignalDef<'a>,
+    data: &[u8],
+) -> Result<BitSignalReading<'a>> {
+    if def.bit_length == 0 || def.bit_length > 64 {
+        return Err(Error::Protocol(format!(
+            "signal '{}' has invalid bit length {}",
+            def.name, def.bit_length
+        )));
+    }
+    let end = def.bit_offset + def.bit_length;
+    if end > data.len() * 8 {
+        return Err(Error::Protocol(format!(
+            "signal '{}' bits {}..{} exceed record of {} bytes",
+            def.name,
+            def.bit_offset,
+            end,
+            data.len()
+        )));
+    }
+    let mut raw: u64 = 0;
+    match def.endian {
+        Endian::Big => {
+            for i in 0..def.bit_length {
+                let bit = def.bit_offset + i;
+                let b = (data[bit / 8] >> (7 - (bit % 8))) & 1;
+                raw = (raw << 1) | b as u64;
+            }
+        }
+        Endian::Little => {
+            for i in 0..def.bit_length {
+                let bit = def.bit_offset + i;
+                let b = (data[bit / 8] >> (bit % 8)) & 1;
+                raw |= (b as u64) << i;
+            }
+        }
+    }
+    let raw_value: i64 = if def.signed && def.bit_length < 64 {
+        let sign_bit = 1i64 << (def.bit_length - 1);
+        if raw as i64 & sign_bit != 0 {
+            raw as i64 - (1i64 << def.bit_length)
+        } else {
+            raw as i64
+        }
+    } else {
+        raw as i64
+    };
+    let value = raw_value as f64 * def.scale + def.offset;
+    let text = if def.unit.is_empty() {
+        fmt_value(value)
+    } else {
+        format!("{} {}", fmt_value(value), def.unit)
+    };
+    Ok(BitSignalReading {
+        def,
+        raw_value,
+        value,
+        text,
+    })
+}
+
 /// Simulator-first live signal catalog (engine-oriented signals, answered by
 /// the virtual ECUs as DID records). External databases (OBDb, ddt4all
 /// `ecu.zip`) normalize into this same shape when imported.
@@ -319,6 +409,40 @@ pub fn read_live_signals<'a, T: Transport>(
     Ok(out)
 }
 
+/// Read bit-field signals with batched multi-DID `0x22` requests,
+/// mirroring [`read_live_signals`].
+pub fn read_live_bit_signals<'a, T: Transport>(
+    client: &mut UdsClient<T>,
+    request_id: u32,
+    defs: &[&'a BitSignalDef<'a>],
+) -> Result<Vec<BitSignalReading<'a>>> {
+    if defs.is_empty() {
+        return Err(Error::Protocol("no bit signals to read".into()));
+    }
+    let mut dids: Vec<u16> = Vec::new();
+    for def in defs {
+        if !dids.contains(&def.did) {
+            dids.push(def.did);
+        }
+    }
+    let records = client.read_dids(request_id, &dids)?;
+    let mut out = Vec::with_capacity(defs.len());
+    for def in defs {
+        let data = records
+            .iter()
+            .find(|(did, _)| did == &def.did)
+            .map(|(_, data)| data.as_slice())
+            .ok_or_else(|| {
+                Error::Protocol(format!(
+                    "ECU did not return DID 0x{:04X} for bit signal '{}'",
+                    def.did, def.name
+                ))
+            })?;
+        out.push(decode_bit_signal(def, data)?);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,6 +520,77 @@ mod tests {
         assert_eq!(find("0X2008").unwrap().name, "Control module voltage");
         assert!(find("nope").is_none());
         assert_eq!(signals_for_did(0x2001).len(), 1);
+    }
+
+    #[test]
+    fn decode_bit_signal_big_little_signed_scaled() {
+        let def = BitSignalDef {
+            did: 0x2001,
+            name: "Gear",
+            unit: "",
+            bit_offset: 4,
+            bit_length: 4,
+            signed: false,
+            endian: Endian::Big,
+            scale: 1.0,
+            offset: 0.0,
+        };
+        assert_eq!(decode_bit_signal(&def, &[0x0F]).unwrap().raw_value, 15);
+        assert_eq!(decode_bit_signal(&def, &[0xA0]).unwrap().raw_value, 0);
+        // Cross-byte big-endian field.
+        let cross = BitSignalDef { bit_offset: 6, bit_length: 4, ..def };
+        assert_eq!(decode_bit_signal(&cross, &[0xFF, 0xF0]).unwrap().raw_value, 15);
+        // Little-endian LSB-first stream.
+        let le = BitSignalDef { endian: Endian::Little, bit_offset: 0, bit_length: 8, ..def };
+        assert_eq!(decode_bit_signal(&le, &[0x81]).unwrap().raw_value, 129);
+        let le2 = BitSignalDef { bit_offset: 4, bit_length: 12, ..le };
+        assert_eq!(decode_bit_signal(&le2, &[0x00, 0x0F]).unwrap().raw_value, 240);
+        // Signed two's complement within the field width.
+        let sg = BitSignalDef { bit_offset: 0, signed: true, ..def };
+        assert_eq!(decode_bit_signal(&sg, &[0xC0]).unwrap().raw_value, -4);
+        // Scale/offset folding.
+        let sc = BitSignalDef {
+            bit_offset: 0,
+            bit_length: 8,
+            scale: 0.25,
+            offset: -40.0,
+            unit: "x",
+            ..def
+        };
+        let r = decode_bit_signal(&sc, &[0x81]).unwrap();
+        assert_eq!(r.value, 129.0 * 0.25 - 40.0);
+        assert_eq!(r.text, "-7.75 x");
+        // Out-of-range fields are rejected.
+        assert!(decode_bit_signal(&cross, &[0xFF]).is_err());
+        let zero = BitSignalDef { bit_length: 0, ..def };
+        assert!(decode_bit_signal(&zero, &[0xFF]).is_err());
+    }
+
+    #[test]
+    fn bit_signals_read_against_simulator() {
+        use crate::brands::by_id;
+        use crate::sim::MockTransport;
+        use crate::transport::SafetyMode;
+        use crate::uds::UdsClient;
+        let brand = by_id("renault").unwrap();
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
+        let def = BitSignalDef {
+            did: 0x2001,
+            name: "LowByte",
+            unit: "",
+            bit_offset: 8,
+            bit_length: 8,
+            signed: false,
+            endian: Endian::Big,
+            scale: 1.0,
+            offset: 0.0,
+        };
+        let readings =
+            read_live_bit_signals(&mut client, brand.ecus[0].request_id, &[&def]).unwrap();
+        assert_eq!(readings.len(), 1);
+        assert_eq!(readings[0].raw_value, 0x30);
+        assert_eq!(readings[0].value, 48.0);
     }
 
     #[test]

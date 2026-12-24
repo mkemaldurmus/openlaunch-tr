@@ -154,6 +154,33 @@ pub fn build_health_report<T: Transport>(
 /// Read the imported file's first live request against the matching
 /// brand-pack ECU (by `send_id`, else ECU 0). Errors are captured in
 /// the section, never propagated.
+/// Append bit-field readings (best-effort) to an imported section.
+fn extend_with_bit_readings<T: Transport>(
+    uds: &mut UdsClient<T>,
+    request_id: u32,
+    bit_defs: &[crate::signals::BitSignalDef],
+    into: &mut Vec<ImportedReading>,
+) {
+    if bit_defs.is_empty() {
+        return;
+    }
+    let refs: Vec<&crate::signals::BitSignalDef> = bit_defs.iter().collect();
+    if let Ok(readings) = crate::signals::read_live_bit_signals(uds, request_id, &refs) {
+        into.extend(readings.iter().map(|r| ImportedReading {
+            did: r.def.did,
+            name: r.def.name.to_string(),
+            value: if r.value.is_finite() {
+                Some(r.value)
+            } else {
+                None
+            },
+            unit: r.def.unit.to_string(),
+            text: r.text.clone(),
+            raw_value: r.raw_value,
+        }));
+    }
+}
+
 pub fn read_imported_live<T: Transport>(
     transport: &mut T,
     brand: &'static BrandProfile,
@@ -187,7 +214,8 @@ pub fn read_imported_live<T: Transport>(
         };
     };
     let defs = db.request_signals(request);
-    if defs.is_empty() {
+    let bit_defs = db.request_bit_signals(request);
+    if defs.is_empty() && bit_defs.is_empty() {
         return ImportedHealth {
             request_name: request.name.clone(),
             did: request.read_did(),
@@ -197,11 +225,14 @@ pub fn read_imported_live<T: Transport>(
     }
     let def_refs: Vec<&crate::signals::SignalDef> = defs.iter().collect();
     let mut uds = UdsClient::new(transport, mode);
-    match crate::signals::read_live_signals(&mut uds, ecu.request_id, &def_refs) {
-        Ok(readings) => ImportedHealth {
-            request_name: request.name.clone(),
-            did: request.read_did(),
-            readings: readings
+    let byte_readings = if defs.is_empty() {
+        Ok(Vec::new())
+    } else {
+        crate::signals::read_live_signals(&mut uds, ecu.request_id, &def_refs)
+    };
+    match byte_readings {
+        Ok(readings) => {
+            let mut all: Vec<ImportedReading> = readings
                 .iter()
                 .map(|r| ImportedReading {
                     did: r.def.did,
@@ -215,9 +246,15 @@ pub fn read_imported_live<T: Transport>(
                     text: r.text.clone(),
                     raw_value: r.raw_value,
                 })
-                .collect(),
-            ..base
-        },
+                .collect();
+            extend_with_bit_readings(&mut uds, ecu.request_id, &bit_defs, &mut all);
+            ImportedHealth {
+                request_name: request.name.clone(),
+                did: request.read_did(),
+                readings: all,
+                ..base
+            }
+        }
         Err(e) => ImportedHealth {
             request_name: request.name.clone(),
             did: request.read_did(),
@@ -252,11 +289,12 @@ pub fn read_imported_obdb_live<T: Transport>(
     let ecu = &brand.ecus[ecu_index];
     let did = command.did();
     let defs = command.to_signal_defs();
+    let bit_defs = command.to_bit_signal_defs();
     let request_name = match did {
         Some(d) => format!("OBDb DID 0x{d:04X}"),
         None => "OBDb".to_string(),
     };
-    if defs.is_empty() {
+    if defs.is_empty() && bit_defs.is_empty() {
         return ImportedHealth {
             ecu_name: format!("OBDb 0x{:03X}", command.hdr.unwrap_or(0)),
             ecu_index,
@@ -268,13 +306,14 @@ pub fn read_imported_obdb_live<T: Transport>(
     }
     let def_refs: Vec<&crate::signals::SignalDef> = defs.iter().collect();
     let mut uds = UdsClient::new(transport, mode);
-    match crate::signals::read_live_signals(&mut uds, ecu.request_id, &def_refs) {
-        Ok(readings) => ImportedHealth {
-            ecu_name: format!("OBDb 0x{:03X}", command.hdr.unwrap_or(0)),
-            ecu_index,
-            request_name,
-            did,
-            readings: readings
+    let byte_readings = if defs.is_empty() {
+        Ok(Vec::new())
+    } else {
+        crate::signals::read_live_signals(&mut uds, ecu.request_id, &def_refs)
+    };
+    match byte_readings {
+        Ok(readings) => {
+            let mut all: Vec<ImportedReading> = readings
                 .iter()
                 .map(|r| ImportedReading {
                     did: r.def.did,
@@ -288,9 +327,17 @@ pub fn read_imported_obdb_live<T: Transport>(
                     text: r.text.clone(),
                     raw_value: r.raw_value,
                 })
-                .collect(),
-            error: None,
-        },
+                .collect();
+            extend_with_bit_readings(&mut uds, ecu.request_id, &bit_defs, &mut all);
+            ImportedHealth {
+                ecu_name: format!("OBDb 0x{:03X}", command.hdr.unwrap_or(0)),
+                ecu_index,
+                request_name,
+                did,
+                readings: all,
+                error: None,
+            }
+        }
         Err(e) => ImportedHealth {
             ecu_name: format!("OBDb 0x{:03X}", command.hdr.unwrap_or(0)),
             ecu_index,
@@ -1110,6 +1157,28 @@ mod tests {
             "extended missing in JSON"
         );
         assert!(text.contains("1450"), "snapshot rpm missing in JSON");
+    }
+
+    #[test]
+    fn health_imported_includes_bit_field_readings() {
+        let brand = by_id("renault").unwrap();
+        let db = crate::ddt4all_ecu::EcuDatabase::parse_json(
+            r#"{"endian":"Big","ecuname":"EMS_TEST","obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8"},"devices":[],"requests":[{"name":"ReadStates","sentbytes":"22 20 01","receivebyte_dataitems":{"EngineSpeed":{"firstbyte":4},"GearState":{"firstbyte":4,"bitoffset":0}}}],"data":{"EngineSpeed":{"bitscount":16,"bytescount":2,"scaled":true,"step":1,"offset":0,"divideby":4,"unit":"rpm"},"GearState":{"bitscount":4,"bytescount":1}}}"#,
+        )
+        .unwrap();
+        let mut mock = MockTransport::new(brand);
+        let report = build_health_report_with_imported(
+            &mut mock,
+            brand,
+            SafetyMode::Simulation,
+            Some(ImportedSource::Ddt4all(&db)),
+        );
+        let imp = report.imported.as_ref().unwrap();
+        assert!(imp.error.is_none(), "imported error: {:?}", imp.error);
+        let names: Vec<&str> = imp.readings.iter().map(|r| r.name.as_str()).collect();
+        assert!(names.contains(&"EngineSpeed"), "{names:?}");
+        assert!(names.contains(&"GearState"), "{names:?}");
+        assert!(report.to_json_string().contains("GearState"));
     }
 
     #[test]

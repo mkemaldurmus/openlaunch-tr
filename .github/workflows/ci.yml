@@ -47,6 +47,9 @@ jobs:
           ./target/release/openlaunch-cli health renault --ecu-file /tmp/obdb-fixture.json | grep -q '"imported":{'
           ./target/release/openlaunch-cli health renault --ecu-file /tmp/ems3125.json | grep -q '"online":true'
           ./target/release/openlaunch-cli live renault 0 --ecu-file /tmp/obdb-fixture.json | grep -q '780 rpm'
+          printf '%s' '{"endian":"Big","ecuname":"EMS_TEST","obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8"},"devices":[],"requests":[{"name":"ReadStates","sentbytes":"22 20 01","receivebyte_dataitems":{"EngineSpeed":{"firstbyte":4},"GearState":{"firstbyte":4,"bitoffset":0}}}],"data":{"EngineSpeed":{"bitscount":16,"bytescount":2,"scaled":true,"step":1,"offset":0,"divideby":4,"unit":"rpm"},"GearState":{"bitscount":4,"bytescount":1}}}' > /tmp/bit-fixture.json
+          ./target/release/openlaunch-cli live renault 0 --ecu-file /tmp/bit-fixture.json | grep -q 'GearState'
+          ./target/release/openlaunch-cli health renault --ecu-file /tmp/bit-fixture.json | grep -q 'GearState'
           printf '%s' '{"endian":"Big","ecuname":"EMS_TEST","obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8"},"devices":[],"requests":[{"name":"OilReset","sentbytes":"31 01 FF 00","receivebyte_dataitems":{"Status":{"firstbyte":5}}}],"data":{"Status":{"bitscount":8,"bytescount":1}}}' > /tmp/run-fixture.json
           ./target/release/openlaunch-cli run-file /tmp/run-fixture.json renault 0 OilReset
           ./target/release/openlaunch-cli service-catalog /tmp/run-fixture.json | grep -q '"routine_id":"0xFF00"'

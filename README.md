@@ -560,9 +560,11 @@ the ddt4all database) describe SAE J1979-2 enhanced diagnostics: `0x22`
 commands with named signals (`fmt.len` in bits, `bix` bit index,
 `mul`/`div`/`add` scaling, `sign`, `unit`, `max` sentinel, `map`
 labels). The importer converts byte-aligned signals into the shared
-`SignalDef` schema; `live-obdb` batch-reads one command's signals
+`SignalDef` schema and sub-byte fields into `BitSignalDef`, decoded by
+`decode_bit_signal` (MSB-first for big-endian, LSB-first for
+little-endian); `live-obdb` batch-reads one command's signals
 (first Mode-$22 command matching the ECU's CAN id, or filter by signal
-id/name).
+id/name), byte-aligned and bit-field alike.
 
 ```sh
 cargo run -p openlaunch-cli --bin openlaunch-cli -- obdb data/obdb/bolt.json

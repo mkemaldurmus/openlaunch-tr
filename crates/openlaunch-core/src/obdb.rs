@@ -12,7 +12,7 @@
 //! stay parsed but are excluded from `to_signal_defs`.
 
 use crate::json::{self, Json};
-use crate::signals::{Endian, SignalDef};
+use crate::signals::{BitSignalDef, Endian, SignalDef};
 use crate::transport::{Error, Result};
 
 /// One signal definition inside an OBDb command.
@@ -59,6 +59,32 @@ impl ObdbCommand {
         } else {
             None
         }
+    }
+
+    /// Sub-byte signals (the complement of `to_signal_defs`).
+    pub fn to_bit_signal_defs(&self) -> Vec<BitSignalDef<'_>> {
+        let Some(did) = self.did() else {
+            return Vec::new();
+        };
+        self.signals
+            .iter()
+            .filter(|s| {
+                s.bit_len > 0
+                    && s.bit_len <= 64
+                    && !(s.bit_index % 8 == 0 && s.bit_len % 8 == 0)
+            })
+            .map(|s| BitSignalDef {
+                did,
+                name: &s.name,
+                unit: &s.unit,
+                bit_offset: s.bit_index,
+                bit_length: s.bit_len,
+                signed: s.signed,
+                endian: Endian::Big,
+                scale: s.scale,
+                offset: s.offset,
+            })
+            .collect()
     }
 
     /// Byte-aligned signals converted to the shared live-data schema.
@@ -318,6 +344,18 @@ mod tests {
         let first = file.first_live_command(Some(0x7E0)).unwrap();
         assert_eq!(first.did(), Some(0x2001));
         assert!(file.first_live_command(Some(0x999)).is_none());
+    }
+
+    #[test]
+    fn bit_signal_defs_from_subbyte_fields() {
+        let file = ObdbFile::parse(FIXTURE).unwrap();
+        let defs = file.commands[1].to_bit_signal_defs();
+        assert_eq!(defs.len(), 1);
+        assert_eq!(defs[0].did, 0x4423);
+        assert_eq!(defs[0].name, "BITS");
+        assert_eq!(defs[0].bit_offset, 20);
+        assert_eq!(defs[0].bit_length, 4);
+        assert!(file.commands[0].to_bit_signal_defs().is_empty());
     }
 
     #[test]

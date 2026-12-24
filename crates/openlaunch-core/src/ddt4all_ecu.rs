@@ -14,7 +14,7 @@
 
 use crate::isotp::{decode_single_frame, encode_flow_control, encode_frames, Reassembler};
 use crate::json::{self, Json};
-use crate::signals::{Endian, SignalDef};
+use crate::signals::{BitSignalDef, Endian, SignalDef};
 use crate::sim::{sim_key_for_seed, SESSION_DEFAULT, SESSION_EXTENDED, SIM_SEED};
 use crate::transport::{Error, Frame, Result, SafetyMode, Transport};
 use crate::uds::UdsClient;
@@ -493,6 +493,43 @@ impl EcuDatabase {
                 data,
                 item,
                 signal,
+            });
+        }
+        out
+    }
+
+    /// Sub-byte live signals of one `0x22` request (the complement of
+    /// [`request_signals`](Self::request_signals)): fields whose bit
+    /// offset or length is not byte-aligned.
+    pub fn request_bit_signals(&self, request: &EcuRequestDef) -> Vec<BitSignalDef<'_>> {
+        let Some(did) = request.read_did() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for item in &request.received_items {
+            if item.first_byte <= 3 {
+                continue;
+            }
+            let Some(data) = self.data_by_name(&item.name) else {
+                continue;
+            };
+            if data.bytes_ascii {
+                continue;
+            }
+            let aligned = item.bit_offset % 8 == 0 && data.bitscount % 8 == 0;
+            if aligned {
+                continue;
+            }
+            out.push(BitSignalDef {
+                did,
+                name: &data.name,
+                unit: &data.unit,
+                bit_offset: (item.first_byte - 1 - 3) * 8 + item.bit_offset,
+                bit_length: data.bitscount,
+                signed: data.signed,
+                endian: item.endian.unwrap_or(self.endianness),
+                scale: data.scale(),
+                offset: data.signal_offset(),
             });
         }
         out
@@ -2186,6 +2223,26 @@ mod tests {
         assert_eq!(hit.send_id, Some(0x7E0));
         assert!(index.find(&["NOPE".to_string()]).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn request_bit_signals_extracts_subbyte_fields() {
+        let db = EcuDatabase::parse_json(
+            r#"{"endian":"Big","ecuname":"EMS_TEST","obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8"},"devices":[],"requests":[{"name":"ReadStates","sentbytes":"22 20 01","receivebyte_dataitems":{"EngineSpeed":{"firstbyte":4},"GearState":{"firstbyte":4,"bitoffset":0},"BrakeSwitch":{"firstbyte":6,"bitoffset":3}}}],"data":{"EngineSpeed":{"bitscount":16,"bytescount":2,"scaled":true,"step":1,"offset":0,"divideby":4,"unit":"rpm"},"GearState":{"bitscount":4,"bytescount":1},"BrakeSwitch":{"bitscount":1,"bytescount":1}}}"#,
+        )
+        .unwrap();
+        let req = db.request_by_name("ReadStates").unwrap();
+        let bits = db.request_bit_signals(req);
+        assert_eq!(bits.len(), 2);
+        assert_eq!(bits[0].name, "GearState");
+        assert_eq!(bits[0].bit_offset, 0);
+        assert_eq!(bits[0].bit_length, 4);
+        assert_eq!(bits[0].did, 0x2001);
+        assert_eq!(bits[1].name, "BrakeSwitch");
+        assert_eq!(bits[1].bit_offset, 19); // (6-1-3)*8 + 3
+        assert_eq!(bits[1].bit_length, 1);
+        // Byte-aligned EngineSpeed stays in request_signals only.
+        assert_eq!(db.request_signals(req).len(), 1);
     }
 
     #[test]

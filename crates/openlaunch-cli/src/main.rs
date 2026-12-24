@@ -13,7 +13,7 @@ use openlaunch_core::macro_runner::{run_macro, Macro, MacroRun};
 use openlaunch_core::obd::{
     decode_pid, pid_meta, snapshot_entries, ObdClient, PidReading,
 };
-use openlaunch_core::signals::{self as signals, SignalDef};
+use openlaunch_core::signals::{self as signals, BitSignalDef, SignalDef};
 use openlaunch_core::sim::{
     routine_name, routine_status_name, sim_key_for_seed, MockTransport, SESSION_EXTENDED,
 };
@@ -1882,6 +1882,8 @@ fn run(parsed: &Parsed) -> Result<String> {
             let mut imported_storage: Option<LoadedImported> = None;
             #[allow(unused_assignments)]
             let mut imported_defs: Vec<SignalDef> = Vec::new();
+            #[allow(unused_assignments)]
+            let mut imported_bit_defs: Vec<BitSignalDef> = Vec::new();
             let (defs, samples_raw) = if parsed.ecu_file.is_some() && !explicit_signals {
                 let path = parsed.ecu_file.as_deref().unwrap();
                 let input = std::fs::read_to_string(path)
@@ -1895,6 +1897,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                             ))
                         })?;
                         imported_defs = db.request_signals(req);
+                        imported_bit_defs = db.request_bit_signals(req);
                     }
                     LoadedImported::Obdb(file) => {
                         let command =
@@ -1906,9 +1909,10 @@ fn run(parsed: &Parsed) -> Result<String> {
                                     ))
                                 })?;
                         imported_defs = command.to_signal_defs();
+                        imported_bit_defs = command.to_bit_signal_defs();
                     }
                 }
-                if imported_defs.is_empty() {
+                if imported_defs.is_empty() && imported_bit_defs.is_empty() {
                     return Err(Error::Protocol(format!(
                         "no convertible signals in first live request of {path}"
                     )));
@@ -1944,13 +1948,18 @@ fn run(parsed: &Parsed) -> Result<String> {
                 }
             };
             let samples = parse_samples(samples_raw)?;
+            let bit_refs: Vec<&BitSignalDef> = imported_bit_defs.iter().collect();
             let mut transport = open_transport(parsed, brand)?;
             let mut client = make_client(&mut transport, parsed);
             let mut rows: Vec<String> = Vec::new();
             for i in 0..samples {
                 sample_delay(parsed, i)?;
-                let readings = signals::read_live_signals(&mut client, ecu.request_id, &defs)?;
-                let items: Vec<String> = readings
+                let readings = if defs.is_empty() {
+                    Vec::new()
+                } else {
+                    signals::read_live_signals(&mut client, ecu.request_id, &defs)?
+                };
+                let mut items: Vec<String> = readings
                     .iter()
                     .map(|r| {
                         let value = if r.value.is_finite() {
@@ -1969,6 +1978,30 @@ fn run(parsed: &Parsed) -> Result<String> {
                         )
                     })
                     .collect();
+                if !bit_refs.is_empty() {
+                    if let Ok(bit_readings) = signals::read_live_bit_signals(
+                        &mut client,
+                        ecu.request_id,
+                        &bit_refs,
+                    ) {
+                        items.extend(bit_readings.iter().map(|r| {
+                            let value = if r.value.is_finite() {
+                                format!("{}", r.value)
+                            } else {
+                                "null".to_string()
+                            };
+                            format!(
+                                "{{\"did\":\"0x{:04X}\",\"name\":\"{}\",\"value\":{},\"unit\":\"{}\",\"text\":\"{}\",\"raw_value\":{}}}",
+                                r.def.did,
+                                esc(r.def.name),
+                                value,
+                                esc(r.def.unit),
+                                esc(&r.text),
+                                r.raw_value
+                            )
+                        }));
+                    }
+                }
                 rows.push(format!(
                     "{{\"t_ms\":{},\"readings\":[{}]}}",
                     now_ms(),
@@ -2353,14 +2386,16 @@ fn run(parsed: &Parsed) -> Result<String> {
                 })?, None),
             };
             let defs = db.request_signals(request);
-            if defs.is_empty() {
+            let bit_defs = db.request_bit_signals(request);
+            if defs.is_empty() && bit_defs.is_empty() {
                 return Err(Error::Protocol(format!(
-                    "request '{}' has no byte-aligned live signals",
+                    "request '{}' has no live signals",
                     request.name
                 )));
             }
             let samples = parse_samples(samples_raw)?;
             let def_refs: Vec<&SignalDef> = defs.iter().collect();
+            let bit_refs: Vec<&BitSignalDef> = bit_defs.iter().collect();
             let mut transport = open_transport(parsed, brand)?;
             let mut client = make_client(&mut transport, parsed);
             let mut rows: Vec<String> = Vec::new();
@@ -2368,7 +2403,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 sample_delay(parsed, i)?;
                 let readings =
                     signals::read_live_signals(&mut client, ecu.request_id, &def_refs)?;
-                let items: Vec<String> = readings
+                let mut items: Vec<String> = readings
                     .iter()
                     .map(|r| {
                         let value = if r.value.is_finite() {
@@ -2387,6 +2422,30 @@ fn run(parsed: &Parsed) -> Result<String> {
                         )
                     })
                     .collect();
+                if !bit_refs.is_empty() {
+                    if let Ok(bit_readings) = signals::read_live_bit_signals(
+                        &mut client,
+                        ecu.request_id,
+                        &bit_refs,
+                    ) {
+                        items.extend(bit_readings.iter().map(|r| {
+                            let value = if r.value.is_finite() {
+                                format!("{}", r.value)
+                            } else {
+                                "null".to_string()
+                            };
+                            format!(
+                                "{{\"did\":\"0x{:04X}\",\"name\":\"{}\",\"value\":{},\"unit\":\"{}\",\"text\":\"{}\",\"raw_value\":{}}}",
+                                r.def.did,
+                                esc(r.def.name),
+                                value,
+                                esc(r.def.unit),
+                                esc(&r.text),
+                                r.raw_value
+                            )
+                        }));
+                    }
+                }
                 rows.push(format!(
                     "{{\"t_ms\":{},\"readings\":[{}]}}",
                     now_ms(),
@@ -2672,13 +2731,19 @@ fn run(parsed: &Parsed) -> Result<String> {
                     .map(|(_, def)| *def)
                     .collect()
             };
-            if defs.is_empty() {
+            let bit_defs: Vec<BitSignalDef> = command
+                .to_bit_signal_defs()
+                .into_iter()
+                .filter(|d| wanted.is_empty() || wanted.iter().any(|w| w == d.name))
+                .collect();
+            if defs.is_empty() && bit_defs.is_empty() {
                 return Err(Error::Protocol(format!(
                     "no convertible signals match in {path} (try: obdb {path})"
                 )));
             }
             let samples = parse_samples(samples_raw)?;
             let def_refs: Vec<&SignalDef> = defs.iter().collect();
+            let bit_refs: Vec<&BitSignalDef> = bit_defs.iter().collect();
             let mut transport = open_transport(parsed, brand)?;
             let mut client = make_client(&mut transport, parsed);
             let mut rows: Vec<String> = Vec::new();
@@ -2686,7 +2751,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 sample_delay(parsed, i)?;
                 let readings =
                     signals::read_live_signals(&mut client, ecu.request_id, &def_refs)?;
-                let items: Vec<String> = readings
+                let mut items: Vec<String> = readings
                     .iter()
                     .map(|r| {
                         let value = if r.value.is_finite() {
@@ -2705,6 +2770,30 @@ fn run(parsed: &Parsed) -> Result<String> {
                         )
                     })
                     .collect();
+                if !bit_refs.is_empty() {
+                    if let Ok(bit_readings) = signals::read_live_bit_signals(
+                        &mut client,
+                        ecu.request_id,
+                        &bit_refs,
+                    ) {
+                        items.extend(bit_readings.iter().map(|r| {
+                            let value = if r.value.is_finite() {
+                                format!("{}", r.value)
+                            } else {
+                                "null".to_string()
+                            };
+                            format!(
+                                "{{\"did\":\"0x{:04X}\",\"name\":\"{}\",\"value\":{},\"unit\":\"{}\",\"text\":\"{}\",\"raw_value\":{}}}",
+                                r.def.did,
+                                esc(r.def.name),
+                                value,
+                                esc(r.def.unit),
+                                esc(&r.text),
+                                r.raw_value
+                            )
+                        }));
+                    }
+                }
                 rows.push(format!(
                     "{{\"t_ms\":{},\"readings\":[{}]}}",
                     now_ms(),
