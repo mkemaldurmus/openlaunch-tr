@@ -8,17 +8,57 @@
 use crate::transport::{Error, Result};
 
 const DTC_DESCRIPTIONS: &[(&str, &str)] = &[
+    ("P0001", "Fuel Volume Regulator A Control Circuit/Open"),
+    ("P0002", "Fuel Volume Regulator A Control Circuit Range/Performance"),
+    ("P0003", "Fuel Volume Regulator A Control Circuit Low"),
+    ("P0004", "Fuel Volume Regulator A Control Circuit High"),
+    ("P0006", "Fuel Shutoff Valve A Control Circuit Low"),
+    ("P0007", "Fuel Shutoff Valve A Control Circuit High"),
+    ("P0010", "\"A\" Camshaft Position Actuator Circuit (Bank 1)"),
     ("P0011", "Intake camshaft position timing over-advanced or system performance (bank 1)"),
+    ("P0012", "\"A\" Camshaft Position - Timing Over-Retarded (Bank 1)"),
+    ("P0013", "\"B\" Camshaft Position Actuator Circuit (Bank 1)"),
+    ("P0014", "\"B\" Camshaft Position - Timing Over-Advanced or System Performance (Bank 1)"),
+    ("P0015", "\"B\" Camshaft Position - Timing Over-Retarded (Bank 1)"),
     ("P0016", "Crankshaft/camshaft position correlation (bank 1 sensor A)"),
+    ("P0018", "Crankshaft Position - Camshaft Position Correlation (Bank 2 Sensor A)"),
+    ("P0020", "\"A\" Camshaft Position Actuator Circuit (Bank 2)"),
+    ("P0021", "\"A\" Camshaft Position - Timing Over-Advanced or System Performance (Bank 2)"),
+    ("P0022", "\"A\" Camshaft Position - Timing Over-Retarded (Bank 2)"),
+    ("P0024", "\"B\" Camshaft Position - Timing Over-Advanced or System Performance (Bank 2)"),
     ("P0030", "Heated oxygen sensor heater control circuit (bank 1 sensor 1)"),
+    ("P0031", "HO2S Heater Control Circuit Low (Bank 1 Sensor 1)"),
+    ("P0032", "HO2S Heater Control Circuit High (Bank 1 Sensor 1)"),
+    ("P0033", "Turbocharger/Supercharger Bypass Valve A Control Circuit"),
+    ("P0035", "Turbocharger/Supercharger Bypass Valve A Control Circuit High"),
+    ("P0036", "HO2S Heater Control Circuit (Bank 1 Sensor 2)"),
+    ("P0037", "HO2S Heater Control Circuit Low (Bank 1 Sensor 2)"),
+    ("P0038", "HO2S Heater Control Circuit High (Bank 1 Sensor 2)"),
+    ("P0042", "HO2S Heater Control Circuit (Bank 1 Sensor 3)"),
+    ("P0043", "HO2S Heater Control Circuit Low (Bank 1 Sensor 3)"),
+    ("P0044", "HO2S Heater Control Circuit High (Bank 1 Sensor 3)"),
+    ("P0068", "MAP/MAF - Throttle Position Correlation"),
+    ("P0069", "Manifold Absolute Pressure - Barometric Pressure Correlation"),
+    ("P0070", "Ambient Air Temperature Sensor Circuit A"),
+    ("P0071", "Ambient Air Temperature Sensor Circuit A Range/Performance"),
+    ("P0072", "Ambient Air Temperature Sensor Circuit A Low"),
+    ("P0073", "Ambient Air Temperature Sensor Circuit A High"),
+    ("P0074", "Ambient Air Temperature Sensor Circuit A Intermittent/Erratic"),
+    ("P0087", "Fuel Rail/System Pressure - Too Low"),
+    ("P0088", "Fuel Rail/System Pressure - Too High"),
+    ("P0089", "Fuel Pressure Regulator A Performance"),
     ("P0100", "Mass or volume air flow circuit malfunction"),
     ("P0101", "Mass or volume air flow circuit range/performance"),
     ("P0102", "Mass or volume air flow circuit low input"),
     ("P0103", "Mass or volume air flow circuit high input"),
+    ("P0104", "Mass or Volume Air Flow Sensor A Circuit Intermittent"),
+    ("P0105", "Manifold Absolute Pressure/Barometric Pressure Sensor Circuit"),
     ("P0106", "Manifold absolute pressure/barometric pressure circuit range/performance"),
     ("P0107", "Manifold absolute pressure/barometric pressure circuit low input"),
     ("P0108", "Manifold absolute pressure/barometric pressure circuit high input"),
+    ("P0109", "Manifold Absolute Pressure/Barometric Pressure Sensor Circuit Intermittent"),
     ("P0110", "Intake air temperature circuit malfunction"),
+    ("P0111", "Intake Air Temperature Sensor 1 Circuit Range/Performance Bank 1"),
     ("P0112", "Intake air temperature circuit low input"),
     ("P0113", "Intake air temperature circuit high input"),
     ("P0115", "Engine coolant temperature circuit malfunction"),
@@ -164,17 +204,57 @@ pub fn failure_type_name(ftb: u8) -> &'static str {
 /// Türkçe DTC açıklamaları — `DTC_DESCRIPTIONS` ile birebir aynı kod seti
 /// (test ile doğrulanır).
 const DTC_TR_DESCRIPTIONS: &[(&str, &str)] = &[
+    ("P0001", "Yakıt Miktar Regülatörü A Kontrol Devresi/Açık Devre"),
+    ("P0002", "Yakıt Miktar Regülatörü A Kontrol Devresi Aralık/Performans"),
+    ("P0003", "Yakıt Miktar Regülatörü A Kontrol Devresi Düşük"),
+    ("P0004", "Yakıt Miktar Regülatörü A Kontrol Devresi Yüksek"),
+    ("P0006", "Yakıt Kapatma Valfi A Kontrol Devresi Düşük"),
+    ("P0007", "Yakıt Kapatma Valfi A Kontrol Devresi Yüksek"),
+    ("P0010", "\"A\" Eksantrik Mili Konum Aktüatör Devresi (Bank 1)"),
     ("P0011", "Emme eksantrik mili zamanlaması aşırı ileride veya sistem performansı (bank 1)"),
+    ("P0012", "\"A\" Eksantrik Mili Konumu - Zamanlama Aşırı Gecikmeli (Bank 1)"),
+    ("P0013", "\"B\" Eksantrik Mili Konum Aktüatör Devresi (Bank 1)"),
+    ("P0014", "\"B\" Eksantrik Mili Konumu - Zamanlama Aşırı İleri veya Sistem Performansı (Bank 1)"),
+    ("P0015", "\"B\" Eksantrik Mili Konumu - Zamanlama Aşırı Gecikmeli (Bank 1)"),
     ("P0016", "Krank mili/eksantrik mili konum uyumsuzluğu (bank 1 sensör A)"),
+    ("P0018", "Krank Mili Konumu - Eksantrik Mili Konumu Uyumsuzluğu (Bank 2 Sensör A)"),
+    ("P0020", "\"A\" Eksantrik Mili Konum Aktüatör Devresi (Bank 2)"),
+    ("P0021", "\"A\" Eksantrik Mili Konumu - Zamanlama Aşırı İleri veya Sistem Performansı (Bank 2)"),
+    ("P0022", "\"A\" Eksantrik Mili Konumu - Zamanlama Aşırı Gecikmeli (Bank 2)"),
+    ("P0024", "\"B\" Eksantrik Mili Konumu - Zamanlama Aşırı İleri veya Sistem Performansı (Bank 2)"),
     ("P0030", "Isıtmalı oksijen sensörü ısıtıcı kontrol devresi (bank 1 sensör 1)"),
+    ("P0031", "HO2S Isıtıcı Kontrol Devresi Düşük (Bank 1 Sensör 1)"),
+    ("P0032", "HO2S Isıtıcı Kontrol Devresi Yüksek (Bank 1 Sensör 1)"),
+    ("P0033", "Turbo Bypass Valfi A Kontrol Devresi"),
+    ("P0035", "Turbo Bypass Valfi A Kontrol Devresi Yüksek"),
+    ("P0036", "HO2S Isıtıcı Kontrol Devresi (Bank 1 Sensör 2)"),
+    ("P0037", "HO2S Isıtıcı Kontrol Devresi Düşük (Bank 1 Sensör 2)"),
+    ("P0038", "HO2S Isıtıcı Kontrol Devresi Yüksek (Bank 1 Sensör 2)"),
+    ("P0042", "HO2S Isıtıcı Kontrol Devresi (Bank 1 Sensör 3)"),
+    ("P0043", "HO2S Isıtıcı Kontrol Devresi Düşük (Bank 1 Sensör 3)"),
+    ("P0044", "HO2S Isıtıcı Kontrol Devresi Yüksek (Bank 1 Sensör 3)"),
+    ("P0068", "MAP/MAF - Gaz Kelebeği Konum Uyumsuzluğu"),
+    ("P0069", "Emme Manifoldu Mutlak Basıncı - Barometrik Basınç Uyumsuzluğu"),
+    ("P0070", "Dış Hava Sıcaklık Sensörü Devresi A"),
+    ("P0071", "Dış Hava Sıcaklık Sensörü Devresi A Aralık/Performans"),
+    ("P0072", "Dış Hava Sıcaklık Sensörü Devresi A Düşük"),
+    ("P0073", "Dış Hava Sıcaklık Sensörü Devresi A Yüksek"),
+    ("P0074", "Dış Hava Sıcaklık Sensörü Devresi A Aralıklı/Düzensiz"),
+    ("P0087", "Yakıt Rayı/Sistem Basıncı - Çok Düşük"),
+    ("P0088", "Yakıt Rayı/Sistem Basıncı - Çok Yüksek"),
+    ("P0089", "Yakıt Basınç Regülatörü A Performansı"),
     ("P0100", "Hava akış ölçer devresi arızası"),
     ("P0101", "Hava akış ölçer devresi aralık/performans sorunu"),
     ("P0102", "Hava akış ölçer devresi düşük giriş"),
     ("P0103", "Hava akış ölçer devresi yüksek giriş"),
+    ("P0104", "Hava Akış Sensörü A Devresi Aralıklı"),
+    ("P0105", "MAP/Barometrik Basınç Sensör Devresi"),
     ("P0106", "Emme manifoldu mutlak basıncı/barometrik basınç devresi aralık/performans sorunu"),
     ("P0107", "Emme manifoldu mutlak basıncı/barometrik basınç devresi düşük giriş"),
     ("P0108", "Emme manifoldu mutlak basıncı/barometrik basınç devresi yüksek giriş"),
+    ("P0109", "MAP/Barometrik Basınç Sensör Devresi Aralıklı"),
     ("P0110", "Emme havası sıcaklık sensörü devresi arızası"),
+    ("P0111", "Emme Havası Sıcaklık Sensörü 1 Devresi Aralık/Performans Bank 1"),
     ("P0112", "Emme havası sıcaklık sensörü devresi düşük giriş"),
     ("P0113", "Emme havası sıcaklık sensörü devresi yüksek giriş"),
     ("P0115", "Motor soğutma suyu sıcaklık sensörü devresi arızası"),
@@ -298,6 +378,21 @@ pub fn describe_or_generic_tr(code: &str) -> &'static str {
         Some(b'U') => "Ağ/iletişim kodu (üreticiye özgü veya çevrimdışı tabloda yok)",
         _ => "Bilinmeyen DTC",
     }
+}
+
+/// Turkish description with OBDex fallback: built-in table first, then
+/// the OBDex English title (when a database is supplied), then the
+/// generic Turkish category text.
+pub fn describe_tr_enriched(code: &str, obdex: Option<&crate::obdex::ObdexDb>) -> String {
+    if let Some(tr) = describe_tr(code) {
+        return tr.to_string();
+    }
+    if let Some(entry) = obdex.and_then(|db| db.lookup(code)) {
+        if !entry.title_en.is_empty() {
+            return entry.title_en.clone();
+        }
+    }
+    describe_or_generic_tr(code).to_string()
 }
 
 /// UDS Arıza Tipi Baytı (FTB) Türkçe adı.
@@ -426,6 +521,35 @@ mod tests {
         for ftb in [0x00, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x1F, 0x2F] {
             assert_ne!(failure_type_name_tr(ftb), "Alt arıza tipi", "ftb 0x{ftb:02X}");
         }
+    }
+
+    #[test]
+    fn turkish_covers_extended_common_codes() {
+        // Batch translated from OBDex (CC0) English titles.
+        assert!(describe_tr("P0001").unwrap().contains("Yakıt Miktar Regülatörü"));
+        assert!(describe_tr("P0087").unwrap().contains("Çok Düşük"));
+        assert!(describe_tr("P0105").unwrap().contains("MAP"));
+        assert!(describe_tr("P0111").unwrap().contains("Emme Havası"));
+        assert!(describe("P0001").is_some());
+        assert!(describe("P0088").is_some());
+    }
+
+    #[test]
+    fn describe_tr_enriched_falls_back_to_obdex_title() {
+        let db = crate::obdex::ObdexDb::parse_yaml(
+            "- code: P0405\n  title:\n    en: EGR Sensor Circuit Range/Performance\n",
+        )
+        .unwrap();
+        // Built-in TR wins when present.
+        assert!(describe_tr_enriched("P0301", Some(&db)).contains("Silindir"));
+        // OBDex title used when no built-in TR translation exists.
+        assert_eq!(
+            describe_tr_enriched("P0405", Some(&db)),
+            "EGR Sensor Circuit Range/Performance"
+        );
+        // Generic TR fallback without a database.
+        assert!(describe_tr_enriched("P9999", None).contains("Güç"));
+        assert!(describe_tr_enriched("P9999", Some(&db)).contains("Güç"));
     }
 
     #[test]

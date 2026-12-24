@@ -3,7 +3,7 @@ use openlaunch_core::brands::{by_id, BrandProfile, EcuProfile, BRANDS};
 use openlaunch_core::ddt4all::{Ddt4allDb, Ddt4allProject};
 use openlaunch_core::doip::DoipTransport;
 use openlaunch_core::dtc::{
-    describe_or_generic, describe_or_generic_tr, failure_type_name, failure_type_name_tr,
+    describe_or_generic, describe_tr_enriched, failure_type_name, failure_type_name_tr,
 };
 use openlaunch_core::elm327::{CanBus, Elm327Stream, Elm327Transport};
 use openlaunch_core::functions::{self as functions, FunctionAction};
@@ -958,6 +958,10 @@ fn run(parsed: &Parsed) -> Result<String> {
                     session.kb2
                 )),
                 "kwp-dtc" => {
+                    let obdex_db = match &parsed.obdex {
+                        Some(p) => Some(load_obdex(p)?),
+                        None => None,
+                    };
                     let dtcs = client.read_dtcs()?;
                     let list: Vec<String> = dtcs
                         .iter()
@@ -966,7 +970,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                                 "{{\"code\":\"{}\",\"description\":\"{}\",\"description_tr\":\"{}\",\"status\":\"0x{:02X}\"}}",
                                 esc(&d.code),
                                 esc(describe_or_generic(&d.code)),
-                                esc(describe_or_generic_tr(&d.code)),
+                                esc(&describe_tr_enriched(&d.code, obdex_db.as_ref())),
                                 d.status
                             )
                         })
@@ -1694,6 +1698,10 @@ fn run(parsed: &Parsed) -> Result<String> {
             let mut client = make_client(&mut transport, parsed);
             let count = client.dtc_count(ecu.request_id, mask)?;
             let supported = client.read_supported_dtcs(ecu.request_id)?;
+            let obdex_db = match &parsed.obdex {
+                Some(p) => Some(load_obdex(p)?),
+                None => None,
+            };
             let list: Vec<String> = supported
                 .iter()
                 .map(|d| {
@@ -1701,7 +1709,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                         "{{\"code\":\"{}\",\"description\":\"{}\",\"description_tr\":\"{}\",\"status\":\"0x{:02X}\",\"failure_type\":\"0x{:02X}\",\"failure_type_name\":\"{}\",\"failure_type_name_tr\":\"{}\"}}",
                         esc(&d.code),
                         esc(describe_or_generic(&d.code)),
-                        esc(describe_or_generic_tr(&d.code)),
+                        esc(&describe_tr_enriched(&d.code, obdex_db.as_ref())),
                         d.status,
                         d.failure_type,
                         esc(failure_type_name(d.failure_type)),
@@ -1978,7 +1986,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                         "{{\"code\":\"{}\",\"description\":\"{}\",\"description_tr\":\"{}\",\"failure_type\":\"0x{:02X}\",\"failure_type_name\":\"{}\",\"failure_type_name_tr\":\"{}\",\"status\":\"0x{:02X}\"}}",
                         esc(&d.code),
                         esc(describe_or_generic(&d.code)),
-                        esc(describe_or_generic_tr(&d.code)),
+                        esc(&describe_tr_enriched(&d.code, obdex_db.as_ref())),
                         d.failure_type,
                         esc(failure_type_name(d.failure_type)),
                         esc(failure_type_name_tr(d.failure_type)),

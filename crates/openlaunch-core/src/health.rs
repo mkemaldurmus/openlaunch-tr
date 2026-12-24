@@ -601,6 +601,17 @@ fn uds_dtc_json(record: &DtcRecord) -> Json {
             Json::String(dtc::describe_or_generic(&record.code).to_string()),
         ),
         (
+            "description_tr".into(),
+            Json::String(
+                dtc::describe_tr(&record.code)
+                    .map(|s| s.to_string())
+                    .or_else(|| record.obdex_title.clone())
+                    .unwrap_or_else(|| {
+                        dtc::describe_or_generic_tr(&record.code).to_string()
+                    }),
+            ),
+        ),
+        (
             "failure_type".into(),
             Json::String(format!("0x{:02X}", record.failure_type)),
         ),
@@ -981,7 +992,14 @@ pub fn render_html_report(report: &HealthReport) -> String {
                     let mut cell = format!(
                         "<code>{}</code> {} <span class=en>({})</span> [FTB 0x{:02X} · status 0x{:02X}]",
                         esc_html(&d.code),
-                        esc_html(dtc::describe_or_generic_tr(&d.code)),
+                        esc_html(
+                            &dtc::describe_tr(&d.code)
+                                .map(|s| s.to_string())
+                                .or_else(|| d.obdex_title.clone())
+                                .unwrap_or_else(|| {
+                                    dtc::describe_or_generic_tr(&d.code).to_string()
+                                }),
+                        ),
                         esc_html(dtc::describe_or_generic(&d.code)),
                         d.failure_type,
                         d.status
