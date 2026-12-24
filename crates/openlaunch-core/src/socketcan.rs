@@ -14,7 +14,7 @@ use crate::transport::{Error, Frame, Result, Transport};
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
-use std::os::fd::{FromRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::raw::{c_char, c_int, c_long, c_uint, c_void};
 use std::time::Duration;
 
@@ -26,6 +26,9 @@ const SOL_SOCKET: c_int = 1;
 const SOL_CAN_RAW: c_int = 101;
 const CAN_RAW_FD_FRAMES: c_int = 5;
 const SO_RCVTIMEO: c_int = 20;
+const F_GETFL: c_int = 3;
+const F_SETFL: c_int = 4;
+const O_NONBLOCK: c_int = 0o4000;
 
 const CAN_EFF_FLAG: u32 = 0x8000_0000;
 const CAN_RTR_FLAG: u32 = 0x4000_0000;
@@ -48,6 +51,7 @@ extern "C" {
         optlen: u32,
     ) -> c_int;
     fn if_nametoindex(ifname: *const c_char) -> c_uint;
+    fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
     fn close(fd: c_int) -> c_int;
 }
 
@@ -255,10 +259,18 @@ impl CanFrameRaw {
     }
 }
 
+fn duration_to_timeval(timeout: Duration) -> Timeval {
+    Timeval {
+        tv_sec: timeout.as_secs() as c_long,
+        tv_usec: timeout.subsec_micros() as c_long,
+    }
+}
+
 /// Linux SocketCAN raw-frame transport bound to one CAN interface.
 pub struct SocketCanTransport {
     file: File,
     interface: String,
+    timeout: Duration,
     fd_enabled: bool,
 }
 
@@ -344,6 +356,7 @@ impl SocketCanTransport {
         Ok(SocketCanTransport {
             file,
             interface: iface.to_string(),
+            timeout,
             fd_enabled,
         })
     }
@@ -369,6 +382,40 @@ impl SocketCanTransport {
         }
         Ok(())
     }
+
+    fn set_read_timeout(&self, timeout: Duration) -> Result<()> {
+        let tv = duration_to_timeval(timeout);
+        let rc = unsafe {
+            setsockopt(
+                self.file.as_raw_fd(),
+                SOL_SOCKET,
+                SO_RCVTIMEO,
+                &tv as *const Timeval as *const c_void,
+                std::mem::size_of::<Timeval>() as u32,
+            )
+        };
+        if rc != 0 {
+            return Err(Error::Io(format!(
+                "set CAN receive timeout on {}: {}",
+                self.interface,
+                std::io::Error::last_os_error()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Decode one raw read buffer into a Frame using the socket's framing mode.
+    fn decode_read(&self, buf: &[u8; 72], len: usize) -> Option<Frame> {
+        match len {
+            72 if self.fd_enabled => CanFdFrameRaw::from_bytes(buf).to_frame(),
+            16 => {
+                let mut classic = [0u8; 16];
+                classic.copy_from_slice(&buf[..16]);
+                CanFrameRaw::from_bytes(&classic).to_frame()
+            }
+            _ => None,
+        }
+    }
 }
 
 impl Transport for SocketCanTransport {
@@ -391,22 +438,12 @@ impl Transport for SocketCanTransport {
         loop {
             match self.file.read(&mut buf) {
                 Ok(0) => return Ok(None),
-                Ok(72) => {
-                    if self.fd_enabled {
-                        if let Some(frame) = CanFdFrameRaw::from_bytes(&buf).to_frame() {
-                            return Ok(Some(frame));
-                        }
-                    }
-                    // Error/RTR/empty frame: ignore and keep waiting.
-                }
-                Ok(16) => {
-                    let mut classic = [0u8; 16];
-                    classic.copy_from_slice(&buf[..16]);
-                    if let Some(frame) = CanFrameRaw::from_bytes(&classic).to_frame() {
+                Ok(n) => {
+                    if let Some(frame) = self.decode_read(&buf, n) {
                         return Ok(Some(frame));
                     }
+                    // Error/RTR/empty/wrong-size frame: ignore and keep waiting.
                 }
-                Ok(_) => continue,
                 Err(e)
                     if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut =>
                 {
@@ -421,6 +458,45 @@ impl Transport for SocketCanTransport {
                 }
             }
         }
+    }
+
+    fn drain_rx(&mut self) -> Vec<Frame> {
+        // Linux treats SO_RCVTIMEO=0 as "wait forever", so also put the socket
+        // in O_NONBLOCK mode for the duration of the drain: reads then stop
+        // at the first WouldBlock instead of blocking on an idle bus.
+        let mut drained = Vec::new();
+        let fd = self.file.as_raw_fd();
+        let flags = unsafe { fcntl(fd, F_GETFL) };
+        if flags < 0 {
+            return drained;
+        }
+        if unsafe { fcntl(fd, F_SETFL, flags | O_NONBLOCK) } < 0 {
+            return drained;
+        }
+        let timeout_zero = self.set_read_timeout(Duration::ZERO).is_ok();
+        let mut buf = [0u8; 72];
+        loop {
+            match self.file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if let Some(frame) = self.decode_read(&buf, n) {
+                        drained.push(frame);
+                    }
+                }
+                Err(e)
+                    if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut =>
+                {
+                    break
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        if timeout_zero {
+            let _ = self.set_read_timeout(self.timeout);
+        }
+        let _ = unsafe { fcntl(fd, F_SETFL, flags) };
+        drained
     }
 }
 
@@ -549,6 +625,16 @@ mod tests {
         let raw = CanFdFrameRaw::from_frame(&ext).unwrap();
         assert_eq!(raw.can_id, 0x98DA10F1);
         assert_eq!(raw.to_frame().unwrap(), ext);
+    }
+
+    #[test]
+    fn duration_to_timeval_splits_seconds_and_micros() {
+        let tv = duration_to_timeval(Duration::from_millis(250));
+        assert_eq!(tv.tv_sec, 0);
+        assert_eq!(tv.tv_usec, 250_000);
+        let tv = duration_to_timeval(Duration::from_micros(1_500_250));
+        assert_eq!(tv.tv_sec, 1);
+        assert_eq!(tv.tv_usec, 500_250);
     }
 
     #[test]

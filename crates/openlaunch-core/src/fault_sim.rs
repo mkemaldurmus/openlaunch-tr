@@ -777,40 +777,55 @@ mod tests {
 
     #[test]
     fn uds_client_survives_malformed_isotp_frames() {
-        let cases: Vec<(&str, Vec<Vec<u8>>, bool)> = vec![
-            ("empty frame", vec![vec![]], true),
-            ("reserved pci", vec![vec![0x40, 0, 0]], true),
-            ("SF truncated", vec![vec![0x05, 0x62, 0xF1]], true),
-            ("SF zero len", vec![vec![0x00, 0x00]], true),
-            ("FD SF truncated", vec![vec![0x00, 0x06, 1]], true),
-            ("FF truncated", vec![vec![0x10]], true),
-            ("FF escape truncated", vec![vec![0x10, 0x00, 0, 0]], true),
-            ("FF zero total", vec![vec![0x10, 0x00, 0, 0, 0, 0]], true),
-            ("CF without FF", vec![vec![0x21, 1, 2]], true),
+        // (name, injected frames on 0x7E8, expect Protocol error, expected frames sent)
+        let cases: Vec<(&str, Vec<Vec<u8>>, bool, usize)> = vec![
+            ("empty frame", vec![vec![]], true, 1),
+            ("reserved pci", vec![vec![0x40, 0, 0]], true, 1),
+            ("SF truncated", vec![vec![0x05, 0x62, 0xF1]], true, 1),
+            ("SF zero len", vec![vec![0x00, 0x00]], true, 1),
+            ("FD SF truncated", vec![vec![0x00, 0x06, 1]], true, 1),
+            ("FF truncated", vec![vec![0x10]], true, 1),
+            ("FF escape truncated", vec![vec![0x10, 0x00, 0, 0]], true, 1),
+            ("FF zero total", vec![vec![0x10, 0x00, 0, 0, 0, 0]], true, 1),
+            ("CF without FF", vec![vec![0x21, 1, 2]], true, 1),
             (
                 "CF sequence mismatch",
                 vec![vec![0x10, 0x0A, 1, 2, 3, 4, 5, 6], vec![0x22, 7]],
                 true,
+                2,
             ),
             (
                 "short CF then silence",
                 vec![vec![0x10, 0x0A, 1, 2, 3, 4, 5, 6], vec![0x21]],
                 false,
+                2,
             ),
             (
                 "FF without CF then silence",
                 vec![vec![0x10, 0x14, 1, 2, 3, 4, 5, 6]],
                 false,
+                2,
             ),
             (
                 "huge FF escape then silence",
                 vec![vec![0x10, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 1, 2]],
                 false,
+                2,
             ),
         ];
-        for (name, frames, expect_protocol) in cases {
+        for (name, frames, expect_protocol, expected_sent) in cases {
             let (result, sent, _) = uds_read_with_frames(frames);
-            assert_eq!(sent.len(), 1, "{name}: one request should be sent");
+            // A pending First Frame triggers one tester Flow Control CTS
+            // after the original request.
+            assert_eq!(
+                sent.len(),
+                expected_sent,
+                "{name}: unexpected sent frame count: {sent:?}"
+            );
+            if expected_sent == 2 {
+                assert_eq!(sent[1].id, 0x7E0);
+                assert_eq!(sent[1].data, vec![0x30, 0x00, 0x00]);
+            }
             if expect_protocol {
                 assert!(
                     matches!(result, Err(Error::Protocol(_))),
@@ -1371,10 +1386,14 @@ mod tests {
         assert_eq!(resp_id, 0x18DAF110);
         assert_eq!(data, response);
         drop(client);
-        assert_eq!(sim.attempted().len(), 1);
+        // Original request + one tester Flow Control CTS for the multi-frame
+        // response.
+        assert_eq!(sim.attempted().len(), 2);
         assert!(sim.attempted().iter().all(|f| f.extended));
         assert_eq!(sim.attempted()[0].id, 0x18DA10F1);
         assert_eq!(sim.attempted()[0].data, response_sf(&[0x22, 0xF1, 0x90]));
+        assert_eq!(sim.attempted()[1].id, 0x18DA10F1);
+        assert_eq!(sim.attempted()[1].data, vec![0x30, 0x00, 0x00]);
         assert!(sim.attempted().iter().all(|f| f.id != 0x7E0));
     }
 

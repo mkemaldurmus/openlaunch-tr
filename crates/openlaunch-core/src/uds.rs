@@ -5,16 +5,53 @@
 
 use crate::brands::BrandProfile;
 use crate::dtc;
-use crate::isotp::{decode_flow_control, encode_frames, FlowControl, Reassembler};
+use crate::isotp::{
+    decode_flow_control, encode_flow_control, encode_frames, FlowControl, Reassembler,
+};
 use crate::transport::{Error, Frame, Result, SafetyMode, Transport};
 use crate::write_preflight::{
     service_requires_preflight, validate_pid_responses, WritePreflight, BATTERY_VOLTAGE_PID,
     ENGINE_RPM_PID, PREFLIGHT_REQUEST_IDS,
 };
+use std::collections::BTreeMap;
 
 /// Maximum number of consecutive NRC 0x78 (ResponsePending) replies a
 /// single request awaits before giving up.
 pub const MAX_RESPONSE_PENDING: usize = 64;
+
+const REAL_SECURITY_DERIVER_REQUIRED: &str = "SecurityAccess (0x27) in real mode requires an explicit verified seed-key deriver; simulator key fallback is disabled";
+const EMPTY_SECURITY_KEY: &str =
+    "SecurityAccess key derivation returned no key; refusing to send key frame";
+
+/// Whether `response_id` is an expected responder CAN id for a request sent
+/// on `request_id`.
+///
+/// * Functional OBD-II `0x7DF` accepts `0x7E8..=0x7EF`.
+/// * 11-bit physical ids `<= 0x7F7` expect the standard normal-fixed
+///   response `request_id + 8`.
+/// * 29-bit normal-fixed physical `0x18DA<target><tester>` expects the
+///   swapped response `0x18DA<tester><target>`.
+/// * 29-bit functional `0x18DB33F1` accepts `0x18DAF100..=0x18DAF1FF`.
+/// * Any other/unknown id falls back to accepting any responder id (keeps
+///   custom transports and arbitrary test ids working).
+fn response_id_matches(request_id: u32, response_id: u32) -> bool {
+    if request_id == 0x7DF {
+        return (0x7E8..=0x7EF).contains(&response_id);
+    }
+    if request_id == 0x18DB33F1 {
+        return (0x18DAF100..=0x18DAF1FF).contains(&response_id);
+    }
+    if request_id <= 0x7F7 {
+        return response_id == request_id + 8;
+    }
+    if request_id & 0xFFFF_0000 == 0x18DA_0000 {
+        let target = (request_id >> 8) & 0xFF;
+        let tester = request_id & 0xFF;
+        let expected = 0x18DA_0000 | (tester << 8) | target;
+        return response_id == expected;
+    }
+    true
+}
 
 type KeyDeriver = Box<dyn Fn(&[u8]) -> Vec<u8>>;
 
@@ -125,7 +162,7 @@ impl<'a, T: Transport> UdsClient<'a, T> {
                 )));
             }
             return Err(Error::Blocked(format!(
-                "service 0x{sid:02X} is blocked in {:?} mode ({}; RealReadOnly permits UDS 0x01/02/03/06/07/09/0A/10(01,03)/19/21/22/3E, --allow-clear-dtc adds 0x14/OBD 04, --allow-write adds UDS write/control services)",
+                "service 0x{sid:02X} is blocked in {:?} mode ({}; RealReadOnly permits UDS 0x01/02/03/06/07/09/0A/10(01,03)/19/21/22/3E, --allow-clear-dtc adds 0x14/OBD 04, and RealWrite only permits reads/clear, explicit SecurityAccess 0x27 and backup-guarded 0x2E (other write/control services blocked until snapshot/rollback exists))",
                 self.mode,
                 self.mode.as_str()
             )));
@@ -232,7 +269,14 @@ impl<'a, T: Transport> UdsClient<'a, T> {
                 let deriver = self.key_deriver.take();
                 let result = match deriver.as_deref() {
                     Some(derive) => self.security_exchange_raw(request_id, level, derive),
-                    None => self.security_exchange_raw(request_id, level, crate::sim::sim_key_for_seed),
+                    None if self.mode.is_real() => {
+                        Err(Error::Blocked(REAL_SECURITY_DERIVER_REQUIRED.into()))
+                    }
+                    None => self.security_exchange_raw(
+                        request_id,
+                        level,
+                        crate::sim::sim_key_for_seed,
+                    ),
                 };
                 self.key_deriver = deriver;
                 result?;
@@ -255,6 +299,9 @@ impl<'a, T: Transport> UdsClient<'a, T> {
             return Err(Error::Protocol("unexpected seed response".into()));
         }
         let key = derive_key(&data[2..]);
+        if key.is_empty() {
+            return Err(Error::Blocked(EMPTY_SECURITY_KEY.into()));
+        }
         let mut payload = vec![0x27, level + 1];
         payload.extend_from_slice(&key);
         let (_, data) = self.request_once(request_id, &payload)?;
@@ -267,6 +314,9 @@ impl<'a, T: Transport> UdsClient<'a, T> {
     /// One gated request/response exchange: NRC 0x78 (ResponsePending)
     /// replies are awaited until the final response.
     fn request_once(&mut self, request_id: u32, payload: &[u8]) -> Result<(u32, Vec<u8>)> {
+        // Drop late/stale RX frames left over from an earlier exchange before
+        // the new request goes on the bus.
+        let _ = self.transport.drain_rx();
         let sid = payload[0];
         let frames = if self.fd_mode {
             crate::isotp::encode_frames_fd(payload)?
@@ -278,24 +328,43 @@ impl<'a, T: Transport> UdsClient<'a, T> {
         } else {
             // First frame, then wait for Flow Control before sending CFs.
             self.transport.send(&Frame::for_id(request_id, frames[0].clone()))?;
-            let mut fc = self.wait_flow_control()?;
+            let mut fc = self.wait_flow_control(request_id)?;
             let mut sent_in_block: u16 = 0;
             for cf in &frames[1..] {
                 if fc.block_size > 0 && sent_in_block == fc.block_size as u16 {
-                    fc = self.wait_flow_control()?;
+                    fc = self.wait_flow_control(request_id)?;
                     sent_in_block = 0;
                 }
                 self.transport.send(&Frame::for_id(request_id, cf.clone()))?;
                 sent_in_block += 1;
             }
         }
-        // Reassemble SF/FF/CF until one full message arrives. NRC 0x78
-        // (ResponsePending) means the ECU needs more time: keep waiting.
-        let mut reassembler = Reassembler::new();
+        // Reassemble SF/FF/CF until one full message arrives. Ignore frames
+        // from unrelated CAN ids; each expected responder id keeps its own
+        // reassembler so interleaved traffic cannot corrupt the message.
+        // On a First Frame answer with one tester Flow Control CTS on the
+        // request id so the ECU can stream Consecutive Frames.
+        let mut pending: BTreeMap<u32, Reassembler> = BTreeMap::new();
         let mut pending_count = 0usize;
         for _ in 0..4096 {
             let resp = self.transport.recv()?.ok_or(Error::Timeout)?;
-            if let Some(data) = reassembler.push(&resp.data)? {
+            if !response_id_matches(request_id, resp.id) {
+                continue;
+            }
+            let is_first_frame = resp.data.first().is_some_and(|b| b >> 4 == 1);
+            let push_result = {
+                let reassembler = pending.entry(resp.id).or_default();
+                reassembler.push(&resp.data)
+            };
+            let maybe_complete = match push_result {
+                Ok(data) => data,
+                Err(e) => {
+                    pending.remove(&resp.id);
+                    return Err(e);
+                }
+            };
+            if let Some(data) = maybe_complete {
+                pending.remove(&resp.id);
                 if data.first() == Some(&0x7F) {
                     let nrc = data.get(2).copied().unwrap_or(0);
                     if nrc == 0x78 {
@@ -311,19 +380,35 @@ impl<'a, T: Transport> UdsClient<'a, T> {
                 }
                 return Ok((resp.id, data));
             }
+            if is_first_frame {
+                self.transport.send(&Frame::for_id(
+                    request_id,
+                    encode_flow_control(0, 0, 0),
+                ))?;
+            }
         }
         Err(Error::Timeout)
     }
 
     /// Wait for a Flow Control frame with CTS status; WAIT loops, OVERFLOW
-    /// is an error.
-    fn wait_flow_control(&mut self) -> Result<FlowControl> {
-        for _ in 0..16 {
+    /// is an error. Frames from unrelated CAN ids are ignored.
+    fn wait_flow_control(&mut self, request_id: u32) -> Result<FlowControl> {
+        let mut waits = 0usize;
+        for _ in 0..4096 {
             let frame = self.transport.recv()?.ok_or(Error::Timeout)?;
+            if !response_id_matches(request_id, frame.id) {
+                continue;
+            }
             let fc = decode_flow_control(&frame.data)?;
             match fc.status {
                 0 => return Ok(fc),
-                1 => continue,
+                1 => {
+                    waits += 1;
+                    if waits >= 16 {
+                        return Err(Error::Timeout);
+                    }
+                    continue;
+                }
                 2 => return Err(Error::Protocol("ISO-TP flow control overflow".into())),
                 other => {
                     return Err(Error::Protocol(format!(
@@ -455,15 +540,17 @@ impl<'a, T: Transport> UdsClient<'a, T> {
     }
 
     /// SecurityAccess using the deriver installed via
-    /// [`set_key_deriver`](Self::set_key_deriver); falls back to the
-    /// simulator key when none is configured.
+    /// [`set_key_deriver`](Self::set_key_deriver). In simulation mode the
+    /// simulator key is used when none is configured; in any real mode a
+    /// missing deriver fails closed before any frame is sent.
     pub fn security_access_auto(&mut self, request_id: u32, level: u8) -> Result<()> {
+        if self.key_deriver.is_none() && self.mode.is_real() {
+            return Err(Error::Blocked(REAL_SECURITY_DERIVER_REQUIRED.into()));
+        }
         let deriver = self.key_deriver.take();
         let result = match deriver.as_deref() {
             Some(derive) => self.security_exchange(request_id, level, derive),
-            None => {
-                self.security_exchange(request_id, level, crate::sim::sim_key_for_seed)
-            }
+            None => self.security_exchange(request_id, level, crate::sim::sim_key_for_seed),
         };
         self.key_deriver = deriver;
         result
@@ -480,6 +567,9 @@ impl<'a, T: Transport> UdsClient<'a, T> {
             return Err(Error::Protocol("unexpected seed response".into()));
         }
         let key = derive_key(&data[2..]);
+        if key.is_empty() {
+            return Err(Error::Blocked(EMPTY_SECURITY_KEY.into()));
+        }
         let mut payload = vec![0x27, level + 1];
         payload.extend_from_slice(&key);
         let data = self.request(request_id, &payload)?;
@@ -905,8 +995,11 @@ mod tests {
         let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
         let data = client.request(0x7E0, &[0x22, 0xF1, 0x90]).unwrap();
         assert_eq!(data, vin_response);
-        // Only the original request was sent; pending responses are awaited.
-        assert_eq!(scripted.frames.len(), 1);
+        // The original request plus one tester Flow Control CTS for the final
+        // multi-frame VIN response; pending replies are awaited.
+        assert_eq!(scripted.frames.len(), 2);
+        assert_eq!(scripted.frames[1].id, 0x7E0);
+        assert_eq!(scripted.frames[1].data, vec![0x30, 0x00, 0x00]);
 
         // Pending followed by a real NRC still surfaces the final NRC.
         let mut scripted = ScriptedUds::new(vec![
@@ -1469,5 +1562,539 @@ mod tests {
         let coding: Vec<u8> = (0..24u8).map(|i| 0xA0u8.wrapping_add(i)).collect();
         client.write_did(req, WRITABLE_CODING_DID, &coding).unwrap();
         assert_eq!(client.read_did(req, WRITABLE_CODING_DID).unwrap(), coding);
+    }
+
+    // ------------------------------------------------------------------
+    // WP14-1: ISO-TP tester Flow Control, response filtering, drain,
+    // and fail-closed SecurityAccess
+    // ------------------------------------------------------------------
+
+    struct QueueTransport {
+        sent: Vec<Frame>,
+        inbox: std::collections::VecDeque<Frame>,
+    }
+
+    impl QueueTransport {
+        fn new(inbox: Vec<Frame>) -> Self {
+            QueueTransport {
+                sent: Vec::new(),
+                inbox: inbox.into(),
+            }
+        }
+    }
+
+    impl Transport for QueueTransport {
+        fn send(&mut self, frame: &Frame) -> Result<()> {
+            self.sent.push(frame.clone());
+            Ok(())
+        }
+
+        fn recv(&mut self) -> Result<Option<Frame>> {
+            Ok(self.inbox.pop_front())
+        }
+    }
+
+    struct DelayedCfTransport {
+        response: Vec<u8>,
+        sent: Vec<Frame>,
+        inbox: std::collections::VecDeque<Frame>,
+        pending_cfs: std::collections::VecDeque<Frame>,
+        fc_frames: usize,
+        release_on_fc: bool,
+        fail_fc_send: bool,
+    }
+
+    impl DelayedCfTransport {
+        fn new(response: Vec<u8>) -> Self {
+            DelayedCfTransport {
+                response,
+                sent: Vec::new(),
+                inbox: std::collections::VecDeque::new(),
+                pending_cfs: std::collections::VecDeque::new(),
+                fc_frames: 0,
+                release_on_fc: true,
+                fail_fc_send: false,
+            }
+        }
+    }
+
+    impl Transport for DelayedCfTransport {
+        fn send(&mut self, frame: &Frame) -> Result<()> {
+            self.sent.push(frame.clone());
+            if frame.id == 0x7E0 && frame.data == [0x03, 0x22, 0xF1, 0x90] {
+                let frames = crate::isotp::encode_frames(&self.response)?;
+                self.inbox
+                    .push_back(Frame::standard(0x7E8, frames[0].clone()));
+                // Unrelated traffic whose single-frame payload would be a
+                // wrong answer if it were not filtered by CAN id.
+                self.inbox.push_back(Frame::standard(
+                    0x123,
+                    vec![0x06, 0x62, 0xF1, 0x90, 0xEE, 0xEE, 0xEE],
+                ));
+                self.pending_cfs = frames[1..]
+                    .iter()
+                    .cloned()
+                    .map(|data| Frame::standard(0x7E8, data))
+                    .collect();
+            } else if frame.id == 0x7E0 && frame.data == [0x30, 0x00, 0x00] {
+                self.fc_frames += 1;
+                if self.fail_fc_send {
+                    return Err(Error::Io("injected FC send failure".into()));
+                }
+                if self.release_on_fc {
+                    self.release_on_fc = false;
+                    for cf in std::mem::take(&mut self.pending_cfs) {
+                        self.inbox.push_back(cf);
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        fn recv(&mut self) -> Result<Option<Frame>> {
+            Ok(self.inbox.pop_front())
+        }
+    }
+
+    #[test]
+    fn delayed_consecutive_frames_release_after_tester_flow_control_and_ignore_noise() {
+        let payload: Vec<u8> = (0..20u8).map(|i| 0x40 + i).collect();
+        let mut response = vec![0x62, 0xF1, 0x90];
+        response.extend_from_slice(&payload);
+        let mut transport = DelayedCfTransport::new(response);
+        let mut client = UdsClient::new(&mut transport, SafetyMode::RealReadOnly);
+        let got = client.read_did(0x7E0, 0xF190).unwrap();
+        assert_eq!(got, payload);
+        drop(client);
+        assert_eq!(transport.fc_frames, 1);
+        assert_eq!(transport.sent.len(), 2);
+        assert_eq!(transport.sent[0].id, 0x7E0);
+        assert_eq!(transport.sent[0].data, vec![0x03, 0x22, 0xF1, 0x90]);
+        assert_eq!(transport.sent[1].id, 0x7E0);
+        assert_eq!(transport.sent[1].data, vec![0x30, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn tester_flow_control_send_failure_is_propagated() {
+        let payload: Vec<u8> = (0..20u8).map(|i| 0xA0 + i).collect();
+        let mut response = vec![0x62, 0xF1, 0x90];
+        response.extend_from_slice(&payload);
+        let mut transport = DelayedCfTransport::new(response);
+        transport.fail_fc_send = true;
+        let mut client = UdsClient::new(&mut transport, SafetyMode::RealReadOnly);
+        let err = client.read_did(0x7E0, 0xF190).unwrap_err();
+        assert!(matches!(err, Error::Io(_)), "{err:?}");
+        drop(client);
+        assert_eq!(transport.fc_frames, 1);
+    }
+
+    #[test]
+    fn single_frame_response_does_not_send_tester_flow_control() {
+        let response = crate::isotp::encode_single_frame(&[0x62, 0xF1, 0x90, 0x01]).unwrap();
+        let mut transport = QueueTransport::new(vec![Frame::standard(0x7E8, response)]);
+        let mut client = UdsClient::new(&mut transport, SafetyMode::RealReadOnly);
+        assert_eq!(client.read_did(0x7E0, 0xF190).unwrap(), vec![0x01]);
+        drop(client);
+        assert_eq!(transport.sent.len(), 1);
+        assert_eq!(
+            transport.sent[0].data,
+            crate::isotp::encode_single_frame(&[0x22, 0xF1, 0x90]).unwrap()
+        );
+    }
+
+    #[test]
+    fn response_id_matching_rules_cover_11bit_29bit_and_fallbacks() {
+        assert!(response_id_matches(0x7DF, 0x7E8));
+        assert!(response_id_matches(0x7DF, 0x7EF));
+        assert!(!response_id_matches(0x7DF, 0x7E7));
+        assert!(!response_id_matches(0x7DF, 0x7F0));
+        assert!(!response_id_matches(0x7DF, 0x123));
+
+        assert!(response_id_matches(0x7E0, 0x7E8));
+        assert!(!response_id_matches(0x7E0, 0x7E9));
+        assert!(response_id_matches(0x720, 0x728));
+        assert!(response_id_matches(0x7F7, 0x7FF));
+
+        assert!(response_id_matches(0x18DA10F1, 0x18DAF110));
+        assert!(!response_id_matches(0x18DA10F1, 0x18DAF111));
+        assert!(!response_id_matches(0x18DA10F1, 0x7E8));
+        assert!(response_id_matches(0x18DAF110, 0x18DA10F1));
+
+        assert!(response_id_matches(0x18DB33F1, 0x18DAF100));
+        assert!(response_id_matches(0x18DB33F1, 0x18DAF1FF));
+        assert!(!response_id_matches(0x18DB33F1, 0x18DAF0FF));
+        assert!(!response_id_matches(0x18DB33F1, 0x18DAF200));
+
+        // Unknown/custom request ids keep the permissive fallback.
+        assert!(response_id_matches(0x7F8, 0x7E8));
+        assert!(response_id_matches(0x1234, 0x5678));
+        assert!(response_id_matches(0x18DB1234, 0x7E8));
+        assert!(response_id_matches(0x1FFF_FFFF, 0x18DAF110));
+    }
+
+    #[test]
+    fn functional_7df_interleaved_responders_keep_separate_reassemblies() {
+        let mut payload_a = vec![0x41, 0x0C];
+        payload_a.extend(0xA1..=0xA8);
+        let mut payload_b = vec![0x41, 0x0C];
+        payload_b.extend(0xB1..=0xB8);
+        assert_eq!(payload_a.len(), 10);
+        assert_eq!(payload_b.len(), 10);
+        let frames_a = crate::isotp::encode_frames(&payload_a).unwrap();
+        let frames_b = crate::isotp::encode_frames(&payload_b).unwrap();
+        assert_eq!(frames_a.len(), 2);
+        assert_eq!(frames_b.len(), 2);
+
+        // Out-of-range functional responders (0x7E7/0x7F0) are noise too.
+        let inbox = vec![
+            Frame::standard(0x7E7, vec![0x03, 0x41, 0x0C, 0x00]),
+            Frame::standard(0x7E8, frames_a[0].clone()),
+            Frame::standard(0x7E9, frames_b[0].clone()),
+            Frame::standard(0x7F0, vec![0x03, 0x41, 0x0C, 0x00]),
+            Frame::standard(0x7E9, frames_b[1].clone()),
+            Frame::standard(0x7E8, frames_a[1].clone()),
+        ];
+        let mut transport = QueueTransport::new(inbox);
+        let mut client = UdsClient::new(&mut transport, SafetyMode::RealReadOnly);
+        let (resp_id, data) = client
+            .request_with_id(0x7DF, &[0x01, 0x0C])
+            .unwrap();
+        drop(client);
+        assert_eq!(resp_id, 0x7E9);
+        assert_eq!(data, payload_b);
+        // Request + one tester FC per First Frame / responder id on the
+        // functional request id.
+        assert_eq!(transport.sent.len(), 3);
+        assert_eq!(transport.sent[0].id, 0x7DF);
+        assert_eq!(
+            transport.sent[0].data,
+            crate::isotp::encode_single_frame(&[0x01, 0x0C]).unwrap()
+        );
+        for fc in &transport.sent[1..] {
+            assert_eq!(fc.id, 0x7DF);
+            assert_eq!(fc.data, vec![0x30, 0x00, 0x00]);
+        }
+    }
+
+    #[test]
+    fn fiat_29bit_filtering_ignores_wrong_ids_and_noise_between_frames() {
+        let payload: Vec<u8> = (0..17u8).map(|i| 0x60 + i).collect();
+        let mut response = vec![0x62, 0xF1, 0x90];
+        response.extend_from_slice(&payload);
+        let frames = crate::isotp::encode_frames(&response).unwrap();
+        assert!(frames.len() > 1);
+        let mut inbox = vec![
+            Frame::standard(0x7E8, vec![0x03, 0x62, 0xF1, 0x90]),
+            Frame::extended(0x18DAF111, vec![0x10, 0x0A, 1, 2, 3, 4, 5, 6]),
+            Frame::for_id(0x18DAF110, frames[0].clone()),
+            Frame::extended(0x18DAF111, vec![0x22, 0xAA]),
+        ];
+        for frame in &frames[1..] {
+            inbox.push(Frame::for_id(0x18DAF110, frame.clone()));
+        }
+        let mut transport = QueueTransport::new(inbox);
+        let mut client = UdsClient::new(&mut transport, SafetyMode::RealReadOnly);
+        let (resp_id, data) = client
+            .request_with_id(0x18DA10F1, &[0x22, 0xF1, 0x90])
+            .unwrap();
+        drop(client);
+        assert_eq!(resp_id, 0x18DAF110);
+        assert_eq!(data, response);
+        assert_eq!(transport.sent.len(), 2);
+        assert!(transport.sent.iter().all(|f| f.extended));
+        assert_eq!(transport.sent[0].id, 0x18DA10F1);
+        assert_eq!(
+            transport.sent[0].data,
+            crate::isotp::encode_single_frame(&[0x22, 0xF1, 0x90]).unwrap()
+        );
+        assert_eq!(transport.sent[1].id, 0x18DA10F1);
+        assert_eq!(transport.sent[1].data, vec![0x30, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn multiframe_request_flow_control_ignores_noise_from_other_ids() {
+        let payload = vec![0x2E, 0xF1, 0x90, 1, 2, 3, 4, 5, 6, 7];
+        let encoded = crate::isotp::encode_frames(&payload).unwrap();
+        assert_eq!(encoded.len(), 2);
+        let inbox = vec![
+            Frame::standard(0x123, vec![0x32, 0, 0]),
+            Frame::standard(0x7E9, vec![0x32, 0, 0]),
+            Frame::standard(0x7E8, vec![0x30, 0, 0]),
+            Frame::standard(0x7E8, vec![0x03, 0x6E, 0xF1, 0x90]),
+        ];
+        let mut transport = QueueTransport::new(inbox);
+        let mut client = UdsClient::new(&mut transport, SafetyMode::Simulation);
+        let data = client.request(0x7E0, &payload).unwrap();
+        assert_eq!(data, vec![0x6E, 0xF1, 0x90]);
+        drop(client);
+        assert_eq!(transport.sent.len(), 2);
+        assert_eq!(transport.sent[0].data, encoded[0]);
+        assert_eq!(transport.sent[1].data, encoded[1]);
+    }
+
+    struct StaleDrainTransport {
+        stale: Option<Frame>,
+        inbox: std::collections::VecDeque<Frame>,
+        sent: Vec<Frame>,
+        drain_calls: usize,
+        drained: Vec<Frame>,
+    }
+
+    impl Transport for StaleDrainTransport {
+        fn send(&mut self, frame: &Frame) -> Result<()> {
+            self.sent.push(frame.clone());
+            if frame.id == 0x7E0 && frame.data == [0x03, 0x22, 0xF1, 0x90] {
+                self.inbox
+                    .push_back(Frame::standard(0x7E8, vec![0x04, 0x62, 0xF1, 0x90, 0xAA]));
+            }
+            Ok(())
+        }
+
+        fn recv(&mut self) -> Result<Option<Frame>> {
+            if let Some(frame) = self.stale.take() {
+                return Ok(Some(frame));
+            }
+            Ok(self.inbox.pop_front())
+        }
+
+        fn drain_rx(&mut self) -> Vec<Frame> {
+            self.drain_calls += 1;
+            let frames: Vec<Frame> = self.stale.take().into_iter().collect();
+            self.drained.extend(frames.iter().cloned());
+            frames
+        }
+    }
+
+    #[test]
+    fn stale_rx_frame_is_drained_before_each_new_request() {
+        let stale = Frame::standard(0x7E8, vec![0x04, 0x62, 0xF1, 0x90, 0xEE]);
+        let mut transport = StaleDrainTransport {
+            stale: Some(stale.clone()),
+            inbox: std::collections::VecDeque::new(),
+            sent: Vec::new(),
+            drain_calls: 0,
+            drained: Vec::new(),
+        };
+        let mut client = UdsClient::new(&mut transport, SafetyMode::RealReadOnly);
+        assert_eq!(client.read_did(0x7E0, 0xF190).unwrap(), vec![0xAA]);
+        assert_eq!(client.read_did(0x7E0, 0xF190).unwrap(), vec![0xAA]);
+        drop(client);
+        assert_eq!(transport.drain_calls, 2);
+        assert_eq!(transport.drained, vec![stale]);
+        assert_eq!(transport.sent.len(), 2);
+    }
+
+    struct MultiFrameRequestTransport {
+        sent: Vec<Frame>,
+        inbox: std::collections::VecDeque<Frame>,
+        drain_calls: usize,
+    }
+
+    impl Transport for MultiFrameRequestTransport {
+        fn send(&mut self, frame: &Frame) -> Result<()> {
+            self.sent.push(frame.clone());
+            match frame.data.first().copied().unwrap_or(0) >> 4 {
+                1 => self
+                    .inbox
+                    .push_back(Frame::standard(0x7E8, vec![0x30, 0x00, 0x00])),
+                2 => self
+                    .inbox
+                    .push_back(Frame::standard(0x7E8, vec![0x03, 0x6E, 0xF1, 0x90])),
+                _ => {}
+            }
+            Ok(())
+        }
+
+        fn recv(&mut self) -> Result<Option<Frame>> {
+            Ok(self.inbox.pop_front())
+        }
+
+        fn drain_rx(&mut self) -> Vec<Frame> {
+            self.drain_calls += 1;
+            self.inbox.drain(..).collect()
+        }
+    }
+
+    #[test]
+    fn multiframe_request_drains_once_before_first_frame_only() {
+        let payload = vec![0x2E, 0xF1, 0x90, 1, 2, 3, 4, 5, 6, 7];
+        let mut transport = MultiFrameRequestTransport {
+            sent: Vec::new(),
+            inbox: std::collections::VecDeque::new(),
+            drain_calls: 0,
+        };
+        let mut client = UdsClient::new(&mut transport, SafetyMode::Simulation);
+        assert_eq!(
+            client.request(0x7E0, &payload).unwrap(),
+            vec![0x6E, 0xF1, 0x90]
+        );
+        drop(client);
+        assert_eq!(transport.drain_calls, 1);
+        assert_eq!(transport.sent.len(), 2);
+        assert_eq!(transport.sent[0].data[0] >> 4, 1);
+        assert_eq!(transport.sent[1].data[0] >> 4, 2);
+    }
+
+    #[test]
+    fn real_mode_security_access_auto_blocks_without_deriver_before_send() {
+        for mode in [
+            SafetyMode::RealWrite,
+            SafetyMode::RealClearDtc,
+            SafetyMode::RealReadOnly,
+        ] {
+            let mut scripted = ScriptedUds::new(vec![]);
+            let err = {
+                let mut client = UdsClient::new(&mut scripted, mode);
+                client.security_access_auto(0x7E0, 0x01).unwrap_err()
+            };
+            match err {
+                Error::Blocked(msg) => {
+                    assert!(msg.contains("explicit verified seed-key deriver"), "{mode:?}: {msg}")
+                }
+                other => panic!("{mode:?}: expected Blocked, got {other:?}"),
+            }
+            assert!(scripted.frames.is_empty(), "{mode:?}: no frame may be sent");
+        }
+    }
+
+    #[test]
+    fn simulation_auto_falls_back_but_real_write_uses_configured_deriver() {
+        let seed = [0x12, 0x34, 0x56, 0x78];
+        let responses = || {
+            vec![
+                vec![0x67, 0x01, seed[0], seed[1], seed[2], seed[3]],
+                vec![0x67, 0x02],
+            ]
+        };
+
+        let mut scripted = ScriptedUds::new(responses());
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            client.security_access_auto(0x7E0, 0x01).unwrap();
+        }
+        assert_eq!(scripted.frames.len(), 2);
+        assert_eq!(scripted.frames[0].data, vec![0x02, 0x27, 0x01]);
+        let key_frame = crate::isotp::decode_single_frame(&scripted.frames[1].data).unwrap();
+        assert_eq!(&key_frame[..2], &[0x27, 0x02]);
+        assert_eq!(&key_frame[2..], sim_key_for_seed(&seed).as_slice());
+
+        // RealWrite runs the battery/RPM preflight before 0x27.
+        let preflight = || vec![
+            vec![0x41, 0x42, 0x31, 0x38], // 12.6 V
+            vec![0x41, 0x0C, 0x00, 0x00], // 0 RPM
+        ];
+        let mut real_responses = preflight();
+        real_responses.extend(responses());
+        let mut scripted = ScriptedUds::new(real_responses);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::RealWrite);
+            client.set_key_deriver(Box::new(sim_key_for_seed));
+            client.security_access_auto(0x7E0, 0x01).unwrap();
+        }
+        assert_eq!(scripted.frames.len(), 4);
+        assert_eq!(scripted.frames[2].data, vec![0x02, 0x27, 0x01]);
+        let key_frame = crate::isotp::decode_single_frame(&scripted.frames[3].data).unwrap();
+        assert_eq!(&key_frame[..2], &[0x27, 0x02]);
+        assert_eq!(&key_frame[2..], sim_key_for_seed(&seed).as_slice());
+    }
+
+    #[test]
+    fn security_access_empty_key_blocks_before_key_frame() {
+        let seed_response = || vec![0x67, 0x01, 0x11, 0x22, 0x33, 0x44];
+
+        // RealWrite auto path with a deriver returning no key (after the
+        // RealWrite PID 0x42/0x0C preflight).
+        let mut scripted = ScriptedUds::new(vec![
+            vec![0x41, 0x42, 0x31, 0x38],
+            vec![0x41, 0x0C, 0x00, 0x00],
+            seed_response(),
+        ]);
+        let err = {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::RealWrite);
+            client.set_key_deriver(Box::new(|_| Vec::new()));
+            client.security_access_auto(0x7E0, 0x01).unwrap_err()
+        };
+        assert!(matches!(err, Error::Blocked(ref msg) if msg.contains("returned no key")), "{err:?}");
+        assert_eq!(scripted.frames.len(), 3);
+        assert_eq!(scripted.frames[2].data, vec![0x02, 0x27, 0x01]);
+        assert!(
+            !scripted
+                .frames
+                .iter()
+                .any(|f| f.data.get(1) == Some(&0x27) && f.data.get(2) == Some(&0x02)),
+            "no key frame may be sent: {:?}",
+            scripted.frames
+        );
+
+        // Explicit closure path too (same guard in security_exchange).
+        let mut scripted = ScriptedUds::new(vec![seed_response()]);
+        let err = {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            client
+                .security_access(0x7E0, 0x01, |_| Vec::new())
+                .unwrap_err()
+        };
+        assert!(matches!(err, Error::Blocked(ref msg) if msg.contains("returned no key")), "{err:?}");
+        assert_eq!(scripted.frames.len(), 1);
+        assert_eq!(scripted.frames[0].data, vec![0x02, 0x27, 0x01]);
+    }
+
+    #[test]
+    fn real_clear_and_readonly_block_direct_security_access_before_send() {
+        for mode in [SafetyMode::RealClearDtc, SafetyMode::RealReadOnly] {
+            let mut scripted = ScriptedUds::new(vec![]);
+            let err = {
+                let mut client = UdsClient::new(&mut scripted, mode);
+                client
+                    .security_access(0x7E0, 0x01, sim_key_for_seed)
+                    .unwrap_err()
+            };
+            assert!(matches!(err, Error::Blocked(_)), "{mode:?}: {err:?}");
+            assert!(scripted.frames.is_empty(), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn real_write_restore_state_without_deriver_fails_closed() {
+        let mut scripted = ScriptedUds::new(vec![
+            vec![0x41, 0x42, 0x31, 0x38],
+            vec![0x41, 0x0C, 0x00, 0x00],
+            vec![0x67, 0x01, 0x12, 0x34, 0x56, 0x78],
+            vec![0x67, 0x02],
+            vec![0x7F, 0x22, 0x33],
+        ]);
+        let err = {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::RealWrite);
+            client
+                .security_access(0x7E0, 0x01, sim_key_for_seed)
+                .unwrap();
+            client.read_did(0x7E0, 0xF190).unwrap_err()
+        };
+        assert!(
+            matches!(err, Error::Blocked(ref msg) if msg.contains("explicit verified seed-key deriver")),
+            "{err:?}"
+        );
+        // Two preflight reads, seed, key and the read that hit NRC 0x33;
+        // restore refused before re-seeding.
+        assert_eq!(scripted.frames.len(), 5);
+    }
+
+    #[test]
+    fn disallowed_service_message_describes_realwrite_scope() {
+        let mut scripted = ScriptedUds::new(vec![]);
+        let err = {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::RealWrite);
+            client.request(0x7E0, &[0x34, 0x00]).unwrap_err()
+        };
+        match err {
+            Error::Blocked(msg) => {
+                assert!(msg.contains("RealWrite only permits reads/clear"), "{msg}");
+                assert!(msg.contains("explicit SecurityAccess 0x27"), "{msg}");
+                assert!(msg.contains("backup-guarded 0x2E"), "{msg}");
+                assert!(msg.contains("snapshot/rollback"), "{msg}");
+            }
+            other => panic!("expected Blocked, got {other:?}"),
+        }
+        assert!(scripted.frames.is_empty());
     }
 }

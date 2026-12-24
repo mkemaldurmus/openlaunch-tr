@@ -1066,6 +1066,16 @@ impl MockTransport {
     }
 
     fn handle(&mut self, frame: &Frame) -> Result<Vec<Frame>> {
+        // Tester-side ISO-TP Flow Control on multi-frame responses is protocol
+        // control traffic, not a UDS request: ignore it without error.
+        if frame
+            .data
+            .first()
+            .copied()
+            .is_some_and(|b| matches!(b, 0x30..=0x32))
+        {
+            return Ok(Vec::new());
+        }
         // Physical requests target a brand ECU by request id; the functional
         // OBD-II id 0x7DF is answered by the primary (engine) ECU.
         let idx = if let Some(idx) = self
