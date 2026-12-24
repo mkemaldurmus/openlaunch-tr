@@ -1,0 +1,12 @@
+{
+  "name": "Oil reset with routine-id echo",
+  "description": "Start the oil-reset routine, save its response, then request its results reusing the routine id bytes spliced from the saved response (${routine[2..4]}).",
+  "brand": "renault",
+  "steps": [
+    {"name": "extended session", "tx": "10 03", "expect": "50 03"},
+    {"name": "request seed", "tx": "27 01", "expect": "67 01 12 34 56 78", "save": "seed"},
+    {"name": "send key", "tx": "27 02 B7 6E F3 22", "expect": "67 02"},
+    {"name": "start oil reset", "tx": "31 01 FF 00", "expect": "71 01 FF 00 01", "save": "routine"},
+    {"name": "routine results (echoed id)", "tx": "31 03 ${routine[2]} ${routine[3]}", "expect": "71 03 FF 00 01"}
+  ]
+}

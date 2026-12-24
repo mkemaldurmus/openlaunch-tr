@@ -20,6 +20,13 @@
 //! [`SafetyMode`] gate is applied to each step: macros containing write
 //! services are blocked in real-vehicle read-only mode before anything reaches
 //! the transport.
+//!
+//! A step with `"save": "name"` stores its (passing) response under that
+//! name; later steps can splice the saved bytes into their request via
+//! `${name}`, `${name[index]}` or `${name[start..end]}` placeholders in
+//! `tx` (whole whitespace-separated tokens, no spaces inside the braces).
+//! Unknown names or out-of-range indexes fail the step before anything is
+//! sent.
 
 use crate::json::{self, Json};
 use crate::transport::{Error, Result, Transport};
@@ -44,7 +51,11 @@ pub struct Macro {
 pub struct MacroStep {
     pub name: String,
     /// Raw request payload (ISO-TP layer is added by the UDS client).
+    /// `None` when `tx_template` is set.
     pub tx: Option<Vec<u8>>,
+    /// Request template containing `${saved}` placeholders, resolved
+    /// against earlier steps' saved responses at run time.
+    pub tx_template: Option<String>,
     /// Optional delay before this step's request (or the whole step when `tx`
     /// is absent).
     pub delay_ms: u64,
@@ -247,12 +258,157 @@ fn hex_digit(b: u8) -> Option<u8> {
     }
 }
 
+/// A `${name}`, `${name[index]}` or `${name[start..end]}` placeholder.
+struct VarRef {
+    name: String,
+    /// Byte range into the saved response (`None` = whole response).
+    range: Option<(usize, Option<usize>)>,
+}
+
+fn parse_var_ref(inner: &str, what: &str) -> Result<VarRef> {
+    let (name, range) = match inner.split_once('[') {
+        Some((name, rest)) => {
+            let idx = rest.strip_suffix(']').ok_or_else(|| {
+                Error::Protocol(format!("bad {what} '${{{inner}}}' (missing ']')"))
+            })?;
+            let range = if let Some((a, b)) = idx.split_once("..") {
+                let start: usize = a.trim().parse().map_err(|_| {
+                    Error::Protocol(format!("bad {what} '${{{inner}}}' (bad range start)"))
+                })?;
+                let end = if b.is_empty() {
+                    None
+                } else {
+                    Some(b.trim().parse::<usize>().map_err(|_| {
+                        Error::Protocol(format!("bad {what} '${{{inner}}}' (bad range end)"))
+                    })?)
+                };
+                Some((start, end))
+            } else {
+                let i: usize = idx.trim().parse().map_err(|_| {
+                    Error::Protocol(format!("bad {what} '${{{inner}}}' (bad index)"))
+                })?;
+                Some((i, Some(i + 1)))
+            };
+            (name, range)
+        }
+        None => (inner, None),
+    };
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(Error::Protocol(format!(
+            "bad {what} '${{{inner}}}' (bad variable name)"
+        )));
+    }
+    Ok(VarRef {
+        name: name.to_string(),
+        range,
+    })
+}
+
+/// Validate a `tx` template: literal tokens must be hex, `${...}` tokens
+/// must be whole whitespace-separated placeholders with valid syntax.
+fn validate_tx_template(template: &str, step: usize, name: &str) -> Result<()> {
+    let err = |msg: String| Error::Protocol(format!("macro step {} ('{name}'): {msg}", step + 1));
+    if template.trim().is_empty() {
+        return Err(err("'tx' template is empty".into()));
+    }
+    for token in template.split_whitespace() {
+        if token.contains("${") {
+            if !token.starts_with("${") || !token.ends_with('}') {
+                return Err(err(format!(
+                    "'tx' placeholder must be a whole token: '{token}'"
+                )));
+            }
+            parse_var_ref(&token[2..token.len() - 1], "tx placeholder")
+                .map_err(|e| err(e.to_string()))?;
+        } else {
+            parse_hex(token, "tx").map_err(|e| err(e.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Raw `tx` template when the JSON value contains `${` placeholders
+/// (string form, or array of strings joined with spaces).
+fn tx_template_of(obj: &[(String, Json)]) -> Option<String> {
+    match get(obj, "tx") {
+        Some(Json::String(s)) if s.contains("${") => Some(s.clone()),
+        Some(Json::Array(items)) => {
+            let parts: Vec<&str> = items.iter().filter_map(Json::as_str).collect();
+            if parts.len() == items.len() && parts.iter().any(|p| p.contains("${")) {
+                Some(parts.join(" "))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Resolve a `tx` template against saved step responses.
+pub fn resolve_tx_template(
+    template: &str,
+    saved: &std::collections::HashMap<String, Vec<u8>>,
+) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut rest = template;
+    while let Some(start) = rest.find("${") {
+        let literal = &rest[..start];
+        if !literal.trim().is_empty() {
+            out.extend_from_slice(&parse_hex(literal, "tx")?);
+        }
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else {
+            return Err(Error::Protocol(format!(
+                "unterminated placeholder in tx template '{template}'"
+            )));
+        };
+        let var = parse_var_ref(&after[..end], "tx placeholder")?;
+        let bytes = saved.get(&var.name).ok_or_else(|| {
+            Error::Protocol(format!(
+                "unknown saved response '{}' referenced in tx template",
+                var.name
+            ))
+        })?;
+        match var.range {
+            None => out.extend_from_slice(bytes),
+            Some((a, b)) => {
+                let b = b.unwrap_or(bytes.len());
+                if a > b || b > bytes.len() {
+                    return Err(Error::Protocol(format!(
+                        "saved response '{}' range [{a}..{b}] out of bounds ({} bytes)",
+                        var.name,
+                        bytes.len()
+                    )));
+                }
+                out.extend_from_slice(&bytes[a..b]);
+            }
+        }
+        rest = &after[end + 1..];
+    }
+    if !rest.trim().is_empty() {
+        out.extend_from_slice(&parse_hex(rest, "tx")?);
+    }
+    Ok(out)
+}
+
 fn parse_step(value: &Json, index: usize) -> Result<MacroStep> {
     let obj = value.as_object().ok_or_else(|| {
         Error::Protocol(format!("macro step {} must be a JSON object", index + 1))
     })?;
     let name = opt_string(obj, "name")?.unwrap_or_else(|| format!("step {}", index + 1));
-    let tx = opt_hex(obj, "tx")?;
+    let tx_template = tx_template_of(obj);
+    if let Some(t) = &tx_template {
+        validate_tx_template(t, index, &name)?;
+    }
+    let tx = if tx_template.is_some() {
+        None
+    } else {
+        opt_hex(obj, "tx")?
+    };
     if tx.as_ref().is_some_and(|t| t.is_empty()) {
         return Err(Error::Protocol(format!(
             "macro step {} ('{name}'): 'tx' is empty",
@@ -298,13 +454,14 @@ fn parse_step(value: &Json, index: usize) -> Result<MacroStep> {
         )));
     }
     let allow_failure = opt_bool(obj, "allow_failure")?;
-    if tx.is_none() && delay_ms == 0 {
+    if tx.is_none() && tx_template.is_none() && delay_ms == 0 {
         return Err(Error::Protocol(format!(
             "macro step {} ('{name}'): needs 'tx' and/or 'delay_ms'",
             index + 1
         )));
     }
     if tx.is_none()
+        && tx_template.is_none()
         && (expect.is_some()
             || expect_prefix.is_some()
             || expect_contains.is_some()
@@ -319,6 +476,7 @@ fn parse_step(value: &Json, index: usize) -> Result<MacroStep> {
     Ok(MacroStep {
         name,
         tx,
+        tx_template,
         delay_ms,
         request_id,
         expect,
@@ -396,33 +554,62 @@ pub fn run_macro<T: Transport>(
     let started = Instant::now();
     let mut results = Vec::with_capacity(macro_def.steps.len());
     let mut all_ok = true;
+    let mut saved: std::collections::HashMap<String, Vec<u8>> =
+        std::collections::HashMap::new();
 
     for (index, step) in macro_def.steps.iter().enumerate() {
         let step_start = Instant::now();
         if step.delay_ms > 0 {
             std::thread::sleep(Duration::from_millis(step.delay_ms));
         }
-        let Some(tx) = &step.tx else {
-            results.push(StepResult {
-                index,
-                name: step.name.clone(),
-                request_id: None,
-                tx: None,
-                response_id: None,
-                response: None,
-                ok: true,
-                error: None,
-                failure_allowed: false,
-                saved_as: None,
-                elapsed_ms: step_start.elapsed().as_millis() as u64,
-            });
-            continue;
-        };
-
         let request_id = step
             .request_id
             .or(macro_def.request_id)
             .unwrap_or(default_request_id);
+        let effective: Result<Option<Vec<u8>>> = match &step.tx_template {
+            Some(t) => resolve_tx_template(t, &saved).map(Some),
+            None => Ok(step.tx.clone()),
+        };
+        let tx = match effective {
+            Ok(Some(tx)) => tx,
+            Ok(None) => {
+                results.push(StepResult {
+                    index,
+                    name: step.name.clone(),
+                    request_id: None,
+                    tx: None,
+                    response_id: None,
+                    response: None,
+                    ok: true,
+                    error: None,
+                    failure_allowed: false,
+                    saved_as: None,
+                    elapsed_ms: step_start.elapsed().as_millis() as u64,
+                });
+                continue;
+            }
+            Err(e) => {
+                all_ok = false;
+                results.push(StepResult {
+                    index,
+                    name: step.name.clone(),
+                    request_id: Some(request_id),
+                    tx: None,
+                    response_id: None,
+                    response: None,
+                    ok: false,
+                    error: Some(e.to_string()),
+                    failure_allowed: step.allow_failure,
+                    saved_as: None,
+                    elapsed_ms: step_start.elapsed().as_millis() as u64,
+                });
+                if !step.allow_failure {
+                    break;
+                }
+                continue;
+            }
+        };
+
         let mut result = StepResult {
             index,
             name: step.name.clone(),
@@ -436,7 +623,7 @@ pub fn run_macro<T: Transport>(
             saved_as: None,
             elapsed_ms: 0,
         };
-        match client.request_with_id(request_id, tx) {
+        match client.request_with_id(request_id, &tx) {
             Ok((response_id, response)) => {
                 result.response_id = Some(response_id);
                 result.response = Some(response.clone());
@@ -445,6 +632,7 @@ pub fn run_macro<T: Transport>(
                         result.ok = true;
                         if let Some(save) = &step.save {
                             result.saved_as = Some(save.clone());
+                            saved.insert(save.clone(), response.clone());
                         }
                     }
                     Err(e) => result.error = Some(e.to_string()),
@@ -621,6 +809,88 @@ mod tests {
         assert!(run.steps[0].failure_allowed);
         assert!(!run.steps[0].ok);
         assert!(run.steps[1].ok);
+    }
+
+    #[test]
+    fn saved_responses_substitute_into_later_tx() {
+        let brand = by_id("renault").unwrap();
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
+        let req = brand.ecus[0].request_id;
+        let m = Macro::parse(
+            r#"{"name":"echo routine id","steps":[
+                {"tx":"10 03","expect":"50 03"},
+                {"tx":"27 01","expect":"67 01 12 34 56 78","save":"seed"},
+                {"tx":"27 02 B7 6E F3 22","expect":"67 02"},
+                {"tx":"31 01 FF 00","expect":"71 01 FF 00 01","save":"routine"},
+                {"tx":"31 03 ${routine[2]} ${routine[3]}","expect":"71 03 FF 00 01"},
+                {"tx":"31 03 ${routine[2..4]}","expect":"71 03 FF 00 01","save":"result"}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(m.steps[4].tx_template.is_some());
+        let run = run_macro(&mut client, &m, req);
+        assert!(run.passed, "steps: {:?}", run.steps);
+        // The trace shows the resolved payload that was actually sent.
+        assert_eq!(
+            run.steps[4].tx.as_deref(),
+            Some(&[0x31, 0x03, 0xFF, 0x00][..])
+        );
+        assert_eq!(run.steps[5].saved_as.as_deref(), Some("result"));
+
+        // Whole-response and open-range substitution.
+        let saved: std::collections::HashMap<String, Vec<u8>> = [
+            (
+                "routine".to_string(),
+                vec![0x71, 0x01, 0xFF, 0x00, 0x01],
+            ),
+            ("seed".to_string(), vec![0x12, 0x34, 0x56, 0x78]),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            resolve_tx_template("31 01 ${routine}", &saved).unwrap(),
+            vec![0x31, 0x01, 0x71, 0x01, 0xFF, 0x00, 0x01]
+        );
+        assert_eq!(
+            resolve_tx_template("27 02 ${seed[1..]}", &saved).unwrap(),
+            vec![0x27, 0x02, 0x34, 0x56, 0x78]
+        );
+        assert!(resolve_tx_template("22 ${nope}", &saved).is_err());
+        assert!(resolve_tx_template("22 ${seed[9]}", &saved).is_err());
+        assert!(resolve_tx_template("22 ${seed[3..2]}", &saved).is_err());
+    }
+
+    #[test]
+    fn unknown_saved_variable_fails_step_without_sending() {
+        let brand = by_id("renault").unwrap();
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
+        let req = brand.ecus[0].request_id;
+        let m = Macro::parse(
+            r#"{"steps":[
+                {"name":"bad ref","tx":"22 ${nope}"},
+                {"name":"skipped","tx":"22 F1 90","expect_prefix":"62 F1 90"}
+            ]}"#,
+        )
+        .unwrap();
+        let run = run_macro(&mut client, &m, req);
+        assert!(!run.passed);
+        assert_eq!(run.steps.len(), 1);
+        assert!(!run.steps[0].ok);
+        assert!(run.steps[0].response.is_none());
+        assert!(
+            run.steps[0]
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("unknown saved response")
+        );
+
+        // Malformed templates are rejected at parse time.
+        assert!(Macro::parse(r#"{"steps":[{"tx":"22 ${seed"}]}"#).is_err());
+        assert!(Macro::parse(r#"{"steps":[{"tx":"22 ${}"}]}"#).is_err());
+        assert!(Macro::parse(r#"{"steps":[{"tx":"22 ${seed[x]}"}]}"#).is_err());
     }
 
     #[test]

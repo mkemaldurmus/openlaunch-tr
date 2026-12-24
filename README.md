@@ -294,9 +294,14 @@ optional trailing `ecu_index`.
 Macros are recorded request/response sequences (from serial or CAN sniffing)
 or hand-written steps. Each step sends one raw payload through ISO-TP and can
 check the response with `expect` (exact), `expect_prefix`, `expect_contains`
-and `expect_min_len`; `save` labels a captured response in the trace,
-`delay_ms` waits (or is a pure delay when `tx` is absent), and
-`allow_failure` continues after a failed step for diagnostic sweeps.
+and `expect_min_len`; `save` captures a passing step's response under a
+name that later steps can splice into their `tx` with `${name}`,
+`${name[index]}` or `${name[start..end]}` placeholders (whole tokens; the
+trace shows the resolved payload actually sent, and unknown names fail
+the step before anything is transmitted — see
+`macros/routine_echo.json`), `delay_ms` waits (or is a pure delay when
+`tx` is absent), and `allow_failure` continues after a failed step for
+diagnostic sweeps.
 
 ```json
 {

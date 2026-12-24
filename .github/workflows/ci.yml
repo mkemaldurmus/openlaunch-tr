@@ -118,6 +118,7 @@ jobs:
           ./target/release/openlaunch-cli obd-freeze renault
           ./target/release/openlaunch-cli obd-info renault
           ./target/release/openlaunch-cli macro renault macros/oil_reset.json
+          ./target/release/openlaunch-cli macro renault macros/routine_echo.json | grep -q '"tx":"31 03 FF 00"'
           ./target/release/openlaunch-cli macro renault macros/coding_write.json
           ./target/release/openlaunch-cli macro renault macros/obd_read.json --mode real
           ./target/release/openlaunch-cli functions renault
