@@ -1208,7 +1208,7 @@ impl OdxDatabase {
             };
             let unit = dop.unit.clone().unwrap_or_default();
             let decoded: Option<(i64, f64, String)> =
-                if data_bit % 8 == 0 && total_bits % 8 == 0 {
+                if data_bit.is_multiple_of(8) && total_bits % 8 == 0 {
                     let def = SignalDef {
                         did,
                         name: &name,

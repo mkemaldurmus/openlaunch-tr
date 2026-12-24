@@ -235,10 +235,6 @@ fn obdb_battery_count(file: &ObdbFile) -> usize {
         .count()
 }
 
-fn json_text_or(value: Option<&Json>, fallback: &str) -> String {
-    value.and_then(Json::as_str).unwrap_or(fallback).to_string()
-}
-
 /// Summary of one Tata Nexon EV TDS20 PID JSON export (`TDS20_<ECU>_Unified_PIDs.json`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NexonEcuSummary {
@@ -1129,11 +1125,13 @@ fn valid_cpp_token(token: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+type CppDefineMap = BTreeMap<String, (String, String)>;
+
 /// Extract simple numeric/identifier `#define` and `constexpr`/`static const`
 /// values plus the file that defined them (first definition wins).
 fn collect_cpp_defines(
     component_dir: &Path,
-) -> Result<(BTreeMap<String, (String, String)>, Vec<PathBuf>)> {
+) -> Result<(CppDefineMap, Vec<PathBuf>)> {
     let mut files = Vec::new();
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         let entries = std::fs::read_dir(dir)
@@ -1157,7 +1155,7 @@ fn collect_cpp_defines(
         Ok(())
     }
     walk(component_dir, &mut files)?;
-    let mut defs: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut defs: CppDefineMap = BTreeMap::new();
     for path in &files {
         let rel = path
             .strip_prefix(component_dir)
@@ -1383,11 +1381,9 @@ impl OvmsPollEntry {
         {
             return true;
         }
-        for opt in [&self.tx_value, &self.rx_value, &self.pid_value] {
-            if let Some(v) = opt {
-                if v.to_ascii_lowercase().contains(lower_query) {
-                    return true;
-                }
+        for v in [&self.tx_value, &self.rx_value, &self.pid_value].into_iter().flatten() {
+            if v.to_ascii_lowercase().contains(lower_query) {
+                return true;
             }
         }
         false
@@ -2216,12 +2212,11 @@ mod tests {
             };
             if meta.file_type().is_dir() {
                 collect_files(&path, out);
-            } else if meta.file_type().is_file() {
+            } else if meta.file_type().is_file()
+                || (meta.file_type().is_symlink()
+                    && std::fs::metadata(&path).is_ok_and(|target| target.is_file()))
+            {
                 out.push(path);
-            } else if meta.file_type().is_symlink() {
-                if std::fs::metadata(&path).is_ok_and(|target| target.is_file()) {
-                    out.push(path);
-                }
             }
         }
     }

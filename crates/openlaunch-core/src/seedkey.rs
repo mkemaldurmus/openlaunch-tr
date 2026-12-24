@@ -313,7 +313,7 @@ pub fn unlock(algo: &str, seed: &[u8], params: &[u8]) -> Option<Vec<u8>> {
                 return None;
             }
             let matrix: Vec<[u8; 4]> = params[..32]
-                .chunks_exact(4)
+                .as_chunks::<4>().0.iter()
                 .map(|row| [row[0], row[1], row[2], row[3]])
                 .collect();
             let idx = &params[32..38];

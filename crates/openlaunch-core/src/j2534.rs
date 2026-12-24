@@ -149,8 +149,8 @@ impl<T: RawJ2534> J2534Client<T> {
     /// CAN/ISO15765 channels only accept the standard baud rates; other
     /// protocols keep their own rates and are not validated here.
     pub fn validate_baud(protocol: u32, baud: u32) -> Result<()> {
-        if protocol == PROTOCOL_CAN || protocol == PROTOCOL_ISO15765 {
-            if !CAN_STANDARD_BAUDS.contains(&baud) {
+        if (protocol == PROTOCOL_CAN || protocol == PROTOCOL_ISO15765)
+            && !CAN_STANDARD_BAUDS.contains(&baud) {
                 return Err(Error::Protocol(format!(
                     "unsupported CAN baud {baud} (supported: {})",
                     CAN_STANDARD_BAUDS
@@ -160,7 +160,6 @@ impl<T: RawJ2534> J2534Client<T> {
                         .join(", ")
                 )));
             }
-        }
         Ok(())
     }
 
@@ -626,6 +625,8 @@ mod tests {
     use crate::transport::SafetyMode;
     use crate::uds::UdsClient;
 
+    type FilterRecord = (u32, Vec<u8>, Vec<u8>, Vec<u8>);
+
     struct FakeJ2534 {
         bus: MockTransport,
         opened: Option<String>,
@@ -633,7 +634,7 @@ mod tests {
         connect_calls: usize,
         written: Vec<Frame>,
         // (filter_type, mask_data, pattern_data, flow_data)
-        filters: Vec<(u32, Vec<u8>, Vec<u8>, Vec<u8>)>,
+        filters: Vec<FilterRecord>,
     }
 
     impl FakeJ2534 {

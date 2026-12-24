@@ -36,13 +36,13 @@ use std::path::{Path, PathBuf};
 // ---------------------------------------------------------------------------
 
 fn decode_utf16(bytes: &[u8], little_endian: bool) -> Result<String> {
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return Err(Error::Protocol(
             "utf-16 text has an odd number of bytes".to_string(),
         ));
     }
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>().0.iter()
         .map(|pair| {
             if little_endian {
                 u16::from_le_bytes([pair[0], pair[1]])
@@ -183,7 +183,7 @@ fn pad_row(mut row: Vec<String>, width: usize) -> Vec<String> {
     row
 }
 
-fn cell<'a>(row: &'a [String], idx: usize) -> &'a str {
+fn cell(row: &[String], idx: usize) -> &str {
     row.get(idx).map(String::as_str).unwrap_or("")
 }
 
@@ -311,11 +311,10 @@ fn sorted_files_with_prefix(dir: &Path, prefix: &str, suffix: &str) -> Result<Ve
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if name.starts_with(prefix) && name.to_ascii_lowercase().ends_with(suffix) {
-            if path.is_file() {
+        if name.starts_with(prefix) && name.to_ascii_lowercase().ends_with(suffix)
+            && path.is_file() {
                 files.push(path);
             }
-        }
     }
     files.sort();
     Ok(files)

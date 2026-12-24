@@ -310,7 +310,7 @@ fn parse_args() -> Result<Parsed> {
                     .chars()
                     .filter(|c| !c.is_whitespace())
                     .collect();
-                if digits.len() % 2 != 0
+                if !digits.len().is_multiple_of(2)
                     || !digits.chars().all(|c| c.is_ascii_hexdigit())
                 {
                     return Err(Error::Protocol(format!(
@@ -393,7 +393,7 @@ enum CliTransport {
     Doip(DoipTransport),
     #[cfg(windows)]
     J2534(openlaunch_core::j2534::J2534Transport<openlaunch_core::j2534::WinJ2534>),
-    Imported(openlaunch_core::ddt4all_ecu::ImportedTransport),
+    Imported(Box<openlaunch_core::ddt4all_ecu::ImportedTransport>),
 }
 
 impl Transport for CliTransport {
@@ -662,9 +662,9 @@ fn open_transport(parsed: &Parsed, brand: &'static BrandProfile) -> Result<CliTr
             let input = std::fs::read_to_string(path)
                 .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
             if let LoadedImported::Ddt4all(db) = load_imported(&input)? {
-                return Ok(CliTransport::Imported(
+                return Ok(CliTransport::Imported(Box::new(
                     openlaunch_core::ddt4all_ecu::ImportedTransport::new(db),
-                ));
+                )));
             }
             // OBDb files keep the built-in simulator transport; their
             // signals are read through it via live-obdb/health.
@@ -727,7 +727,7 @@ fn parse_hex_bytes(args: &[String], pos: usize, what: &str) -> Result<Vec<u8>> {
         .ok_or_else(|| Error::Protocol(format!("missing {what}\n{USAGE}")))?;
     let s = strip_hex(raw);
     let bytes = s.as_bytes();
-    if bytes.is_empty() || bytes.len() % 2 != 0 || !bytes.iter().all(|b| b.is_ascii_hexdigit()) {
+    if bytes.is_empty() || !bytes.len().is_multiple_of(2) || !bytes.iter().all(|b| b.is_ascii_hexdigit()) {
         return Err(Error::Protocol(format!(
             "bad {what} '{raw}' (expected even-length hex, e.g. DEADBEEF)"
         )));
@@ -1005,7 +1005,7 @@ fn decode_wican_hex_bytes(raw: &str) -> Result<Vec<u8>> {
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '_')
         .collect();
-    if cleaned.len() % 2 != 0 || !cleaned.chars().all(|c| c.is_ascii_hexdigit()) {
+    if !cleaned.len().is_multiple_of(2) || !cleaned.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(Error::Protocol(format!(
             "invalid hex bytes '{raw}' (expected even number of hex digits)"
         )));
@@ -1482,9 +1482,9 @@ fn run(parsed: &Parsed) -> Result<String> {
                     ("matches".into(), Json::Array(hits)),
                 ])));
             }
-            return Err(Error::Protocol(format!(
+            Err(Error::Protocol(format!(
                 "unknown delphi action '{action}' (try summary|brand|dtc|wmi|search-did)\n{USAGE}"
-            )));
+            )))
         }
         "dtc-bulk" => {
             let dir = args
@@ -1540,9 +1540,9 @@ fn run(parsed: &Parsed) -> Result<String> {
                     ("results".into(), Json::Array(results)),
                 ])));
             }
-            return Err(Error::Protocol(format!(
+            Err(Error::Protocol(format!(
                 "unknown dtc-bulk action '{action}' (try summary|lookup|search)\n{USAGE}"
-            )));
+            )))
         }
         "wican" => {
             let raw_path = args
@@ -1653,9 +1653,9 @@ fn run(parsed: &Parsed) -> Result<String> {
                     ("value".into(), Json::Number(value)),
                 ])));
             }
-            return Err(Error::Protocol(format!(
+            Err(Error::Protocol(format!(
                 "unknown wican action '{action}' (try summary|search|eval)\n{USAGE}"
-            )));
+            )))
         }
         "pypsadiag" => {
             let dir = args
@@ -1786,9 +1786,9 @@ fn run(parsed: &Parsed) -> Result<String> {
                     ("matches".into(), Json::Array(items)),
                 ])));
             }
-            return Err(Error::Protocol(format!(
+            Err(Error::Protocol(format!(
                 "unknown pypsadiag action '{action}' (try summary|dtc|ecus|tr-search)\n{USAGE}"
-            )));
+            )))
         }
         "bmw-extra" => {
             let root = args
@@ -1944,9 +1944,9 @@ fn run(parsed: &Parsed) -> Result<String> {
                     ("w204_matches".into(), w204_matches),
                 ])));
             }
-            return Err(Error::Protocol(format!(
+            Err(Error::Protocol(format!(
                 "unknown bmw-extra action '{action}' (try bimmercode|ms4x|mb-w203)\n{USAGE}"
-            )));
+            )))
         }
         "renault-wp9" => {
             let root = args
@@ -2068,9 +2068,9 @@ fn run(parsed: &Parsed) -> Result<String> {
                     ("summary".into(), map.summary_json()),
                 ])));
             }
-            return Err(Error::Protocol(format!(
+            Err(Error::Protocol(format!(
                 "unknown renault-wp9 action '{action}' (try spring|k9k|r5|df)\n{USAGE}"
-            )));
+            )))
         }
         "community-sheets" => {
             let root = args
@@ -2154,9 +2154,9 @@ fn run(parsed: &Parsed) -> Result<String> {
                     ("search".into(), search),
                 ])));
             }
-            return Err(Error::Protocol(format!(
+            Err(Error::Protocol(format!(
                 "unknown community-sheets action '{action}' (try gmlan|fiesta|nissan|pids)\n{USAGE}"
-            )));
+            )))
         }
         "obdex" => {
             let path = args
@@ -5574,7 +5574,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                                         value,
                                         esc(r.unit),
                                         esc(&r.text),
-                                        hex(&bytes)
+                                        hex(bytes)
                                     )
                                 }
                                 Err(_) => format!(
@@ -6395,20 +6395,14 @@ fn run(parsed: &Parsed) -> Result<String> {
                     .any(|text| text.to_ascii_lowercase().contains(&filter_lower))
             };
             let mut pids: Vec<Json> = Vec::new();
-            let mut files = 0usize;
-            let mut skipped_files = 0usize;
-            let mut total_pids = 0usize;
             let push_pid = |pids: &mut Vec<Json>, file: &str, pid: &openlaunch_core::equation::TorquePid| {
                 if let Json::Object(mut fields) = pid.to_json() {
                     fields.insert(0, ("file".into(), Json::String(file.to_string())));
                     pids.push(Json::Object(fields));
                 }
             };
-            if meta.is_dir() {
+            let (files, skipped_files, total_pids) = if meta.is_dir() {
                 let scan = openlaunch_core::equation::scan_torque_pid_dir(path)?;
-                files = scan.parsed_files;
-                skipped_files = scan.skipped_files;
-                total_pids = scan.total_rows;
                 for (rel, rows) in &scan.entries {
                     for pid in rows {
                         if matches_filter(pid) {
@@ -6416,18 +6410,18 @@ fn run(parsed: &Parsed) -> Result<String> {
                         }
                     }
                 }
+                (scan.parsed_files, scan.skipped_files, scan.total_rows)
             } else {
                 let input = std::fs::read_to_string(path)
                     .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
                 let rows = openlaunch_core::equation::parse_torque_pid_csv(&input)?;
-                files = 1;
-                total_pids = rows.len();
                 for pid in &rows {
                     if matches_filter(pid) {
                         push_pid(&mut pids, path, pid);
                     }
                 }
-            }
+                (1usize, 0usize, rows.len())
+            };
             Ok(json::stringify(&Json::Object(vec![
                 ("command".into(), Json::String("pid-csv".into())),
                 ("root".into(), Json::String(path.to_string())),
@@ -11142,7 +11136,7 @@ mod tests {
         assert!(out.contains("\"py_files\":3"), "{out}");
         assert!(out.contains("\"fingerprints\":2"), "{out}");
         assert!(out.contains("\"brand\":\"toyota\""), "{out}");
-        assert!(out.contains("\"count\":2") == false, "{out}");
+        assert!(!out.contains("\"count\":2"), "{out}");
         parsed.args = vec![
             "oem-global".into(),
             gl_s.clone(),
@@ -11260,7 +11254,7 @@ mod tests {
             out.contains("\"dtc_exact\":\"Climate Control Pushbutton Circuit Failure\""),
             "{out}"
         );
-        assert!(out.contains("\"count\":0") == false, "{out}");
+        assert!(!out.contains("\"count\":0"), "{out}");
         parsed.args = vec![
             "oem-ford".into(),
             r.clone(),

@@ -12,11 +12,13 @@ use crate::transport::{Error, Frame, Result, SafetyMode, Transport};
 /// single request awaits before giving up.
 pub const MAX_RESPONSE_PENDING: usize = 64;
 
+type KeyDeriver = Box<dyn Fn(&[u8]) -> Vec<u8>>;
+
 pub struct UdsClient<'a, T: Transport> {
     transport: &'a mut T,
     mode: SafetyMode,
     fd_mode: bool,
-    key_deriver: Option<Box<dyn Fn(&[u8]) -> Vec<u8>>>,
+    key_deriver: Option<KeyDeriver>,
     /// Desired non-default session per request id (auto-restored after an
     /// ECU reset / session drop).
     desired_session: Vec<(u32, u8)>,
@@ -62,7 +64,7 @@ impl<'a, T: Transport> UdsClient<'a, T> {
     /// Install the seed→key deriver used by
     /// [`security_access_auto`](Self::security_access_auto)
     /// (e.g. a `crate::seedkey` algorithm with ECU parameters).
-    pub fn set_key_deriver(&mut self, deriver: Box<dyn Fn(&[u8]) -> Vec<u8>>) {
+    pub fn set_key_deriver(&mut self, deriver: KeyDeriver) {
         self.key_deriver = Some(deriver);
     }
 
@@ -160,7 +162,7 @@ impl<'a, T: Transport> UdsClient<'a, T> {
                 let deriver = self.key_deriver.take();
                 let result = match deriver.as_deref() {
                     Some(derive) => self.security_exchange_raw(request_id, level, derive),
-                    None => self.security_exchange_raw(request_id, level, &crate::sim::sim_key_for_seed),
+                    None => self.security_exchange_raw(request_id, level, crate::sim::sim_key_for_seed),
                 };
                 self.key_deriver = deriver;
                 result?;
@@ -390,7 +392,7 @@ impl<'a, T: Transport> UdsClient<'a, T> {
         let result = match deriver.as_deref() {
             Some(derive) => self.security_exchange(request_id, level, derive),
             None => {
-                self.security_exchange(request_id, level, &crate::sim::sim_key_for_seed)
+                self.security_exchange(request_id, level, crate::sim::sim_key_for_seed)
             }
         };
         self.key_deriver = deriver;
@@ -465,7 +467,7 @@ impl<'a, T: Transport> UdsClient<'a, T> {
             return Err(Error::Protocol("unexpected DTC response".into()));
         }
         let mut out = Vec::new();
-        for chunk in data[3..].chunks_exact(4) {
+        for chunk in data[3..].as_chunks::<4>().0 {
             let code = dtc::decode_uds(&chunk[..3])?;
             out.push(DtcRecord {
                 code,
@@ -647,7 +649,7 @@ fn parse_dtc_list(data: &[u8], sub: u8) -> Result<Vec<DtcRecord>> {
         )));
     }
     let mut out = Vec::new();
-    for chunk in data[3..].chunks_exact(4) {
+    for chunk in data[3..].as_chunks::<4>().0 {
         let code = dtc::decode_uds(&chunk[..3])?;
         out.push(DtcRecord {
             code,
@@ -781,7 +783,7 @@ mod tests {
     fn unlock<T: Transport>(client: &mut UdsClient<T>, req: u32) {
         client.diagnostic_session_control(req, SESSION_EXTENDED).unwrap();
         client
-            .security_access(req, 0x01, |seed| sim_key_for_seed(seed))
+            .security_access(req, 0x01, sim_key_for_seed)
             .unwrap();
     }
 
@@ -850,8 +852,7 @@ mod tests {
 
         // An endless stream of pending responses is bounded.
         let pending = vec![0x7F, 0x22, 0x78];
-        let responses = std::iter::repeat(pending)
-            .take(super::MAX_RESPONSE_PENDING + 2)
+        let responses = std::iter::repeat_n(pending, super::MAX_RESPONSE_PENDING + 2)
             .collect::<Vec<_>>();
         let mut scripted = ScriptedUds::new(responses);
         let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
@@ -1027,7 +1028,7 @@ mod tests {
 
         // Correct key unlocks, write persists and reads back.
         client
-            .security_access(req, 0x01, |seed| sim_key_for_seed(seed))
+            .security_access(req, 0x01, sim_key_for_seed)
             .unwrap();
         client
             .write_did(req, WRITABLE_CODING_DID, &[0xDE, 0xAD, 0xBE, 0xEF])

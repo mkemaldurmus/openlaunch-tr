@@ -265,7 +265,7 @@ pub struct ObdbFile {
     pub commands: Vec<ObdbCommand>,
 }
 
-fn jstr<'x>(value: Option<&'x Json>) -> Option<&'x str> {
+fn jstr(value: Option<&Json>) -> Option<&str> {
     value.and_then(Json::as_str)
 }
 
@@ -292,7 +292,7 @@ fn jhex_id(value: Option<&Json>) -> Option<u32> {
 
 fn parse_hex_bytes(text: &str) -> Vec<u8> {
     let digits: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    if digits.is_empty() || digits.len() % 2 != 0 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+    if digits.is_empty() || !digits.len().is_multiple_of(2) || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
         return Vec::new();
     }
     (0..digits.len())
@@ -431,7 +431,7 @@ impl ObdbFile {
     pub fn first_live_command(&self, hdr: Option<u32>) -> Option<&ObdbCommand> {
         self.commands.iter().find(|command| {
             command.did().is_some()
-                && hdr.map_or(true, |h| command.hdr.is_none() || command.hdr == Some(h))
+                && hdr.is_none_or(|h| command.hdr.is_none() || command.hdr == Some(h))
         })
     }
 
@@ -445,7 +445,7 @@ impl ObdbFile {
     ) -> Option<&ObdbCommand> {
         self.commands.iter().find(|command| {
             command.is_live()
-                && hdr.map_or(true, |h| command.hdr.is_none() || command.hdr == Some(h))
+                && hdr.is_none_or(|h| command.hdr.is_none() || command.hdr == Some(h))
                 && (wanted.is_empty()
                     || command.signals.iter().any(|s| {
                         wanted.iter().any(|w| w == &s.id || w == &s.name)

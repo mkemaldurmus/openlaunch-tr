@@ -370,14 +370,14 @@ fn handle_uds(
             }
         }
         0x22 => {
-            if payload.len() < 3 || (payload.len() - 1) % 2 != 0 {
+            if payload.len() < 3 || !(payload.len() - 1).is_multiple_of(2) {
                 nrc(0x22, 0x13)
             } else {
                 // One or more DIDs: answer every record in request order.
                 // Any unknown DID rejects the whole request (0x31).
                 let mut r = vec![0x62];
                 let mut failed = false;
-                for pair in payload[1..].chunks_exact(2) {
+                for pair in payload[1..].as_chunks::<2>().0 {
                     let did = u16::from_be_bytes([pair[0], pair[1]]);
                     match sim_did_value(ecu, brand, did, tick) {
                         Some(value) => {
@@ -844,7 +844,9 @@ fn obd_dtc_pairs(brand: &BrandProfile) -> Result<Vec<u8>> {
 /// engine ECU.
 /// Simulated Mode $06 monitor tests:
 /// `(test_id, [(component_id, (min, max, value))])`.
-pub const SIM_MODE06_TESTS: &[(u8, &[(u8, (f64, f64, f64))])] = &[
+pub type SimMode06Entry = (u8, (f64, f64, f64));
+
+pub const SIM_MODE06_TESTS: &[(u8, &[SimMode06Entry])] = &[
     (
         0x01,
         &[

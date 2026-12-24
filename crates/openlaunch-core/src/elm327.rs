@@ -390,7 +390,7 @@ impl<T: Transport> Elm327Server<T> {
             return self.handle_st(args);
         }
         // Raw CAN frame payload as hex bytes.
-        if upper.len() % 2 != 0 || !upper.chars().all(|c| c.is_ascii_hexdigit()) {
+        if !upper.len().is_multiple_of(2) || !upper.chars().all(|c| c.is_ascii_hexdigit()) {
             return "?".into();
         }
         let data: Vec<u8> = (0..upper.len())
@@ -406,11 +406,8 @@ impl<T: Transport> Elm327Server<T> {
             return format!("CAN ERROR: {e}");
         }
         let mut lines = Vec::new();
-        loop {
-            match self.transport.recv() {
-                Ok(Some(resp)) => lines.push(self.format_frame(&resp)),
-                Ok(None) | Err(_) => break,
-            }
+        while let Ok(Some(resp)) = self.transport.recv() {
+            lines.push(self.format_frame(&resp));
         }
         if lines.is_empty() {
             "NO DATA".into()

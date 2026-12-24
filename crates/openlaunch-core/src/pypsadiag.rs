@@ -65,7 +65,7 @@ fn parse_hex_u32(raw: &str) -> Option<u32> {
 fn is_hex_text(raw: &str) -> bool {
     let s = raw.trim();
     !s.is_empty()
-        && s.len() % 2 == 0
+        && s.len().is_multiple_of(2)
         && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 

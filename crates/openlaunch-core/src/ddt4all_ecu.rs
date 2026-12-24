@@ -217,7 +217,7 @@ fn parse_data_item(el: &Element) -> DataItemDef {
 fn parse_hex_bytes(text: &str) -> Vec<u8> {
     let digits: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     if digits.is_empty()
-        || digits.len() % 2 != 0
+        || !digits.len().is_multiple_of(2)
         || !digits.chars().all(|c| c.is_ascii_hexdigit())
     {
         return Vec::new();
@@ -894,7 +894,7 @@ fn fmt_value(v: f64) -> String {
     s
 }
 
-fn jstr<'x>(value: Option<&'x Json>) -> Option<&'x str> {
+fn jstr(value: Option<&Json>) -> Option<&str> {
     value.and_then(Json::as_str)
 }
 
@@ -1291,12 +1291,12 @@ impl ImportedTransport {
             }
             0x3E => vec![0x7E, payload.get(1).copied().unwrap_or(0)],
             0x22 => {
-                if payload.len() < 3 || (payload.len() - 1) % 2 != 0 {
+                if payload.len() < 3 || !(payload.len() - 1).is_multiple_of(2) {
                     nrc(0x13)
                 } else {
                     let mut resp = vec![0x62];
                     let mut failed = false;
-                    for pair in payload[1..].chunks_exact(2) {
+                    for pair in payload[1..].as_chunks::<2>().0 {
                         let did = u16::from_be_bytes([pair[0], pair[1]]);
                         let found = self
                             .db

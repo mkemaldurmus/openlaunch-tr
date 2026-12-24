@@ -1612,10 +1612,10 @@ pub fn parse_ms_can_wiki(input: &str) -> Result<MsCanWiki> {
                 });
                 continue;
             }
-            if trimmed.starts_with("- ") {
+            if let Some(rest) = trimmed.strip_prefix("- ") {
                 if let Some(byte) = frame.bytes.last_mut() {
                     if byte.label.is_empty() {
-                        byte.label = trimmed[2..].trim().to_string();
+                        byte.label = rest.trim().to_string();
                     } else {
                         byte.details.push(trimmed.to_string());
                     }
@@ -2946,10 +2946,10 @@ pub fn load_w204_dir(dir: &str) -> Result<W204Dataset> {
 }
 
 /// Look up all frames with the given 11/29-bit CAN id across buses.
-pub fn lookup_w204_frame<'a>(
-    dataset: &'a W204Dataset,
+pub fn lookup_w204_frame(
+    dataset: &W204Dataset,
     id: u32,
-) -> Vec<(&'a W204Bus, &'a W204Frame)> {
+) -> Vec<(&W204Bus, &W204Frame)> {
     let mut out = Vec::new();
     for bus in &dataset.buses {
         for frame in bus.lookup_frame(id) {
@@ -3011,16 +3011,13 @@ mod tests {
 
     fn data_root() -> Option<PathBuf> {
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        for candidate in [
+        [
             manifest.join("../../data"),
             PathBuf::from("data"),
             PathBuf::from("../../../data"),
-        ] {
-            if candidate.is_dir() {
-                return Some(candidate);
-            }
-        }
-        None
+        ]
+        .into_iter()
+        .find(|candidate| candidate.is_dir())
     }
 
     fn real_bimmer() -> Option<&'static BimmerCodeDataset> {
@@ -3771,7 +3768,7 @@ mod tests {
         assert!(by_name
             .iter()
             .any(|(bus, frame)| bus.name == "HEADUNIT_BUS" && frame.name == "CONFIG_HU"));
-        assert!(search_w204_frames(&dataset, "ignition switch state", 5).len() >= 1);
+        assert!(!search_w204_frames(&dataset, "ignition switch state", 5).is_empty());
         assert!(search_w204_frames(&dataset, "0x035D", 1).len() == 1);
         assert!(search_w204_frames(&dataset, "   ", 5).is_empty());
         assert!(search_w204_frames(&dataset, "CONFIG_HU", 0).is_empty());

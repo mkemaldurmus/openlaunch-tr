@@ -223,7 +223,7 @@ impl<'a, L: KwpLink> KwpClient<'a, L> {
             return Err(Error::Protocol("short KWP DTC response".into()));
         }
         let mut out = Vec::new();
-        for record in response[2..].chunks_exact(3) {
+        for record in response[2..].as_chunks::<3>().0 {
             out.push(KwpDtc {
                 code: dtc::decode_sae(record[0], record[1]),
                 status: record[2],
@@ -497,7 +497,7 @@ impl<S: std::io::Read + std::io::Write> KwpLink for ElmKwpLink<S> {
         if digits.is_empty() {
             return Err(Error::Timeout);
         }
-        if digits.len() % 2 != 0 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        if !digits.len().is_multiple_of(2) || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(Error::Protocol(format!(
                 "bad ELM KWP response hex: {trimmed:?}"
             )));

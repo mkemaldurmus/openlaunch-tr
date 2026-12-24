@@ -234,14 +234,14 @@ pub fn parse_hex(text: &str, what: &str) -> Result<Vec<u8>> {
         }
         cleaned.push_str(token);
     }
-    if cleaned.is_empty() || cleaned.len() % 2 != 0 {
+    if cleaned.is_empty() || !cleaned.len().is_multiple_of(2) {
         return Err(Error::Protocol(format!(
             "bad {what} '{text}' (expected an even number of hex digits)"
         )));
     }
     let bytes = cleaned.as_bytes();
     let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         let hi = hex_digit(pair[0]).expect("validated hex");
         let lo = hex_digit(pair[1]).expect("validated hex");
         out.push((hi << 4) | lo);

@@ -46,7 +46,7 @@ milestone and keep the numbers honest.
 - **Working loop:** verify previous step (tests + CI + smoke) → TDD red →
   implement → green → simulator smoke → README/CI → commit+push → verify CI on
   both Linux and Windows.
-- `clippy` was installed on 2026-12-24 at the user's request; `rustfmt` is not installed. Run `cargo clippy --workspace --offline --locked --all-targets` (warnings only, no errors).
+- `clippy` was installed on 2026-12-24 at the user's request; `rustfmt` is not installed. `cargo clippy --workspace --offline --locked --all-targets -- -D warnings` is warning-free.
 
 ---
 
@@ -1698,7 +1698,7 @@ gitignored):
 - **`renault_wp9` (wp9-renault-dacia):** Spring 18 ECU / 984 DTC / 16.119 alan / 1.588 test / 33 frame, K9K 4 dosya / 885 satır, R5 E-Tech 25 ECU / 2.761 PID, DF/P 61 satır (59 mapped, 113 OBD token, 54 P-kodu); grounded `simulate_read_did` smoke. CLI `renault-wp9 <data_renault_dir> spring|k9k|r5|df`.
 - **`community_sheets` (wp9-sheets-community):** GMLAN Bible 31 sekme / 1.403 kayıt, Fiesta Mk7 40.879 frame / 32 mesaj, Nissan 11 sekme / 1.591 satır / 237 mesaj ID, Elantra CN7 120 CSV + 139 CSP, GR Yaris 20, MEB 193 PID (174 geçerli DID), Simos 13, e-Up 34 + wiki 23 ECU, Volvo P3 24+24, Tiburon 7 mesaj / 50 sinyal; CLI `community-sheets <data_dir> gmlan|fiesta|nissan|pids`.
 - **Entegrasyon:** `main.rs`'e 7 yeni CLI komutu + `USAGE` + MCP read-only whitelist + `wp9_wave_a_cli_modes` / `wp9_wave_b_cli_modes` (gerçek `data/` smoke dahil); `dtc_resolver.rs`: `ExtraDtcFallbacks` + `resolve_with_fallbacks` (builtin/OBDex/Auto9 sonrası en düşük öncelik: pypsadiag → bimmercode → dtc-bulk, mevcut öncelikler değişmez). Tüm gerçek `data/` CLI smoke'ları doğrulandı.
-- **Doğrulama:** `cargo test --workspace --offline --locked` **451 core + 56 CLI** yeşil; `cargo build --workspace --release --offline --locked` yeşil. `cargo clippy --workspace --offline --locked --all-targets` exit 0 (yalnız uyarılar: 92 konum, hata yok).
+- **Doğrulama:** `cargo test --workspace --offline --locked` **451 core + 56 CLI** yeşil; `cargo build --workspace --release --offline --locked` yeşil. `cargo clippy --workspace --offline --locked --all-targets -- -D warnings` uyarısız geçti (tüm clippy uyarıları giderildi).
 
 ### 12.3 WP9 — Kalıcı Referans Web Siteleri ve Forumlar (İleride Manuel Güncelleme / Yeni Dosya İçin)
 

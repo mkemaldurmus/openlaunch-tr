@@ -427,7 +427,7 @@ mod tests {
         let a1 = lbl.adaptation(1).unwrap();
         assert!(a1.adaptation);
         assert_eq!(a1.text(1), Some("Channel 1 value"));
-        assert!(lbl.block(1).unwrap().adaptation == false);
+        assert!(!lbl.block(1).unwrap().adaptation);
 
         assert_eq!(lbl.redirects.len(), 3);
         assert_eq!(lbl.redirects[0].target, "038-906-019-100.LBL");

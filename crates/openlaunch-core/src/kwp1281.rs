@@ -163,14 +163,14 @@ impl VwFaultCode {
 /// Parse a FaultCodesResponse body: 3-byte records `[hi, lo, status]`;
 /// `0xFFFF` records (no fault sentinel `FF FF 88`) are skipped.
 pub fn parse_fault_codes(body: &[u8]) -> Result<Vec<VwFaultCode>> {
-    if body.len() % 3 != 0 {
+    if !body.len().is_multiple_of(3) {
         return Err(Error::Protocol(format!(
             "KWP1281 fault-code body length {} is not a multiple of 3",
             body.len()
         )));
     }
     let mut out = Vec::new();
-    for chunk in body.chunks_exact(3) {
+    for chunk in body.as_chunks::<3>().0 {
         let number = u16::from_be_bytes([chunk[0], chunk[1]]);
         if number == 0xFFFF {
             continue;
@@ -319,14 +319,14 @@ impl SensorValue {
 
 /// Parse a GroupReadResponse body: 3 bytes per sensor value.
 pub fn parse_group_values(body: &[u8]) -> Result<Vec<SensorValue>> {
-    if body.len() % 3 != 0 {
+    if !body.len().is_multiple_of(3) {
         return Err(Error::Protocol(format!(
             "KWP1281 group body length {} is not a multiple of 3",
             body.len()
         )));
     }
     Ok(body
-        .chunks_exact(3)
+        .as_chunks::<3>().0.iter()
         .map(|c| SensorValue {
             sensor_type: c[0],
             a: c[1],

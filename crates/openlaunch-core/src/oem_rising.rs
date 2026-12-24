@@ -864,12 +864,11 @@ mod tests {
             };
             if meta.file_type().is_dir() {
                 collect_files(&path, out);
-            } else if meta.file_type().is_file() {
+            } else if meta.file_type().is_file()
+                || (meta.file_type().is_symlink()
+                    && std::fs::metadata(&path).is_ok_and(|target| target.is_file()))
+            {
                 out.push(path);
-            } else if meta.file_type().is_symlink() {
-                if std::fs::metadata(&path).is_ok_and(|target| target.is_file()) {
-                    out.push(path);
-                }
             }
         }
     }
@@ -1379,7 +1378,7 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
 
         // GM fixture is a non-empty Auto9Db and already mapped for the `gm`
         // brand, proving the fixture database itself works.
-        assert!(db.len() > 0);
+        assert!(!db.is_empty());
         assert_eq!(
             db.lookup_for_brand("gm", "P0300"),
             Some(("GM", "GM misfire"))

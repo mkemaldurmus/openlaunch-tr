@@ -62,20 +62,20 @@ pub fn encode_frames_fd(data: &[u8]) -> Result<Vec<Vec<u8>>> {
     }
     let mut frames = Vec::new();
     let mut seq: u8 = 1;
-    let rest_start;
-    if data.len() <= 0xFFF {
+    
+    let rest_start = if data.len() <= 0xFFF {
         let len = data.len();
         let mut first = vec![0x10 | ((len >> 8) as u8 & 0x0F), (len & 0xFF) as u8];
         first.extend_from_slice(&data[..62]);
         frames.push(first);
-        rest_start = 62;
+        62
     } else {
         let mut first = vec![0x10, 0x00];
         first.extend_from_slice(&(data.len() as u32).to_be_bytes());
         first.extend_from_slice(&data[..58]);
         frames.push(first);
-        rest_start = 58;
-    }
+        58
+    };
     for chunk in data[rest_start..].chunks(63) {
         let mut cf = vec![0x20 | (seq & 0x0F)];
         cf.extend_from_slice(chunk);

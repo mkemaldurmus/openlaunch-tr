@@ -435,10 +435,12 @@ fn parse_spring_ecus(path: &Path) -> Result<Vec<CanzeSpringEcu>> {
     Ok(ecus)
 }
 
+type CodeDescCounts = (Vec<(String, String)>, usize, usize);
+
 fn parse_code_desc_text(
     file: &str,
     text: &str,
-) -> Result<(Vec<(String, String)>, usize, usize)> {
+) -> Result<CodeDescCounts> {
     let mut entries = Vec::new();
     let mut rows = 0usize;
     let mut skipped = 0usize;
@@ -467,8 +469,7 @@ fn parse_code_desc_text(
                 // quote and retry; genuine unterminated quoted fields still
                 // fail below.
                 let trimmed_end = content.trim_end();
-                if trimmed_end.ends_with('"') {
-                    let without = &trimmed_end[..trimmed_end.len() - 1];
+                if let Some(without) = trimmed_end.strip_suffix('"') {
                     split_csv_line(without.trim_end())
                         .map_err(|_| Error::Protocol(format!("{ctx}: {e}")))?
                 } else {
@@ -1884,11 +1885,13 @@ fn validate_p_code(code: &str, ctx: &str) -> Result<()> {
     Ok(())
 }
 
+type DfObdColumn = (String, Option<String>, Option<String>, Vec<String>);
+
 fn parse_df_obd_column(
     raw: &str,
     df_code: &str,
     ctx: &str,
-) -> Result<(String, Option<String>, Option<String>, Vec<String>)> {
+) -> Result<DfObdColumn> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(Error::Protocol(format!(
@@ -2493,7 +2496,7 @@ mod tests {
             "BATTERY CHARGE CIRCUIT"
         );
         assert!(cat.lookup_dtc("8001").is_some());
-        assert!(cat.lookup_dtc_all("8001").len() >= 1);
+        assert!(!cat.lookup_dtc_all("8001").is_empty());
         assert!(cat.lookup_dtc("NOPE9999").is_none());
         let hits = cat.search_dtcs("airbag driver", 10);
         assert!(!hits.is_empty());

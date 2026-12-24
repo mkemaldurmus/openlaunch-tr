@@ -782,12 +782,11 @@ mod tests {
             };
             if meta.file_type().is_dir() {
                 collect_files(&path, out);
-            } else if meta.file_type().is_file() {
+            } else if meta.file_type().is_file()
+                || (meta.file_type().is_symlink()
+                    && std::fs::metadata(&path).is_ok_and(|target| target.is_file()))
+            {
                 out.push(path);
-            } else if meta.file_type().is_symlink() {
-                if std::fs::metadata(&path).is_ok_and(|target| target.is_file()) {
-                    out.push(path);
-                }
             }
         }
     }

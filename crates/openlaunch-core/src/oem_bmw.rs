@@ -1030,12 +1030,11 @@ mod tests {
             };
             if meta.file_type().is_dir() {
                 collect_files(&path, out);
-            } else if meta.file_type().is_file() {
+            } else if meta.file_type().is_file()
+                || (meta.file_type().is_symlink()
+                    && std::fs::metadata(&path).is_ok_and(|target| target.is_file()))
+            {
                 out.push(path);
-            } else if meta.file_type().is_symlink() {
-                if std::fs::metadata(&path).is_ok_and(|target| target.is_file()) {
-                    out.push(path);
-                }
             }
         }
     }
@@ -1754,7 +1753,7 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
             assert!(!data
                 .search("0xB8, 0x12, 0xF1, 0x3, 0x22, 0x40, 0x0, 0x3A", 0)
                 .is_empty());
-            assert!(data.search("SAF_DIAG_MAX", 0).len() > 0);
+            assert!(!data.search("SAF_DIAG_MAX", 0).is_empty());
             eprintln!(
                 "bimmer smoke: files={} requests={} jobs={} unique_jobs={} uds_0x22={}",
                 data.files.len(),

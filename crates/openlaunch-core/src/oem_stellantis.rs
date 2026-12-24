@@ -2408,8 +2408,6 @@ pub fn parse_multiecuscan_ecus_raw(raw: &str) -> Vec<MultiecuscanEcu> {
                     break;
                 }
             }
-        } else if parts[i].trim().is_empty() && parts[i..].iter().all(|p| p.trim().is_empty()) {
-            break;
         } else {
             break;
         }
@@ -3916,7 +3914,7 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
             assert_eq!(adapters.get("3-PIN").copied(), Some(392));
             let sx4 = data.find_vehicle("Suzuki SX4 2.0 DDiS").unwrap();
             assert_eq!(sx4.ecus.len(), 8);
-            assert!(data.search("PROXI", 0).len() > 0);
+            assert!(!data.search("PROXI", 0).is_empty());
             assert!(!data.vehicles_with_adapter("A3", 0).is_empty());
             assert_eq!(data.search("SX4", 0).len(), 2);
             eprintln!(

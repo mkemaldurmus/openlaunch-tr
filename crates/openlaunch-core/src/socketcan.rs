@@ -94,7 +94,7 @@ const _: () = assert!(std::mem::size_of::<CanFdFrameRaw>() == 72);
 const _: () = assert!(std::mem::size_of::<SockaddrCan>() == 24);
 
 impl CanFdFrameRaw {
-    fn to_frame(&self) -> Option<Frame> {
+    fn to_frame(self) -> Option<Frame> {
         if self.can_id & (CAN_ERR_FLAG | CAN_RTR_FLAG) != 0 {
             return None;
         }
@@ -174,7 +174,7 @@ impl CanFdFrameRaw {
 }
 
 impl CanFrameRaw {
-    fn to_frame(&self) -> Option<Frame> {
+    fn to_frame(self) -> Option<Frame> {
         if self.can_id & (CAN_ERR_FLAG | CAN_RTR_FLAG) != 0 {
             return None;
         }

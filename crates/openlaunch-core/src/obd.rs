@@ -1026,14 +1026,14 @@ impl<'a, T: Transport> ObdClient<'a, T> {
 }
 
 fn decode_dtc_list(bytes: &[u8]) -> Result<Vec<String>> {
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return Err(Error::Protocol(format!(
             "OBD DTC list has odd byte count ({})",
             bytes.len()
         )));
     }
     Ok(bytes
-        .chunks_exact(2)
+        .as_chunks::<2>().0.iter()
         .map(|c| dtc::decode_sae(c[0], c[1]))
         .collect())
 }
@@ -1057,7 +1057,7 @@ fn split_info_records(raw: &[u8], record_len: usize) -> Result<Vec<&[u8]>> {
             }
             return Ok(out);
         }
-        if raw.len() >= 1 + record_len && raw.len() % record_len == 0 && count as usize == raw.len() / record_len {
+        if raw.len() > record_len && raw.len().is_multiple_of(record_len) && count == raw.len() / record_len {
             // Some ECUs omit the count byte but the first byte happens to
             // equal the number of records (only plausible for ASCII '1'..'9').
             let mut out = Vec::new();
@@ -1067,7 +1067,7 @@ fn split_info_records(raw: &[u8], record_len: usize) -> Result<Vec<&[u8]>> {
             return Ok(out);
         }
     }
-    if raw.len() % record_len == 0 {
+    if raw.len().is_multiple_of(record_len) {
         return Ok(raw.chunks_exact(record_len).collect());
     }
     Err(Error::Protocol(format!(

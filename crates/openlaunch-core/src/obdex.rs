@@ -225,8 +225,8 @@ impl ObdexDb {
                         }
                     }
                 }
-                8 => {
-                    if section == Section::Causes && in_label {
+                8
+                    if section == Section::Causes && in_label => {
                         let key = split_key(trimmed);
                         let value = trimmed
                             .split_once(':')
@@ -239,7 +239,6 @@ impl ObdexDb {
                             }
                         }
                     }
-                }
                 _ => {}
             }
         }
@@ -278,9 +277,9 @@ impl ObdexDb {
 
 fn parse_scalar(raw: &str) -> String {
     let s = raw.trim();
-    if s.starts_with('"') {
+    if let Some(stripped) = s.strip_prefix('"') {
         let mut out = String::new();
-        let mut chars = s[1..].chars();
+        let mut chars = stripped.chars();
         while let Some(c) = chars.next() {
             match c {
                 '"' => break,
@@ -310,7 +309,7 @@ fn parse_flow_list(value: &str) -> Vec<String> {
     }
     inner
         .split(',')
-        .map(|item| parse_scalar(item))
+        .map(parse_scalar)
         .filter(|item| !item.is_empty())
         .collect()
 }
