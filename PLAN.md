@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 253 core + 27 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 257 core + 28 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 
@@ -86,6 +86,7 @@ milestone and keep the numbers honest.
 | `obdex.rs` | OBDex enriched YAML importer + lookup (9,533 entries) |
 | `odx.rs` | ODX-D importer: base/ECU variants (parent refs, NOT-INHERITED lists, `flatten_variant`), DATA-OBJECT-PROP (LINEAR + TEXTTABLE compu, units), requests/responses/services, payload builder, `decode_service_response` (TEXTTABLE labels, truncated-response prefix rule), `run_service` guided execution, routine extraction, DTC-DOP descriptions (`dtc_dops`, DTC-REF, linked DOP inheritance with NOT-INHERITED-DTC-SNREFS, cycles error), `parse_dir` (unpacked `.pdx`) + `parse_pdx` (system `unzip`) |
 | `lbl.rs` | VCDS `.lbl` parser (blocks/fields/extra columns, adaptation `A`-blocks, `REDIRECT` lines), `normalize_part_number`, `pattern_matches` (`?`/`*`, suffix vs full PN), `resolve_in_dir` (specific → generic → `XX-addr` fallback, chains ≤10 hops, cycle/missing-target errors) |
+| `x431.rs` | LAUNCH `.x431`/`.dzx` log reader (MIT `ucukertz/x431-to-csv` port): bounds-checked header/table/point-value/record decode, `X431Log` (`columns`/`rows`/`point_values`), `to_csv()` with RFC-4180 quoting, `read_x431_file`; CLI `x431 <file> [max_rows]` |
 
 ### CLI surface (see `USAGE` in `crates/openlaunch-cli/src/main.rs`)
 
@@ -104,7 +105,8 @@ milestone and keep the numbers honest.
 - KWP: `kwp-start`, `kwp-dtc`, `kwp-live`, `kwp-clear`.
 - Imported data: `service-catalog`, `run-file`, `function-file`, `live-file`,
   `obdb`, `live-obdb`, `obdex`, `ddt4all-list`, `ddt4all-ecus`, `ddt4all-ecu`,
-  `ecu-index`, `odx`, `live-odx`, `run-odx`, `lbl <dir> <part_number> [address]`.
+  `ecu-index`, `odx`, `live-odx`, `run-odx`, `lbl <dir> <part_number> [address]`,
+  `x431 <file> [max_rows]`.
 - Macros: `macro` (`macros/{oil_reset,coding_write,obd_read,routine_echo}.json`).
 - DoIP: `doip-info`.
 - Security: `seedkeys`, `seedkey`.
@@ -327,6 +329,17 @@ milestone and keep the numbers honest.
       synthetic record); Mode `0x21` added to the real-mode read allowlist.
 - [x] OBDex YAML importer (9,533 codes) + DTC enrichment + health/HTML guide
       lines.
+- [x] LAUNCH `.x431`/`.dzx` log reader (`x431.rs`, TDD, MIT port of
+      `ucukertz/x431-to-csv` with attribution): header offset at `0x0c`,
+      8 length-prefixed header records, point-value table to EOF, column
+      count (`0x134`/4), two-pass 4-byte column-header index entries at
+      `0x138` (`n. name (unit)`), record block pointer at `0x11c`
+      (`ptr+8` record count, 4-byte cells with index-9 lookup, unknown → 0),
+      rows = `(records_count/4)/column_count`; corrupt/truncated input
+      returns `Error::Protocol` instead of panicking; `to_csv()` quotes
+      commas/quotes/newlines; CLI `x431 <file> [max_rows]` JSON (+ MCP
+      whitelist). Verified with synthetic format fixtures (unit + CI smoke;
+      no real Launch log in repo).
 - [x] ODX variant inheritance + response truncation (odx.rs, TDD): parse
       `<BASE-VARIANT>`/`<ECU-VARIANT>` metadata (`parents`, NOT-INHERITED
       service/DOP lists), `flatten_variant` (ancestors parent-first, own
@@ -402,7 +415,8 @@ In-repo (GPL-3.0, attributed): seed-key algorithm ports in `seedkey.rs`
 (UnlockECU MIT, PSA transform GPL-3.0), ODX fixture structure mirrored from
 odxtools samples (MIT), J2534 constants/struct layout from public J2534-1
 v04.04 headers, filter format cross-checked against MIT-licensed
-`keenanlaws/Python-J2534-Interface`.
+`keenanlaws/Python-J2534-Interface`, and the `.x431`/`.dzx` reader ported
+from `ucukertz/x431-to-csv` (MIT, © 2025 ucukertz).
 
 ### External sources checked (GitHub API, 2026-12-24)
 
@@ -417,6 +431,8 @@ v04.04 headers, filter format cross-checked against MIT-licensed
 | `SenseiIssei/Caruspex` | MIT (per report; not re-verified this session) | — | v0.29.0 Dec 2026 (per report) | concept reference only (no code taken) |
 | `TUMFTM/*` (UDS RE, EV dataset, uds-decoder) | not verified | — | — | research/ideas only |
 | `ludwig-v/arduino-psa-diag` | not verified | — | — | reference only |
+| `ucukertz/x431-to-csv` | MIT (LICENSE © 2025 ucukertz) | small (Go) | 2026-09-29 | ported reader logic (`x431.rs`, `.x431`/`.dzx`) with attribution |
+| `Automotive-9/dtc-codes` (+ GitLab `GhostTypes/dtc-codes`) | **none** (`license: null`; no LICENSE file at GitHub or GitLab, README has no terms) | ~470 KB | moved 2026-11-20 | **blocked — all rights reserved, do not import** |
 | `ludwig-v/psa-seedkey-algorithm` | GPL-3.0 (verified earlier) | — | — | ported (PSA transform + key table) |
 
 ---
@@ -459,11 +475,6 @@ v04.04 headers, filter format cross-checked against MIT-licensed
      (needs a real FTDI KKL 409.1 adapter to validate; simulator is done).
    - ODX-D depth is complete: TEXTTABLE compu, variant inheritance +
      truncation, `.pdx`/dir reading and DTC-DOP descriptions are done.
-3. **`.x431`/`.dzx` log importer** (medium; license cleared → MIT)
-   - Port the MIT `ucukertz/x431-to-csv` reader logic into a std-only
-     `x431.rs` with attribution (header/channel table + binary records), CLI
-     `x431 <file>` JSON summary/samples, fixture tests, no transport path.
-
 ### P1 — hardware validation (blocked until adapter/DLL/vehicle exists)
 - Run `--elm /dev/ttyUSB0@115200` against a real vLinker FS/OBDLink adapter;
   confirm `ATSP6`/`STP33`/`STP53` HS/MS switching and K-line (`ATSP3/5/6`).
@@ -525,11 +536,11 @@ evaluator, the read-only DBC decoder, the UDS robustness work (NRC 0x78
 pending, session/SecurityAccess restore after reset), the 3-tier DTC
 resolver, the hidden-signal correlation tool, ODX variant inheritance /
 truncation, the nine TR DTC batches (929 builtin codes), the VCDS
-`.lbl` parser with `REDIRECT` chains, ODX DTC-DOP descriptions and the
-read-only MCP endpoint (`POST /mcp`, whitelist + activity log) are done.
-Next from §9/P0: **another TR DTC batch**, or the now MIT-licensed `.x431`/`.dzx`
-log importer (port with attribution; Automotive-9 data stays blocked —
-no license anywhere, do not import); each with TDD red → green,
+`.lbl` parser with `REDIRECT` chains, ODX DTC-DOP descriptions, the
+read-only MCP endpoint (`POST /mcp`, whitelist + activity log) and the
+std-only `.x431`/`.dzx` log reader (`x431.rs` + CLI `x431`) are done. Next
+from §9/P0: **another TR DTC batch** (tenth batch; Automotive-9 data stays
+blocked — no license anywhere, do not import); each with TDD red → green,
 simulator/fixture smoke, README + CI updates, commit+push, and both-OS
 CI verification. Everything P1 waits on physical hardware.
 
@@ -568,6 +579,6 @@ was downloaded this session.
 | Faz 5: Deterministic hidden-signal byte correlation tool | ✅ done | `correlate.rs` + CLI `correlate` (Pearson r ranking across logs; verified on real CLI logs) |
 | Faz 5: Torque equation evaluator | ✅ done | `equation.rs` + CLI `obd-eval` (A–D, hex, bitwise/shift, guards) |
 | Faz 5: Minimal DBC reader (read-only, no TX) | ✅ done | `dbc.rs` + CLI `dbc` summary/decode; no transport path |
-| Faz 5: `.x431`/`.dzx` log import | 🟡 license cleared, importer open | checked 2026-12-24: reference `ucukertz/x431-to-csv` is MIT (LICENSE © 2025 ucukertz; supports `.x431` and `.dzx`; reads channel count at 0x134 and header/records — port with attribution); std-only reader still to implement |
+| Faz 5: `.x431`/`.dzx` log import | ✅ done | checked 2026-12-24: `ucukertz/x431-to-csv` is MIT (LICENSE © 2025 ucukertz); std-only port with attribution in `x431.rs` (bounds-checked header/point-table/record decode, `to_csv()` quoting, `Error::Protocol` on corrupt input), CLI `x431 <file> [max_rows]` JSON (+ MCP whitelist), fixture tests + CI smoke (no real Launch log in repo) |
 | Faz 5: MCP HTTP/JSON-RPC endpoint on the web server | ✅ done | `POST /mcp`: initialize/ping/tools/list/tools/call (`openlaunch` args whitelist, `dtc_lookup`); forced RealReadOnly, blocked `--mode`/`--html`/`--unsafe-write`, optional `OPENLAUNCH_MCP_LOG` activity JSONL; CLI tests + curl smoke |
 | Faz 5: copyright hygiene (no closed OEM containers e.g. SMR) | ✅ policy | do not parse OEM containers; nothing embedded |

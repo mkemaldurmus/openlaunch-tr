@@ -849,6 +849,33 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- lbl path/to/labels "03G 906 
 cargo run -p openlaunch-cli --bin openlaunch-cli -- lbl path/to/labels "1J0 919 837 B" 17
 ```
 
+### LAUNCH `.x431`/`.dzx` log reader
+
+`x431.rs` reads LAUNCH diagnostic log files (`.x431`/`.dzx`) — a std-only
+port of the MIT-licensed `ucukertz/x431-to-csv` reader (Copyright © 2025
+ucukertz, MIT; attribution in the module). It follows the same binary
+layout: u32 table offset at `0x0c` (relative to `0x10`), eight
+length-prefixed header records, length-prefixed point-value strings to
+EOF, column count at `0x134` (byte / 4), two passes of 4-byte column-header
+index entries at `0x138` (`n. name (unit)`), and a record block pointed to
+by the u16 at `0x11c` (`ptr + 8`: u32 record count; cells follow as 4-byte
+entries with u16 point-value index `index - 9`, unknown → `0`; rows =
+`(records_count / 4) / column_count`). Unlike the reference tool,
+truncated/corrupt files return `Error::Protocol` instead of panicking.
+
+`X431Log { column_count, columns, point_values, rows }` exposes the decoded
+log; `to_csv()` renders RFC-4180-style CSV (comma/quote/newline fields
+quoted). `x431 <file> [max_rows]` emits JSON (`columns`, `rows`, `total_rows`,
+`column_count`, `point_count`; optional `max_rows` trims returned rows) and
+is also exposed through the read-only MCP whitelist. Verified with synthetic
+fixtures built from the format (unit tests + CI smoke), not a real Launch
+log (none in the repo).
+
+```sh
+cargo run -p openlaunch-cli --bin openlaunch-cli -- x431 path/to/log.x431
+cargo run -p openlaunch-cli --bin openlaunch-cli -- x431 path/to/log.dzx 20
+```
+
 ### 3-tier DTC resolver (brand → corporate family → generic)
 
 `dtc_resolver.rs` resolves a DTC description in three tiers and always
@@ -1013,7 +1040,8 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- service-catalog path/to/data
 GPL-3.0 (see `LICENSE`). External reference data/code (ddt4all projects
 database, OBDb signal definitions, seed-key algorithms) is used under its
 own upstream license with attribution when imported; see the importer
-modules for provenance notes.
+modules for provenance notes. `x431.rs` ports the `.x431`/`.dzx` reader
+from `ucukertz/x431-to-csv` (MIT, Copyright © 2025 ucukertz).
 
 ## CI
 

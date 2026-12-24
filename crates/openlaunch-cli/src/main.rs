@@ -109,6 +109,7 @@ flags:\n\
   obdex <path> [code]    look up one OBDex entry, or summarize the database\n\
   odx <file|dir|pdx> [variant]                       summarize an ODX-D database or a flattened variant (inheritance/exclusions)\n\
   lbl <labels_dir> <part_number> [address]           resolve a VCDS .lbl label file (REDIRECT chains, blocks/fields)\n\
+  x431 <file.x431|file.dzx> [max_rows]               read a LAUNCH .x431/.dzx diagnostic log (columns + decoded rows)\n\
   live-odx <file> <brand> <ecu_index> [service] [samples]  live-read ODX service signals via batch 0x22\n\
   run-odx <file> <brand> <ecu_index> <service> [start|stop|results|template]  execute an ODX service guided\n\
   --iso9141              KWP commands speak ISO 9141-2 (ATSP3 / sim iso9141 mode)\n\
@@ -4026,6 +4027,47 @@ fn run(parsed: &Parsed) -> Result<String> {
                 redirects.join(",")
             ))
         }
+        "x431" => {
+            let path = args.get(1).ok_or_else(|| {
+                Error::Protocol(format!("missing .x431/.dzx file path\n{USAGE}"))
+            })?;
+            let max_rows = match args.get(2) {
+                Some(raw) => Some(raw.parse::<usize>().map_err(|_| {
+                    Error::Protocol(format!(
+                        "bad max_rows '{raw}' (expected non-negative integer)"
+                    ))
+                })?),
+                None => None,
+            };
+            let log = openlaunch_core::x431::read_x431_file(path)?;
+            let limit = max_rows.unwrap_or(log.rows.len()).min(log.rows.len());
+            let columns: Vec<String> = log
+                .columns
+                .iter()
+                .map(|c| format!("\"{}\"", esc(c)))
+                .collect();
+            let rows: Vec<String> = log
+                .rows
+                .iter()
+                .take(limit)
+                .map(|row| {
+                    let cells: Vec<String> = row
+                        .iter()
+                        .map(|cell| format!("\"{}\"", esc(cell)))
+                        .collect();
+                    format!("[{}]", cells.join(","))
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"x431\",\"file\":\"{}\",\"column_count\":{},\"total_rows\":{},\"point_count\":{},\"columns\":[{}],\"rows\":[{}]}}",
+                esc(path),
+                log.column_count,
+                log.rows.len(),
+                log.point_values.len(),
+                columns.join(","),
+                rows.join(",")
+            ))
+        }
         "live-odx" => {
             let path = args
                 .get(1)
@@ -4733,6 +4775,7 @@ const MCP_READ_ONLY_COMMANDS: &[&str] = &[
     "obdex",
     "obdb",
     "lbl",
+    "x431",
     "kwp1281-ident",
     "kwp1281-dtc",
     "kwp1281-live",
@@ -5657,6 +5700,88 @@ mod tests {
         parsed.args = vec!["lbl".into(), d.clone(), "999 999 999 ZZ".into()];
         assert!(run(&parsed).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn x431_cli_parses_log_and_limits_rows() {
+        fn put_u16(buf: &mut [u8], off: usize, v: u16) {
+            buf[off..off + 2].copy_from_slice(&v.to_le_bytes());
+        }
+        fn put_u32(buf: &mut [u8], off: usize, v: u32) {
+            buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        let point_values = [
+            "Engine Speed",
+            "Coolant Temp",
+            "Engine RPM",
+            "Coolant °C",
+            "780",
+            "90",
+            "1450",
+            "92",
+        ];
+        let mut buf = vec![0u8; 0x310];
+        put_u32(&mut buf, 0x0c, 0x2f0);
+        put_u16(&mut buf, 0x11c, 0x200);
+        buf[0x134] = 8;
+        for (i, idx) in [9u16, 10, 11, 12].iter().enumerate() {
+            put_u16(&mut buf, 0x138 + i * 4, *idx);
+        }
+        put_u32(&mut buf, 0x208, 16);
+        for (i, idx) in [13u16, 14, 15, 16].iter().enumerate() {
+            put_u16(&mut buf, 0x210 + i * 4, *idx);
+        }
+        for i in 0..8 {
+            put_u16(&mut buf, 0x300 + i * 2, 2);
+        }
+        let mut pos = 0x310usize;
+        buf.resize(
+            pos + point_values.iter().map(|pv| pv.len() + 3).sum::<usize>(),
+            0,
+        );
+        for pv in point_values {
+            let len = pv.len() + 3;
+            put_u16(&mut buf, pos, len as u16);
+            buf[pos + 2..pos + 2 + pv.len()].copy_from_slice(pv.as_bytes());
+            buf[pos + 2 + pv.len()] = 0;
+            pos += len;
+        }
+        buf.truncate(pos);
+        let path = std::env::temp_dir().join(format!(
+            "openlaunch-cli-x431-{}.dzx",
+            std::process::id()
+        ));
+        std::fs::write(&path, &buf).unwrap();
+        let p = path.to_string_lossy().to_string();
+
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec!["x431".into(), p.clone()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"command\":\"x431\""), "{out}");
+        assert!(out.contains("\"column_count\":2"), "{out}");
+        assert!(out.contains("\"total_rows\":2"), "{out}");
+        assert!(out.contains("\"point_count\":8"), "{out}");
+        assert!(
+            out.contains("\"columns\":[\"Num\",\"1. Engine Speed (Engine RPM)\",\"2. Coolant Temp (Coolant °C)\"]"),
+            "{out}"
+        );
+        assert!(
+            out.contains("\"rows\":[[\"1\",\"780\",\"90\"],[\"2\",\"1450\",\"92\"]]"),
+            "{out}"
+        );
+
+        // Optional row limit trims returned samples but keeps total_rows.
+        parsed.args = vec!["x431".into(), p.clone(), "1".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"total_rows\":2"), "{out}");
+        assert!(out.contains("\"rows\":[[\"1\",\"780\",\"90\"]]"), "{out}");
+
+        // Corrupt file and missing argument error.
+        std::fs::write(&path, b"short").unwrap();
+        assert!(run(&parsed).is_err());
+        parsed.args = vec!["x431".into()];
+        assert!(run(&parsed).is_err());
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

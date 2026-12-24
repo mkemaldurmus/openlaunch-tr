@@ -35,3 +35,4 @@ pub mod transport;
 pub mod uds;
 pub mod vin;
 pub mod xml;
+pub mod x431;

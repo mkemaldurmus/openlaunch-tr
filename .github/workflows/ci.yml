@@ -150,6 +150,31 @@ jobs:
           mkdir -p /tmp/lbl-fixture && printf '%s\n' '001,0,Base' '001,1,Engine Speed,(G28),Range: 0...6800 RPM' 'REDIRECT,038-906-019-130.LBL,BH,BP ; ASZ' > /tmp/lbl-fixture/038-906-019.LBL && printf '%s\n' '001,0,ASZ 130HP' 'A001,0,Adapt' 'A001,1,Injection Quantity' > /tmp/lbl-fixture/038-906-019-130.LBL
           ./target/release/openlaunch-cli lbl /tmp/lbl-fixture "038 906 019 BH" | grep -q '"file":"038-906-019-130.LBL"'
           ./target/release/openlaunch-cli lbl /tmp/lbl-fixture "038 906 019 BH" | grep -q '"adaptation":true'
+          python3 - <<'PY'
+          import struct
+          b = bytearray(0x310)
+          struct.pack_into('<I', b, 0x0c, 0x2f0)
+          struct.pack_into('<H', b, 0x11c, 0x200)
+          b[0x134] = 8
+          for i, v in enumerate([9, 10, 11, 12]):
+              struct.pack_into('<H', b, 0x138 + i * 4, v)
+          struct.pack_into('<I', b, 0x208, 16)
+          for i, v in enumerate([13, 14, 15, 16]):
+              struct.pack_into('<H', b, 0x210 + i * 4, v)
+          for i in range(8):
+              struct.pack_into('<H', b, 0x300 + i * 2, 2)
+          pos = 0x310
+          for pv in ['Engine Speed', 'Coolant Temp', 'Engine RPM', 'Coolant °C', '780', '90', '1450', '92']:
+              data = pv.encode()
+              length = len(data) + 3
+              b.extend(bytes(length))
+              struct.pack_into('<H', b, pos, length)
+              b[pos + 2:pos + 2 + len(data)] = data
+              pos += length
+          open('/tmp/x431-fixture.dzx', 'wb').write(b)
+          PY
+          ./target/release/openlaunch-cli x431 /tmp/x431-fixture.dzx | grep -q '"rows":\[\["1","780","90"\],\["2","1450","92"\]\]'
+          ./target/release/openlaunch-cli x431 /tmp/x431-fixture.dzx 1 | grep -q '"rows":\[\["1","780","90"\]\]'
           ./target/release/openlaunch-cli seedkeys | grep -q '"id":"powertrain"'
           ./target/release/openlaunch-cli seedkey vw-sa2 1a1b1c1d 6802814993a55a55aa4a05878105952668058249845aa5aa558703f7806a4c | grep -q '6A 37 F0 2E'
           ./target/release/openlaunch-cli seedkey vw-sa2 a04eb1ed 6802814A10680493080820094A05872212195482499307122011824A058703112010824A0181494C | grep -q '3C 78 76 D8'
