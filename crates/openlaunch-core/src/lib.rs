@@ -24,6 +24,7 @@ pub mod kwp;
 pub mod kwp1281;
 pub mod lbl;
 pub mod macro_runner;
+pub mod manuals_kb;
 pub mod seedkey;
 pub mod obd;
 pub mod obdb;
