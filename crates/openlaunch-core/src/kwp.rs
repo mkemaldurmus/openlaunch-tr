@@ -13,6 +13,9 @@
 //! real K-line/ELM adapter plugs in behind the same trait later). The
 //! [`SafetyMode`] gate is KWP-specific: real mode allows
 //! StartCommunication/ReadDTC/ReadData/TesterPresent and blocks writes.
+//! `RealClearDtc` additionally allows ClearDTC (`0x14`); `RealWrite` stays
+//! fail-closed on KWP (no backup/snapshot support), so it permits the same
+//! read + clear set and blocks SecurityAccess/WriteData/RoutineControl.
 
 pub use crate::edc15;
 
@@ -34,9 +37,9 @@ pub fn kwp_allows(mode: SafetyMode, sid: u8) -> bool {
         SafetyMode::Simulation => true,
         SafetyMode::RealReadOnly => matches!(sid, 0x10 | 0x18 | 0x21 | 0x3E),
         SafetyMode::RealClearDtc => matches!(sid, 0x10 | 0x14 | 0x18 | 0x21 | 0x3E),
-        SafetyMode::RealWrite => {
-            matches!(sid, 0x10 | 0x14 | 0x18 | 0x21 | 0x27 | 0x2E | 0x31 | 0x3E)
-        }
+        // KWP has no pre-write backup/snapshot support, so RealWrite stays
+        // fail-closed: reads + ClearDTC only (0x27/0x2E/0x31 stay blocked).
+        SafetyMode::RealWrite => matches!(sid, 0x10 | 0x14 | 0x18 | 0x21 | 0x3E),
     }
 }
 
@@ -411,27 +414,30 @@ impl KwpLink for KwpSimLink {
     }
 }
 
-/// Real K-line adapter: an ELM327/STN speaking KWP2000 (protocol 5 =
-/// 5-baud init, 6 = fast init). The adapter sends only the data payload
-/// as hex; the ELM builds the header/checksum itself (`ATH0` keeps
-/// responses payload-only) and terminates output with the `>` prompt.
-/// Verified against a fake ELM in tests; no physical adapter was used.
-/// ELM327 K-line protocol selection (`ATSPn`).
+/// Real K-line adapter: an ELM327/STN speaking KWP2000/ISO 9141-2. The
+/// adapter sends only the data payload as hex; the ELM builds the
+/// header/checksum itself (`ATH0` keeps responses payload-only) and
+/// terminates output with the `>` prompt. Verified against a fake ELM in
+/// tests; no physical adapter was used.
+///
+/// ELM327 K-line protocol selection (`ATSPn`) per the ELM327 datasheet:
+/// 3 = ISO 9141-2, 4 = ISO 14230 KWP2000 5-baud init, 5 = ISO 14230
+/// KWP2000 fast init.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ElmKwpProtocol {
-    /// KWP2000 with fast initialization (ATSP6, default).
+    /// KWP2000 (ISO 14230) with fast initialization (`ATSP5`).
     KwpFastInit,
-    /// KWP2000 with 5-baud initialization (ATSP5).
+    /// KWP2000 (ISO 14230) with 5-baud initialization (`ATSP4`).
     Kwp5Baud,
-    /// ISO 9141-2 with 5-baud initialization (ATSP3).
+    /// ISO 9141-2 K-Line (`ATSP3`).
     Iso9141,
 }
 
 impl ElmKwpProtocol {
     fn at_command(self) -> &'static str {
         match self {
-            ElmKwpProtocol::KwpFastInit => "ATSP6",
-            ElmKwpProtocol::Kwp5Baud => "ATSP5",
+            ElmKwpProtocol::KwpFastInit => "ATSP5",
+            ElmKwpProtocol::Kwp5Baud => "ATSP4",
             ElmKwpProtocol::Iso9141 => "ATSP3",
         }
     }
@@ -482,7 +488,8 @@ impl<S: std::io::Read + std::io::Write> ElmKwpLink<S> {
     }
 
     /// Initialize the adapter: echo off, LF off, protocol select
-    /// (ATSP6/5/3), headers off, header destination = ECU.
+    /// (ATSP3 ISO 9141-2 / ATSP4 KWP 5-baud / ATSP5 KWP fast init),
+    /// headers off, header destination = ECU.
     pub fn init(&mut self) -> Result<()> {
         self.at_command("ATE0")?;
         self.at_command("ATL0")?;
@@ -627,12 +634,105 @@ mod tests {
             assert!(!kwp_allows(SafetyMode::RealReadOnly, sid), "0x{sid:02X}");
             assert!(kwp_allows(SafetyMode::Simulation, sid));
         }
-        // RealClearDtc unlocks only 0x14; RealWrite adds write services.
+        // RealClearDtc unlocks only 0x14; RealWrite stays fail-closed on KWP
+        // (reads + clear only): 0x2E/0x27/0x31 stay blocked.
         assert!(kwp_allows(SafetyMode::RealClearDtc, 0x14));
         assert!(!kwp_allows(SafetyMode::RealClearDtc, 0x2E));
-        assert!(kwp_allows(SafetyMode::RealWrite, 0x14));
-        assert!(kwp_allows(SafetyMode::RealWrite, 0x2E));
-        assert!(kwp_allows(SafetyMode::RealWrite, 0x27));
+        assert!(!kwp_allows(SafetyMode::RealClearDtc, 0x27));
+        assert!(!kwp_allows(SafetyMode::RealClearDtc, 0x31));
+        for sid in [0x10, 0x14, 0x18, 0x21, 0x3E] {
+            assert!(kwp_allows(SafetyMode::RealWrite, sid), "0x{sid:02X}");
+        }
+        for sid in [0x27, 0x2E, 0x31] {
+            assert!(!kwp_allows(SafetyMode::RealWrite, sid), "0x{sid:02X}");
+        }
+    }
+
+    /// Minimal in-memory ELM327 AT-command responder for init tests:
+    /// records every CR-terminated command and answers each with `OK\r>`.
+    struct FakeAtStream {
+        captured: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        line: Vec<u8>,
+        rx: std::collections::VecDeque<u8>,
+    }
+
+    impl FakeAtStream {
+        fn new(captured: std::sync::Arc<std::sync::Mutex<Vec<String>>>) -> Self {
+            FakeAtStream {
+                captured,
+                line: Vec::new(),
+                rx: std::collections::VecDeque::new(),
+            }
+        }
+    }
+
+    impl std::io::Write for FakeAtStream {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            for &b in buf {
+                if b == b'\r' {
+                    let cmd = String::from_utf8_lossy(&self.line).into_owned();
+                    self.line.clear();
+                    self.captured.lock().unwrap().push(cmd);
+                    self.rx.extend(b"OK\r>");
+                } else {
+                    self.line.push(b);
+                }
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl std::io::Read for FakeAtStream {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.rx.is_empty() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "no queued ELM response",
+                ));
+            }
+            let mut n = 0;
+            while n < buf.len() {
+                match self.rx.pop_front() {
+                    Some(b) => {
+                        buf[n] = b;
+                        n += 1;
+                    }
+                    None => break,
+                }
+            }
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn elm_kwp_link_init_selects_datasheet_protocols() {
+        for (protocol, expected, forbidden) in [
+            (ElmKwpProtocol::Iso9141, "ATSP3", ["ATSP4", "ATSP5"]),
+            (ElmKwpProtocol::Kwp5Baud, "ATSP4", ["ATSP3", "ATSP5"]),
+            (ElmKwpProtocol::KwpFastInit, "ATSP5", ["ATSP3", "ATSP4"]),
+        ] {
+            assert_eq!(protocol.at_command(), expected);
+            let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let stream = FakeAtStream::new(captured.clone());
+            let mut link = ElmKwpLink::with_protocol(
+                stream,
+                TESTER_ADDRESS,
+                DEFAULT_ECU_ADDRESS,
+                protocol,
+            );
+            link.init().unwrap();
+            let cmds = captured.lock().unwrap().clone();
+            assert!(cmds.iter().any(|c| c == expected), "{cmds:?}");
+            for bad in forbidden {
+                assert!(!cmds.iter().any(|c| c == bad), "{cmds:?}");
+            }
+            assert!(cmds.iter().any(|c| c == "ATSH33"), "{cmds:?}");
+            assert!(!cmds.iter().any(|c| c == "ATSP6"), "{cmds:?}");
+        }
     }
 
     #[test]
@@ -806,7 +906,12 @@ mod tests {
         link.init().unwrap();
         let cmds = captured.lock().unwrap().clone();
         assert!(cmds.iter().any(|c| c == "ATSP3"), "{cmds:?}");
-        assert!(!cmds.iter().any(|c| c == "ATSP5" || c == "ATSP6"), "{cmds:?}");
+        assert!(
+            !cmds
+                .iter()
+                .any(|c| c == "ATSP4" || c == "ATSP5" || c == "ATSP6"),
+            "{cmds:?}"
+        );
         let mut client = KwpClient::iso9141(&mut link, SafetyMode::Simulation);
         assert_eq!(client.read_dtcs().unwrap().len(), brand.dtcs.len());
     }
