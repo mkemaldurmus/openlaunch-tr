@@ -1,6 +1,6 @@
 # WP9 — Paralel Veri Entegrasyon Planı & OpenCode Orkestrasyonu
 
-> **Durum:** Taslak (WP8 tamamlandıktan sonra `main` → `PLAN.md` içine eklenecek)  
+> **Durum:** ✅ Tamamlandı (2026-12-24) — 7 şerit birleştirildi, CLI + düşük öncelikli `dtc_resolver` fallback entegrasyonu yapıldı; testler **451 core + 56 CLI** yeşil.  
 > **Worktree:** `/home/kemal/Desktop/wt-research` (`research/data-deep-hunt`)  
 > **Kaynak envanter:** [`docs/DEEP_RESEARCH_INVENTORY.md`](DEEP_RESEARCH_INVENTORY.md)  
 > **Kural:** `std-only` Rust (`cargo test --workspace --offline --locked`). Ağ indirmesi yok; tüm veriler lokal `data/` altında hazırdır (~10 GB, 86.705 dosya). SQLite binary `.db`/`.sqlite` dosyaları parse edilmez (ekstra crate eklenmez); aynı verilerin `.json`/`.csv`/`.txt` kopyaları kullanılır.

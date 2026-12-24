@@ -141,6 +141,9 @@ flags:\n\
   dtc-bulk <data_global_dir> summary | lookup <code> [brand] | search <q> [limit]  bulk DTC index (lucasveneno/caruspex/wal33d)\n\
   wican <profiles_json> summary | search <q> [limit] | eval <profile> <expr> <hex_bytes>  WiCAN vehicle profiles + expression evaluator\n\
   pypsadiag <dir> summary | dtc [filter] [limit] | ecus [filter] [limit] | tr-search <q> [limit]  PyPSADiag DTC/ECU JSON + TR translations + e-CMP/Alfa PIDs\n\
+  bmw-extra <data_dir> bimmercode <code_or_query> [limit] | ms4x [filter] [limit] | mb-w203 [filter] [limit]  BMW BimmerCode DTCs + MS4x CAN + Mercedes W203/W204\n\
+  renault-wp9 <data_renault_dir> spring [filter] [limit] | k9k [filter] [limit] | r5 [filter] [limit] | df <code>  Renault/Dacia Spring CanZE+, K9K, R5 E-Tech PIDs + DF/P map\n\
+  community-sheets <data_dir> gmlan [filter] | fiesta [filter] | nissan [filter] | pids <brand> [filter]  GMLAN/Ford/Nissan sheets + Elantra/GR Yaris/VW PID loaders\n\
   obdex <path> [code]    look up one OBDex entry, or summarize the database\n\
   odx <file|dir|pdx> [variant]                       summarize an ODX-D database or a flattened variant (inheritance/exclusions)\n\
   lbl <labels_dir> <part_number> [address]           resolve a VCDS .lbl label file (REDIRECT chains, blocks/fields)\n\
@@ -1052,6 +1055,30 @@ fn wican_stats_json(stats: &openlaunch_core::wican_profiles::WicanStats) -> Json
     ])
 }
 
+
+fn resolve_marked_dir(
+    root: &str,
+    rels: &[&str],
+    markers: &[&str],
+    label: &str,
+) -> Result<String> {
+    let base = std::path::Path::new(root);
+    if !base.is_dir() {
+        return Err(Error::Io(format!("stat {root}: not a directory")));
+    }
+    let has_marker = |dir: &std::path::Path| markers.iter().any(|m| dir.join(m).exists());
+    if has_marker(base) {
+        return Ok(root.to_string());
+    }
+    for rel in rels {
+        let candidate = base.join(rel);
+        if candidate.is_dir() && has_marker(&candidate) {
+            return Ok(candidate.to_string_lossy().into_owned());
+        }
+    }
+    Err(Error::Io(format!("{label} not found under {root}")))
+}
+
 fn load_auto9_for_brand(
     auto9_dir: &str,
     slug: &str,
@@ -1761,6 +1788,374 @@ fn run(parsed: &Parsed) -> Result<String> {
             }
             return Err(Error::Protocol(format!(
                 "unknown pypsadiag action '{action}' (try summary|dtc|ecus|tr-search)\n{USAGE}"
+            )));
+        }
+        "bmw-extra" => {
+            let root = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing BMW/Mercedes data dir\n{USAGE}")))?;
+            let action = args.get(2).map(String::as_str).ok_or_else(|| {
+                Error::Protocol(format!("missing bmw-extra action (bimmercode|ms4x|mb-w203)\n{USAGE}"))
+            })?;
+            if action.eq_ignore_ascii_case("bimmercode") {
+                let query = args.get(3).map(String::as_str).ok_or_else(|| {
+                    Error::Protocol(format!("missing BimmerCode code or query\n{USAGE}"))
+                })?;
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n: &usize| *n > 0)
+                    .unwrap_or(20);
+                let dir = resolve_marked_dir(
+                    root,
+                    &[
+                        "bmw/gtsulaia-bimmercode/data",
+                        "gtsulaia-bimmercode/data",
+                        "bmw/gtsulaia-bimmercode",
+                    ],
+                    &["codes.json", "data.json"],
+                    "BimmerCode data directory",
+                )?;
+                let dataset = openlaunch_core::bmw_mb_extra::load_bimmercode_dir(&dir)?;
+                let exact_count = openlaunch_core::bmw_mb_extra::lookup_bimmercode_all(
+                    &dataset, query,
+                )
+                .len();
+                let exact = dataset.lookup_json(query);
+                let matches = dataset.search_json(query, limit);
+                let match_count = matches.as_array().map(|a| a.len()).unwrap_or(0);
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("bmw-extra".into())),
+                    ("mode".into(), Json::String("bimmercode".into())),
+                    ("data_dir".into(), Json::String(root.to_string())),
+                    ("resolved_dir".into(), Json::String(dir)),
+                    ("query".into(), Json::String(query.to_string())),
+                    ("summary".into(), dataset.summary_json()),
+                    ("exact".into(), exact),
+                    ("exact_count".into(), Json::Number(exact_count as f64)),
+                    ("count".into(), Json::Number(match_count as f64)),
+                    ("matches".into(), matches),
+                ])));
+            }
+            if action.eq_ignore_ascii_case("ms4x") {
+                let filter = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n: &usize| *n > 0)
+                    .unwrap_or(20);
+                let dir = resolve_marked_dir(
+                    root,
+                    &["bmw"],
+                    &["ms42_can_wiki.txt", "ms43_can_wiki.txt"],
+                    "MS4x CAN wiki files",
+                )?;
+                let dataset = openlaunch_core::bmw_mb_extra::load_ms4x_can_dir(&dir)?;
+                let (count, matches) = if filter.trim().is_empty() {
+                    (0usize, Json::Array(Vec::new()))
+                } else {
+                    let hits = dataset.search_messages(filter, limit).len();
+                    (
+                        hits,
+                        dataset.search_messages_json(filter, limit),
+                    )
+                };
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("bmw-extra".into())),
+                    ("mode".into(), Json::String("ms4x".into())),
+                    ("data_dir".into(), Json::String(root.to_string())),
+                    ("resolved_dir".into(), Json::String(dir)),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("summary".into(), dataset.summary_json()),
+                    ("count".into(), Json::Number(count as f64)),
+                    ("matches".into(), matches),
+                ])));
+            }
+            if action.eq_ignore_ascii_case("mb-w203") {
+                let filter = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n: &usize| *n > 0)
+                    .unwrap_or(10);
+                let csv_dir = resolve_marked_dir(
+                    root,
+                    &["staged/google_sheets", "google_sheets"],
+                    &["mercedes_w203_can__IC_Display.csv"],
+                    "Mercedes W203 CSV tabs",
+                )?;
+                let canbus_dir = resolve_marked_dir(
+                    root,
+                    &["mercedes/w203-canbus", "w203-canbus"],
+                    &["ARDUINO_CODE"],
+                    "Mercedes W203 CAN source",
+                )?;
+                let w204_dir = resolve_marked_dir(
+                    root,
+                    &["mercedes/mbux-port/204", "mbux-port/204"],
+                    &["BODY_BUS.txt", "CHASSIS_BUS.txt"],
+                    "Mercedes W204 bus logs",
+                )?;
+                let csv = openlaunch_core::bmw_mb_extra::load_w203_csv_dir(&csv_dir)?;
+                let canbus = openlaunch_core::bmw_mb_extra::load_w203_canbus_dir(&canbus_dir)?;
+                let w204 = openlaunch_core::bmw_mb_extra::load_w204_dir(&w204_dir)?;
+                let summary = Json::Object(vec![
+                    ("w203_csv".into(), csv.summary_json()),
+                    ("w203_canbus".into(), canbus.summary_json()),
+                    ("w204".into(), w204.summary_json()),
+                ]);
+                let (count, csv_matches, canbus_matches, w204_matches) =
+                    if filter.trim().is_empty() {
+                        (
+                            0usize,
+                            Json::Array(Vec::new()),
+                            Json::Array(Vec::new()),
+                            Json::Array(Vec::new()),
+                        )
+                    } else {
+                        let c1 = openlaunch_core::bmw_mb_extra::search_w203(&csv, filter, limit).len();
+                        let c2 = canbus.search(filter, limit).len();
+                        let c3 = openlaunch_core::bmw_mb_extra::search_w204_frames(
+                            &w204, filter, limit,
+                        )
+                        .len();
+                        (
+                            c1 + c2 + c3,
+                            csv.search_json(filter, limit),
+                            canbus.search_json(filter, limit),
+                            w204.search_json(filter, limit),
+                        )
+                    };
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("bmw-extra".into())),
+                    ("mode".into(), Json::String("mb-w203".into())),
+                    ("data_dir".into(), Json::String(root.to_string())),
+                    ("resolved_dirs".into(), Json::Object(vec![
+                        ("w203_csv".into(), Json::String(csv_dir)),
+                        ("w203_canbus".into(), Json::String(canbus_dir)),
+                        ("w204".into(), Json::String(w204_dir)),
+                    ])),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("summary".into(), summary),
+                    ("count".into(), Json::Number(count as f64)),
+                    ("w203_csv_matches".into(), csv_matches),
+                    ("w203_canbus_matches".into(), canbus_matches),
+                    ("w204_matches".into(), w204_matches),
+                ])));
+            }
+            return Err(Error::Protocol(format!(
+                "unknown bmw-extra action '{action}' (try bimmercode|ms4x|mb-w203)\n{USAGE}"
+            )));
+        }
+        "renault-wp9" => {
+            let root = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing Renault data dir\n{USAGE}")))?;
+            let action = args.get(2).map(String::as_str).ok_or_else(|| {
+                Error::Protocol(format!("missing renault-wp9 action (spring|k9k|r5|df)\n{USAGE}"))
+            })?;
+            if action.eq_ignore_ascii_case("spring") {
+                let filter = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n: &usize| *n > 0)
+                    .unwrap_or(20);
+                let cat = openlaunch_core::renault_wp9::load_canze_spring_dir(root)?;
+                let (dtc_count, dtc_matches, field_count, field_matches) =
+                    if filter.trim().is_empty() {
+                        (
+                            0usize,
+                            Json::Array(Vec::new()),
+                            0usize,
+                            Json::Array(Vec::new()),
+                        )
+                    } else {
+                        (
+                            cat.search_dtcs(filter, limit).len(),
+                            cat.search_dtcs_json(filter, limit),
+                            cat.search_fields(filter, limit).len(),
+                            cat.search_fields_json(filter, limit),
+                        )
+                    };
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("renault-wp9".into())),
+                    ("mode".into(), Json::String("spring".into())),
+                    ("root".into(), Json::String(root.to_string())),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("summary".into(), cat.summary_json()),
+                    ("dtc_count".into(), Json::Number(dtc_count as f64)),
+                    ("dtc_matches".into(), dtc_matches),
+                    ("field_count".into(), Json::Number(field_count as f64)),
+                    ("field_matches".into(), field_matches),
+                ])));
+            }
+            if action.eq_ignore_ascii_case("k9k") {
+                let filter = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n: &usize| *n > 0)
+                    .unwrap_or(20);
+                let cat = openlaunch_core::renault_wp9::load_k9k_pids(root)?;
+                let (count, matches) = if filter.trim().is_empty() {
+                    (0usize, Json::Array(Vec::new()))
+                } else {
+                    (
+                        cat.search(filter, limit).len(),
+                        cat.search_json(filter, limit),
+                    )
+                };
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("renault-wp9".into())),
+                    ("mode".into(), Json::String("k9k".into())),
+                    ("root".into(), Json::String(root.to_string())),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("summary".into(), cat.summary_json()),
+                    ("count".into(), Json::Number(count as f64)),
+                    ("matches".into(), matches),
+                ])));
+            }
+            if action.eq_ignore_ascii_case("r5") {
+                let filter = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n: &usize| *n > 0)
+                    .unwrap_or(20);
+                let cat = openlaunch_core::renault_wp9::load_r5_etech_pids(root)?;
+                let (count, matches) = if filter.trim().is_empty() {
+                    (0usize, Json::Array(Vec::new()))
+                } else {
+                    (
+                        cat.search(filter, limit).len(),
+                        cat.search_json(filter, limit),
+                    )
+                };
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("renault-wp9".into())),
+                    ("mode".into(), Json::String("r5".into())),
+                    ("root".into(), Json::String(root.to_string())),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("summary".into(), cat.summary_json()),
+                    ("count".into(), Json::Number(count as f64)),
+                    ("matches".into(), matches),
+                ])));
+            }
+            if action.eq_ignore_ascii_case("df") {
+                let code = args.get(3).map(String::as_str).ok_or_else(|| {
+                    Error::Protocol(format!("missing DF/OBD code\n{USAGE}"))
+                })?;
+                let base = std::path::Path::new(root);
+                let path = if base.is_file() {
+                    base.to_path_buf()
+                } else {
+                    base.join("renault_df_dtc_pcode_leverandco.json")
+                };
+                let map = openlaunch_core::renault_wp9::load_renault_df_pcode_map(
+                    &path.to_string_lossy(),
+                )?;
+                let found = map.lookup(code).is_some();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("renault-wp9".into())),
+                    ("mode".into(), Json::String("df".into())),
+                    ("root".into(), Json::String(root.to_string())),
+                    ("code".into(), Json::String(code.trim().to_ascii_uppercase())),
+                    ("found".into(), Json::Bool(found)),
+                    ("entry".into(), map.lookup_json(code)),
+                    ("summary".into(), map.summary_json()),
+                ])));
+            }
+            return Err(Error::Protocol(format!(
+                "unknown renault-wp9 action '{action}' (try spring|k9k|r5|df)\n{USAGE}"
+            )));
+        }
+        "community-sheets" => {
+            let root = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing data root dir\n{USAGE}")))?;
+            let action = args.get(2).map(String::as_str).ok_or_else(|| {
+                Error::Protocol(format!("missing community-sheets action (gmlan|fiesta|nissan|pids)\n{USAGE}"))
+            })?;
+            if action.eq_ignore_ascii_case("gmlan") {
+                let filter = args.get(3).map(String::as_str).unwrap_or("");
+                let bible = openlaunch_core::community_sheets::load_gmlan_bible(root)?;
+                let summary = openlaunch_core::community_sheets::gmlan_summary_json(&bible);
+                let search = if filter.trim().is_empty() {
+                    Json::Null
+                } else {
+                    openlaunch_core::community_sheets::gmlan_search_json(&bible, filter)
+                };
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("community-sheets".into())),
+                    ("mode".into(), Json::String("gmlan".into())),
+                    ("root".into(), Json::String(root.to_string())),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("summary".into(), summary),
+                    ("search".into(), search),
+                ])));
+            }
+            if action.eq_ignore_ascii_case("fiesta") {
+                let filter = args.get(3).map(String::as_str).unwrap_or("");
+                let index = openlaunch_core::community_sheets::load_ford_fiesta(root)?;
+                let summary = openlaunch_core::community_sheets::ford_fiesta_summary_json(&index);
+                let search = if filter.trim().is_empty() {
+                    Json::Null
+                } else {
+                    openlaunch_core::community_sheets::ford_fiesta_messages_json(&index, filter)
+                };
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("community-sheets".into())),
+                    ("mode".into(), Json::String("fiesta".into())),
+                    ("root".into(), Json::String(root.to_string())),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("summary".into(), summary),
+                    ("search".into(), search),
+                ])));
+            }
+            if action.eq_ignore_ascii_case("nissan") {
+                let filter = args.get(3).map(String::as_str).unwrap_or("");
+                let workbook = openlaunch_core::community_sheets::load_nissan_can(root)?;
+                let summary = openlaunch_core::community_sheets::nissan_summary_json(&workbook);
+                let search = if filter.trim().is_empty() {
+                    Json::Null
+                } else {
+                    openlaunch_core::community_sheets::nissan_search_json(&workbook, filter)
+                };
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("community-sheets".into())),
+                    ("mode".into(), Json::String("nissan".into())),
+                    ("root".into(), Json::String(root.to_string())),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("summary".into(), summary),
+                    ("search".into(), search),
+                ])));
+            }
+            if action.eq_ignore_ascii_case("pids") {
+                let brand = args.get(3).map(String::as_str).ok_or_else(|| {
+                    Error::Protocol(format!("missing PID brand (hyundai|toyota|meb|simos|eup|all)\n{USAGE}"))
+                })?;
+                let filter = args.get(4).map(String::as_str).unwrap_or("");
+                let summary =
+                    openlaunch_core::community_sheets::pids_summary_json(root)?;
+                let search = openlaunch_core::community_sheets::pids_search_json(
+                    root, brand, filter,
+                )?;
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("community-sheets".into())),
+                    ("mode".into(), Json::String("pids".into())),
+                    ("root".into(), Json::String(root.to_string())),
+                    ("brand".into(), Json::String(brand.to_string())),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("summary".into(), summary),
+                    ("search".into(), search),
+                ])));
+            }
+            return Err(Error::Protocol(format!(
+                "unknown community-sheets action '{action}' (try gmlan|fiesta|nissan|pids)\n{USAGE}"
             )));
         }
         "obdex" => {
@@ -8030,6 +8425,13 @@ const MCP_READ_ONLY_COMMANDS: &[&str] = &[
     "oem-global",
     "oem-rising",
     "oem-ev",
+    "delphi",
+    "dtc-bulk",
+    "wican",
+    "pypsadiag",
+    "bmw-extra",
+    "renault-wp9",
+    "community-sheets",
 ];
 
 /// Flags that could escape read-only mode or write files; rejected in
@@ -10503,6 +10905,133 @@ mod tests {
             let out = run(&parsed).unwrap();
             assert!(out.contains("\"count\":17"), "{out}");
             eprintln!("wp9 wave A real CLI smoke ok");
+            break;
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn wp9_wave_b_cli_modes() {
+        let tmp = std::env::temp_dir().join(format!(
+            "openlaunch-wp9-wave-b-cli-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        // BimmerCode fixture
+        let root = tmp.join("data");
+        let bbase = root.join("bmw/gtsulaia-bimmercode/data");
+        std::fs::create_dir_all(&bbase).unwrap();
+        std::fs::write(
+            bbase.join("codes.json"),
+            r#"{"codes":[{"code":"P0100","title":{"en":"MAF circuit","ru":"ДМРВ цепь","ka":"MAF წრედი"},"description":{"en":"desc","ru":"опис","ka":"აღწერა"},"solutions":{"en":["check wiring"],"ru":[],"ka":[]},"applicableModels":["E90"],"engineCodes":["N52"],"category":"Engine","severity":"Low"}]}"#,
+        )
+        .unwrap();
+        // Renault DF/P map fixture
+        let renault = tmp.join("renault");
+        std::fs::create_dir_all(&renault).unwrap();
+        std::fs::write(
+            renault.join("renault_df_dtc_pcode_leverandco.json"),
+            r#"[["DF002","DTC0613 / P0613","ECU"],["DF039","DTC0725 / P0725","Speed"],["DF059","DTCC100","Link"]]"#,
+        )
+        .unwrap();
+        let r = root.to_string_lossy().to_string();
+        let rn = renault.to_string_lossy().to_string();
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+
+        parsed.args = vec!["bmw-extra".into(), r.clone(), "bimmercode".into(), "P0100".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"bimmercode\""), "{out}");
+        assert!(out.contains("\"entries\":1"), "{out}");
+        assert!(out.contains("\"exact_count\":1"), "{out}");
+        assert!(out.contains("MAF circuit"), "{out}");
+        assert!(out.contains("ДМРВ цепь"), "{out}");
+        parsed.args = vec!["bmw-extra".into(), r.clone(), "bimmercode".into(), "wiring".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"exact_count\":0"), "{out}");
+        assert!(out.contains("\"count\":1"), "{out}");
+
+        parsed.args = vec!["renault-wp9".into(), rn.clone(), "df".into(), "DF002".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"mode\":\"df\""), "{out}");
+        assert!(out.contains("\"found\":true"), "{out}");
+        assert!(out.contains("\"df_code\":\"DF002\""), "{out}");
+        parsed.args = vec!["renault-wp9".into(), rn.clone(), "df".into(), "P0613".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"found\":true"), "{out}");
+        assert!(out.contains("\"df_code\":\"DF002\""), "{out}");
+        parsed.args = vec!["renault-wp9".into(), rn.clone(), "df".into(), "DF999".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"found\":false"), "{out}");
+        parsed.args = vec!["renault-wp9".into(), rn.clone(), "df".into()];
+        assert!(run(&parsed).is_err());
+
+        parsed.args = vec!["bmw-extra".into(), r.clone(), "bogus".into()];
+        assert!(run(&parsed).is_err());
+        parsed.args = vec!["bmw-extra".into(), "/nonexistent-bmw-extra".into(), "bimmercode".into(), "P0100".into()];
+        assert!(run(&parsed).is_err());
+        parsed.args = vec!["community-sheets".into(), "/nonexistent-sheets".into(), "gmlan".into()];
+        assert!(run(&parsed).is_err());
+
+        // Optional real-data smoke for every Wave B CLI command (skips without data/).
+        for base in ["data", "../../data"] {
+            let base_path = std::path::Path::new(base);
+            if !base_path.join("staged/google_sheets").is_dir()
+                || !base_path.join("bmw/gtsulaia-bimmercode/data").is_dir()
+            {
+                continue;
+            }
+            let root_s = base.to_string();
+            let rn_s = base_path.join("renault").to_string_lossy().to_string();
+            parsed.args = vec!["bmw-extra".into(), root_s.clone(), "bimmercode".into(), "102613".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"entries\":9950"), "{out}");
+            assert!(out.contains("Датчик массового расхода воздуха"), "{out}");
+            parsed.args = vec!["bmw-extra".into(), root_s.clone(), "ms4x".into(), "0x316".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"messages\":23"), "{out}");
+            assert!(out.contains("\"frames\":7"), "{out}");
+            parsed.args = vec!["bmw-extra".into(), root_s.clone(), "mb-w203".into(), "0x035D".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"tabs\":7"), "{out}");
+            assert!(out.contains("\"buses\":4"), "{out}");
+            assert!(out.contains("\"frames\":1005"), "{out}");
+
+            parsed.args = vec!["renault-wp9".into(), rn_s.clone(), "spring".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"ecus\":18"), "{out}");
+            assert!(out.contains("\"rows\":984"), "{out}");
+            parsed.args = vec!["renault-wp9".into(), rn_s.clone(), "k9k".into(), "flow".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"files\":4"), "{out}");
+            assert!(out.contains("\"rows\":885"), "{out}");
+            parsed.args = vec!["renault-wp9".into(), rn_s.clone(), "r5".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"ecus\":25"), "{out}");
+            assert!(out.contains("\"pids\":2761"), "{out}");
+            parsed.args = vec!["renault-wp9".into(), rn_s.clone(), "df".into(), "P0613".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"df_code\":\"DF002\""), "{out}");
+
+            parsed.args = vec!["community-sheets".into(), root_s.clone(), "gmlan".into(), "CHIME".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"tabs\":31"), "{out}");
+            assert!(out.contains("\"total_rows\":1403"), "{out}");
+            assert!(out.contains("\"count\":4"), "{out}");
+            parsed.args = vec!["community-sheets".into(), root_s.clone(), "fiesta".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"frames\":40879"), "{out}");
+            assert!(out.contains("\"messages\":32"), "{out}");
+            parsed.args = vec!["community-sheets".into(), root_s.clone(), "nissan".into(), "Steering".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"tabs\":11"), "{out}");
+            assert!(out.contains("\"rows\":1591"), "{out}");
+            assert!(out.contains("\"count\":16"), "{out}");
+            parsed.args = vec!["community-sheets".into(), root_s.clone(), "pids".into(), "hyundai".into(), "ABS".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"csv_pids\":120"), "{out}");
+            assert!(out.contains("\"csp_pids\":139"), "{out}");
+            assert!(out.contains("\"count\":15"), "{out}");
+            eprintln!("wp9 wave B real CLI smoke ok");
             break;
         }
         let _ = std::fs::remove_dir_all(&tmp);

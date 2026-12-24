@@ -167,6 +167,18 @@ pub struct DtcResolution {
     pub description_tr: String,
 }
 
+/// Optional low-priority DTC sources consulted only after brand/family,
+/// Automotive-9, OBDex and builtin tables miss a code.
+#[derive(Clone, Copy, Default)]
+pub struct ExtraDtcFallbacks<'a> {
+    /// Bulk DTC index (lucasveneno / Caruspex / Wal33D).
+    pub bulk: Option<&'a crate::dtc_bulk::DtcBulkIndex>,
+    /// PyPSADiag Diagbox DTC catalog.
+    pub pypsadiag: Option<&'a crate::pypsadiag::DtcCatalog>,
+    /// BimmerCode BMW/MINI DTC dataset.
+    pub bimmercode: Option<&'a crate::bmw_mb_extra::BimmerCodeDataset>,
+}
+
 /// Resolve a DTC description through the 3 tiers.
 pub fn resolve(
     brand: &str,
@@ -174,7 +186,7 @@ pub fn resolve(
     tables: &DtcTables,
     obdex: Option<&ObdexDb>,
 ) -> DtcResolution {
-    resolve_with_auto9(brand, code, tables, obdex, None)
+    resolve_impl(brand, code, tables, obdex, None, None)
 }
 
 /// Like [`resolve`], with Automotive-9 manufacturer dictionaries used as an
@@ -186,6 +198,32 @@ pub fn resolve_with_auto9(
     tables: &DtcTables,
     obdex: Option<&ObdexDb>,
     auto9: Option<&Auto9Db>,
+) -> DtcResolution {
+    resolve_impl(brand, code, tables, obdex, auto9, None)
+}
+
+/// Like [`resolve_with_auto9`], with extra low-priority fallbacks
+/// (`pypsadiag` → `bimmercode` → `dtc-bulk`) consulted only when the
+/// existing resolver would return `generic`. Existing higher-priority
+/// results are never overridden.
+pub fn resolve_with_fallbacks(
+    brand: &str,
+    code: &str,
+    tables: &DtcTables,
+    obdex: Option<&ObdexDb>,
+    auto9: Option<&Auto9Db>,
+    extra: &ExtraDtcFallbacks<'_>,
+) -> DtcResolution {
+    resolve_impl(brand, code, tables, obdex, auto9, Some(extra))
+}
+
+fn resolve_impl(
+    brand: &str,
+    code: &str,
+    tables: &DtcTables,
+    obdex: Option<&ObdexDb>,
+    auto9: Option<&Auto9Db>,
+    extra: Option<&ExtraDtcFallbacks<'_>>,
 ) -> DtcResolution {
     let code_u = norm_code(code);
     let brand_l = norm_scope(brand);
@@ -251,15 +289,68 @@ pub fn resolve_with_auto9(
             description_tr,
         };
     }
-    let source = if dtc::describe(&code_u).is_some() {
-        "builtin"
-    } else {
-        "generic"
-    };
+    // Builtin EN/TR tables keep priority over the optional extra fallbacks.
+    if dtc::describe(&code_u).is_some() {
+        return DtcResolution {
+            code: code_u.clone(),
+            tier: 3,
+            source: "builtin".to_string(),
+            description: dtc::describe_or_generic(&code_u).to_string(),
+            description_tr: dtc::describe_tr_enriched(&code_u, None),
+        };
+    }
+    // Low-priority extras: pypsadiag → bimmercode → dtc-bulk.
+    if let Some(extra) = extra {
+        if let Some(catalog) = extra.pypsadiag {
+            if let Some(entry) = catalog.lookup(&code_u) {
+                return DtcResolution {
+                    code: code_u.clone(),
+                    tier: 3,
+                    source: format!("pypsadiag:{}", entry.module),
+                    description: entry.description.clone(),
+                    description_tr: dtc::describe_tr_enriched(&code_u, None),
+                };
+            }
+        }
+        if let Some(dataset) = extra.bimmercode {
+            if let Some(entry) = crate::bmw_mb_extra::lookup_bimmercode(dataset, &code_u) {
+                let source = if entry.source.is_empty() {
+                    "bimmercode".to_string()
+                } else {
+                    format!("bimmercode:{}", entry.source)
+                };
+                return DtcResolution {
+                    code: code_u.clone(),
+                    tier: 3,
+                    source,
+                    description: entry.title.en.clone(),
+                    description_tr: if !entry.title.en.is_empty() {
+                        entry.title.en.clone()
+                    } else {
+                        dtc::describe_or_generic_tr(&code_u).to_string()
+                    },
+                };
+            }
+        }
+        if let Some(bulk) = extra.bulk {
+            if let Some(entry) = bulk
+                .lookup_code(&code_u, Some(&brand_l))
+                .or_else(|| bulk.lookup_code(&code_u, None))
+            {
+                return DtcResolution {
+                    code: code_u.clone(),
+                    tier: 3,
+                    source: format!("dtc-bulk:{}", entry.brand_key()),
+                    description: entry.description.clone(),
+                    description_tr: dtc::describe_tr_enriched(&code_u, None),
+                };
+            }
+        }
+    }
     DtcResolution {
         code: code_u.clone(),
         tier: 3,
-        source: source.to_string(),
+        source: "generic".to_string(),
         description: dtc::describe_or_generic(&code_u).to_string(),
         description_tr: dtc::describe_tr_enriched(&code_u, None),
     }
@@ -480,6 +571,58 @@ mod tests {
         assert_eq!(r.source, "builtin");
         // Without Auto9 the new function behaves like resolve().
         let r = resolve_with_auto9("vag", "00003", &DtcTables::new(), None, None);
+        assert_eq!(r.source, "generic");
+    }
+
+    #[test]
+    fn extra_fallbacks_are_low_priority_and_source_labeled() {
+        // Bulk fixture entry (P1106 honda).
+        let entries = crate::dtc_bulk::parse_lucasveneno_json(
+            r#"[{"code":"P1106","description":"BARO Circuit Range Performance Malfunction","manufacturer":"honda"}]"#,
+        )
+        .unwrap();
+        let bulk = crate::dtc_bulk::DtcBulkIndex::from_entries(entries);
+        let pypsadiag = crate::pypsadiag::DtcCatalog {
+            files: Vec::new(),
+            entries: vec![crate::pypsadiag::DtcEntry {
+                code: "P7777".to_string(),
+                description: "PSA park fault".to_string(),
+                module: "VCU".to_string(),
+            }],
+        };
+        let bimmer = crate::bmw_mb_extra::parse_bimmercode_json(
+            r#"{"codes":[{"code":"P8888","title":{"en":"BMW test fault","ru":"r","ka":"k"},"description":{"en":"d","ru":"r","ka":"k"},"solutions":{"en":[],"ru":[],"ka":[]},"applicableModels":["E90"],"category":"Engine","severity":"Low"}]}"#,
+        )
+        .unwrap();
+        let extra = ExtraDtcFallbacks {
+            bulk: Some(&bulk),
+            pypsadiag: Some(&pypsadiag),
+            bimmercode: Some(&bimmer),
+        };
+        let empty = DtcTables::new();
+        let r = resolve_with_fallbacks("renault", "P7777", &empty, None, None, &extra);
+        assert_eq!(r.tier, 3);
+        assert_eq!(r.source, "pypsadiag:VCU");
+        assert_eq!(r.description, "PSA park fault");
+        let r = resolve_with_fallbacks("bmw", "P8888", &empty, None, None, &extra);
+        assert_eq!(r.source, "bimmercode");
+        assert_eq!(r.description, "BMW test fault");
+        let r = resolve_with_fallbacks("honda", "P1106", &empty, None, None, &extra);
+        assert_eq!(r.source, "dtc-bulk:honda");
+        assert!(r.description.contains("BARO"));
+        // Builtin/higher-priority codes are never overridden by extras.
+        let r = resolve_with_fallbacks("renault", "P0301", &empty, None, None, &extra);
+        assert_eq!(r.source, "builtin");
+        let mut tables = DtcTables::new();
+        tables.insert("renault", "P7777", "Brand wins", None);
+        let r = resolve_with_fallbacks("renault", "P7777", &tables, None, None, &extra);
+        assert_eq!(r.tier, 1);
+        assert_eq!(r.source, "brand:renault");
+        // Unknown everywhere still falls through to generic.
+        let r = resolve_with_fallbacks("renault", "P99999", &empty, None, None, &extra);
+        assert_eq!(r.source, "generic");
+        // Without extras, behaviors identical to existing resolver.
+        let r = resolve_with_fallbacks("renault", "P1106", &empty, None, None, &ExtraDtcFallbacks::default());
         assert_eq!(r.source, "generic");
     }
 }

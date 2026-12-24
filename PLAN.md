@@ -1,6 +1,6 @@
 # OpenLaunch-TR — Living Plan & Status
 
-**Last updated:** 2026-12-24 · **Tests:** 385 core + 54 CLI (all green, Linux + Windows CI)
+**Last updated:** 2026-12-24 · **Tests:** 451 core + 56 CLI (all green, Linux + Windows CI)
 **Repo:** <https://github.com/mkemaldurmus/openlaunch-tr> (GPL-3.0)
 **Reference target:** Launch X-431 PAD9 LINK feature set/capacity, as close as practical.
 **Active OEM content depth goal (2026-12-24):** brand-by-brand model/ECU/DTC/function depth with a brand gate + parallel research/subagents — see §10–§11 and `VEHICLE_COVERAGE.md`.
@@ -1168,7 +1168,7 @@ yüzdeler:** `VEHICLE_COVERAGE.md`.
 
 | Metrik | Değer |
 | :--- | :--- |
-| Son test | **385 core + 54 CLI** yeşil; WP4 15/15 grup: #1 Renault/Dacia (Tier A 23/23 sim) + #2 VW (36 model) + #3 Stellantis (50 model) + #5 GM/Opel (30 model) + #6 Hyundai/Kia (37 model) + #7 Toyota/Lexus (28 model) + #8 Mercedes/Smart (22 model, 5/5 bağlı model sim) + #9 BMW/MINI (28 model) + #10 Nissan/Infiniti (47 model, 18/20 bağlı model sim) + #11 Honda/Acura (26 model) + #12 Mitsubishi (18 model) + #13 Lada/VAZ (19 model, 4/5 bağlı model sim) + #15a Global (49 model) + #15b Rising (46 model) + #14 EV (11 model, 428 batarya sinyali) + #4 Ford/Mazda (22 model) |
+| Son test | **451 core + 56 CLI** yeşil; WP4 15/15 grup: #1 Renault/Dacia (Tier A 23/23 sim) + #2 VW (36 model) + #3 Stellantis (50 model) + #5 GM/Opel (30 model) + #6 Hyundai/Kia (37 model) + #7 Toyota/Lexus (28 model) + #8 Mercedes/Smart (22 model, 5/5 bağlı model sim) + #9 BMW/MINI (28 model) + #10 Nissan/Infiniti (47 model, 18/20 bağlı model sim) + #11 Honda/Acura (26 model) + #12 Mitsubishi (18 model) + #13 Lada/VAZ (19 model, 4/5 bağlı model sim) + #15a Global (49 model) + #15b Rising (46 model) + #14 EV (11 model, 428 batarya sinyali) + #4 Ford/Mazda (22 model) |
 | WP0 öncesi temel | `d4c9b06`, 260 core + 28 CLI, 1217 TR kod; Linux+Windows CI `51566839703` ✅ |
 | ddt4all `projects.json` | 185 anahtar = `All` + **184 proje** = **179 gerçek araç + 5 eğitim/test** |
 | ddt4all `ecu-json` | **5.673 ECU JSON (3,69 GB)** + **`db.json` manifesti (5.673 kayıt, 10,15 MB)**, 5.666 dosyada istek, 0 atlandı, **4.137.982 request**, **9.953.323 data**, **93.892 rutin**, **2.752.793 DID okuma**, **58.733 autoidents** |
@@ -1687,6 +1687,18 @@ gitignored):
   `oem-vag <dir> obdb [filter] | ross-tech [filter] [limit] | community [filter] [limit] | flash [filter]`.
   Test: `ross_tech_community_flash_and_obdb_parsers` +
   `oem_vag_local_modes_cli`. Suite **374 core + 51 CLI**.
+
+**WP9 uygulama günlüğü (2026-12-24 — `docs/WP9_PARALLEL_PLAN.md`, 7 paralel izole şerit + seri entegrasyon):**
+- **Yöntem:** 7 şerit ayrı `git worktree` + dal olarak yazıldı (`wp9-delphi`, `wp9-dtc`, `wp9-wican-ev`, `wp9-psa`, `wp9-bmw-mb`, `wp9-renault-dacia`, `wp9-sheets-community`), her worktree'de `data` symlink'i kullanıldı; main'e seri merge edildi, geçici `wt-wp9-*` worktree'leri kaldırıldı. Ağ indirmesi yapılmadı; `.sqlite`/`.db` binary parse edilmedi; `gon7187/techstream/docs/native-operations.json` ve `q8-flexray-dumps/*.logicdata` atlandı.
+- **`delphi_catalog` (wp9-delphi):** `catalogs/` 81 marka / 75.442 kayıt (2.975 ECU, 54.868 DID, 2.328 rutin, 1.633 adaptasyon, 1.649 aktüatör, 845 live PID, 10.620 DTC ext), 47 DTC kataloğu / 12.864 DTC (528 ISO verified; marka kayıtları 0 verified), 21 EV batarya dosyası / 344 alan, 914 WMI (853 exact + 61 prefix), 24.158 VDS şeması; `"verified": false` aynen korunur; lisanslar OBDb CC BY-SA 4.0 / python-OBD / Wal33D / vininfo. CLI `delphi <catalogs_dir> summary|brand|dtc|wmi|search-did`.
+- **`dtc_bulk` (wp9-dtc):** lucasveneno + Caruspex + Wal33D 94.577 ham kayıt → 28.492 tekil `(kod,marka)`, 66.085 dedupe, 18.354 tekil kod, 43 marka anahtarı; `lookup_code`/`search_codes`/`summary_json`; CLI `dtc-bulk <global_dir> summary|lookup|search`.
+- **`wican_profiles` (wp9-wican-ev):** 90 araç / 456 PID / 1.902 parametre / 758 tekil ifade (4 CAN filtresi); WiCAN `[B3:B4]*0.25` byte-ifade çözücüsü; MG 201 satır, MG ZS EV UK 55 satır, BYD README 16 PID; grounded BYD Atto 3/MG ZS EV/VW MEB `ImportedTransport` smoke. CLI `wican <profiles_json> summary|search|eval`.
+- **`pypsadiag` (wp9-psa):** 29 Diagbox DTC JSON / 10.052 kayıt (`_comment` korunur), 54 ECU JSON / 1.077 zone / 3.707 parametre / 12.156 seçenek / 92 anahtar, 9.889 TR Qt çeviri (8.691 çevrilmiş), e-CMP 11 ECU/176 PID ve Alfa 177 CSV/177 CSP/12 dashboard; grounded VCU `0x6A2/0x682` DID `0xD402` sim smoke. CLI `pypsadiag <dir> summary|dtc|ecus|tr-search`.
+- **`bmw_mb_extra` (wp9-bmw-mb):** BimmerCode 9.950 kayıt / 9.906 tekil kod (`en`/`ru`/`ka`), BMW PID 6 tablo / 1.996 satır, MS42/MS43 23 mesaj / 7 frame, W203 7 sekme / 645 satır + 36 kaynak CAN ID / 17 tekil, W204 4 bus / 44 ECU / 1.005 frame / 5.082 sinyal; CLI `bmw-extra <data_dir> bimmercode|ms4x|mb-w203`.
+- **`renault_wp9` (wp9-renault-dacia):** Spring 18 ECU / 984 DTC / 16.119 alan / 1.588 test / 33 frame, K9K 4 dosya / 885 satır, R5 E-Tech 25 ECU / 2.761 PID, DF/P 61 satır (59 mapped, 113 OBD token, 54 P-kodu); grounded `simulate_read_did` smoke. CLI `renault-wp9 <data_renault_dir> spring|k9k|r5|df`.
+- **`community_sheets` (wp9-sheets-community):** GMLAN Bible 31 sekme / 1.403 kayıt, Fiesta Mk7 40.879 frame / 32 mesaj, Nissan 11 sekme / 1.591 satır / 237 mesaj ID, Elantra CN7 120 CSV + 139 CSP, GR Yaris 20, MEB 193 PID (174 geçerli DID), Simos 13, e-Up 34 + wiki 23 ECU, Volvo P3 24+24, Tiburon 7 mesaj / 50 sinyal; CLI `community-sheets <data_dir> gmlan|fiesta|nissan|pids`.
+- **Entegrasyon:** `main.rs`'e 7 yeni CLI komutu + `USAGE` + MCP read-only whitelist + `wp9_wave_a_cli_modes` / `wp9_wave_b_cli_modes` (gerçek `data/` smoke dahil); `dtc_resolver.rs`: `ExtraDtcFallbacks` + `resolve_with_fallbacks` (builtin/OBDex/Auto9 sonrası en düşük öncelik: pypsadiag → bimmercode → dtc-bulk, mevcut öncelikler değişmez). Tüm gerçek `data/` CLI smoke'ları doğrulandı.
+- **Doğrulama:** `cargo test --workspace --offline --locked` **451 core + 56 CLI** yeşil; `cargo build --workspace --release --offline --locked` yeşil. (`cargo clippy` bu toolchain'de kurulu değil — çevrimdışı ortamda bileşen eklenemedi.)
 
 ### 12.3 WP9 — Kalıcı Referans Web Siteleri ve Forumlar (İleride Manuel Güncelleme / Yeni Dosya İçin)
 

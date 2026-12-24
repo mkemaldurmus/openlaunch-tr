@@ -65,6 +65,13 @@ export PATH="$HOME/.cargo/bin:$PATH"
 ./target/release/openlaunch-cli oem-global data/global                     # Global established brands (Subaru/Suzuki/Volvo/Polestar/JLR/Tesla) 49-model catalog
 ./target/release/openlaunch-cli oem-rising data/rising                     # Rising brands (BYD/MG/Chery/Geely/GWM/Hongqi/Rivian) 46-model catalog
 ./target/release/openlaunch-cli oem-ev data/ev                             # EV special (Tata Nexon EV / Renault Zoe / Nissan Leaf) 11-model catalog + battery signals
+./target/release/openlaunch-cli delphi data/global/erdesigns-delphi-obd/catalogs summary    # WP9 Delphi catalogs/VIN-WMI (verified:false preserved)
+./target/release/openlaunch-cli dtc-bulk data/global lookup P0100                          # WP9 bulk DTC index (94,577 raw -> 28,492 deduped)
+./target/release/openlaunch-cli wican data/global/meatpi-wican-fw/vehicle_profiles.json summary
+./target/release/openlaunch-cli pypsadiag data/stellantis/pypsadiag summary                # PyPSADiag DTC/ECU JSON + TR translations
+./target/release/openlaunch-cli bmw-extra data bimmercode 102613                           # BimmerCode + MS4x + Mercedes W203/W204
+./target/release/openlaunch-cli renault-wp9 data/renault spring                            # Spring/K9K/R5 PIDs + DF/P-code map
+./target/release/openlaunch-cli community-sheets data gmlan CHIME                          # GMLAN/Ford/Nissan + PID sheets
 ./target/release/openlaunch-cli web 127.0.0.1:8080   # open http://127.0.0.1:8080/
 ```
 
@@ -201,10 +208,16 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
                  oem-global (49 models, 25 DBC / 1,672 messages / 37,603 signals, 72 OBDb repos),
                  oem-rising (46 models, 7 DBC / 163 messages / 1,064 signals, 34 OBDb repos),
                  oem-ev (11 models, 6 DBC / 181 messages / 1,147 signals, 3 OBDb signalsets, 428 battery signals), gaps reports
+✅ WP9 lanes     7 isolated modules: Delphi (81 brands/75,442 records, 47 DTC catalogs/12,864 DTC, WMI 914, verified:false preserved),
+                 bulk DTC (94,577 raw -> 28,492 deduped/18,354 unique), WiCAN (90 cars/456 PIDs/1,902 params + expression eval),
+                 PyPSADiag (29 DTC files/10,052 DTC, 54 ECUs/1,077 zones, 9,889 TR messages), BMW/Mercedes (9,950 BimmerCode,
+                 1,996 PID rows, 23 MS4x messages, 645 W203 CSV rows, 1,005 W204 frames), Renault/Dacia (Spring 18 ECUs/984 DTC,
+                 K9K 885 rows, R5 25 ECUs/2,761 PIDs, DF/P 61), community sheets (GMLAN 31 tabs/1,403 rows, Fiesta 40,879 frames,
+                 Nissan 11 tabs/1,591 rows); CLI subcommands + low-priority dtc_resolver fallbacks
 ✅ Analysis      JSON + printable HTML health report · live-data JSONL logs · Pearson correlation across logs
 ✅ Security      16 seed-key algorithms (UnlockECU ports, PSA, VW/Audi SA2 bytecode VM) · read-only gate
 ✅ Interfaces    CLI · REPL · Web GUI with live chart · read-only MCP endpoint (POST /mcp) · launcher script
-✅ Quality       TDD, 385 core + 54 CLI tests at last green commit, Linux + Windows CI, offline tests/build
+✅ Quality       TDD, 451 core + 56 CLI tests at last green commit, Linux + Windows CI, offline tests/build
 ```
 
 **Not done yet (honest list):**
