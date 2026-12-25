@@ -41,11 +41,11 @@ pub const DEFAULT_ECU_ADDRESS: u8 = 0x33;
 pub fn kwp_allows(mode: SafetyMode, sid: u8) -> bool {
     match mode {
         SafetyMode::Simulation => true,
-        SafetyMode::RealReadOnly => matches!(sid, 0x10 | 0x18 | 0x21 | 0x3E),
-        SafetyMode::RealClearDtc => matches!(sid, 0x10 | 0x14 | 0x18 | 0x21 | 0x3E),
+        SafetyMode::RealReadOnly => matches!(sid, 0x10 | 0x81 | 0x18 | 0x21 | 0x3E),
+        SafetyMode::RealClearDtc => matches!(sid, 0x10 | 0x81 | 0x14 | 0x18 | 0x21 | 0x3E),
         // KWP has no pre-write backup/snapshot support, so RealWrite stays
         // fail-closed: reads + ClearDTC only (0x27/0x2E/0x31 stay blocked).
-        SafetyMode::RealWrite => matches!(sid, 0x10 | 0x14 | 0x18 | 0x21 | 0x3E),
+        SafetyMode::RealWrite => matches!(sid, 0x10 | 0x81 | 0x14 | 0x18 | 0x21 | 0x3E),
     }
 }
 
@@ -218,7 +218,7 @@ impl<'a, L: KwpLink> KwpClient<'a, L> {
         let sid = payload[0];
         if !kwp_allows(self.mode, sid) {
             return Err(Error::Blocked(format!(
-                "KWP service 0x{sid:02X} is blocked in {:?} mode (read-only: 0x10/0x18/0x21/0x3E allowed)",
+                "KWP service 0x{sid:02X} is blocked in {:?} mode (read-only: StartCommunication 0x81/0x18/0x21/0x3E allowed)",
                 self.mode
             )));
         }
@@ -250,12 +250,13 @@ impl<'a, L: KwpLink> KwpClient<'a, L> {
         Ok(response)
     }
 
-    /// StartCommunication (`0x10 0x81`): returns the ECU keyword bytes.
+    /// StartCommunication (`0x81`): returns the ECU keyword bytes from the
+    /// positive response `[0xC1, kb1, kb2]` (ISO 14230).
     pub fn start_communication(&mut self) -> Result<KwpSession> {
         if self.iso9141 {
             return Ok(KwpSession { kb1: 0x08, kb2: 0x08 });
         }
-        let response = self.request(&[0x10, 0x81])?;
+        let response = self.request(&[0x81])?;
         if response.len() < 3 {
             return Err(Error::Protocol(
                 "short StartCommunication response".into(),
@@ -351,13 +352,13 @@ impl KwpSimLink {
 impl KwpSimLink {
     fn handle(&mut self, payload: &[u8]) -> Result<Vec<u8>> {
         let sid = payload[0];
-        if sid != 0x10 && !self.started && !self.iso9141 {
+        if sid != 0x81 && !self.started && !self.iso9141 {
             return Ok(vec![0x7F, sid, 0x7F]);
         }
         Ok(match sid {
-            0x10 => {
+            0x81 => {
                 self.started = true;
-                vec![0x50, 0x81, 0x8F, 0x00, 0x00]
+                vec![0xC1, 0x8F, 0x8F]
             }
             0x18 => {
                 if self.dtcs_cleared {
@@ -583,7 +584,7 @@ impl<S: std::io::Read + std::io::Write> KwpLink for ElmKwpLink<S> {
 ///
 /// Wraps [`crate::kline_hal::SerialKLine`] at
 /// [`crate::kline_hal::KLINE_BAUD_RATE`]. The first `StartCommunication`
-/// (`0x10 0x81`) frame triggers a one-time
+/// (`0x81`) frame triggers a one-time
 /// [`crate::kline_hal::fast_init_pulse`] (25 ms low / 25 ms high) before the
 /// frame bytes are written; every other request is sent/read as a raw KWP
 /// frame. `clear_receive_buffer` is a best-effort no-op because the
@@ -596,6 +597,9 @@ pub struct SerialKwpLink<C: KLineClock = SystemClock> {
     line: SerialKLine,
     clock: C,
     pulsed: bool,
+    /// Request frame just written, used to strip its exact half-duplex echo
+    /// before parsing the ECU response. Cleared after one receive attempt.
+    pending_echo: Option<Vec<u8>>,
 }
 
 impl SerialKwpLink<SystemClock> {
@@ -613,6 +617,7 @@ impl<C: KLineClock> SerialKwpLink<C> {
             line,
             clock,
             pulsed: false,
+            pending_echo: None,
         })
     }
 
@@ -632,12 +637,13 @@ impl<C: KLineClock> SerialKwpLink<C> {
 
 impl<C: KLineClock> KwpLink for SerialKwpLink<C> {
     fn clear_receive_buffer(&mut self) -> Result<()> {
+        self.pending_echo = None;
         Ok(())
     }
 
     fn send_bytes(&mut self, bytes: &[u8]) -> Result<()> {
         let (_, _, payload) = decode_kwp_frame(bytes)?;
-        if !self.pulsed && payload.starts_with(&[0x10, 0x81]) {
+        if !self.pulsed && payload.starts_with(&[0x81]) {
             kline_hal::fast_init_pulse(
                 &mut self.line,
                 &mut self.clock,
@@ -645,11 +651,25 @@ impl<C: KLineClock> KwpLink for SerialKwpLink<C> {
             )?;
             self.pulsed = true;
         }
-        KLineLine::write_bytes(&mut self.line, bytes)
+        self.pending_echo = Some(bytes.to_vec());
+        let result = KLineLine::write_bytes(&mut self.line, bytes);
+        if result.is_err() {
+            self.pending_echo = None;
+        }
+        result
     }
 
     fn recv_bytes(&mut self) -> Result<Vec<u8>> {
-        kline_hal::read_kwp_frame(&mut self.line)
+        // A K-Line adapter is half-duplex and echoes every transmitted byte
+        // before the ECU answer. Strip the exact request frame when present
+        // (once, bounded) and otherwise return the first frame unchanged so
+        // no-echo adapters keep working.
+        let echo = self.pending_echo.take();
+        let frame = kline_hal::read_kwp_frame(&mut self.line)?;
+        if echo.as_deref() == Some(frame.as_slice()) {
+            return kline_hal::read_kwp_frame(&mut self.line);
+        }
+        Ok(frame)
     }
 }
 
@@ -674,16 +694,16 @@ mod tests {
 
     #[test]
     fn frame_roundtrip_short_long_and_checksum() {
-        let frame = encode_kwp_frame(0x33, 0xF1, &[0x10, 0x81]).unwrap();
-        // Fmt=0x82 (len 2), target, source, payload, checksum.
-        assert_eq!(frame[0], 0x82);
+        let frame = encode_kwp_frame(0x33, 0xF1, &[0x81]).unwrap();
+        // Fmt=0x81 (len 1), target, source, payload, checksum.
+        assert_eq!(frame[0], 0x81);
         assert_eq!(frame[1], 0x33);
         assert_eq!(frame[2], 0xF1);
         let expect_cs: u8 = frame[..frame.len() - 1].iter().fold(0u8, |a, b| a.wrapping_add(*b));
         assert_eq!(*frame.last().unwrap(), expect_cs);
         let (tgt, src, payload) = decode_kwp_frame(&frame).unwrap();
         assert_eq!((tgt, src), (0x33, 0xF1));
-        assert_eq!(payload, vec![0x10, 0x81]);
+        assert_eq!(payload, vec![0x81]);
 
         // >=63-byte payload uses the extended length byte.
         let long = vec![0x21u8; 70];
@@ -707,7 +727,7 @@ mod tests {
 
     #[test]
     fn kwp_gate_allows_reads_blocks_writes_in_real_mode() {
-        for sid in [0x10, 0x18, 0x21, 0x3E] {
+        for sid in [0x10, 0x81, 0x18, 0x21, 0x3E] {
             assert!(kwp_allows(SafetyMode::RealReadOnly, sid), "0x{sid:02X}");
         }
         for sid in [0x14, 0x2E, 0x31, 0x27] {
@@ -720,8 +740,9 @@ mod tests {
         assert!(!kwp_allows(SafetyMode::RealClearDtc, 0x2E));
         assert!(!kwp_allows(SafetyMode::RealClearDtc, 0x27));
         assert!(!kwp_allows(SafetyMode::RealClearDtc, 0x31));
-        for sid in [0x10, 0x14, 0x18, 0x21, 0x3E] {
+        for sid in [0x10, 0x81, 0x14, 0x18, 0x21, 0x3E] {
             assert!(kwp_allows(SafetyMode::RealWrite, sid), "0x{sid:02X}");
+            assert!(kwp_allows(SafetyMode::RealClearDtc, sid), "0x{sid:02X}");
         }
         for sid in [0x27, 0x2E, 0x31] {
             assert!(!kwp_allows(SafetyMode::RealWrite, sid), "0x{sid:02X}");
@@ -828,7 +849,7 @@ mod tests {
         }
 
         let session = client.start_communication().unwrap();
-        assert_eq!(session.kb1, 0x81);
+        assert_eq!(session.kb1, 0x8F);
         assert_eq!(session.kb2, 0x8F);
         client.tester_present().unwrap();
 
@@ -1005,7 +1026,8 @@ mod tests {
         link.init().unwrap();
         let mut client = KwpClient::new(&mut link, SafetyMode::Simulation);
         let session = client.start_communication().unwrap();
-        assert_eq!(session.kb1, 0x81);
+        assert_eq!(session.kb1, 0x8F);
+        assert_eq!(session.kb2, 0x8F);
         let dtcs = client.read_dtcs().unwrap();
         assert_eq!(dtcs.len(), brand.dtcs.len());
         assert_eq!(client.read_data(0x2001).unwrap(), vec![0x0C, 0x30]);
@@ -1130,9 +1152,9 @@ mod tests {
                 decode_kwp_frame(&frame).expect("decode StartCommunication");
             assert_eq!(target, DEFAULT_ECU_ADDRESS);
             assert_eq!(source, TESTER_ADDRESS);
-            assert_eq!(payload, vec![0x10, 0x81]);
+            assert_eq!(payload, vec![0x81]);
             let response =
-                encode_kwp_frame(TESTER_ADDRESS, DEFAULT_ECU_ADDRESS, &[0x50, 0x04, 0x86]).unwrap();
+                encode_kwp_frame(TESTER_ADDRESS, DEFAULT_ECU_ADDRESS, &[0xC1, 0x04, 0x86]).unwrap();
             pty_write_all(&mut master, &response);
 
             // ReadDTC (0x18).
@@ -1206,5 +1228,154 @@ mod tests {
         }
         // Nothing reached the ECU: DTCs are still there.
         assert_eq!(client.read_dtcs().unwrap().len(), brand.dtcs.len());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn serial_kwp_link_strips_half_duplex_echo_over_pty() {
+        use crate::kline_hal::SimClock;
+
+        let Some(pty) = pty_pair() else {
+            eprintln!("skipping KWP echo PTY test: no pseudo-terminal available");
+            return;
+        };
+        let PtyPair {
+            master,
+            _slave,
+            path,
+        } = pty;
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let mut master = master;
+
+            // StartCommunication: half-duplex peer echoes the complete
+            // request frame before the ECU answer.
+            let frame = pty_read_frame(&mut master);
+            let (target, source, payload) =
+                decode_kwp_frame(&frame).expect("decode StartCommunication");
+            assert_eq!(target, DEFAULT_ECU_ADDRESS);
+            assert_eq!(source, TESTER_ADDRESS);
+            assert_eq!(payload, vec![0x81]);
+            pty_write_all(&mut master, &frame); // echo
+            let response =
+                encode_kwp_frame(TESTER_ADDRESS, DEFAULT_ECU_ADDRESS, &[0xC1, 0x8F, 0x8F]).unwrap();
+            pty_write_all(&mut master, &response);
+
+            // ReadDTC (0x18) with echo.
+            let frame = pty_read_frame(&mut master);
+            let (_, _, payload) = decode_kwp_frame(&frame).expect("decode ReadDTC");
+            assert_eq!(payload, vec![0x18]);
+            pty_write_all(&mut master, &frame); // echo
+            let response =
+                encode_kwp_frame(TESTER_ADDRESS, DEFAULT_ECU_ADDRESS, &[0x58, 0x01, 0x01, 0x23, 0x2F])
+                    .unwrap();
+            pty_write_all(&mut master, &response);
+
+            // ReadData (0x21 0x2001) with echo.
+            let frame = pty_read_frame(&mut master);
+            let (_, _, payload) = decode_kwp_frame(&frame).expect("decode ReadData");
+            assert_eq!(payload, vec![0x21, 0x20, 0x01]);
+            pty_write_all(&mut master, &frame); // echo
+            let response =
+                encode_kwp_frame(TESTER_ADDRESS, DEFAULT_ECU_ADDRESS, &[0x61, 0x20, 0x01, 0x0C, 0x30])
+                    .unwrap();
+            pty_write_all(&mut master, &response);
+            let _ = done_rx.recv();
+        });
+
+        let mut link =
+            SerialKwpLink::open_with_clock(&path, Duration::from_millis(800), SimClock::new())
+                .expect("open serial KWP PTY link");
+        {
+            let mut client = KwpClient::new(&mut link, SafetyMode::RealReadOnly);
+            let session = client
+                .start_communication()
+                .expect("echoed StartCommunication over PTY");
+            assert_eq!(
+                session,
+                KwpSession {
+                    kb1: 0x8F,
+                    kb2: 0x8F
+                }
+            );
+            let dtcs = client.read_dtcs().expect("echoed ReadDTC over PTY");
+            assert_eq!(dtcs.len(), 1);
+            assert_eq!(dtcs[0].code, dtc::decode_sae(0x01, 0x23));
+            assert_eq!(dtcs[0].status, 0x2F);
+            let data = client.read_data(0x2001).expect("echoed ReadData over PTY");
+            assert_eq!(data, vec![0x0C, 0x30]);
+            assert!(matches!(client.clear_dtcs(), Err(Error::Blocked(_))));
+        }
+        assert!(link.is_pulsed());
+        done_tx.send(()).unwrap();
+        server.join().expect("KWP echo PTY server thread");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn serial_kwp_link_negative_echo_no_echo_and_checksum_corrupt_over_pty() {
+        use crate::kline_hal::SimClock;
+
+        let Some(pty) = pty_pair() else {
+            eprintln!("skipping KWP failure PTY test: no pseudo-terminal available");
+            return;
+        };
+        let PtyPair {
+            master,
+            _slave,
+            path,
+        } = pty;
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let mut master = master;
+
+            // Echoed negative StartCommunication response (NRC 0x11).
+            let frame = pty_read_frame(&mut master);
+            let (_, _, payload) = decode_kwp_frame(&frame).expect("decode StartCommunication");
+            assert_eq!(payload, vec![0x81]);
+            pty_write_all(&mut master, &frame); // echo
+            let response =
+                encode_kwp_frame(TESTER_ADDRESS, DEFAULT_ECU_ADDRESS, &[0x7F, 0x81, 0x11]).unwrap();
+            pty_write_all(&mut master, &response);
+
+            // No-echo TesterPresent answered with a checksum-corrupt frame.
+            let frame = pty_read_frame(&mut master);
+            let (_, _, payload) = decode_kwp_frame(&frame).expect("decode TesterPresent");
+            assert_eq!(payload, vec![0x3E]);
+            let mut response =
+                encode_kwp_frame(TESTER_ADDRESS, DEFAULT_ECU_ADDRESS, &[0x7E, 0x00]).unwrap();
+            let last = response.len() - 1;
+            response[last] ^= 0xFF;
+            pty_write_all(&mut master, &response);
+
+            // No-echo valid TesterPresent still works afterwards.
+            let frame = pty_read_frame(&mut master);
+            let (_, _, payload) = decode_kwp_frame(&frame).expect("decode TesterPresent");
+            assert_eq!(payload, vec![0x3E]);
+            let response =
+                encode_kwp_frame(TESTER_ADDRESS, DEFAULT_ECU_ADDRESS, &[0x7E, 0x00]).unwrap();
+            pty_write_all(&mut master, &response);
+            let _ = done_rx.recv();
+        });
+
+        let mut link =
+            SerialKwpLink::open_with_clock(&path, Duration::from_millis(800), SimClock::new())
+                .expect("open serial KWP PTY link");
+        {
+            let mut client = KwpClient::new(&mut link, SafetyMode::RealReadOnly);
+            let err = client.start_communication().unwrap_err();
+            assert_eq!(err, Error::Nrc { service: 0x81, code: 0x11 });
+            let err = client.tester_present().unwrap_err();
+            assert!(
+                matches!(err, Error::Protocol(ref msg) if msg.contains("checksum")),
+                "expected checksum protocol error, got {err:?}"
+            );
+            // No-echo path still succeeds after stripping an echoed request
+            // and rejecting a corrupt response.
+            client.tester_present().expect("no-echo TesterPresent over PTY");
+        }
+        assert!(link.is_pulsed());
+        done_tx.send(()).unwrap();
+        server.join().expect("KWP failure PTY server thread");
     }
 }

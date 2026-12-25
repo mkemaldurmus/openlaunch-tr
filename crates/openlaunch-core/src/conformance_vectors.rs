@@ -38,6 +38,18 @@
 //!   C166 decoder idioms) against `kwp::edc15`. Cluster/VDO/Marelli key-finder,
 //!   DumpMixedContent/FindAndParsePartNumber and the late-PD driver variant
 //!   remain documented unported pieces.
+//! * `python-udsoncan` — focused service vectors from
+//!   `test/client/test_routine_control.py`, `test_security_access.py`,
+//!   `test_read_data_by_identifier.py`, `test_read_dtc_information.py` and
+//!   `udsoncan/services/SecurityAccess.py` (0x31 request/response/NRC,
+//!   0x27 seed/key/suppress-bit/truncated/already-unlocked, 0x22 multi-DID /
+//!   incomplete / unknown DID, 0x19 DTC formats) through `UdsClient`.
+//! * `python-can-isotp` — CAN-FD boundary vectors from
+//!   `test/test_transport_layer_logic.py` and `isotp/protocol.py` (SF escape
+//!   forms at 12/16/32/64 bytes, 4095/4096-byte FF boundaries, FF/FC and
+//!   padding/reassembly vectors, wftmax/WAIT counting and timeout recovery);
+//!   unsupported transport-layer features (RX_DL validation, full FC
+//!   generation) are documented explicitly in the assertions.
 //! * Parser boundary/malformed regression corpus for `xml`, `json`, `dbc`,
 //!   `lbl`, `odx` and `ddt4all_ecu` (truncation prefixes, malformed
 //!   markup/escapes, BOM handling, deep nesting, oversized fields and
@@ -49,15 +61,16 @@ mod tests {
     use crate::ddt4all_ecu::EcuDatabase;
     use crate::isotp::{
         decode_flow_control, decode_single_frame, encode_flow_control, encode_frames,
-        encode_frames_fd, encode_single_frame, FlowControl, Reassembler, SenderState,
-        TimedReassembler, TimedSender, DEFAULT_N_BS_MS, DEFAULT_N_CR_MS,
+        encode_frames_fd, encode_single_frame, st_min_ms, FlowControl, Reassembler, SenderState,
+        TimedReassembler, TimedSender, DEFAULT_N_BS_MS, DEFAULT_N_CR_MS, MAX_FC_WAIT_FRAMES,
     };
     use crate::kwp::{KwpClient, KwpLink};
-    use crate::transport::SafetyMode;
+    use crate::transport::{Frame, SafetyMode, Transport};
     use crate::json::{self, Json};
     use crate::kwp1281::SensorValue;
     use crate::odx::OdxDatabase;
     use crate::transport::{Error, Result};
+    use crate::uds::{DtcCount, UdsClient};
     use crate::{dbc, lbl, sa2, seedkey, xml};
 
     // -----------------------------------------------------------------
@@ -1233,6 +1246,738 @@ mod tests {
             assert_eq!(mn, mnemonic);
             assert_eq!(ops, operands);
         }
+    }
+
+    // -----------------------------------------------------------------
+    // 4c. python-udsoncan service reference vectors
+    // -----------------------------------------------------------------
+
+    /// Minimal scripted ISO-TP transport for `UdsClient` reference vectors:
+    /// reassembles multi-frame requests (replying with FlowControl CTS) and
+    /// records every logical request payload, while draining pre-scripted
+    /// response payloads.
+    struct ScriptedUdsWire {
+        request_id: u32,
+        response_id: u32,
+        responses: std::collections::VecDeque<Vec<u8>>,
+        inbox: std::collections::VecDeque<Frame>,
+        sent_frames: Vec<Frame>,
+        sent_payloads: Vec<Vec<u8>>,
+        rx_request: Option<Reassembler>,
+    }
+
+    impl ScriptedUdsWire {
+        fn new(responses: Vec<Vec<u8>>) -> Self {
+            ScriptedUdsWire {
+                request_id: 0x7E0,
+                response_id: 0x7E8,
+                responses: responses.into(),
+                inbox: std::collections::VecDeque::new(),
+                sent_frames: Vec::new(),
+                sent_payloads: Vec::new(),
+                rx_request: None,
+            }
+        }
+
+        fn release_responses(&mut self) -> Result<()> {
+            while let Some(payload) = self.responses.pop_front() {
+                for data in encode_frames(&payload)? {
+                    self.inbox
+                        .push_back(Frame::standard(self.response_id, data));
+                }
+            }
+            Ok(())
+        }
+    }
+
+    impl Transport for ScriptedUdsWire {
+        fn send(&mut self, frame: &Frame) -> Result<()> {
+            self.sent_frames.push(frame.clone());
+            if frame.id != self.request_id {
+                return Ok(());
+            }
+            match frame.data.first().map(|b| b >> 4) {
+                Some(3) => {} // tester FlowControl for a multi-frame response
+                Some(0) => {
+                    let payload = decode_single_frame(&frame.data)?;
+                    self.sent_payloads.push(payload);
+                    self.release_responses()?;
+                }
+                Some(1) => {
+                    let mut re = Reassembler::new();
+                    match re.push(&frame.data)? {
+                        Some(payload) => {
+                            self.sent_payloads.push(payload);
+                            self.release_responses()?;
+                        }
+                        None => {
+                            self.rx_request = Some(re);
+                            self.inbox.push_back(Frame::standard(
+                                self.response_id,
+                                encode_flow_control(0, 0, 0),
+                            ));
+                        }
+                    }
+                }
+                Some(2) => {
+                    let re = self.rx_request.as_mut().ok_or_else(|| {
+                        Error::Protocol("consecutive frame without first frame".into())
+                    })?;
+                    if let Some(payload) = re.push(&frame.data)? {
+                        self.rx_request = None;
+                        self.sent_payloads.push(payload);
+                        self.release_responses()?;
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+
+        fn recv(&mut self) -> Result<Option<Frame>> {
+            Ok(self.inbox.pop_front())
+        }
+    }
+
+    /// `python-udsoncan/test/client/test_routine_control.py`:
+    /// 0x31 start/stop/request-results requests and positive responses, plus
+    /// NRC 0x72 and malformed echo cases.
+    #[test]
+    fn udsoncan_routine_control_vectors() {
+        // start_routine(routine_id=0x12, data=45 67 89 AA)
+        let mut wire =
+            ScriptedUdsWire::new(vec![vec![0x71, 0x01, 0x00, 0x12, 0x99, 0x88]]);
+        {
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            let result = client
+                .routine_control(0x7E0, 0x01, 0x0012, &[0x45, 0x67, 0x89, 0xAA])
+                .unwrap();
+            assert_eq!(result, vec![0x99, 0x88]);
+        }
+        assert_eq!(
+            wire.sent_payloads[0],
+            vec![0x31, 0x01, 0x00, 0x12, 0x45, 0x67, 0x89, 0xAA]
+        );
+
+        // stop_routine(routine_id=0x1234, data=45 67 89 AA)
+        let mut wire =
+            ScriptedUdsWire::new(vec![vec![0x71, 0x02, 0x12, 0x34, 0x99, 0x88]]);
+        {
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            let result = client
+                .routine_control(0x7E0, 0x02, 0x1234, &[0x45, 0x67, 0x89, 0xAA])
+                .unwrap();
+            assert_eq!(result, vec![0x99, 0x88]);
+        }
+        assert_eq!(
+            wire.sent_payloads[0],
+            vec![0x31, 0x02, 0x12, 0x34, 0x45, 0x67, 0x89, 0xAA]
+        );
+
+        // get_routine_result(routine_id=0x1234, data=45 67 89 AA)
+        let mut wire =
+            ScriptedUdsWire::new(vec![vec![0x71, 0x03, 0x12, 0x34, 0x99, 0x88]]);
+        {
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            let result = client
+                .routine_control(0x7E0, 0x03, 0x1234, &[0x45, 0x67, 0x89, 0xAA])
+                .unwrap();
+            assert_eq!(result, vec![0x99, 0x88]);
+        }
+        assert_eq!(
+            wire.sent_payloads[0],
+            vec![0x31, 0x03, 0x12, 0x34, 0x45, 0x67, 0x89, 0xAA]
+        );
+
+        // routine_control_denied: 7F 31 72 -> NRC 0x72 for service 0x31.
+        let mut wire = ScriptedUdsWire::new(vec![vec![0x7F, 0x31, 0x72]]);
+        {
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            let err = client
+                .routine_control(0x7E0, 0x11, 0x1234, &[0x99, 0x88])
+                .unwrap_err();
+            assert_eq!(
+                err,
+                Error::Nrc {
+                    service: 0x31,
+                    code: 0x72
+                }
+            );
+        }
+
+        // Invalid service, wrong control type echo, wrong routine id echo,
+        // and truncated response.
+        for (response, what) in [
+            (vec![0x7E, 0x01, 0x12, 0x34], "invalid service"),
+            (vec![0x71, 0x12, 0x12, 0x34], "bad control type echo"),
+            (vec![0x71, 0x01, 0x12, 0x35], "bad routine id echo"),
+            (vec![0x71, 0x01, 0x12], "truncated response"),
+        ] {
+            let mut wire = ScriptedUdsWire::new(vec![response]);
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            let err = client.routine_control(0x7E0, 0x01, 0x1234, &[]).unwrap_err();
+            assert!(
+                matches!(err, Error::Protocol(_)),
+                "{what}: expected protocol error, got {err:?}"
+            );
+        }
+    }
+
+    /// `python-udsoncan/test/client/test_security_access.py` and
+    /// `udsoncan/services/SecurityAccess.py`:
+    /// 0x27 seed/key success, suppress-bit subfunctions, NRCs, truncated
+    /// responses, wrong echoes and the all-zero already-unlocked seed.
+    #[test]
+    fn udsoncan_security_access_vectors() {
+        let seed_response = vec![0x67, 0x05, 0x99, 0x88, 0x77, 0x66];
+        let key = vec![0x11, 0x22, 0x33, 0x44];
+
+        // request_seed + send_key success
+        let mut wire = ScriptedUdsWire::new(vec![seed_response.clone(), vec![0x67, 0x06]]);
+        {
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            client
+                .security_access(0x7E0, 0x05, |seed| {
+                    assert_eq!(seed, &[0x99, 0x88, 0x77, 0x66]);
+                    key.clone()
+                })
+                .unwrap();
+        }
+        assert_eq!(wire.sent_payloads[0], vec![0x27, 0x05]);
+        assert_eq!(
+            wire.sent_payloads[1],
+            vec![0x27, 0x06, 0x11, 0x22, 0x33, 0x44]
+        );
+
+        // Suppress-positive-response bit (0x80) is carried on both
+        // subfunction bytes (27 85 -> 27 86 key); positive responses are still
+        // consumed because this client has no no-response mode.
+        let mut wire = ScriptedUdsWire::new(vec![
+            vec![0x67, 0x85, 0x99, 0x88, 0x77, 0x66],
+            vec![0x67, 0x86],
+        ]);
+        {
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            client.security_access(0x7E0, 0x85, |_| key.clone()).unwrap();
+        }
+        assert_eq!(wire.sent_payloads[0], vec![0x27, 0x85]);
+        assert_eq!(
+            wire.sent_payloads[1],
+            vec![0x27, 0x86, 0x11, 0x22, 0x33, 0x44]
+        );
+
+        // NRC 0x22 on request seed.
+        let mut wire = ScriptedUdsWire::new(vec![vec![0x7F, 0x27, 0x22]]);
+        {
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            assert_eq!(
+                client.security_access(0x7E0, 0x05, |_| key.clone()).unwrap_err(),
+                Error::Nrc {
+                    service: 0x27,
+                    code: 0x22
+                }
+            );
+        }
+
+        // Bad subfunction echo, invalid service, truncated seed/key response.
+        for (responses, what) in [
+            (
+                vec![vec![0x67, 0x06, 0x99, 0x88, 0x77, 0x66]],
+                "bad subfunction echo",
+            ),
+            (vec![vec![0x7E, 0x00]], "invalid service"),
+            (vec![vec![0x67, 0x05]], "truncated seed"),
+        ] {
+            let mut wire = ScriptedUdsWire::new(responses);
+            {
+                let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+                let err = client.security_access(0x7E0, 0x05, |_| key.clone()).unwrap_err();
+                assert!(
+                    matches!(err, Error::Protocol(_)),
+                    "{what}: got {err:?}"
+                );
+            }
+            assert_eq!(wire.sent_payloads.len(), 1, "{what}: no key frame");
+        }
+
+        // Key rejected with NRC 0x35 and bad key-response subfunction /
+        // truncated key response.
+        let mut wire = ScriptedUdsWire::new(vec![
+            seed_response.clone(),
+            vec![0x7F, 0x27, 0x35],
+        ]);
+        {
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            assert_eq!(
+                client.security_access(0x7E0, 0x05, |_| key.clone()).unwrap_err(),
+                Error::Nrc {
+                    service: 0x27,
+                    code: 0x35
+                }
+            );
+        }
+        for (key_response, what) in [
+            (vec![0x67, 0x08, 0x99, 0x88], "bad key subfunction echo"),
+            (vec![0x67], "truncated key response"),
+        ] {
+            let mut wire = ScriptedUdsWire::new(vec![seed_response.clone(), key_response]);
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            let err = client.security_access(0x7E0, 0x05, |_| key.clone()).unwrap_err();
+            assert!(matches!(err, Error::Protocol(_)), "{what}: {err:?}");
+        }
+
+        // All-zero seed = already unlocked; no key derivation/frame.
+        let mut wire = ScriptedUdsWire::new(vec![vec![0x67, 0x05, 0x00, 0x00, 0x00, 0x00]]);
+        {
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            client
+                .security_access(0x7E0, 0x05, |_| panic!("already-unlocked seed must not derive a key"))
+                .unwrap();
+        }
+        assert_eq!(wire.sent_payloads.len(), 1);
+        assert_eq!(wire.sent_payloads[0], vec![0x27, 0x05]);
+    }
+
+    /// `python-udsoncan/test/client/test_read_data_by_identifier.py`:
+    /// multi-DID (including variable-size values), incomplete and unknown
+    /// DID vectors.
+    #[test]
+    fn udsoncan_multi_did_vectors() {
+        // rdbi_multiple_success: requested [1,2,4,3], response echoes them in
+        // order with values 12 34 / 56 78 / 61 62 63 64 65 / 11.
+        let mut wire = ScriptedUdsWire::new(vec![vec![
+            0x62, 0x00, 0x01, 0x12, 0x34, 0x00, 0x02, 0x56, 0x78, 0x00, 0x04, 0x61, 0x62, 0x63,
+            0x64, 0x65, 0x00, 0x03, 0x11,
+        ]]);
+        {
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            let records = client.read_dids(0x7E0, &[1, 2, 4, 3]).unwrap();
+            assert_eq!(
+                records,
+                vec![
+                    (1, vec![0x12, 0x34]),
+                    (2, vec![0x56, 0x78]),
+                    (4, b"abcde".to_vec()),
+                    (3, vec![0x11]),
+                ]
+            );
+        }
+        assert_eq!(
+            wire.sent_payloads[0],
+            vec![0x22, 0x00, 0x01, 0x00, 0x02, 0x00, 0x04, 0x00, 0x03]
+        );
+
+        // rdbi_variable_size_did: requested [1,2,5].
+        let mut wire = ScriptedUdsWire::new(vec![vec![
+            0x62, 0x00, 0x01, 0x12, 0x34, 0x00, 0x02, 0x56, 0x78, 0x00, 0x05, 0xAA, 0xBB, 0xCC,
+            0xDD,
+        ]]);
+        {
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            let records = client.read_dids(0x7E0, &[1, 2, 5]).unwrap();
+            assert_eq!(
+                records,
+                vec![
+                    (1, vec![0x12, 0x34]),
+                    (2, vec![0x56, 0x78]),
+                    (5, vec![0xAA, 0xBB, 0xCC, 0xDD]),
+                ]
+            );
+        }
+
+        // rdbi_incomplete_response_exception: final DID echo without data.
+        let mut wire = ScriptedUdsWire::new(vec![vec![
+            0x62, 0x00, 0x01, 0x12, 0x34, 0x00, 0x02, 0x56, 0x78, 0x00, 0x03,
+        ]]);
+        {
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            let err = client.read_dids(0x7E0, &[1, 2, 3]).unwrap_err();
+            assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+        }
+
+        // rdbi_unknown_did_exception: unrequested DID at a record boundary.
+        let mut wire = ScriptedUdsWire::new(vec![vec![
+            0x62, 0x00, 0x09, 0x12, 0x34, 0x00, 0x02, 0x56, 0x78, 0x00, 0x03, 0x11,
+        ]]);
+        {
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            let err = client.read_dids(0x7E0, &[1, 2, 3]).unwrap_err();
+            assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+        }
+
+        // Fewer records than requested stay absent (documented contract).
+        let mut wire = ScriptedUdsWire::new(vec![vec![
+            0x62, 0x00, 0x01, 0x12, 0x34, 0x00, 0x02, 0x56, 0x78,
+        ]]);
+        {
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            let records = client.read_dids(0x7E0, &[1, 2, 3]).unwrap();
+            assert_eq!(records, vec![(1, vec![0x12, 0x34]), (2, vec![0x56, 0x78])]);
+        }
+
+        // Single DID incomplete/valid responses.
+        let mut wire = ScriptedUdsWire::new(vec![vec![0x62, 0x00, 0x01]]);
+        {
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            assert!(matches!(
+                client.read_did(0x7E0, 1),
+                Err(Error::Protocol(_))
+            ));
+        }
+        let mut wire = ScriptedUdsWire::new(vec![vec![0x62, 0x00, 0x01, 0x12, 0x34]]);
+        {
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            assert_eq!(client.read_did(0x7E0, 1).unwrap(), vec![0x12, 0x34]);
+        }
+    }
+
+    /// `python-udsoncan/test/client/test_read_dtc_information.py`:
+    /// 0x19 01/02/0A DTC format vectors and truncated payloads.
+    #[test]
+    fn udsoncan_read_dtc_information_vectors() {
+        // reportNumberOfDTCByStatusMask + harmless extra bytes.
+        for response in [
+            vec![0x59, 0x01, 0xFB, 0x01, 0x12, 0x34],
+            vec![0x59, 0x01, 0xFB, 0x01, 0x12, 0x34, 0x00, 0x11, 0x22],
+        ] {
+            let mut wire = ScriptedUdsWire::new(vec![response]);
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            assert_eq!(
+                client.dtc_count(0x7E0, 0x5A).unwrap(),
+                DtcCount {
+                    availability_mask: 0xFB,
+                    format: 0x01,
+                    count: 0x1234,
+                }
+            );
+        }
+
+        // reportDTCByStatusMask two records (and duplicate DTC id).
+        let mut wire = ScriptedUdsWire::new(vec![vec![
+            0x59, 0x02, 0xFB, 0x12, 0x34, 0x56, 0x20, 0x12, 0x34, 0x57, 0x60,
+        ]]);
+        {
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            let records = client.read_dtc_records(0x7E0).unwrap();
+            assert_eq!(records.len(), 2);
+            assert_eq!(records[0].code, "P1234");
+            assert_eq!(records[0].failure_type, 0x56);
+            assert_eq!(records[0].status, 0x20);
+            assert_eq!(records[1].code, "P1234");
+            assert_eq!(records[1].failure_type, 0x57);
+            assert_eq!(records[1].status, 0x60);
+        }
+        let mut wire = ScriptedUdsWire::new(vec![vec![
+            0x59, 0x02, 0xFB, 0x12, 0x34, 0x56, 0x20, 0x12, 0x34, 0x56, 0x60,
+        ]]);
+        {
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            assert_eq!(client.read_dtc_records(0x7E0).unwrap().len(), 2);
+        }
+
+        // reportSupportedDTC (0x0A) and no-DTC forms.
+        let mut wire = ScriptedUdsWire::new(vec![vec![
+            0x59, 0x0A, 0xFB, 0x12, 0x34, 0x56, 0x20, 0x12, 0x34, 0x57, 0x60,
+        ]]);
+        {
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            let records = client.read_supported_dtcs(0x7E0).unwrap();
+            assert_eq!(records.len(), 2);
+            assert_eq!(records[0].status, 0x20);
+            assert_eq!(records[1].failure_type, 0x57);
+        }
+        for (response, sub) in [
+            (vec![0x59, 0x02, 0xFB], 0x02u8),
+            (vec![0x59, 0x0A, 0xFB], 0x0A),
+        ] {
+            let mut wire = ScriptedUdsWire::new(vec![response]);
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            let records = if sub == 0x02 {
+                client.read_dtc_records(0x7E0).unwrap()
+            } else {
+                client.read_supported_dtcs(0x7E0).unwrap()
+            };
+            assert!(records.is_empty());
+        }
+
+        // Truncated payloads (1-3 remainder bytes) are rejected.
+        for extra in 1..=3usize {
+            let mut response = vec![0x59, 0x02, 0xFB];
+            response.extend_from_slice(&[0x12, 0x34, 0x56, 0x20][..extra]);
+            let mut wire = ScriptedUdsWire::new(vec![response]);
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            assert!(matches!(
+                client.read_dtc_records(0x7E0),
+                Err(Error::Protocol(_))
+            ));
+            let mut response = vec![0x59, 0x0A, 0xFB];
+            response.extend_from_slice(&[0x12, 0x34, 0x56, 0x20][..extra]);
+            let mut wire = ScriptedUdsWire::new(vec![response]);
+            let mut client = UdsClient::new(&mut wire, SafetyMode::Simulation);
+            assert!(matches!(
+                client.read_supported_dtcs(0x7E0),
+                Err(Error::Protocol(_))
+            ));
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // 4d. python-can-isotp CAN-FD reference vectors
+    // -----------------------------------------------------------------
+
+    /// `python-can-isotp/test/test_transport_layer_logic.py` and
+    /// `isotp/protocol.py`: CAN-FD SF escape sizing, 4095/4096-byte FF
+    /// boundaries, FF/CF padding, FC/WAIT handling and timeout recovery.
+    #[test]
+    fn python_can_isotp_canfd_boundary_vectors() {
+        // 12/16/32-byte CAN-FD SFs with escape sequence (payload 10/14/30).
+        for (frame_len, payload_len) in [(12usize, 10usize), (16, 14), (32, 30)] {
+            let payload: Vec<u8> = (0..payload_len)
+                .map(|i| (i as u8).wrapping_mul(3).wrapping_add(1))
+                .collect();
+            let mut frame = vec![0x00, payload_len as u8];
+            frame.extend_from_slice(&payload);
+            assert_eq!(frame.len(), frame_len);
+            assert_eq!(decode_single_frame(&frame).unwrap(), payload);
+            let mut re = Reassembler::new();
+            assert_eq!(re.push(&frame).unwrap().unwrap(), payload);
+        }
+
+        // 64-byte FD SF with two padding bytes after 60 data bytes.
+        let payload60: Vec<u8> = (0..60u8).collect();
+        let mut sf64 = vec![0x00, 60];
+        sf64.extend_from_slice(&payload60);
+        sf64.extend_from_slice(&[0xAA, 0xBB]);
+        assert_eq!(sf64.len(), 64);
+        assert_eq!(decode_single_frame(&sf64).unwrap(), payload60);
+
+        // Frames longer than 8 bytes without the escape sequence are rejected
+        // (python-can-isotp MissingEscapeSequenceError cases).
+        let payload10: Vec<u8> = (0..10u8).collect();
+        let unpadded11 = [vec![0x0B], payload10.clone()].concat();
+        assert_protocol_err(decode_single_frame(&unpadded11), "11-byte SF no escape");
+        let padded12 = [vec![0x0B], payload10.clone(), vec![0xCC]].concat();
+        assert_eq!(padded12.len(), 12);
+        assert_protocol_err(decode_single_frame(&padded12), "12-byte SF no escape");
+        let padded16 = [
+            vec![0x05],
+            (0..5u8).collect::<Vec<_>>(),
+            vec![0xCC; 10],
+        ]
+        .concat();
+        assert_eq!(padded16.len(), 16);
+        assert_protocol_err(decode_single_frame(&padded16), "16-byte SF no escape");
+        assert_protocol_err(decode_single_frame(&[0x00]), "truncated FD SF escape");
+        assert_protocol_err(
+            decode_single_frame(&[0x00, 0x00, 0x11]),
+            "zero-length FD SF escape",
+        );
+        assert_protocol_err(
+            decode_single_frame(&[0x00, 0x03, 0x11, 0x22]),
+            "oversized FD SF escape length",
+        );
+
+        // 4095-byte boundary uses 16-bit FF length; 4096 uses the 32-bit
+        // escape length in the first frame.
+        let payload4095: Vec<u8> = (0..4095).map(|i| (i % 251) as u8).collect();
+        let frames4095 = encode_frames_fd(&payload4095).unwrap();
+        assert_eq!(frames4095[0][0], 0x1F);
+        assert_eq!(frames4095[0][1], 0xFF);
+        assert_eq!(frames4095[0].len(), 64);
+        assert_eq!(frames4095.len(), 1 + 65);
+        assert_eq!(reassemble_all(&frames4095), payload4095);
+
+        let payload4096: Vec<u8> = (0..4096).map(|i| (i % 251) as u8).collect();
+        let frames4096 = encode_frames_fd(&payload4096).unwrap();
+        assert_eq!(&frames4096[0][..6], &[0x10, 0x00, 0x00, 0x00, 0x10, 0x00]);
+        assert_eq!(frames4096[0].len(), 64);
+        assert_eq!(frames4096.len(), 1 + 65);
+        assert_eq!(reassemble_all(&frames4096), payload4096);
+
+        // python test_receive_4095_multiframe: 16-bit FF carried in an 8-byte
+        // CAN frame, then 8-byte CFs (7 data bytes each).
+        let mut re = Reassembler::new();
+        let mut ff4095 = vec![0x1F, 0xFF];
+        ff4095.extend_from_slice(&payload4095[..6]);
+        assert_eq!(re.push(&ff4095).unwrap(), None);
+        let mut n = 6usize;
+        let mut seq = 1u8;
+        let mut done = None;
+        while n < 4095 {
+            let end = (n + 7).min(4095);
+            let mut cf = vec![0x20 | (seq & 0x0F)];
+            cf.extend_from_slice(&payload4095[n..end]);
+            n = end;
+            seq = seq.wrapping_add(1);
+            if let Some(msg) = re.push(&cf).unwrap() {
+                assert!(done.is_none());
+                done = Some(msg);
+            }
+        }
+        assert_eq!(done.unwrap(), payload4095);
+
+        // python test_receive_4096_multiframe: 32-bit length escape FF in an
+        // 8-byte CAN frame, then 7-data-byte CFs.
+        let mut re = Reassembler::new();
+        let mut ff4096 = vec![0x10, 0x00, 0x00, 0x00, 0x10, 0x00];
+        ff4096.extend_from_slice(&payload4096[..2]);
+        assert_eq!(re.push(&ff4096).unwrap(), None);
+        let mut n = 2usize;
+        let mut seq = 1u8;
+        let mut done = None;
+        while n < 4096 {
+            let end = (n + 7).min(4096);
+            let mut cf = vec![0x20 | (seq & 0x0F)];
+            cf.extend_from_slice(&payload4096[n..end]);
+            n = end;
+            seq = seq.wrapping_add(1);
+            if let Some(msg) = re.push(&cf).unwrap() {
+                assert!(done.is_none());
+                done = Some(msg);
+            }
+        }
+        assert_eq!(done.unwrap(), payload4096);
+
+        // python test_receive_can_fd_multiframe_32_bytes: 32-byte FF/CFs with
+        // a final 32-byte CF padded with 0xCC.
+        let payload100: Vec<u8> = (0..100u8).collect();
+        let mut re = Reassembler::new();
+        let mut ff32 = vec![0x10, 100];
+        ff32.extend_from_slice(&payload100[..30]);
+        assert_eq!(ff32.len(), 32);
+        assert_eq!(re.push(&ff32).unwrap(), None);
+        let mut cf1 = vec![0x21];
+        cf1.extend_from_slice(&payload100[30..61]);
+        assert_eq!(cf1.len(), 32);
+        assert_eq!(re.push(&cf1).unwrap(), None);
+        let mut cf2 = vec![0x22];
+        cf2.extend_from_slice(&payload100[61..92]);
+        assert_eq!(cf2.len(), 32);
+        assert_eq!(re.push(&cf2).unwrap(), None);
+        let mut cf3 = vec![0x23];
+        cf3.extend_from_slice(&payload100[92..100]);
+        cf3.extend(std::iter::repeat_n(0xCC, 23));
+        assert_eq!(cf3.len(), 32);
+        assert_eq!(re.push(&cf3).unwrap().unwrap(), payload100);
+
+        // python test_receive_can_fd_multiframe_64_bytes_escape_sequence:
+        // 0x120=288-byte payload with 32-bit length escape and 64-byte frames.
+        let payload288: Vec<u8> = (0..288).map(|i| (i % 251) as u8).collect();
+        let mut re = Reassembler::new();
+        let mut ff64 = vec![0x10, 0x00, 0x00, 0x00, 0x01, 0x20];
+        ff64.extend_from_slice(&payload288[..58]);
+        assert_eq!(ff64.len(), 64);
+        assert_eq!(re.push(&ff64).unwrap(), None);
+        let mut n = 58usize;
+        let mut seq = 1u8;
+        let mut done = None;
+        while n < 288 {
+            let end = (n + 63).min(288);
+            let mut cf = vec![0x20 | (seq & 0x0F)];
+            cf.extend_from_slice(&payload288[n..end]);
+            if cf.len() < 64 {
+                cf.extend(std::iter::repeat_n(0xCC, 64 - cf.len()));
+            }
+            n = end;
+            seq = seq.wrapping_add(1);
+            if let Some(msg) = re.push(&cf).unwrap() {
+                assert!(done.is_none());
+                done = Some(msg);
+            }
+        }
+        assert_eq!(done.unwrap(), payload288);
+
+        // python test_receive_first_frame_rxdl_too_small_but_ok: 7-byte FF is
+        // valid classic CAN (RX_DL clamped to 8) and starts reassembly.
+        let mut re = Reassembler::new();
+        assert_eq!(re.push(&[0x10, 20, 1, 2, 3, 4, 5]).unwrap(), None);
+        // test_receive_first_frame_rxdl_too_small: python-can-isotp rejects an
+        // 11-byte CAN-FD FF (invalid RX_DL). isotp.rs's Reassembler has no
+        // CAN_DL/RX_DL tracking so it accepts and sequences it; recorded as a
+        // known limitation rather than pretending RX_DL validation exists.
+        let mut re = Reassembler::new();
+        assert_eq!(
+            re.push(&[0x10, 20, 1, 2, 3, 4, 5, 6, 7, 8, 9]).unwrap(),
+            None
+        );
+
+        // FlowControl vectors and STmin parsing.
+        assert_eq!(encode_flow_control(0, 8, 2), vec![0x30, 8, 2]);
+        assert_eq!(
+            decode_flow_control(&[0x30, 8, 2]).unwrap(),
+            FlowControl {
+                status: 0,
+                block_size: 8,
+                st_min: 2,
+            }
+        );
+        assert_eq!(st_min_ms(0x00), Some(0));
+        assert_eq!(st_min_ms(0x7F), Some(127));
+        assert_eq!(st_min_ms(0xF1), Some(1));
+        assert_eq!(st_min_ms(0xF9), Some(1));
+        assert_eq!(st_min_ms(0x80), None);
+        assert_eq!(st_min_ms(0xFA), None);
+
+        // wftmax: up to MAX_FC_WAIT_FRAMES consecutive WAIT frames reset the
+        // deadline; the next WAIT errors. A CTS resets the WAIT counter.
+        let cts = FlowControl {
+            status: 0,
+            block_size: 1,
+            st_min: 0,
+        };
+        let wait = FlowControl {
+            status: 1,
+            block_size: 0,
+            st_min: 0,
+        };
+        let mut sender = TimedSender::new(34, 0, 1000);
+        for i in 0..MAX_FC_WAIT_FRAMES {
+            sender.on_flow_control(&wait, (i as u64 + 1) * 100).unwrap();
+        }
+        assert_eq!(sender.poll(2599).unwrap(), SenderState::WaitingFc);
+        assert!(sender.on_flow_control(&wait, 2600).is_err());
+        let mut sender = TimedSender::new(34, 0, 1000);
+        assert!(sender.on_flow_control(&wait, 100).is_ok());
+        assert_eq!(sender.poll(1099).unwrap(), SenderState::WaitingFc);
+        assert_eq!(sender.poll(1100), Err(Error::Timeout));
+        let mut sender = TimedSender::new(34, 0, 1000);
+        sender.on_flow_control(&cts, 10).unwrap();
+        sender.on_consecutive_frame_sent(20).unwrap();
+        assert_eq!(sender.state(), SenderState::WaitingFc);
+        for i in 0..MAX_FC_WAIT_FRAMES {
+            sender.on_flow_control(&wait, 30 + i as u64).unwrap();
+        }
+        sender.on_flow_control(&cts, 100).unwrap();
+        assert_eq!(sender.state(), SenderState::SendingBlock);
+        sender.on_consecutive_frame_sent(110).unwrap();
+        assert_eq!(sender.state(), SenderState::WaitingFc);
+        for i in 0..MAX_FC_WAIT_FRAMES {
+            sender.on_flow_control(&wait, 120 + i as u64).unwrap();
+        }
+        sender.on_flow_control(&cts, 200).unwrap();
+
+        // Timeout recovery: after N_Cr expiry the partial message is dropped
+        // and a fresh FF/CF sequence reassembles (python-can-isotp
+        // test_receive_recover_timeout_consecutive_frame).
+        let mut rx = TimedReassembler::new(200);
+        assert!(rx.push_frame(&[0x10, 10, 1, 2, 3, 4, 5, 6], 0).unwrap().is_none());
+        assert_eq!(rx.poll_timeout(199), Ok(()));
+        assert_eq!(rx.poll_timeout(200), Err(Error::Timeout));
+        assert!(!rx.is_receiving());
+        assert!(rx.push_frame(&[0x10, 10, 9, 8, 7, 6, 5, 4], 300).unwrap().is_none());
+        assert_eq!(rx.poll_timeout(499), Ok(()));
+        assert_eq!(
+            rx.push_frame(&[0x21, 3, 2, 1, 0], 400).unwrap().unwrap(),
+            vec![9, 8, 7, 6, 5, 4, 3, 2, 1, 0]
+        );
+        // A late CF after timeout is rejected (UnexpectedConsecutiveFrame).
+        let mut rx = TimedReassembler::new(200);
+        assert!(rx.push_frame(&[0x10, 10, 1, 2, 3, 4, 5, 6], 0).unwrap().is_none());
+        assert_eq!(rx.poll_timeout(200), Err(Error::Timeout));
+        assert!(matches!(
+            rx.push_frame(&[0x21, 7, 8, 9, 10], 250),
+            Err(Error::Protocol(_))
+        ));
     }
 
     // -----------------------------------------------------------------
