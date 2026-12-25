@@ -1162,6 +1162,8 @@ fn synth_field(data: &EcuDataDef, tick: u32, endian: Endian) -> Vec<u8> {
 /// definitions end-to-end in sim mode.
 pub struct ImportedTransport {
     db: EcuDatabase,
+    request_id: Option<u32>,
+    response_id: Option<u32>,
     session: u8,
     unlocked: bool,
     seed_outstanding: bool,
@@ -1176,8 +1178,20 @@ pub struct ImportedTransport {
 
 impl ImportedTransport {
     pub fn new(db: EcuDatabase) -> Self {
+        Self::with_ids(db, None, None)
+    }
+
+    /// Build from an imported database with explicit CAN request/response
+    /// overrides (e.g. resolved from `--request-id` / `--response-id`).
+    pub fn with_ids(
+        db: EcuDatabase,
+        request_id: Option<u32>,
+        response_id: Option<u32>,
+    ) -> Self {
         ImportedTransport {
             db,
+            request_id,
+            response_id,
             session: SESSION_DEFAULT,
             unlocked: false,
             seed_outstanding: false,
@@ -1192,10 +1206,10 @@ impl ImportedTransport {
     }
 
     fn recv_id(&self) -> u32 {
-        self.db
-            .meta
-            .recv_id
-            .unwrap_or_else(|| self.db.meta.send_id.map(|id| id + 8).unwrap_or(0x7E8))
+        self.response_id
+            .or(self.db.meta.recv_id)
+            .or_else(|| self.request_id.or(self.db.meta.send_id).map(|id| id + 8))
+            .unwrap_or(0x7E8)
     }
 
     fn routine_status(&self, rid: u16) -> u8 {
@@ -1477,7 +1491,7 @@ impl Transport for ImportedTransport {
         {
             return Ok(());
         }
-        if let Some(send_id) = self.db.meta.send_id {
+        if let Some(send_id) = self.request_id.or(self.db.meta.send_id) {
             if frame.id != send_id && frame.id != 0x7DF {
                 return Ok(());
             }
@@ -2210,6 +2224,25 @@ mod tests {
         assert_eq!(client.start_routine(req, 0xFF00).unwrap(), vec![0x01]);
         assert_eq!(client.routine_results(req, 0xFF00).unwrap(), vec![0x01]);
         assert_eq!(client.stop_routine(req, 0xFF00).unwrap(), vec![0x02]);
+    }
+
+    #[test]
+    fn imported_transport_uses_foreign_can_id_pair() {
+        let db = EcuDatabase::parse_json(TRANSPORT_FIXTURE).unwrap();
+        // Definition ids are 0x7E0/0x7E8; drive the simulator on a real-car
+        // foreign pair 0x700/0x729 instead.
+        let mut transport = ImportedTransport::with_ids(db, Some(0x700), Some(0x729));
+        let mut client = UdsClient::new(&mut transport, crate::transport::SafetyMode::Simulation);
+        client.set_response_id(0x700, 0x729);
+
+        let record = client.read_did(0x700, 0x2001).unwrap();
+        assert_eq!(record, vec![0x01, 0x00, 0x01]);
+
+        // The old definition request id is no longer accepted as-is.
+        assert_eq!(
+            client.read_did(0x7E0, 0x2001),
+            Err(crate::transport::Error::Timeout)
+        );
     }
 
     #[test]

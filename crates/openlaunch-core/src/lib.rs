@@ -27,6 +27,7 @@ pub mod edc15;
 pub mod fiat_tr_extra;
 pub mod functions;
 pub mod health;
+pub mod imported_ids;
 pub mod isotp;
 pub mod j2534;
 pub mod json;

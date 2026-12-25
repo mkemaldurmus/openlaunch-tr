@@ -201,6 +201,10 @@ pub struct OdxDatabase {
     pub requests: Vec<OdxMessage>,
     pub responses: Vec<OdxMessage>,
     pub services: Vec<OdxService>,
+    /// CAN physical request id (`COMPARAM` `CP_CanPhysReqId`), if present.
+    pub can_request_id: Option<u32>,
+    /// CAN USDT response id (`COMPARAM` `CP_CanRespUSDTId`), if present.
+    pub can_response_id: Option<u32>,
     /// `<DTC-DOP>` definitions with resolved inheritance (document order).
     pub dtc_dops: Vec<OdxDtcDop>,
     units: BTreeMap<String, String>,
@@ -239,6 +243,24 @@ fn parse_i64(raw: &str) -> Option<i64> {
 /// ODX limits may be written as integers or floats ("0.0"); accept both.
 fn parse_limit_i64(raw: &str) -> Option<i64> {
     parse_i64(raw).or_else(|| parse_f64(raw).map(|v| v as i64))
+}
+
+/// `COMPARAM` numeric value: direct `<PHYSICAL-DEFAULT-VALUE>` or `<VALUE>`
+/// holding a hex (`0x...`) or decimal integer.
+fn parse_comparam_u32(comparam: &Element) -> Option<u32> {
+    let parse_value = |el: &Element| -> Option<u32> {
+        let text = el.text_trimmed();
+        let raw = if text.is_empty() {
+            el.child("VALUE")?.text_trimmed()
+        } else {
+            text
+        };
+        u32::try_from(parse_i64(raw)?).ok()
+    };
+    comparam
+        .child("PHYSICAL-DEFAULT-VALUE")
+        .and_then(parse_value)
+        .or_else(|| comparam.child("VALUE").and_then(parse_value))
 }
 
 fn base_type_bits(base: &str) -> usize {
@@ -632,6 +654,18 @@ impl OdxDatabase {
         if self.ecu_name.is_empty() && !ecu_name.is_empty() {
             self.ecu_name = ecu_name;
         }
+        let comparam_id = |name: &str| -> Option<u32> {
+            root.find_all("COMPARAM")
+                .into_iter()
+                .find(|comparam| child_text(comparam, "SHORT-NAME").trim() == name)
+                .and_then(parse_comparam_u32)
+        };
+        if self.can_request_id.is_none() {
+            self.can_request_id = comparam_id("CP_CanPhysReqId");
+        }
+        if self.can_response_id.is_none() {
+            self.can_response_id = comparam_id("CP_CanRespUSDTId");
+        }
         let units = self.units.clone();
         let data_objects: Vec<OdxDataObject> = root
             .find_all("DATA-OBJECT-PROP")
@@ -860,6 +894,8 @@ impl OdxDatabase {
             requests: finish_items(requests),
             responses: finish_items(responses),
             services: finish_items(services),
+            can_request_id: self.can_request_id,
+            can_response_id: self.can_response_id,
             dtc_dops,
             units: self.units.clone(),
             variants: Vec::new(),
@@ -1481,6 +1517,44 @@ mod tests {
         let req = db.request_by_id("ems.RQ.read_rpm").unwrap();
         assert_eq!(db.service_id(req), Some(0x22));
         assert_eq!(db.did_of(req), Some(0x2001));
+        assert_eq!(db.can_request_id, None);
+        assert_eq!(db.can_response_id, None);
+    }
+
+    #[test]
+    fn parses_can_id_comparams() {
+        let xml = r#"<ODX><DIAG-LAYER-CONTAINER><BASE-VARIANTS><BASE-VARIANT>
+        <SHORT-NAME>EMS_CAN</SHORT-NAME>
+        <COMPARAMS>
+          <COMPARAM xsi:type="COMPARAM-TYPE"><SHORT-NAME>CP_CanPhysReqId</SHORT-NAME>
+            <PHYSICAL-DEFAULT-VALUE>0x700</PHYSICAL-DEFAULT-VALUE></COMPARAM>
+          <COMPARAM xsi:type="COMPARAM-TYPE"><SHORT-NAME>CP_CanRespUSDTId</SHORT-NAME>
+            <PHYSICAL-DEFAULT-VALUE>1833</PHYSICAL-DEFAULT-VALUE></COMPARAM>
+        </COMPARAMS>
+        </BASE-VARIANT></BASE-VARIANTS></DIAG-LAYER-CONTAINER></ODX>"#;
+        let db = OdxDatabase::parse(xml).unwrap();
+        assert_eq!(db.ecu_name, "EMS_CAN");
+        assert_eq!(db.can_request_id, Some(0x700));
+        assert_eq!(db.can_response_id, Some(0x729)); // decimal 1833
+
+        // `<VALUE>` form and the first matching COMPARAM in document order.
+        let value_xml = r#"<ODX><DIAG-LAYER-CONTAINER><BASE-VARIANTS><BASE-VARIANT ID="ems.base2">
+        <SHORT-NAME>EMS_CAN2</SHORT-NAME>
+        <COMPARAMS>
+          <COMPARAM xsi:type="COMPARAM-TYPE"><SHORT-NAME>CP_CanPhysReqId</SHORT-NAME>
+            <VALUE>0x7E0</VALUE></COMPARAM>
+          <COMPARAM xsi:type="COMPARAM-TYPE"><SHORT-NAME>CP_CanPhysReqId</SHORT-NAME>
+            <VALUE>0x701</VALUE></COMPARAM>
+          <COMPARAM xsi:type="COMPARAM-TYPE"><SHORT-NAME>CP_CanRespUSDTId</SHORT-NAME>
+            <PHYSICAL-DEFAULT-VALUE><VALUE>2024</VALUE></PHYSICAL-DEFAULT-VALUE></COMPARAM>
+        </COMPARAMS>
+        </BASE-VARIANT></BASE-VARIANTS></DIAG-LAYER-CONTAINER></ODX>"#;
+        let db = OdxDatabase::parse(value_xml).unwrap();
+        assert_eq!(db.can_request_id, Some(0x7E0));
+        assert_eq!(db.can_response_id, Some(0x7E8)); // decimal 2024
+        let flat = db.flatten_variant("EMS_CAN2").unwrap();
+        assert_eq!(flat.can_request_id, Some(0x7E0));
+        assert_eq!(flat.can_response_id, Some(0x7E8));
     }
 
     #[test]

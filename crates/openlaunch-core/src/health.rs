@@ -7,6 +7,7 @@
 
 use crate::brands::BrandProfile;
 use crate::ddt4all_ecu::EcuDatabase;
+use crate::imported_ids::{self, IdOverrides, ResolvedIds};
 use crate::obdex::ObdexDb;
 use crate::oem::OemHealth;
 use crate::dtc;
@@ -83,6 +84,8 @@ pub struct ImportedReading {
 pub struct ImportedHealth {
     pub ecu_name: String,
     pub ecu_index: usize,
+    pub request_id: u32,
+    pub response_id: Option<u32>,
     pub request_name: String,
     pub did: Option<u16>,
     pub readings: Vec<ImportedReading>,
@@ -95,6 +98,51 @@ pub enum ImportedSource<'a> {
     Ddt4all(&'a EcuDatabase),
     Obdb(&'a crate::obdb::ObdbFile),
     Odx(&'a crate::odx::OdxDatabase),
+}
+
+/// Pack-ECU and CAN-id selection for imported health reads.
+#[derive(Clone, Copy, Default)]
+pub struct ImportedSelection<'a> {
+    pub overrides: IdOverrides,
+    pub ecu_name: Option<&'a str>,
+    pub ecu_index: Option<usize>,
+}
+
+/// Pick the pack ECU that supplies fallback addressing for an imported
+/// read. Valid explicit selections win; invalid or absent selections fall
+/// back to `fallback_index`, clamped to a valid pack ECU.
+fn selected_pack_ecu<'a>(
+    brand: &'a BrandProfile,
+    selection: ImportedSelection<'_>,
+    fallback_index: usize,
+) -> (usize, &'a crate::brands::EcuProfile) {
+    let fallback_index = fallback_index.min(brand.ecus.len().saturating_sub(1));
+    let fallback = (
+        fallback_index,
+        brand.ecus.get(fallback_index).unwrap_or_else(|| {
+            panic!("brand pack '{}' has no ECUs", brand.id)
+        }),
+    );
+    let explicit = selection.ecu_index.is_some() || selection.ecu_name.is_some();
+    if !explicit {
+        return fallback;
+    }
+    let index_override = selection.ecu_index.map(|index| index.to_string());
+    match imported_ids::select_ecu(
+        brand,
+        None,
+        selection.ecu_name,
+        index_override.as_deref(),
+    ) {
+        Ok((index, ecu)) => (index, ecu),
+        Err(_) => fallback,
+    }
+}
+
+fn apply_response_override<T: Transport>(uds: &mut UdsClient<T>, ids: ResolvedIds) {
+    if let Some(response_id) = ids.response_id {
+        uds.set_response_id(ids.request_id, response_id);
+    }
 }
 
 /// Complete read-only vehicle health report.
@@ -194,29 +242,59 @@ pub fn read_imported_live<T: Transport>(
     mode: SafetyMode,
     source: ImportedSource<'_>,
 ) -> ImportedHealth {
-    let db = match source {
+    read_imported_live_with_selection(
+        transport,
+        brand,
+        mode,
+        source,
+        ImportedSelection::default(),
+    )
+}
+
+pub fn read_imported_live_with_selection<T: Transport>(
+    transport: &mut T,
+    brand: &'static BrandProfile,
+    mode: SafetyMode,
+    source: ImportedSource<'_>,
+    selection: ImportedSelection<'_>,
+) -> ImportedHealth {
+    match source {
         ImportedSource::Obdb(file) => {
-            return read_imported_obdb_live(transport, brand, mode, file);
+            read_imported_obdb_live_with_selection(transport, brand, mode, file, selection)
         }
         ImportedSource::Odx(db) => {
-            return read_imported_odx_live(transport, brand, mode, db);
+            read_imported_odx_live_with_selection(transport, brand, mode, db, selection)
         }
-        ImportedSource::Ddt4all(db) => db,
-    };
-    let ecu_index = db
+        ImportedSource::Ddt4all(db) => {
+            read_imported_ddt4all_live(transport, brand, mode, db, selection)
+        }
+    }
+}
+
+fn read_imported_ddt4all_live<T: Transport>(
+    transport: &mut T,
+    brand: &'static BrandProfile,
+    mode: SafetyMode,
+    db: &EcuDatabase,
+    selection: ImportedSelection<'_>,
+) -> ImportedHealth {
+    let matching_index = db
         .meta
         .send_id
         .and_then(|id| brand.ecus.iter().position(|e| e.request_id == id))
         .unwrap_or(0);
+    let (ecu_index, ecu) = selected_pack_ecu(brand, selection, matching_index);
+    let ids = imported_ids::resolve_ddt4all(&db.meta, ecu.request_id, &selection.overrides);
     let base = ImportedHealth {
         ecu_name: db.meta.name.clone(),
         ecu_index,
+        request_id: ids.request_id,
+        response_id: ids.response_id,
         request_name: String::new(),
         did: None,
         readings: Vec::new(),
         error: None,
     };
-    let ecu = &brand.ecus[ecu_index];
     let Some(request) = db.first_live_request() else {
         return ImportedHealth {
             error: Some("no live-read request in ECU file".into()),
@@ -235,10 +313,11 @@ pub fn read_imported_live<T: Transport>(
     }
     let def_refs: Vec<&crate::signals::SignalDef> = defs.iter().collect();
     let mut uds = UdsClient::new(transport, mode);
+    apply_response_override(&mut uds, ids);
     let byte_readings = if defs.is_empty() {
         Ok(Vec::new())
     } else {
-        crate::signals::read_live_signals(&mut uds, ecu.request_id, &def_refs)
+        crate::signals::read_live_signals(&mut uds, ids.request_id, &def_refs)
     };
     match byte_readings {
         Ok(readings) => {
@@ -257,7 +336,7 @@ pub fn read_imported_live<T: Transport>(
                     raw_value: r.raw_value,
                 })
                 .collect();
-            extend_with_bit_readings(&mut uds, ecu.request_id, &bit_defs, &mut all);
+            extend_with_bit_readings(&mut uds, ids.request_id, &bit_defs, &mut all);
             ImportedHealth {
                 request_name: request.name.clone(),
                 did: request.read_did(),
@@ -288,32 +367,68 @@ pub fn read_imported_obdb_live<T: Transport>(
     mode: SafetyMode,
     file: &crate::obdb::ObdbFile,
 ) -> ImportedHealth {
+    read_imported_obdb_live_with_selection(
+        transport,
+        brand,
+        mode,
+        file,
+        ImportedSelection::default(),
+    )
+}
+
+pub fn read_imported_obdb_live_with_selection<T: Transport>(
+    transport: &mut T,
+    brand: &'static BrandProfile,
+    mode: SafetyMode,
+    file: &crate::obdb::ObdbFile,
+    selection: ImportedSelection<'_>,
+) -> ImportedHealth {
+    let (selected_index, selected_ecu) = selected_pack_ecu(brand, selection, 0);
+    let explicit_selection = selection.ecu_index.is_some() || selection.ecu_name.is_some();
     let mut chosen: Option<(usize, u32, &crate::obdb::ObdbCommand)> = None;
-    for (index, ecu) in brand.ecus.iter().enumerate() {
+    if explicit_selection {
         if let Some(command) = file
-            .first_live_command(Some(ecu.request_id))
-            .or_else(|| file.live_command_matching(Some(ecu.request_id), &[]))
+            .first_live_command(Some(selected_ecu.request_id))
+            .or_else(|| file.live_command_matching(Some(selected_ecu.request_id), &[]))
         {
-            chosen = Some((index, ecu.request_id, command));
-            break;
+            chosen = Some((selected_index, selected_ecu.request_id, command));
+        }
+    }
+    if chosen.is_none() {
+        for (index, ecu) in brand.ecus.iter().enumerate() {
+            if let Some(command) = file
+                .first_live_command(Some(ecu.request_id))
+                .or_else(|| file.live_command_matching(Some(ecu.request_id), &[]))
+            {
+                chosen = Some((index, ecu.request_id, command));
+                break;
+            }
         }
     }
     let chosen = chosen.or_else(|| {
-        file.live_command_matching(None, &[]).map(|command| {
-            let request_id = command.hdr.unwrap_or(brand.ecus[0].request_id);
-            (0usize, request_id, command)
-        })
+        file.live_command_matching(None, &[])
+            .map(|command| (selected_index, selected_ecu.request_id, command))
     });
-    let Some((ecu_index, request_id, command)) = chosen else {
+    let Some((ecu_index, fallback_request_id, command)) = chosen else {
+        let ids = ResolvedIds {
+            request_id: selection
+                .overrides
+                .request_id
+                .unwrap_or(selected_ecu.request_id),
+            response_id: selection.overrides.response_id,
+        };
         return ImportedHealth {
             ecu_name: "OBDb".to_string(),
-            ecu_index: 0,
+            ecu_index: selected_index,
+            request_id: ids.request_id,
+            response_id: ids.response_id,
             request_name: String::new(),
             did: None,
             readings: Vec::new(),
             error: Some("no live OBDb command for any pack ECU".into()),
         };
     };
+    let ids = imported_ids::resolve_obdb(command, fallback_request_id, &selection.overrides);
     let did = command.did();
     let request_name = match did {
         Some(d) => format!("OBDb DID 0x{d:04X}"),
@@ -326,20 +441,28 @@ pub fn read_imported_obdb_live<T: Transport>(
             format!("OBDb {}", bytes.join(" "))
         }
     };
-    let ecu_name = format!("OBDb 0x{:03X}", command.hdr.unwrap_or(request_id));
+    let ecu_name = format!("OBDb 0x{:03X}", command.hdr.unwrap_or(ids.request_id));
+    let base = ImportedHealth {
+        ecu_name,
+        ecu_index,
+        request_id: ids.request_id,
+        response_id: ids.response_id,
+        request_name,
+        did,
+        readings: Vec::new(),
+        error: None,
+    };
     let mut uds = UdsClient::new(transport, mode);
-    if let Some(rax) = command.rax {
-        uds.set_response_id(request_id, rax);
-    }
+    apply_response_override(&mut uds, ids);
     if command.mode != 0x22 {
         // Any other service mode: one command request (positive SID echo
-        // checked and decoded by the OBDb reader).
-        return match crate::obdb::read_live_command(&mut uds, request_id, command) {
+        // checked and decoded by the OBDb reader). Replace the command's
+        // rax with the resolved response id so an explicit override is not
+        // clobbered and a foreign request override never re-pairs old rax.
+        let mut effective = command.clone();
+        effective.rax = ids.response_id;
+        return match crate::obdb::read_live_command(&mut uds, ids.request_id, &effective) {
             Ok(readings) => ImportedHealth {
-                ecu_name,
-                ecu_index,
-                request_name,
-                did,
                 readings: readings
                     .iter()
                     .map(|r| ImportedReading {
@@ -355,15 +478,11 @@ pub fn read_imported_obdb_live<T: Transport>(
                         raw_value: r.raw_value,
                     })
                     .collect(),
-                error: None,
+                ..base
             },
             Err(e) => ImportedHealth {
-                ecu_name,
-                ecu_index,
-                request_name,
-                did,
-                readings: Vec::new(),
                 error: Some(e.to_string()),
+                ..base
             },
         };
     }
@@ -371,19 +490,15 @@ pub fn read_imported_obdb_live<T: Transport>(
     let bit_defs = command.to_bit_signal_defs();
     if defs.is_empty() && bit_defs.is_empty() {
         return ImportedHealth {
-            ecu_name,
-            ecu_index,
-            request_name,
-            did,
-            readings: Vec::new(),
             error: Some("no convertible signals in matched command".into()),
+            ..base
         };
     }
     let def_refs: Vec<&crate::signals::SignalDef> = defs.iter().collect();
     let byte_readings = if defs.is_empty() {
         Ok(Vec::new())
     } else {
-        crate::signals::read_live_signals(&mut uds, request_id, &def_refs)
+        crate::signals::read_live_signals(&mut uds, ids.request_id, &def_refs)
     };
     match byte_readings {
         Ok(readings) => {
@@ -402,40 +517,50 @@ pub fn read_imported_obdb_live<T: Transport>(
                     raw_value: r.raw_value,
                 })
                 .collect();
-            extend_with_bit_readings(&mut uds, request_id, &bit_defs, &mut all);
+            extend_with_bit_readings(&mut uds, ids.request_id, &bit_defs, &mut all);
             ImportedHealth {
-                ecu_name,
-                ecu_index,
-                request_name,
-                did,
                 readings: all,
-                error: None,
+                ..base
             }
         }
         Err(e) => ImportedHealth {
-            ecu_name,
-            ecu_index,
-            request_name,
-            did,
-            readings: Vec::new(),
             error: Some(e.to_string()),
+            ..base
         },
     }
 }
 
 /// Read an ODX file's first service with convertible signals against
-/// the primary pack ECU (the skeleton carries no CAN addressing).
+/// the selected pack ECU (or its embedded CAN ids / explicit overrides).
 pub fn read_imported_odx_live<T: Transport>(
     transport: &mut T,
     brand: &'static BrandProfile,
     mode: SafetyMode,
     db: &crate::odx::OdxDatabase,
 ) -> ImportedHealth {
-    let ecu_index = 0;
-    let ecu = &brand.ecus[ecu_index];
+    read_imported_odx_live_with_selection(
+        transport,
+        brand,
+        mode,
+        db,
+        ImportedSelection::default(),
+    )
+}
+
+pub fn read_imported_odx_live_with_selection<T: Transport>(
+    transport: &mut T,
+    brand: &'static BrandProfile,
+    mode: SafetyMode,
+    db: &crate::odx::OdxDatabase,
+    selection: ImportedSelection<'_>,
+) -> ImportedHealth {
+    let (ecu_index, ecu) = selected_pack_ecu(brand, selection, 0);
+    let ids = imported_ids::resolve_odx(db, ecu.request_id, &selection.overrides);
     let base = ImportedHealth {
         ecu_name: db.ecu_name.clone(),
         ecu_index,
+        request_id: ids.request_id,
+        response_id: ids.response_id,
         request_name: String::new(),
         did: None,
         readings: Vec::new(),
@@ -457,10 +582,11 @@ pub fn read_imported_odx_live<T: Transport>(
         .or_else(|| bit_defs.first().map(|d| d.did));
     let def_refs: Vec<&crate::signals::SignalDef> = defs.iter().collect();
     let mut uds = UdsClient::new(transport, mode);
+    apply_response_override(&mut uds, ids);
     let byte_readings = if defs.is_empty() {
         Ok(Vec::new())
     } else {
-        crate::signals::read_live_signals(&mut uds, ecu.request_id, &def_refs)
+        crate::signals::read_live_signals(&mut uds, ids.request_id, &def_refs)
     };
     match byte_readings {
         Ok(readings) => {
@@ -479,7 +605,7 @@ pub fn read_imported_odx_live<T: Transport>(
                     raw_value: r.raw_value,
                 })
                 .collect();
-            extend_with_bit_readings(&mut uds, ecu.request_id, &bit_defs, &mut all);
+            extend_with_bit_readings(&mut uds, ids.request_id, &bit_defs, &mut all);
             ImportedHealth {
                 request_name: service.short_name.clone(),
                 did,
@@ -515,6 +641,26 @@ pub fn build_health_report_full<T: Transport>(
     mode: SafetyMode,
     imported: Option<ImportedSource<'_>>,
     obdex: Option<&ObdexDb>,
+) -> HealthReport {
+    build_health_report_full_with_selection(
+        transport,
+        brand,
+        mode,
+        imported,
+        obdex,
+        ImportedSelection::default(),
+    )
+}
+
+/// Like [`build_health_report_full`], with explicit ECU/CAN-id selection
+/// for the imported live-data section.
+pub fn build_health_report_full_with_selection<T: Transport>(
+    transport: &mut T,
+    brand: &'static BrandProfile,
+    mode: SafetyMode,
+    imported: Option<ImportedSource<'_>>,
+    obdex: Option<&ObdexDb>,
+    selection: ImportedSelection<'_>,
 ) -> HealthReport {
     let mut modules = Vec::with_capacity(brand.ecus.len());
     {
@@ -619,7 +765,9 @@ pub fn build_health_report_full<T: Transport>(
         offline_modules,
     );
 
-    let imported = imported.map(|source| read_imported_live(transport, brand, mode, source));
+    let imported = imported.map(|source| {
+        read_imported_live_with_selection(transport, brand, mode, source, selection)
+    });
 
     HealthReport {
         brand_id: brand.id,
@@ -899,6 +1047,17 @@ fn imported_json(imported: Option<&ImportedHealth>) -> Json {
             (
                 "ecu_index".into(),
                 Json::Number(imp.ecu_index as f64),
+            ),
+            (
+                "request_id".into(),
+                Json::String(format!("0x{:03X}", imp.request_id)),
+            ),
+            (
+                "response_id".into(),
+                match imp.response_id {
+                    Some(id) => Json::String(format!("0x{id:03X}")),
+                    None => Json::Null,
+                },
             ),
             (
                 "request".into(),
@@ -1546,6 +1705,66 @@ mod tests {
     use crate::sim::MockTransport;
     use crate::transport::{Error, SafetyMode};
 
+    /// Tiny scripted transport answering single-frame requests matching
+    /// `(request id, request payload)` rules on a chosen response CAN id.
+    struct ScriptedTransport {
+        rules: Vec<(u32, u32, Vec<u8>, Vec<u8>)>,
+        sent: Vec<crate::transport::Frame>,
+        queue: std::collections::VecDeque<crate::transport::Frame>,
+    }
+
+    impl ScriptedTransport {
+        fn new() -> Self {
+            ScriptedTransport {
+                rules: Vec::new(),
+                sent: Vec::new(),
+                queue: std::collections::VecDeque::new(),
+            }
+        }
+
+        fn rule(
+            mut self,
+            request_id: u32,
+            response_id: u32,
+            request_payload: &[u8],
+            response_payload: &[u8],
+        ) -> Self {
+            self.rules.push((
+                request_id,
+                response_id,
+                request_payload.to_vec(),
+                response_payload.to_vec(),
+            ));
+            self
+        }
+    }
+
+    impl Transport for ScriptedTransport {
+        fn send(&mut self, frame: &crate::transport::Frame) -> std::result::Result<(), Error> {
+            self.sent.push(frame.clone());
+            if frame.data.first().is_some_and(|b| b >> 4 == 0) {
+                if let Some(first) = frame.data.first().copied() {
+                    let len = (first & 0x0F) as usize;
+                    if let Some(payload) = frame.data.get(1..1 + len) {
+                        for (req_id, resp_id, req, resp) in &self.rules {
+                            if frame.id == *req_id && payload == req.as_slice() {
+                                let mut data = vec![resp.len() as u8];
+                                data.extend_from_slice(resp);
+                                self.queue
+                                    .push_back(crate::transport::Frame::standard(*resp_id, data));
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        fn recv(&mut self) -> std::result::Result<Option<crate::transport::Frame>, Error> {
+            Ok(self.queue.pop_front())
+        }
+    }
+
     #[test]
     fn overall_rating_rules() {
         assert_eq!(
@@ -2100,5 +2319,295 @@ mod tests {
         assert!(report.obd_error.is_some());
         assert_eq!(report.overall, "attention");
         assert!(json::parse(&report.to_json_string()).is_ok());
+    }
+
+    #[test]
+    fn health_imported_ddt4all_foreign_ids_and_json() {
+        let brand = by_id("renault").unwrap();
+        let db = crate::ddt4all_ecu::EcuDatabase::parse_json(
+            r#"{"endian":"Big","ecuname":"EMS_TEST","obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8"},"devices":[],"requests":[{"name":"ReadEngineSpeed","sentbytes":"22 20 01","receivebyte_dataitems":{"EngineSpeed":{"firstbyte":4}}}],"data":{"EngineSpeed":{"bitscount":16,"bytescount":2,"scaled":true,"step":1,"offset":0,"divideby":4,"unit":"rpm"}}}"#,
+        )
+        .unwrap();
+        struct Recording {
+            inner: crate::ddt4all_ecu::ImportedTransport,
+            sent: Vec<crate::transport::Frame>,
+            received: Vec<crate::transport::Frame>,
+        }
+        impl Transport for Recording {
+            fn send(&mut self, frame: &crate::transport::Frame) -> std::result::Result<(), Error> {
+                self.sent.push(frame.clone());
+                self.inner.send(frame)
+            }
+            fn recv(&mut self) -> std::result::Result<Option<crate::transport::Frame>, Error> {
+                let frame = self.inner.recv()?;
+                if let Some(f) = &frame {
+                    self.received.push(f.clone());
+                }
+                Ok(frame)
+            }
+        }
+        let mut recording = Recording {
+            inner: crate::ddt4all_ecu::ImportedTransport::with_ids(
+                db.clone(),
+                Some(0x700),
+                Some(0x729),
+            ),
+            sent: Vec::new(),
+            received: Vec::new(),
+        };
+        let selection = ImportedSelection {
+            overrides: IdOverrides {
+                request_id: Some(0x700),
+                response_id: Some(0x729),
+            },
+            ecu_name: None,
+            ecu_index: None,
+        };
+        let report = build_health_report_full_with_selection(
+            &mut recording,
+            brand,
+            SafetyMode::Simulation,
+            Some(ImportedSource::Ddt4all(&db)),
+            None,
+            selection,
+        );
+        let imp = report.imported.as_ref().expect("imported section");
+        assert!(imp.error.is_none(), "imported error: {:?}", imp.error);
+        assert_eq!(imp.ecu_index, 0);
+        assert_eq!(imp.request_id, 0x700);
+        assert_eq!(imp.response_id, Some(0x729));
+        assert_eq!(imp.readings.len(), 1);
+        assert_eq!(imp.readings[0].name, "EngineSpeed");
+        assert!(
+            recording
+                .sent
+                .iter()
+                .any(|f| f.id == 0x700 && f.data == vec![0x03, 0x22, 0x20, 0x01]),
+            "foreign request not observed: {:?}",
+            recording.sent
+        );
+        assert!(
+            recording
+                .received
+                .iter()
+                .any(|f| f.id == 0x729 && f.data.get(1) == Some(&0x62)),
+            "foreign response not observed: {:?}",
+            recording.received
+        );
+        let text = report.to_json_string();
+        assert!(text.contains("\"request_id\":\"0x700\""), "{text}");
+        assert!(text.contains("\"response_id\":\"0x729\""), "{text}");
+    }
+
+    #[test]
+    fn health_imported_odx_embedded_ids_and_override() {
+        let brand = by_id("renault").unwrap();
+        let xml = r#"<ODX><DIAG-LAYER-CONTAINER><BASE-VARIANTS><BASE-VARIANT><SHORT-NAME>EMS_TEST</SHORT-NAME><COMPARAMS><COMPARAM xsi:type="COMPARAM-TYPE"><SHORT-NAME>CP_CanPhysReqId</SHORT-NAME><PHYSICAL-DEFAULT-VALUE>0x700</PHYSICAL-DEFAULT-VALUE></COMPARAM><COMPARAM xsi:type="COMPARAM-TYPE"><SHORT-NAME>CP_CanRespUSDTId</SHORT-NAME><PHYSICAL-DEFAULT-VALUE>0x729</PHYSICAL-DEFAULT-VALUE></COMPARAM></COMPARAMS><DIAG-DATA-DICTIONARY><DATA-OBJECT-PROPS><DATA-OBJECT-PROP ID="ems.DOP.rpm"><SHORT-NAME>rpm</SHORT-NAME><COMPU-METHOD><CATEGORY>LINEAR</CATEGORY><COMPU-INTERNAL-TO-PHYS><COMPU-SCALES><COMPU-SCALE><LOWER-LIMIT>0</LOWER-LIMIT><UPPER-LIMIT>65535</UPPER-LIMIT><FACTOR>1</FACTOR><DENOMINATOR>4</DENOMINATOR></COMPU-SCALE></COMPU-SCALES></COMPU-INTERNAL-TO-PHYS></COMPU-METHOD><DIAG-CODED-TYPE BASE-DATA-TYPE="A_UINT32"><BIT-LENGTH>16</BIT-LENGTH></DIAG-CODED-TYPE><PHYSICAL-TYPE BASE-DATA-TYPE="A_UINT32" /><UNIT-REF ID-REF="ems.unit.rpm" /></DATA-OBJECT-PROP></DATA-OBJECT-PROPS></DIAG-DATA-DICTIONARY><REQUESTS><REQUEST ID="ems.RQ.read_rpm"><SHORT-NAME>read_rpm</SHORT-NAME><PARAMS><PARAM xsi:type="CODED-CONST"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>34</CODED-VALUE></PARAM><PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_hi</SHORT-NAME><BYTE-POSITION>1</BYTE-POSITION><CODED-VALUE>32</CODED-VALUE></PARAM><PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_lo</SHORT-NAME><BYTE-POSITION>2</BYTE-POSITION><CODED-VALUE>1</CODED-VALUE></PARAM></PARAMS></REQUEST></REQUESTS><POS-RESPONSES><POS-RESPONSE ID="ems.PR.read_rpm"><SHORT-NAME>read_rpm</SHORT-NAME><PARAMS><PARAM xsi:type="CODED-CONST"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>98</CODED-VALUE></PARAM><PARAM xsi:type="VALUE"><SHORT-NAME>rpm</SHORT-NAME><BYTE-POSITION>3</BYTE-POSITION><DOP-REF ID-REF="ems.DOP.rpm"/></PARAM></PARAMS></POS-RESPONSE></POS-RESPONSES><DIAG-SERVICES><DIAG-SERVICE ID="ems.service.read_rpm" SEMANTIC="READ"><SHORT-NAME>read_rpm</SHORT-NAME><REQUEST-REF ID-REF="ems.RQ.read_rpm"/><POS-RESPONSE-REFS><POS-RESPONSE-REF ID-REF="ems.PR.read_rpm"/></POS-RESPONSE-REFS></DIAG-SERVICE></DIAG-SERVICES></BASE-VARIANT></BASE-VARIANTS><UNITS><UNIT ID="ems.unit.rpm"><SHORT-NAME>rpm</SHORT-NAME></UNIT></UNITS></DIAG-LAYER-CONTAINER></ODX>"#;
+        let db = crate::odx::OdxDatabase::parse(xml).unwrap();
+        assert_eq!(db.can_request_id, Some(0x700));
+        assert_eq!(db.can_response_id, Some(0x729));
+
+        let req = [0x22, 0x20, 0x01];
+        let resp = [0x62, 0x20, 0x01, 0x03, 0xE8]; // 1000 / 4 = 250 rpm
+        let mut transport = ScriptedTransport::new().rule(0x700, 0x729, &req, &resp);
+        let imp = read_imported_odx_live_with_selection(
+            &mut transport,
+            brand,
+            SafetyMode::Simulation,
+            &db,
+            ImportedSelection::default(),
+        );
+        assert!(imp.error.is_none(), "imported error: {:?}", imp.error);
+        assert_eq!(imp.ecu_index, 0);
+        assert_eq!(imp.request_id, 0x700);
+        assert_eq!(imp.response_id, Some(0x729));
+        assert_eq!(imp.readings.len(), 1);
+        assert_eq!(imp.readings[0].value, Some(250.0));
+        assert!(transport
+            .sent
+            .iter()
+            .any(|f| f.id == 0x700 && f.data == vec![0x03, 0x22, 0x20, 0x01]));
+
+        // Explicit request/response overrides replace the embedded ids.
+        let mut transport = ScriptedTransport::new().rule(0x701, 0x72A, &req, &resp);
+        let selection = ImportedSelection {
+            overrides: IdOverrides {
+                request_id: Some(0x701),
+                response_id: Some(0x72A),
+            },
+            ecu_name: None,
+            ecu_index: None,
+        };
+        let imp = read_imported_odx_live_with_selection(
+            &mut transport,
+            brand,
+            SafetyMode::Simulation,
+            &db,
+            selection,
+        );
+        assert!(imp.error.is_none(), "imported error: {:?}", imp.error);
+        assert_eq!(imp.request_id, 0x701);
+        assert_eq!(imp.response_id, Some(0x72A));
+        assert_eq!(imp.readings.len(), 1);
+        assert!(transport
+            .sent
+            .iter()
+            .any(|f| f.id == 0x701 && f.data == vec![0x03, 0x22, 0x20, 0x01]));
+    }
+
+    #[test]
+    fn health_imported_obdb_leaf_ids_and_override() {
+        let brand = by_id("renault").unwrap();
+        let file = crate::obdb::ObdbFile::parse(
+            r#"{"commands":[{"hdr":"79B","rax":"7BB","cmd":{"21":"61"},"signals":[{"id":"LEAF_HVBAT_SOH","name":"High voltage battery health","fmt":{"bix":16,"len":16,"max":100,"div":100,"unit":"percent"}}]}]}"#,
+        )
+        .unwrap();
+        let req = [0x21, 0x61];
+        let resp = [0x61, 0x61, 0x1A, 0x5E, 0x1F, 0x3B]; // 79.95 %
+        let mut transport = ScriptedTransport::new().rule(0x79B, 0x7BB, &req, &resp);
+        let imp = read_imported_obdb_live(&mut transport, brand, SafetyMode::Simulation, &file);
+        assert_eq!(imp.ecu_name, "OBDb 0x79B");
+        assert_eq!(imp.request_id, 0x79B);
+        assert_eq!(imp.response_id, Some(0x7BB));
+        assert!(imp.error.is_none(), "imported error: {:?}", imp.error);
+        assert_eq!(imp.readings.len(), 1);
+        assert_eq!(imp.readings[0].text, "79.95 percent");
+        assert!(transport
+            .sent
+            .iter()
+            .any(|f| f.id == 0x79B && f.data == vec![0x02, 0x21, 0x61]));
+
+        let mut transport = ScriptedTransport::new().rule(0x79C, 0x7BC, &req, &resp);
+        let selection = ImportedSelection {
+            overrides: IdOverrides {
+                request_id: Some(0x79C),
+                response_id: Some(0x7BC),
+            },
+            ecu_name: None,
+            ecu_index: None,
+        };
+        let imp = read_imported_obdb_live_with_selection(
+            &mut transport,
+            brand,
+            SafetyMode::Simulation,
+            &file,
+            selection,
+        );
+        assert_eq!(imp.request_id, 0x79C);
+        assert_eq!(imp.response_id, Some(0x7BC));
+        assert!(imp.error.is_none(), "imported error: {:?}", imp.error);
+        assert_eq!(imp.readings.len(), 1);
+        assert_eq!(imp.readings[0].text, "79.95 percent");
+        assert!(transport
+            .sent
+            .iter()
+            .any(|f| f.id == 0x79C && f.data == vec![0x02, 0x21, 0x61]));
+    }
+
+    #[test]
+    fn health_imported_selection_picks_pack_fallback() {
+        let brand = by_id("renault").unwrap();
+        // OBDb command without hdr/rax uses the selected pack ECU fallback.
+        let obdb_file = crate::obdb::ObdbFile::parse(
+            r#"{"commands":[{"cmd":{"22":"2001"},"signals":[{"id":"RPM","name":"Engine speed","fmt":{"len":16,"div":4,"unit":"rpm"}}]}]}"#,
+        )
+        .unwrap();
+        let did_req = [0x22, 0x20, 0x01];
+        let did_resp = [0x62, 0x20, 0x01, 0x03, 0xE8];
+        let mut by_name = ScriptedTransport::new().rule(0x760, 0x768, &did_req, &did_resp);
+        let selection = ImportedSelection {
+            ecu_name: Some("  abs "),
+            ..ImportedSelection::default()
+        };
+        let imp = read_imported_obdb_live_with_selection(
+            &mut by_name,
+            brand,
+            SafetyMode::Simulation,
+            &obdb_file,
+            selection,
+        );
+        assert!(imp.error.is_none(), "imported error: {:?}", imp.error);
+        assert_eq!(imp.ecu_name, "OBDb 0x760");
+        assert_eq!(imp.ecu_index, 1);
+        assert_eq!(imp.request_id, 0x760);
+        assert_eq!(imp.response_id, None);
+        assert_eq!(imp.readings.len(), 1);
+        assert_eq!(imp.readings[0].value, Some(250.0));
+        assert!(by_name
+            .sent
+            .iter()
+            .any(|f| f.id == 0x760 && f.data == vec![0x03, 0x22, 0x20, 0x01]));
+
+        let mut by_index = ScriptedTransport::new().rule(0x720, 0x728, &did_req, &did_resp);
+        let selection = ImportedSelection {
+            ecu_index: Some(2),
+            ..ImportedSelection::default()
+        };
+        let imp = read_imported_obdb_live_with_selection(
+            &mut by_index,
+            brand,
+            SafetyMode::Simulation,
+            &obdb_file,
+            selection,
+        );
+        assert!(imp.error.is_none(), "imported error: {:?}", imp.error);
+        assert_eq!(imp.ecu_index, 2);
+        assert_eq!(imp.request_id, 0x720);
+        assert_eq!(imp.response_id, None);
+        assert_eq!(imp.readings.len(), 1);
+        assert_eq!(imp.readings[0].value, Some(250.0));
+
+        // ddt4all definition without send/recv ids uses the selected pack
+        // ECU as fallback too, and the JSON shows a null response id.
+        let ddt = crate::ddt4all_ecu::EcuDatabase::parse_json(
+            r#"{"endian":"Big","ecuname":"EMS_TEST","devices":[],"requests":[{"name":"ReadEngineSpeed","sentbytes":"22 20 01","receivebyte_dataitems":{"EngineSpeed":{"firstbyte":4}}}],"data":{"EngineSpeed":{"bitscount":16,"bytescount":2,"scaled":true,"step":1,"offset":0,"divideby":4,"unit":"rpm"}}}"#,
+        )
+        .unwrap();
+        let mut ddt_transport = ScriptedTransport::new().rule(0x760, 0x768, &did_req, &did_resp);
+        let selection = ImportedSelection {
+            ecu_name: Some("ABS"),
+            ..ImportedSelection::default()
+        };
+        let imp = read_imported_live_with_selection(
+            &mut ddt_transport,
+            brand,
+            SafetyMode::Simulation,
+            ImportedSource::Ddt4all(&ddt),
+            selection,
+        );
+        assert!(imp.error.is_none(), "imported error: {:?}", imp.error);
+        assert_eq!(imp.ecu_index, 1);
+        assert_eq!(imp.request_id, 0x760);
+        assert_eq!(imp.response_id, None);
+        assert_eq!(imp.readings.len(), 1);
+        let json = crate::json::stringify(&imported_json(Some(&imp)));
+        assert!(json.contains("\"request_id\":\"0x760\""), "{json}");
+        assert!(json.contains("\"response_id\":null"), "{json}");
+
+        // ODX database without CAN comparams also falls back to the pack ECU.
+        let odx = crate::odx::OdxDatabase::parse(
+            r#"<ODX><DIAG-LAYER-CONTAINER><BASE-VARIANTS><BASE-VARIANT><SHORT-NAME>EMS_TEST</SHORT-NAME><DIAG-DATA-DICTIONARY><DATA-OBJECT-PROPS><DATA-OBJECT-PROP ID="ems.DOP.rpm"><SHORT-NAME>rpm</SHORT-NAME><COMPU-METHOD><CATEGORY>LINEAR</CATEGORY><COMPU-INTERNAL-TO-PHYS><COMPU-SCALES><COMPU-SCALE><FACTOR>1</FACTOR><DENOMINATOR>4</DENOMINATOR></COMPU-SCALE></COMPU-SCALES></COMPU-INTERNAL-TO-PHYS></COMPU-METHOD><DIAG-CODED-TYPE BASE-DATA-TYPE="A_UINT32"><BIT-LENGTH>16</BIT-LENGTH></DIAG-CODED-TYPE><PHYSICAL-TYPE BASE-DATA-TYPE="A_UINT32" /></DATA-OBJECT-PROP></DATA-OBJECT-PROPS></DIAG-DATA-DICTIONARY><REQUESTS><REQUEST ID="ems.RQ.read_rpm"><SHORT-NAME>read_rpm</SHORT-NAME><PARAMS><PARAM xsi:type="CODED-CONST"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>34</CODED-VALUE></PARAM><PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_hi</SHORT-NAME><BYTE-POSITION>1</BYTE-POSITION><CODED-VALUE>32</CODED-VALUE></PARAM><PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_lo</SHORT-NAME><BYTE-POSITION>2</BYTE-POSITION><CODED-VALUE>1</CODED-VALUE></PARAM></PARAMS></REQUEST></REQUESTS><POS-RESPONSES><POS-RESPONSE ID="ems.PR.read_rpm"><SHORT-NAME>read_rpm</SHORT-NAME><PARAMS><PARAM xsi:type="CODED-CONST"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>98</CODED-VALUE></PARAM><PARAM xsi:type="VALUE"><SHORT-NAME>rpm</SHORT-NAME><BYTE-POSITION>3</BYTE-POSITION><DOP-REF ID-REF="ems.DOP.rpm"/></PARAM></PARAMS></POS-RESPONSE></POS-RESPONSES><DIAG-SERVICES><DIAG-SERVICE ID="ems.service.read_rpm" SEMANTIC="READ"><SHORT-NAME>read_rpm</SHORT-NAME><REQUEST-REF ID-REF="ems.RQ.read_rpm"/><POS-RESPONSE-REFS><POS-RESPONSE-REF ID-REF="ems.PR.read_rpm"/></POS-RESPONSE-REFS></DIAG-SERVICE></DIAG-SERVICES></BASE-VARIANT></BASE-VARIANTS></DIAG-LAYER-CONTAINER></ODX>"#,
+        )
+        .unwrap();
+        assert_eq!(odx.can_request_id, None);
+        assert_eq!(odx.can_response_id, None);
+        let mut odx_transport = ScriptedTransport::new().rule(0x720, 0x728, &did_req, &did_resp);
+        let selection = ImportedSelection {
+            ecu_index: Some(2),
+            ..ImportedSelection::default()
+        };
+        let imp = read_imported_odx_live_with_selection(
+            &mut odx_transport,
+            brand,
+            SafetyMode::Simulation,
+            &odx,
+            selection,
+        );
+        assert!(imp.error.is_none(), "imported error: {:?}", imp.error);
+        assert_eq!(imp.ecu_index, 2);
+        assert_eq!(imp.request_id, 0x720);
+        assert_eq!(imp.response_id, None);
+        assert_eq!(imp.readings.len(), 1);
+        assert_eq!(imp.readings[0].value, Some(250.0));
     }
 }
