@@ -74,6 +74,7 @@ pub mod signals;
 pub mod sim;
 #[cfg(target_os = "linux")]
 pub mod socketcan;
+pub mod tp20;
 pub mod transport;
 pub mod uds;
 pub mod unified_db;
