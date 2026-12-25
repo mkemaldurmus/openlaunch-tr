@@ -8,11 +8,16 @@
 //! the MIT-licensed `gmenounos/kw1281test` implementation; the sensor
 //! decode formulas are a port of its `SensorValue` table (MIT).
 //!
-//! **Unverified against a real KKL adapter/vehicle**: the dialog is
-//! exercised through the in-memory [`Kwp1281Sim`] line only.
+//! **`vehicle_verified: false`**: unverified against a real KKL
+//! adapter/vehicle; the dialog is exercised through the in-memory
+//! [`Kwp1281Sim`] line and [`SerialKklLine`] over a pseudo-terminal only.
 
+use crate::kline_hal::{
+    self, KLineClock, KLineLine, SerialKLine, SlowInitConfig, SystemClock, KLINE_BAUD_RATE,
+};
 use crate::transport::{Error, Result, SafetyMode};
 use std::collections::VecDeque;
+use std::time::Duration;
 
 pub const SYNC: u8 = 0x55;
 /// Keyword bytes of a KWP1281 ECU (`0x01 0x8A` → version 1281).
@@ -385,6 +390,90 @@ pub trait Kwp1281Line {
     fn wake_up(&mut self, address: u8) -> Result<()>;
     fn write_byte(&mut self, byte: u8) -> Result<()>;
     fn read_byte(&mut self) -> Result<u8>;
+}
+
+/// Real serial K-Line link for KWP1281, wrapping
+/// [`crate::kline_hal::SerialKLine`] with an injectable [`KLineClock`].
+///
+/// [`Kwp1281Line::wake_up`] calls only
+/// [`crate::kline_hal::slow_init_address`] (the 9-bit 5-baud address); the
+/// `0x55` sync byte, keyword bytes and tester complement reply are exchanged
+/// by [`Kwp1281Client::connect`] through `read_byte`/`write_byte`, so the
+/// handshake is not duplicated.
+///
+/// **`vehicle_verified: false`**: exercised only against a pseudo-terminal
+/// and simulated clocks; no physical KKL adapter or vehicle ECU was used.
+/// Real serial driver timing jitter is why [`SerialKklLine::open`] defaults
+/// to non-strict slow-init timing validation.
+pub struct SerialKklLine<C: KLineClock = SystemClock> {
+    line: SerialKLine,
+    clock: C,
+    strict_timing: bool,
+}
+
+impl SerialKklLine<SystemClock> {
+    /// Open `path` at [`KLINE_BAUD_RATE`] with the wall clock and non-strict
+    /// slow-init timing (tolerates real driver scheduling jitter).
+    pub fn open(path: &str, timeout: Duration) -> Result<Self> {
+        Self::open_with_clock(path, timeout, SystemClock::new(), false)
+    }
+}
+
+impl<C: KLineClock> SerialKklLine<C> {
+    /// Open `path` at [`KLINE_BAUD_RATE`] with an injected clock and explicit
+    /// slow-init timing strictness (deterministic tests use `SimClock` and can
+    /// enable strict timing).
+    pub fn open_with_clock(
+        path: &str,
+        timeout: Duration,
+        clock: C,
+        strict_timing: bool,
+    ) -> Result<Self> {
+        let line = SerialKLine::open(path, KLINE_BAUD_RATE, timeout)?;
+        Ok(Self {
+            line,
+            clock,
+            strict_timing,
+        })
+    }
+
+    pub fn strict_timing(&self) -> bool {
+        self.strict_timing
+    }
+
+    pub fn set_strict_timing(&mut self, strict_timing: bool) {
+        self.strict_timing = strict_timing;
+    }
+
+    pub fn line(&self) -> &SerialKLine {
+        &self.line
+    }
+
+    pub fn line_mut(&mut self) -> &mut SerialKLine {
+        &mut self.line
+    }
+
+    pub fn clock(&self) -> &C {
+        &self.clock
+    }
+}
+
+impl<C: KLineClock> Kwp1281Line for SerialKklLine<C> {
+    fn wake_up(&mut self, address: u8) -> Result<()> {
+        let config = SlowInitConfig {
+            strict_timing: self.strict_timing,
+        };
+        kline_hal::slow_init_address(&mut self.line, &mut self.clock, address, &config)?;
+        Ok(())
+    }
+
+    fn write_byte(&mut self, byte: u8) -> Result<()> {
+        KLineLine::write_byte(&mut self.line, byte)
+    }
+
+    fn read_byte(&mut self) -> Result<u8> {
+        KLineLine::read_byte(&mut self.line)
+    }
 }
 
 /// Result of [`Kwp1281Client::connect`]: protocol version, address and
@@ -1181,5 +1270,179 @@ mod tests {
         let mut client = Kwp1281Client::new(&mut line, SafetyMode::Simulation);
         let err = client.connect(ADDR_ENGINE).unwrap_err();
         assert!(err.to_string().contains("complement"), "{err}");
+    }
+
+    #[cfg(unix)]
+    struct PtyPair {
+        master: serialport::TTYPort,
+        _slave: serialport::TTYPort,
+        path: String,
+    }
+
+    #[cfg(unix)]
+    fn pty_pair() -> Option<PtyPair> {
+        use serialport::SerialPort as _;
+        let (master, slave) = serialport::TTYPort::pair().ok()?;
+        let path = slave.name()?;
+        Some(PtyPair {
+            master,
+            _slave: slave,
+            path,
+        })
+    }
+
+    #[cfg(unix)]
+    fn pty_write_all(port: &mut serialport::TTYPort, bytes: &[u8]) {
+        use std::io::Write as _;
+        port.write_all(bytes).expect("PTY write");
+        port.flush().expect("PTY flush");
+    }
+
+    #[cfg(unix)]
+    fn pty_read_exact(port: &mut serialport::TTYPort, buf: &mut [u8]) {
+        use std::io::Read as _;
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let mut filled = 0;
+        while filled < buf.len() {
+            match port.read(&mut buf[filled..]) {
+                Ok(0) => panic!("PTY EOF at byte {filled}/{}", buf.len()),
+                Ok(n) => filled += n,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "PTY read timed out at byte {filled}/{}",
+                        buf.len()
+                    );
+                }
+                Err(e) => panic!("PTY read failed: {e}"),
+            }
+        }
+    }
+
+    /// Server side of one ECU→tester block: send each byte and wait for the
+    /// tester's complement ACK on every byte except the final `0x03`.
+    #[cfg(unix)]
+    fn pty_send_block(port: &mut serialport::TTYPort, block: &[u8]) {
+        for (i, &byte) in block.iter().enumerate() {
+            pty_write_all(port, &[byte]);
+            if i + 1 < block.len() {
+                let mut ack = [0u8; 1];
+                pty_read_exact(port, &mut ack);
+                assert_eq!(ack[0], !byte, "tester complement for 0x{byte:02X}");
+            }
+        }
+    }
+
+    /// Server side of one tester→ECU block: read the full block, sending the
+    /// complement ACK for every non-final byte.
+    #[cfg(unix)]
+    fn pty_recv_block(port: &mut serialport::TTYPort) -> Vec<u8> {
+        let mut first = [0u8; 1];
+        pty_read_exact(port, &mut first);
+        let length = first[0] as usize;
+        let total = length + 1;
+        assert!(total >= 4, "short tester block length {length}");
+        let mut block = vec![first[0]];
+        pty_write_all(port, &[!first[0]]);
+        while block.len() < total {
+            let mut byte = [0u8; 1];
+            pty_read_exact(port, &mut byte);
+            block.push(byte[0]);
+            if block.len() < total {
+                pty_write_all(port, &[!byte[0]]);
+            }
+        }
+        block
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn serial_kkl_line_connect_handshake_over_pty() {
+        use crate::kline_hal::SimClock;
+        use crate::transport::Error;
+
+        let Some(pty) = pty_pair() else {
+            eprintln!("skipping KWP1281 PTY test: no pseudo-terminal available");
+            return;
+        };
+        let PtyPair {
+            master,
+            _slave,
+            path,
+        } = pty;
+        let ident = "OPENLAUNCH PTY KWP1281 ECU";
+        let server_ident = ident.to_string();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let mut master = master;
+            // Keyword handshake after the 5-baud wake-up.
+            pty_write_all(&mut master, &[SYNC, KEYWORD_LSB, KEYWORD_MSB]);
+            let mut reply = [0u8; 1];
+            pty_read_exact(&mut master, &mut reply);
+            assert_eq!(reply[0], init_reply(KEYWORD_MSB));
+
+            // Spontaneous ident block after the keyword reply, then the
+            // trailing ACK block after the tester's ACK (shared block counter:
+            // ECU ident counter 0, tester ACK counter 1, ECU ACK counter 2).
+            let ident_block = encode_block(0, TITLE_ASCII_DATA, server_ident.as_bytes()).unwrap();
+            pty_send_block(&mut master, &ident_block);
+            let tester_ack = parse_block(&pty_recv_block(&mut master)).unwrap();
+            assert_eq!(tester_ack.counter, 1);
+            assert_eq!(tester_ack.title, TITLE_ACK);
+            let trailing_ack = encode_block(2, TITLE_ACK, &[]).unwrap();
+            pty_send_block(&mut master, &trailing_ack);
+
+            // Explicit ReadIdent request (counter 3) → ident block counter 4,
+            // tester ACK counter 5, ECU ACK counter 6.
+            let request = parse_block(&pty_recv_block(&mut master)).unwrap();
+            assert_eq!(request.counter, 3);
+            assert_eq!(request.title, TITLE_READ_IDENT);
+            let ident_block = encode_block(4, TITLE_ASCII_DATA, server_ident.as_bytes()).unwrap();
+            pty_send_block(&mut master, &ident_block);
+            let tester_ack = parse_block(&pty_recv_block(&mut master)).unwrap();
+            assert_eq!(tester_ack.counter, 5);
+            assert_eq!(tester_ack.title, TITLE_ACK);
+            let trailing_ack = encode_block(6, TITLE_ACK, &[]).unwrap();
+            pty_send_block(&mut master, &trailing_ack);
+            // Keep the PTY master open until the client has drained the final
+            // block; dropping it early makes slave reads fail with EIO/EPIPE.
+            let _ = done_rx.recv();
+        });
+
+        // SimClock makes the 1.8 s 5-baud address instantaneous; strict timing
+        // passes exactly 200 ms per bit.
+        let mut line = SerialKklLine::open_with_clock(
+            &path,
+            Duration::from_millis(800),
+            SimClock::new(),
+            true,
+        )
+        .expect("open serial KKL PTY line");
+        let mut client = Kwp1281Client::new(&mut line, SafetyMode::RealReadOnly);
+        let session = client.connect(ADDR_ENGINE).expect("connect over PTY");
+        assert_eq!(session.protocol_version, 1281);
+        assert_eq!(session.protocol_version, KWP1281_VERSION);
+        assert_eq!(session.address, ADDR_ENGINE);
+        assert_eq!(session.ident_text(), ident);
+
+        let ident_blocks = client.read_ident().expect("read ident over PTY");
+        let joined = ident_blocks
+            .iter()
+            .filter(|b| b.title == TITLE_ASCII_DATA)
+            .map(|b| b.ascii_text())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(joined, ident);
+        assert!(matches!(client.clear_fault_codes(), Err(Error::Blocked(_))));
+
+        done_tx.send(()).unwrap();
+        server.join().expect("KWP1281 PTY server thread");
     }
 }
