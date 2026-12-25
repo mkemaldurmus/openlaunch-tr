@@ -213,6 +213,12 @@ impl Auto9Db {
                 db.merge_local_dtc_dir(manufacturer, &local_dir.to_string_lossy())?;
             }
         }
+        for (manufacturer, relative_file) in LOCAL_DTC_FILES {
+            let local_file = data_root.join(relative_file);
+            if local_file.is_file() {
+                db.merge_local_dtc_file(manufacturer, &local_file.to_string_lossy())?;
+            }
+        }
         Ok(db)
     }
 
@@ -281,14 +287,50 @@ impl Auto9Db {
         let mut files = Vec::new();
         collect_json_files(Path::new(dir), &mut files)?;
         files.sort();
+        self.merge_local_dtc_paths(manufacturer, dir, files)
+    }
+
+    /// Merge one local flexible-format DTC JSON file into `manufacturer`.
+    ///
+    /// Used by [`Auto9Db::load_with_local_dirs`] for shared multi-brand
+    /// directories (`global/dtc`, `ev/dtc`, `rising/dtc`) where merging the
+    /// whole directory under every brand would mis-attribute codes. Existing
+    /// (official or earlier local) entries keep precedence.
+    pub fn merge_local_dtc_file(
+        &mut self,
+        manufacturer: &str,
+        path: &str,
+    ) -> Result<LocalDtcStats> {
+        let manufacturer = manufacturer.trim();
+        if manufacturer.is_empty() {
+            return Err(Error::Protocol(
+                "automotive9: empty local manufacturer".into(),
+            ));
+        }
+        let file = Path::new(path);
+        if !file.is_file() {
+            return Err(Error::Io(format!(
+                "read local dtc file {}: not a file",
+                file.display()
+            )));
+        }
+        self.merge_local_dtc_paths(manufacturer, path, vec![file.to_path_buf()])
+    }
+
+    fn merge_local_dtc_paths(
+        &mut self,
+        manufacturer: &str,
+        label: &str,
+        files: Vec<PathBuf>,
+    ) -> Result<LocalDtcStats> {
         let mut stats = LocalDtcStats {
-            dir: dir.to_string(),
+            dir: label.to_string(),
             files: files.len(),
             ..LocalDtcStats::default()
         };
         let mut merged: BTreeMap<String, String> = BTreeMap::new();
         for path in files {
-            let Ok(text) = std::fs::read_to_string(&path) else {
+            let Ok(text) = read_local_dtc_text(&path) else {
                 stats.skipped_files += 1;
                 continue;
             };
@@ -329,6 +371,10 @@ impl Auto9Db {
 /// [`Auto9Db::merge_local_dtc_dir`] keeps existing codes, so official entries
 /// always win over local entries. Peugeot/Citroen/DS share the PSA Diagbox
 /// corpus under `stellantis/dtc/pypsadiag`.
+///
+/// Pure brand directories are merged recursively as JSON. Shared mixed-brand
+/// directories (`global/dtc`, `ev/dtc`, `rising/dtc`) are merged per file via
+/// [`LOCAL_DTC_FILES`] instead so each dictionary keeps its own brand key.
 pub const LOCAL_DTC_DIRS: &[(&str, &str)] = &[
     ("Hyundai", "hyundai/dtc"),
     ("Toyota", "toyota/dtc"),
@@ -337,7 +383,108 @@ pub const LOCAL_DTC_DIRS: &[(&str, &str)] = &[
     ("Peugeot", "stellantis/dtc/pypsadiag"),
     ("Citroen", "stellantis/dtc/pypsadiag"),
     ("DS", "stellantis/dtc/pypsadiag"),
+    ("BMW", "bmw/dtc"),
+    ("Honda", "honda/dtc"),
+    ("Ford", "ford/dtc"),
+    ("Volkswagen", "vag/dtc"),
+    ("GM", "gm/dtc"),
+    ("Nissan", "nissan/dtc"),
+    ("Mitsubishi", "mitsubishi/dtc"),
+    ("Lada", "lada/dtc"),
 ];
+
+/// Shared multi-brand local DTC JSON files merged by
+/// [`Auto9Db::load_with_local_dirs`] via [`Auto9Db::merge_local_dtc_file`].
+///
+/// Each tuple is `(manufacturer, path relative to the data root)`; missing
+/// files are skipped. Official Automotive-9 entries keep precedence. Files
+/// use the same flexible JSON schemas accepted by [`parse_flexible_json`]
+/// (flat maps, `codes`/`dtcs` wrappers, `{dtc, l_dsc}` arrays, etc.).
+pub const LOCAL_DTC_FILES: &[(&str, &str)] = &[
+    // global/dtc: jaguar, land rover, subaru, suzuki, volvo, tesla.
+    ("Jaguar", "global/dtc/dalathegreat_jaguar_ipace_dtc.json"),
+    ("Jaguar", "global/dtc/kierandrewett_jaguar.json"),
+    ("LandRover", "global/dtc/kierandrewett_landrover.json"),
+    ("Subaru", "global/dtc/kierandrewett_subaru.json"),
+    ("Subaru", "global/dtc/parhipov_subaru.json"),
+    ("Suzuki", "global/dtc/kierandrewett_suzuki.json"),
+    ("Suzuki", "global/dtc/parhipov_suzuki.json"),
+    ("Volvo", "global/dtc/kierandrewett_volvo.json"),
+    ("Volvo", "global/dtc/dalathegreat_volvo_SPA_dtc.json"),
+    ("Tesla", "global/dtc/dalathegreat_tesla_model3y_dtc.json"),
+    // ev/dtc: leaf/ariya nissan dictionaries + renault zoe / dacia spring.
+    ("Nissan", "ev/dtc/kierandrewett/nissan.json"),
+    ("Nissan", "ev/dtc/parhipov/nissan.json"),
+    ("Nissan", "ev/dtc/libre-diagnostic/nissan.json"),
+    ("Nissan", "ev/dtc/battery-emulator/nissan_ariya.json"),
+    ("Nissan", "ev/dtc/battery-emulator/nissan_leaf_dtc.json"),
+    ("Renault", "ev/dtc/battery-emulator/renault_zoe_gen1_dtc.json"),
+    ("Renault", "ev/dtc/battery-emulator/renault_zoe_gen2_dtc.json"),
+    ("Dacia", "ev/dtc/battery-emulator/cmfa_dacia_spring_renault_kze_dtc.json"),
+    // rising/dtc: BYD Atto 3 + MG battery-emulator dictionaries.
+    ("BYD", "rising/dtc/battery-emulator/byd_atto3_dtc.json"),
+    ("MG", "rising/dtc/battery-emulator/mg_dtc.json"),
+];
+
+fn read_local_dtc_text(path: &Path) -> Result<String> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| Error::Io(format!("read {}: {e}", path.display())))?;
+    Ok(decode_local_dtc_text(&bytes))
+}
+
+/// Decode local DTC JSON bytes with a safe fallback chain:
+/// UTF-16 BOM -> UTF-8 (BOM stripped) -> cp1252 (covers Windows legacy
+/// corpora; undefined bytes map to their Latin-1 control code points).
+fn decode_local_dtc_text(bytes: &[u8]) -> String {
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        return decode_utf16_units(&bytes[2..], true);
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        return decode_utf16_units(&bytes[2..], false);
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.trim_start_matches('\u{feff}').to_string(),
+        Err(_) => decode_cp1252(bytes),
+    }
+}
+
+fn decode_utf16_units(bytes: &[u8], little_endian: bool) -> String {
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| {
+            if little_endian {
+                u16::from_le_bytes(*pair)
+            } else {
+                u16::from_be_bytes(*pair)
+            }
+        })
+        .collect();
+    String::from_utf16_lossy(&units)
+        .trim_start_matches('\u{feff}')
+        .to_string()
+}
+
+fn decode_cp1252(bytes: &[u8]) -> String {
+    const HIGH: [char; 32] = [
+        '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}',
+        '\u{2020}', '\u{2021}', '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}',
+        '\u{0152}', '\u{008D}', '\u{017D}', '\u{008F}', '\u{0090}', '\u{2018}',
+        '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
+        '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{0153}', '\u{009D}',
+        '\u{017E}', '\u{0178}',
+    ];
+    let mut out = String::with_capacity(bytes.len());
+    for &byte in bytes {
+        if (0x80..=0x9F).contains(&byte) {
+            out.push(HIGH[(byte - 0x80) as usize]);
+        } else {
+            out.push(byte as char);
+        }
+    }
+    out
+}
 
 /// Result of merging one local flexible-format DTC directory into an
 /// [`Auto9Db`].
@@ -400,10 +547,23 @@ fn flexible_description(value: &json::Json) -> Option<&str> {
 fn insert_flexible_code(out: &mut BTreeMap<String, String>, raw_code: &str, description: &str) {
     let code = normalize_code(raw_code);
     let description = description.trim();
-    if !code_is_valid(&code) || description.is_empty() {
+    if !flexible_code_is_valid(&code) || description.is_empty() {
         return;
     }
     out.entry(code).or_insert_with(|| description.to_string());
+}
+
+/// Flexible local dictionaries also include proprietary identifiers with
+/// underscores (for example Battery-Emulator `BMS_a001` Tesla codes); keep
+/// the same guard rails as [`code_is_valid`] otherwise.
+fn flexible_code_is_valid(code: &str) -> bool {
+    code_is_valid(code)
+        || (!code.is_empty()
+            && code.len() <= 16
+            && code
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && code.chars().any(|c| c.is_ascii_digit()))
 }
 
 fn ingest_code_map(value: &json::Json, out: &mut BTreeMap<String, String>) {
@@ -766,6 +926,17 @@ mod tests {
         assert_eq!(od.get("B1000").map(String::as_str), Some("Centre airbag sensor"));
         assert_eq!(od.len(), 1);
 
+        // Proprietary underscore identifiers (Battery-Emulator Tesla BMS)
+        // are accepted by the flexible local parser.
+        let tesla = parse_flexible_json(
+            r#"[{"dtc":"BMS_a001","l_dsc":"Pack config mismatch"}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            tesla.get("BMS_A001").map(String::as_str),
+            Some("Pack config mismatch")
+        );
+
         // Wrong roots / malformed JSON error.
         assert!(parse_flexible_json("123").is_err());
         assert!(parse_flexible_json("{not json").is_err());
@@ -1072,6 +1243,321 @@ mod tests {
             }
             eprintln!(
                 "load_with_local_dirs smoke: total={} names={names:?}",
+                db.len()
+            );
+            return;
+        }
+    }
+
+    #[test]
+    fn load_with_local_dirs_wires_new_brand_dirs_and_shared_files() {
+        let root = std::env::temp_dir().join(format!(
+            "openlaunch-auto9-ext-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let data = root.join("data");
+        let official = data.join("automotive9");
+        for dir in [
+            official.clone(),
+            data.join("bmw").join("dtc"),
+            data.join("honda").join("dtc"),
+            data.join("ford").join("dtc"),
+            data.join("vag").join("dtc"),
+            data.join("gm").join("dtc"),
+            data.join("nissan").join("dtc"),
+            data.join("mitsubishi").join("dtc"),
+            data.join("lada").join("dtc"),
+            data.join("global").join("dtc"),
+            data.join("ev").join("dtc").join("battery-emulator"),
+            data.join("rising").join("dtc").join("battery-emulator"),
+        ] {
+            std::fs::create_dir_all(&dir).unwrap();
+        }
+        std::fs::write(
+            official.join("BMW.json"),
+            r#"{"P0301":"Official BMW misfire","P0171":"Official BMW lean"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            official.join("Ford.json"),
+            r#"{"P0301":"Official Ford misfire"}"#,
+        )
+        .unwrap();
+
+        // Per-brand directories (BMW/MINI, Honda/Acura, Ford/Mazda, VAG, GM,
+        // Nissan, Mitsubishi, Lada).
+        std::fs::write(
+            data.join("bmw/dtc/local.json"),
+            r#"{"P0301":"Local BMW duplicate","P0A0D":"Local BMW interlock"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("bmw/dtc/cp1252.json"),
+            b"{\"P0A0E\":\"Local BMW \x92cp1252\x92 interlock\"}",
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("honda/dtc/local.json"),
+            r#"{"P1300":"Local Honda cylinder"}"#,
+        )
+        .unwrap();
+        std::fs::write(data.join("honda/dtc/notes.txt"), "ignored non-json").unwrap();
+        std::fs::write(
+            data.join("ford/dtc/ford.json"),
+            r#"{"P0301":"Local Ford duplicate","P1000":"Local Ford OBD ready"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("ford/dtc/mazda.json"),
+            r#"{"P1309":"Local Mazda misfire"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("vag/dtc/vw.json"),
+            r#"{"dtcs":{"P0312":"Local VW cylinder 12"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("gm/dtc/chevrolet.json"),
+            r#"[{"dtc":"B0402","l_dsc":"Local Chevy climate"}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("nissan/dtc/leaf.json"),
+            r#"{"P0A0D":"Local Leaf interlock"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("mitsubishi/dtc/m.json"),
+            r#"{"P1300":"Local Mitsubishi timing"}"#,
+        )
+        .unwrap();
+        let utf16_text = r#"{"P1301":"Local Mitsubishi UTF16"}"#;
+        let mut utf16 = vec![0xFFu8, 0xFEu8];
+        for unit in utf16_text.encode_utf16() {
+            utf16.extend_from_slice(&unit.to_le_bytes());
+        }
+        std::fs::write(data.join("mitsubishi/dtc/utf16.json"), utf16).unwrap();
+        std::fs::write(
+            data.join("lada/dtc/vaz.json"),
+            r#"{"dictionaries":{"A":{"P0030":"Local Lada heater"},"unique_codes":["P0030"]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("lada/dtc/bom.json"),
+            b"\xEF\xBB\xBF{\"P0031\":\"Local Lada BOM\"}",
+        )
+        .unwrap();
+
+        // Shared multi-brand directories wired per file (no cross-brand leak).
+        std::fs::write(
+            data.join("global/dtc/kierandrewett_jaguar.json"),
+            r#"{"P0A0A":"Local Jaguar interlock"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("global/dtc/parhipov_subaru.json"),
+            r#"{"codes":{"B1100":{"en":"Local Subaru body"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("global/dtc/dalathegreat_tesla_model3y_dtc.json"),
+            r#"[{"dtc":"BMS_a001","l_dsc":"Local Tesla pack config"}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("ev/dtc/battery-emulator/nissan_leaf_dtc.json"),
+            r#"[{"dtc":"P0A0D","l_dsc":"Local EV Leaf duplicate"}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("ev/dtc/battery-emulator/renault_zoe_gen1_dtc.json"),
+            r#"[{"dtc":"P33E2","l_dsc":"Local Zoe battery temp"}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("ev/dtc/battery-emulator/cmfa_dacia_spring_renault_kze_dtc.json"),
+            r#"[{"dtc":"P1B0301","l_dsc":"Local Dacia spring"}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("rising/dtc/battery-emulator/byd_atto3_dtc.json"),
+            r#"[{"dtc":"B110811","l_dsc":"Local BYD PM2.5"}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("rising/dtc/battery-emulator/mg_dtc.json"),
+            r#"[{"dtc":"P0A0C00","l_dsc":"Local MG HVIL"}]"#,
+        )
+        .unwrap();
+
+        let auto9 = official.to_string_lossy().to_string();
+        let db = Auto9Db::load_with_local_dirs(&auto9).unwrap();
+
+        // Official entries keep precedence; local files fill missing codes.
+        assert_eq!(db.lookup("BMW", "P0301"), Some("Official BMW misfire"));
+        assert_eq!(db.lookup("BMW", "P0171"), Some("Official BMW lean"));
+        assert_eq!(db.lookup("BMW", "P0A0D"), Some("Local BMW interlock"));
+        assert_eq!(
+            db.lookup_for_brand("mini", "P0A0E"),
+            Some(("BMW", "Local BMW \u{2019}cp1252\u{2019} interlock"))
+        );
+        assert_eq!(db.lookup("Honda", "P1300"), Some("Local Honda cylinder"));
+        assert_eq!(
+            db.lookup_for_brand("acura", "P1300"),
+            Some(("Honda", "Local Honda cylinder"))
+        );
+        assert_eq!(db.lookup("Ford", "P0301"), Some("Official Ford misfire"));
+        assert_eq!(db.lookup("Ford", "P1000"), Some("Local Ford OBD ready"));
+        assert_eq!(db.lookup("Ford", "P1309"), Some("Local Mazda misfire"));
+        assert_eq!(
+            db.lookup_for_brand("vag", "P0312"),
+            Some(("Volkswagen", "Local VW cylinder 12"))
+        );
+        assert_eq!(
+            db.lookup_for_brand("chevrolet", "B0402"),
+            Some(("GM", "Local Chevy climate"))
+        );
+        assert_eq!(db.lookup("Nissan", "P0A0D"), Some("Local Leaf interlock"));
+        assert_eq!(db.lookup("Mitsubishi", "P1300"), Some("Local Mitsubishi timing"));
+        assert_eq!(db.lookup("Mitsubishi", "P1301"), Some("Local Mitsubishi UTF16"));
+        assert_eq!(db.lookup("Lada", "P0030"), Some("Local Lada heater"));
+        assert_eq!(db.lookup("Lada", "P0031"), Some("Local Lada BOM"));
+
+        // Shared directories: each brand sees only its own files.
+        assert_eq!(
+            db.lookup_for_brand("jaguar", "P0A0A"),
+            Some(("Jaguar", "Local Jaguar interlock"))
+        );
+        assert!(db.lookup("Subaru", "P0A0A").is_none());
+        assert!(db.lookup("LandRover", "P0A0A").is_none());
+        assert_eq!(
+            db.lookup_for_brand("subaru", "B1100"),
+            Some(("Subaru", "Local Subaru body"))
+        );
+        assert!(db.lookup("Jaguar", "B1100").is_none());
+        assert_eq!(
+            db.lookup_for_brand("tesla", "BMS_A001"),
+            Some(("Tesla", "Local Tesla pack config"))
+        );
+        assert_eq!(
+            db.lookup_for_brand("renault", "P33E2"),
+            Some(("Renault", "Local Zoe battery temp"))
+        );
+        assert!(db.lookup("Nissan", "P33E2").is_none());
+        assert_eq!(
+            db.lookup_for_brand("dacia", "P1B0301"),
+            Some(("Dacia", "Local Dacia spring"))
+        );
+        assert!(db.lookup("Nissan", "P1B0301").is_none());
+        assert!(db.lookup("Renault", "P1B0301").is_none());
+        assert_eq!(
+            db.find_code("P33E2"),
+            vec![("Renault", "Local Zoe battery temp")]
+        );
+        assert_eq!(
+            db.lookup_for_brand("byd", "B110811"),
+            Some(("BYD", "Local BYD PM2.5"))
+        );
+        assert!(db.lookup("MG", "B110811").is_none());
+        assert_eq!(
+            db.lookup_for_brand("mg", "P0A0C00"),
+            Some(("MG", "Local MG HVIL"))
+        );
+        assert!(db.lookup("BYD", "P0A0C00").is_none());
+
+        // Single-file helper validation errors.
+        let mut fresh = Auto9Db::default();
+        assert!(fresh.merge_local_dtc_file("  ", &auto9).is_err());
+        assert!(fresh
+            .merge_local_dtc_file("Lada", "/no-such-local-dtc-file.json")
+            .is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn load_with_local_dirs_real_data_extended_wiring_smoke() {
+        for base in ["data", "../../data"] {
+            let auto9 = Path::new(base).join("automotive9");
+            if !auto9.is_dir() {
+                continue;
+            }
+            let db = Auto9Db::load_with_local_dirs(&auto9.to_string_lossy()).unwrap();
+            // Official counts grow with local brand directories; official
+            // entries still win for overlapping codes.
+            assert!(
+                db.manufacturer_codes("BMW").is_some_and(|n| n > 4781),
+                "BMW local merge missing: {:?}",
+                db.manufacturer_codes("BMW")
+            );
+            assert!(
+                db.manufacturer_codes("Honda").is_some_and(|n| n > 365),
+                "Honda local merge missing: {:?}",
+                db.manufacturer_codes("Honda")
+            );
+            assert!(
+                db.manufacturer_codes("Ford").is_some_and(|n| n > 3315),
+                "Ford/Mazda local merge missing: {:?}",
+                db.manufacturer_codes("Ford")
+            );
+            assert!(
+                db.manufacturer_codes("Volkswagen").is_some_and(|n| n > 9137),
+                "VAG local merge missing: {:?}",
+                db.manufacturer_codes("Volkswagen")
+            );
+            assert!(
+                db.manufacturer_codes("GM").is_some_and(|n| n > 5323),
+                "GM local merge missing: {:?}",
+                db.manufacturer_codes("GM")
+            );
+            assert!(
+                db.manufacturer_codes("Nissan").is_some_and(|n| n > 3409),
+                "Nissan local merge missing: {:?}",
+                db.manufacturer_codes("Nissan")
+            );
+            assert_eq!(
+                db.lookup_for_brand("bmw", "P0301"),
+                Some(("BMW", "Cylinder 1 Misfire Detected"))
+            );
+            assert_eq!(
+                db.lookup_for_brand("honda", "P1253"),
+                Some(("Honda", "VTEC System Circuit Fault"))
+            );
+            assert!(db.lookup_for_brand("lada", "P0030").is_some());
+            assert!(db.lookup_for_brand("renault", "P33E2").is_some());
+            assert_eq!(
+                db.lookup_for_brand("dacia", "U214387"),
+                Some(("Dacia", "CAN communication fault"))
+            );
+            // Dacia's file is not merged into Renault/Nissan and Zoe files
+            // are not merged into Dacia (distinct codes prove no leak).
+            assert!(db.lookup("Renault", "U214387").is_none());
+            assert!(db.lookup("Dacia", "P0A0A").is_none());
+            assert!(db.lookup("Dacia", "P0A0D").is_none());
+            assert_eq!(db.lookup("Renault", "P33E2"), Some("Battery High Temperature Diagnosis"));
+            assert!(db.lookup_for_brand("byd", "B110811").is_some());
+            assert!(db.lookup_for_brand("mg", "P0A0C00").is_some());
+            assert!(db.lookup_for_brand("byd", "P0A0C00").is_none());
+            assert_eq!(
+                db.lookup_for_brand("jaguar", "P0A0A"),
+                Some(("Jaguar", "High Voltage System Interlock Circuit"))
+            );
+            assert_eq!(
+                db.lookup_for_brand("tesla", "BMS_A001"),
+                Some(("Tesla", "Pack Config Mismatch"))
+            );
+            let names = db.manufacturer_names();
+            for expected in [
+                "BMW", "Honda", "Ford", "Volkswagen", "GM", "Nissan", "Mitsubishi",
+                "Lada", "Jaguar", "LandRover", "Subaru", "Suzuki", "Volvo", "Tesla",
+                "Renault", "Dacia", "BYD", "MG",
+            ] {
+                assert!(names.contains(&expected), "missing {expected} in {names:?}");
+            }
+            eprintln!(
+                "load_with_local_dirs extended smoke: total={} names={names:?}",
                 db.len()
             );
             return;

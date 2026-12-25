@@ -1,0 +1,1721 @@
+#!/usr/bin/env python3
+"""Read-only inventory of the local OpenLaunch TR data corpus.
+
+This tool scans every file entry under a data root without importing or
+executing any discovered code.  It is deterministic, stdlib-only and built to
+stream large binaries (packs, firmware, logs, media, archives) while parsing
+diagnostic text formats (JSON/JSONL, CSV/TSV, XML, YAML basic scan, DBC, LBL,
+SQLite read-only) with an encoding fallback chain (utf-8-sig -> cp1252 ->
+latin-1, plus UTF-16 BOM detection).
+
+Definitions (also emitted in the JSON output):
+
+* total_files: every regular file entry found; symlinks to regular files are
+  included as entries (the target is read), symlinks to directories are
+  recorded but never followed recursively (cycle-safe).
+* skipped: strictly files that could not be opened/read to EOF.  Binary,
+  asset, vendored, `.git`, virtualenv and fixture files are classified, never
+  counted as skipped.
+* ok: successfully read files minus files with a remaining parse error.
+* repaired: files whose strict parse failed but a safe, documented repair
+  (JSON comments/trailing commas, XML declaration/control-byte cleanup) made
+  the parse succeed.
+* fallback: text files decoded through cp1252 or latin-1 after strict UTF-8
+  failed (encoding fallback, not a failure).
+* parse_errors: files still failing the format parse after repair attempts.
+  Errors inside obvious test/fixture paths are flagged `fixture: true` but
+  stay in the error list (no silent skips).
+
+Distinct DTC codes are approximated with the safe regex
+``(?<![A-Za-z0-9])[PBCU][0-3][0-9A-F]{3}(?:[0-9A-F]{2})?(?![A-Za-z0-9])``
+over decoded text of structured/text/source files (case-insensitive,
+normalized to upper case).  This is a regex approximation, not a semantic
+DTC database parse.
+
+Diagnostic candidates are path-based definitions (repo metadata, virtualenv,
+logs, assets and archives are excluded):
+* DTC candidate: non-doc structured/text/source file whose relative path
+  contains ``dtc`` (case-insensitive) or starts with ``automotive9/`` or
+  ``obdex/``.
+* ECU candidate: non-doc structured/text/source file whose relative path has
+  an ``ecu``/``ecus`` path token, or a binary ECU extension
+  (prg/ipo/grp/cbf/sgo/odx/pdx/frf/srf).
+A candidate is ``linked`` when its path is covered by a known engine
+consumer rule (see ``consumer_for``); otherwise it is ``unlinked``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import codecs
+import concurrent.futures
+import csv
+import io
+import json
+import lzma
+import os
+import re
+import sqlite3
+import stat
+import sys
+import tempfile
+import time
+import zipfile
+from collections import Counter
+from pathlib import Path
+
+SCHEMA = "openlaunch.data_inventory.v1"
+REPORT_ROOT_DEFAULT = "docs/DATA_INVENTORY_REPORT.md"
+DATA_ROOT_DEFAULT = "data"
+
+# Keep large CSV fields from tripping the csv module's 128 KiB default limit.
+try:
+    csv.field_size_limit(min(sys.maxsize, 10_000_000))
+except Exception:  # pragma: no cover - platform guard
+    pass
+
+DTC_RE = re.compile(
+    r"(?<![A-Za-z0-9])[PBCU][0-3][0-9A-F]{3}(?:[0-9A-F]{2})?(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+XML_DECL_RE = re.compile(r"^\s*<\?xml[^>]*\?>", re.DOTALL)
+XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+ASSET_EXTS = {
+    "png", "jpg", "jpeg", "gif", "bmp", "webp", "ico", "tif", "tiff", "svg",
+    "ttf", "otf", "woff", "woff2", "eot", "mp3", "mp4", "m4a", "avi", "mov",
+    "wav", "flac", "ogg", "webm", "mkv", "pdf",
+}
+BINARY_EXTS = {
+    "pack", "idx", "prg", "ipo", "grp", "dll", "exe", "so", "dylib", "bin",
+    "dat", "sample", "pyc", "pyo", "class", "o", "a", "lib", "wasm",
+    "logicdata", "cbf", "sgo", "frf", "srf", "rom", "bins", "cal", "hex",
+    "s19", "srec", "elf", "msi", "deb", "rpm", "dmg", "iso", "img", "vmdk",
+    "rev", "000", "c01", "c02", "c03", "c04", "c05", "c06", "c07", "c08",
+    "c09",
+}
+ARCHIVE_EXTS = {"zip", "xz", "gz", "tgz", "bz2", "7z", "rar", "whl", "jar", "tar"}
+CANLOG_EXTS = {"asc", "log", "trc", "blf", "mf4"}
+JSON_MODES = {"json"}
+JSONL_MODES = {"jsonl", "ndjson"}
+CSV_MODES = {"csv"}
+TSV_MODES = {"tsv", "tab"}
+XML_MODES = {"xml", "xsd", "xsl", "xslt", "xhtml"}
+YAML_MODES = {"yaml", "yml"}
+SQLITE_EXTS = {"sqlite", "sqlite3", "db", "db3", "s3db"}
+MARKDOWN_EXTS = {"md", "markdown", "mdx"}
+TEXT_EXTS = {"txt", "rst", "adoc", "tex"}
+SOURCE_EXTS = {
+    "py", "rs", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "cs", "java",
+    "js", "mjs", "cjs", "jsx", "ts", "tsx", "go", "rb", "php", "sh", "bash",
+    "zsh", "fish", "ps1", "bat", "cmd", "sql", "kt", "kts", "scala", "lua",
+    "pl", "pm", "r", "m", "mm", "swift", "dart", "vue", "svelte", "html",
+    "htm", "css", "scss", "sass", "less", "vue", "toml", "ini", "cfg",
+    "conf", "properties", "gradle", "cmake", "mk", "makefile", "dockerfile",
+    "asm", "s", "v", "vhd", "vhdl", "ino", "pde", "ipynb",
+}
+DIAGNOSTIC_DATA_EXTS = {
+    "json", "jsonl", "ndjson", "csv", "tsv", "tab", "xml", "xsd", "xsl",
+    "xslt", "xhtml", "yaml", "yml", "dbc", "lbl", "sqlite", "sqlite3", "db",
+    "db3", "s3db", "txt", "md", "markdown", "mdx",
+}
+ECU_BINARY_EXTS = {"prg", "ipo", "grp", "cbf", "sgo", "odx", "pdx", "frf", "srf"}
+DOC_PREFIXES = (
+    "license", "licence", "copying", "notice", "readme", "changelog",
+    "attribution", "authors", "contributing", "security",
+)
+DOC_CONTAINS = ("license", "licence", "copyright", "readme", "changelog", "notice")
+
+# Mixed-brand DTC directories wired per file in automotive9.rs (avoid merging
+# unrelated brands into one another).  Mirrors LOCAL_DTC_FILES there.
+WIRED_DTC_FILES = {
+    ("jaguar", "global/dtc/dalathegreat_jaguar_ipace_dtc.json"),
+    ("jaguar", "global/dtc/kierandrewett_jaguar.json"),
+    ("landrover", "global/dtc/kierandrewett_landrover.json"),
+    ("subaru", "global/dtc/kierandrewett_subaru.json"),
+    ("subaru", "global/dtc/parhipov_subaru.json"),
+    ("suzuki", "global/dtc/kierandrewett_suzuki.json"),
+    ("suzuki", "global/dtc/parhipov_suzuki.json"),
+    ("volvo", "global/dtc/kierandrewett_volvo.json"),
+    ("volvo", "global/dtc/dalathegreat_volvo_SPA_dtc.json"),
+    ("tesla", "global/dtc/dalathegreat_tesla_model3y_dtc.json"),
+    ("nissan", "ev/dtc/kierandrewett/nissan.json"),
+    ("nissan", "ev/dtc/parhipov/nissan.json"),
+    ("nissan", "ev/dtc/libre-diagnostic/nissan.json"),
+    ("nissan", "ev/dtc/battery-emulator/nissan_ariya.json"),
+    ("nissan", "ev/dtc/battery-emulator/nissan_leaf_dtc.json"),
+    ("renault", "ev/dtc/battery-emulator/renault_zoe_gen1_dtc.json"),
+    ("renault", "ev/dtc/battery-emulator/renault_zoe_gen2_dtc.json"),
+    ("dacia", "ev/dtc/battery-emulator/cmfa_dacia_spring_renault_kze_dtc.json"),
+    ("byd", "rising/dtc/battery-emulator/byd_atto3_dtc.json"),
+    ("mg", "rising/dtc/battery-emulator/mg_dtc.json"),
+}
+WIRED_DTC_FILE_RELS = {rel.lower() for _, rel in WIRED_DTC_FILES}
+MIXED_DTC_TOP_DIRS = {"ev", "global", "rising"}
+
+# Concrete directories checked for ECU/DTC linkage and documented in the
+# report (path-prefix checks against the inventory scan).
+FOCUS_DIRS = (
+    ("stellantis/psa-re", "stellantis/psa-re"),
+    ("honda/honda-diagnostic-suite", "honda/honda-diagnostic-suite"),
+    ("nissan/howroyd-elevate", "nissan/howroyd-elevate"),
+    ("toyota/gon7187-techstream", "toyota/gon7187-techstream"),
+)
+
+# Brand DTC directories wired into Automotive-9 at runtime (JSON files read
+# via Auto9Db::merge_local_dtc_dir / per-file merges in automotive9.rs).
+WIRED_DTC_DIRS = {
+    "hyundai", "toyota", "mercedes", "stellantis", "bmw", "honda", "ford",
+    "vag", "gm", "nissan", "mitsubishi", "lada", "ev", "global", "rising",
+}
+
+ECU_TOKEN_RE = re.compile(r"(^|[/_.\-])ecus?($|[/_.\-])", re.IGNORECASE)
+
+STREAM_CHUNK = 1024 * 1024
+SNIFF_BYTES = 65536
+MAX_TEXT_DECODE_BYTES = 64 * 1024 * 1024
+
+
+# ---------------------------------------------------------------------------
+# path classification helpers
+# ---------------------------------------------------------------------------
+
+def ext_of(rel: str) -> str:
+    name = rel.rsplit("/", 1)[-1]
+    if "." in name:
+        ext = name.rsplit(".", 1)[1].lower()
+        if ext and ext.isalnum():
+            return ext
+    return ""
+
+
+def basename_of(rel: str) -> str:
+    return rel.rsplit("/", 1)[-1]
+
+
+def is_doc_name(rel: str) -> bool:
+    low = basename_of(rel).lower()
+    if low.startswith(DOC_PREFIXES):
+        return True
+    return any(tok in low for tok in DOC_CONTAINS)
+
+
+def looks_like_fixture(rel: str) -> bool:
+    low = rel.lower()
+    parts = low.split("/")
+    if any(p in {"test_tools", "fixtures", "fixture", "testdata", "tests", "test", ".vscode"} for p in parts):
+        return True
+    base = parts[-1]
+    if base.startswith("tsconfig") or "fixture" in base:
+        return True
+    if "/examples/" in low or low.startswith("examples/"):
+        return True
+    return False
+
+
+def path_category_format_mode(rel: str):
+    """Return (category_hint, format_name, parse_mode)."""
+    ext = ext_of(rel)
+    parts = rel.split("/")
+    fmt = ext if ext else "(none)"
+    if ".git" in parts:
+        return "repo_metadata", fmt, "skip"
+    if ".venv" in parts or "site-packages" in parts:
+        return "venv", fmt, "skip"
+    if ext in ARCHIVE_EXTS:
+        return "archive", ("zip" if ext in {"zip", "whl", "jar"} else ext), "archive"
+    if ext in ASSET_EXTS:
+        return "asset", fmt, "skip"
+    if ext in BINARY_EXTS:
+        return "binary", fmt, "skip"
+    if ext in CANLOG_EXTS:
+        return "log", fmt, "skip"
+    if ext in JSON_MODES:
+        return "structured", "json", "json"
+    if ext in JSONL_MODES:
+        return "structured", ext, "jsonl"
+    if ext in CSV_MODES:
+        return "structured", "csv", "csv"
+    if ext in TSV_MODES:
+        return "structured", "tsv", "tsv"
+    if ext in XML_MODES:
+        return "structured", ext, "xml"
+    if ext in YAML_MODES:
+        return "structured", ext, "yaml"
+    if ext == "dbc":
+        return "structured", "dbc", "dbc"
+    if ext == "lbl":
+        return "structured", "lbl", "lbl"
+    if ext in SQLITE_EXTS:
+        return "structured", "sqlite", "sqlite_or_binary"
+    if ext in MARKDOWN_EXTS:
+        return "text", ext, "text"
+    if ext in {"txt"}:
+        return "text", "txt", "text"
+    if ext in SOURCE_EXTS:
+        return "source", ext, "text"
+    if ext in TEXT_EXTS:
+        return "text", ext, "text"
+    # unknown extension or no extension: sniff content in worker
+    return "sniff", fmt, "sniff"
+
+
+def is_dtc_candidate(rel: str) -> bool:
+    if is_doc_name(rel):
+        return False
+    ext = ext_of(rel)
+    if ext and ext not in DIAGNOSTIC_DATA_EXTS:
+        return False
+    low = rel.lower()
+    if "dtc" in low:
+        return True
+    if low.startswith("automotive9/") or low.startswith("obdex/"):
+        return True
+    return False
+
+
+def is_ecu_candidate(rel: str) -> bool:
+    if is_doc_name(rel):
+        return False
+    ext = ext_of(rel)
+    if ext in ECU_BINARY_EXTS:
+        return True
+    if ext and ext not in DIAGNOSTIC_DATA_EXTS:
+        return False
+    return bool(ECU_TOKEN_RE.search(rel))
+
+
+def consumer_for(rel: str):
+    """Return the known engine consumer name covering ``rel``, if any.
+
+    Conservative linkage: only paths actually read/parsed by a runtime
+    consumer are linked here.  Symlink entries use their own relative path.
+    """
+    low = rel.lower()
+    ext = ext_of(rel)
+    # Official Automotive-9 JSON and runtime-wired local DTC JSON directories.
+    if low.startswith("automotive9/") and ext == "json":
+        return "automotive9"
+    parts = low.split("/")
+    if len(parts) >= 3 and parts[1] == "dtc" and parts[0] in WIRED_DTC_DIRS and ext == "json":
+        if parts[0] in MIXED_DTC_TOP_DIRS:
+            if rel.lower() in WIRED_DTC_FILE_RELS:
+                return "automotive9"
+        else:
+            return "automotive9"
+    # ddt4all catalogue and ECU JSON definitions.
+    if low == "ddt4all/projects.json" or low.startswith("ddt4all/ecu-json/"):
+        return "ddt4all"
+    # Stellantis semantic parsers.
+    if low.startswith("stellantis/pypsadiag/data/dtc/") and ext == "json":
+        return "pypsadiag"
+    if low.startswith("stellantis/pypsadiag/json/") and ext == "json":
+        return "pypsadiag"
+    if low.startswith("stellantis/psa-ecu/") and ext == "json":
+        return "oem_stellantis/psa-ecu"
+    if low.startswith("stellantis/fca-ecu/") and ext == "json":
+        return "oem_stellantis/fca-ecu"
+    if low.startswith("stellantis/ev-ecu/") and ext == "json":
+        return "oem_stellantis/ev-ecu"
+    if low.startswith("stellantis/multiecuscan/") and ext == "json":
+        return "oem_stellantis/multiecuscan"
+    if low.startswith("stellantis/fiat_tr/"):
+        return "fiat_tr_extra"
+    # OBDex CLI DTC database.
+    if low.startswith("obdex/"):
+        return "obdex"
+    # OBDb signalsets (root or brand-level repos).
+    if (low.startswith("obdb/") or "/obdb/" in low) and ext == "json":
+        return "obdb"
+    # Delphi/erdesigns catalog parser.
+    if low.startswith("global/erdesigns-delphi-obd/catalogs/"):
+        return "delphi_catalog"
+    # dtc_bulk parser roots.
+    if low.startswith((
+        "global/lucasveneno-dtc/",
+        "global/wal33d-dtc-database/",
+        "global/sensei-caruspex/",
+    )):
+        return "dtc_bulk"
+    # bmw_mb_extra BimmerCode loader.
+    if low.startswith("bmw/gtsulaia-bimmercode/data/"):
+        return "bmw_mb_extra"
+    # staged consumers.
+    if low.startswith("staged/google_sheets/"):
+        return "community_sheets"
+    if low.startswith("staged/manuals_pipeline/"):
+        return "manuals_kb"
+    if low.startswith("staged/seedkey_and_routines/"):
+        return "mqb_kw1281_extra"
+    return None
+
+
+# ---------------------------------------------------------------------------
+# decoding / parsing helpers
+# ---------------------------------------------------------------------------
+
+def decode_bytes(data: bytes):
+    """Decode using utf-16 BOM -> utf-8-sig -> cp1252 -> latin-1.
+
+    Returns (text, encoding_name, used_fallback).
+    """
+    if data.startswith(codecs.BOM_UTF16_LE) or data.startswith(codecs.BOM_UTF16_BE):
+        try:
+            return data.decode("utf-16"), "utf-16", False
+        except UnicodeDecodeError:
+            pass
+    if data.startswith(codecs.BOM_UTF8):
+        try:
+            return data.decode("utf-8-sig"), "utf-8-sig", False
+        except UnicodeDecodeError:
+            pass
+    try:
+        return data.decode("utf-8"), "utf-8", False
+    except UnicodeDecodeError:
+        pass
+    try:
+        return data.decode("cp1252"), "cp1252", True
+    except UnicodeDecodeError:
+        return data.decode("latin-1"), "latin-1", True
+
+
+def _short_err(exc: Exception) -> str:
+    msg = str(exc).replace("\n", " ").strip()
+    if len(msg) > 160:
+        msg = msg[:157] + "..."
+    return msg
+
+
+def repair_json_text(text: str) -> str:
+    """Safely strip // and /* */ comments and trailing commas outside strings."""
+    out = []
+    i = 0
+    n = len(text)
+    in_str = False
+    esc = False
+    while i < n:
+        c = text[i]
+        if in_str:
+            out.append(c)
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+            i += 1
+            continue
+        if c == '"':
+            in_str = True
+            out.append(c)
+            i += 1
+            continue
+        if c == "/" and i + 1 < n:
+            nxt = text[i + 1]
+            if nxt == "/":
+                i += 2
+                while i < n and text[i] not in "\r\n":
+                    i += 1
+                continue
+            if nxt == "*":
+                i += 2
+                while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                    i += 1
+                i = i + 2 if i + 1 < n else n
+                continue
+        out.append(c)
+        i += 1
+    s = "".join(out)
+    out2 = []
+    in_str = False
+    esc = False
+    m = len(s)
+    for i, c in enumerate(s):
+        if in_str:
+            out2.append(c)
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+            continue
+        if c == '"':
+            in_str = True
+            out2.append(c)
+            continue
+        if c == ",":
+            j = i + 1
+            while j < m and s[j] in " \t\r\n":
+                j += 1
+            if j < m and s[j] in "}]":
+                continue
+        out2.append(c)
+    return "".join(out2)
+
+
+def parse_json_text(text: str):
+    """Return (repaired_kind, error_reason_or_None)."""
+    t = text.lstrip("\ufeff")
+    try:
+        json.loads(t)
+        return None, None
+    except (json.JSONDecodeError, ValueError) as first:
+        repaired = repair_json_text(t)
+        if repaired != t:
+            try:
+                json.loads(repaired)
+                return "json_comments_trailing_commas", None
+            except (json.JSONDecodeError, ValueError) as second:
+                return None, f"json: {_short_err(second)}"
+        return None, f"json: {_short_err(first)}"
+    except RecursionError as exc:
+        return None, f"json: {_short_err(exc)}"
+
+
+def parse_jsonl_text(text: str):
+    """Return (rows, repaired_lines, error_reason_or_None)."""
+    rows = 0
+    repaired = 0
+    for lineno, line in enumerate(text.splitlines(), 1):
+        s = line.strip()
+        if not s:
+            continue
+        try:
+            json.loads(s)
+            rows += 1
+            continue
+        except (json.JSONDecodeError, ValueError):
+            pass
+        fixed = repair_json_text(s)
+        if fixed != s:
+            try:
+                json.loads(fixed)
+                rows += 1
+                repaired += 1
+                continue
+            except (json.JSONDecodeError, ValueError) as exc:
+                return rows, repaired, f"jsonl line {lineno}: {_short_err(exc)}"
+        try:
+            json.loads(s)
+        except (json.JSONDecodeError, ValueError) as exc:
+            return rows, repaired, f"jsonl line {lineno}: {_short_err(exc)}"
+    return rows, repaired, None
+
+
+def parse_csv_text(text: str, delim: str):
+    rows = 0
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delim)
+    try:
+        for row in reader:
+            if row:
+                rows += 1
+    except csv.Error as exc:
+        return rows, f"csv: {_short_err(exc)}"
+    return rows, None
+
+
+def parse_xml_text(text: str):
+    """Return (repaired_kind_or_None, error_reason_or_None)."""
+    import xml.etree.ElementTree as ET
+
+    t = text.lstrip("\ufeff").strip()
+    # Remove the XML declaration before str parsing: ElementTree rejects
+    # encoding declarations on str input even for valid documents.
+    base = XML_DECL_RE.sub("", t, count=1)
+    try:
+        ET.fromstring(base)
+        return None, None
+    except (ET.ParseError, ValueError) as first:
+        repaired = XML_CTRL_RE.sub("", base)
+        if repaired != base:
+            try:
+                ET.fromstring(repaired)
+                return "xml_control_chars", None
+            except (ET.ParseError, ValueError) as second:
+                return None, f"xml: {_short_err(second)}"
+        return None, f"xml: {_short_err(first)}"
+
+
+def parse_yaml_basic(text: str):
+    if "\x00" in text:
+        return 0, "yaml: NUL byte"
+    nonempty = 0
+    for line in text.splitlines():
+        s = line.strip()
+        if s and not s.startswith("#"):
+            nonempty += 1
+    return nonempty, None
+
+
+def parse_dbc_text(text: str):
+    messages = 0
+    signals = 0
+    values = 0
+    for line in text.splitlines():
+        if line.startswith("BO_ "):
+            messages += 1
+        elif line.startswith("SG_ ") or line.startswith(" SG_ "):
+            signals += 1
+        elif "VAL_" in line:
+            values += 1
+    return messages, signals, values, None
+
+
+def parse_lbl_text(text: str):
+    lines = 0
+    for line in text.splitlines():
+        s = line.strip()
+        if s and not s.startswith(";"):
+            lines += 1
+    return lines, None
+
+
+def inspect_sqlite(path: str):
+    """Open read-only immutable and return (tables, rows_by_table, error)."""
+    from urllib.parse import quote
+
+    uri = "file:" + quote(os.path.abspath(path), safe="/:") + "?mode=ro&immutable=1"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=5.0)
+    except sqlite3.Error as exc:
+        return [], {}, _short_err(exc)
+    try:
+        conn.execute("PRAGMA query_only = ON")
+        rows = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        ).fetchall()
+        tables = [r[0] for r in rows]
+        counts = {}
+        for table in tables:
+            q = table.replace('"', '""')
+            try:
+                counts[table] = int(conn.execute(f'SELECT COUNT(*) FROM "{q}"').fetchone()[0])
+            except sqlite3.Error:
+                counts[table] = None
+        return tables, counts, None
+    except sqlite3.Error as exc:
+        return [], {}, _short_err(exc)
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# file scanning / worker
+# ---------------------------------------------------------------------------
+
+def stream_read_file(path: str, capture: int = 0):
+    total = 0
+    head = b""
+    with open(path, "rb", buffering=0) as fh:
+        while True:
+            chunk = fh.read(STREAM_CHUNK)
+            if not chunk:
+                break
+            total += len(chunk)
+            if capture and len(head) < capture:
+                head += chunk[: capture - len(head)]
+    return total, head
+
+
+def _text_sniff_like(sample: bytes) -> bool:
+    if not sample:
+        return True
+    if b"\x00" in sample:
+        return False
+    printable = 0
+    for b in sample:
+        if b in (9, 10, 13) or 32 <= b < 127 or b >= 128:
+            printable += 1
+    return printable / len(sample) >= 0.90
+
+
+def _archive_inspection(path: str, ext: str, head: bytes, partial: dict):
+    fmt = "zip" if ext in {"zip", "whl", "jar"} else ext
+    partial["archives"][f"{fmt}_files"] += 1
+    if fmt == "zip":
+        if not head.startswith(b"PK"):
+            return (0, None, "missing PK magic")
+        try:
+            with zipfile.ZipFile(path) as zf:
+                names = zf.namelist()
+            partial["archives"]["zip_entries"] += len(names)
+            return (len(names), names[0] if names else None, None)
+        except (zipfile.BadZipFile, OSError, EOFError) as exc:
+            return (0, None, _short_err(exc))
+    if fmt == "xz":
+        if not head.startswith(b"\xfd7zXZ\x00"):
+            return (0, None, "missing XZ magic")
+        # Header/magic inspected; full stream was already read.  Do not
+        # decompress multi-hundred-MB payloads inside the inventory.
+        try:
+            with lzma.open(path, "rb") as fh:
+                probe = fh.read(4096)
+            partial["archives"]["xz_probe_bytes"] += len(probe)
+            return (0, None, None)
+        except (lzma.LZMAError, OSError, EOFError) as exc:
+            return (0, None, _short_err(exc))
+    if fmt == "gz":
+        if not head.startswith(b"\x1f\x8b"):
+            return (0, None, "missing gzip magic")
+        return (0, None, None)
+    return (0, None, None)
+
+
+def process_one(item, partial: dict):
+    abs_path, rel, size, top, is_symlink = item
+    py = partial
+    py["files"] += 1
+    py["bytes"] += size
+    top_entry = py["by_top"].get(top)
+    if top_entry is None:
+        top_entry = {
+            "files": 0, "bytes": 0, "read_files": 0, "read_bytes": 0,
+            "ok": 0, "skipped": 0, "repaired": 0, "fallback": 0,
+            "parse_errors": 0, "categories": Counter(), "formats": Counter(),
+            "encodings": Counter(), "repaired_by_kind": Counter(),
+        }
+        py["by_top"][top] = top_entry
+    top_entry["files"] += 1
+    top_entry["bytes"] += size
+
+    cat, fmt, mode = path_category_format_mode(rel)
+    encoding = None
+    repaired_kind = None
+    parse_error = None
+    extra_metrics = {}
+    codes = set()
+    focus_fe = None
+    for label, prefix in FOCUS_DIRS:
+        if rel == prefix or rel.startswith(prefix + "/"):
+            focus_fe = py["focus"].get(label)
+            if focus_fe is None:
+                focus_fe = {
+                    "files": 0, "bytes": 0,
+                    "dtc_candidates": 0, "dtc_linked": 0, "dtc_unlinked": 0,
+                    "ecu_candidates": 0, "ecu_linked": 0, "ecu_unlinked": 0,
+                }
+                py["focus"][label] = focus_fe
+            focus_fe["files"] += 1
+            focus_fe["bytes"] += size
+            break
+
+    try:
+        if mode in {"skip", "archive", "sqlite_or_binary"}:
+            total_read, head = stream_read_file(abs_path, capture=16)
+            py["read_files"] += 1
+            py["read_bytes"] += total_read
+            top_entry["read_files"] += 1
+            top_entry["read_bytes"] += total_read
+            if mode == "archive":
+                _res = _archive_inspection(abs_path, ext_of(rel), head, py)
+                if _res and _res[2]:
+                    py["archive_errors"].append({"path": rel, "format": fmt, "reason": _res[2]})
+                elif _res and _res[0]:
+                    if len(py["zip_samples"]) < 25:
+                        py["zip_samples"].append({"path": rel, "entries": _res[0]})
+            elif mode == "sqlite_or_binary":
+                if head.startswith(b"SQLite format 3\x00"):
+                    cat, fmt = "structured", "sqlite"
+                    tables, counts, err = inspect_sqlite(abs_path)
+                    if err:
+                        parse_error = f"sqlite: {err}"
+                    else:
+                        rows_total = sum(c for c in counts.values() if isinstance(c, int))
+                        py["sqlite"].append({
+                            "path": rel,
+                            "tables": [{"name": n, "rows": counts.get(n)} for n in tables],
+                            "total_rows": rows_total,
+                        })
+                        extra_metrics["sqlite_tables"] = len(tables)
+                        extra_metrics["sqlite_rows"] = rows_total
+                else:
+                    cat, fmt = "binary", (ext_of(rel) or "(none)")
+            # read_bytes captured even if file empty; ok handled below
+        elif mode == "sniff":
+            # Unknown / extensionless entry: read fully when small, else
+            # stream and classify from the head sample.
+            if size <= 8 * 1024 * 1024:
+                with open(abs_path, "rb") as fh:
+                    data = fh.read()
+                total_read = len(data)
+                py["read_files"] += 1
+                py["read_bytes"] += total_read
+                top_entry["read_files"] += 1
+                top_entry["read_bytes"] += total_read
+                if _text_sniff_like(data[:SNIFF_BYTES]):
+                    cat, fmt = "text", (ext_of(rel) or "(none)")
+                    if len(data) <= MAX_TEXT_DECODE_BYTES:
+                        text, encoding, fallback = decode_bytes(data)
+                        if fallback:
+                            py["fallback"] += 1
+                            top_entry["fallback"] += 1
+                            py["fallback_by_encoding"][encoding] += 1
+                            py["encodings"][encoding] += 1
+                            top_entry["encodings"][encoding] += 1
+                        else:
+                            py["encodings"][encoding] += 1
+                            top_entry["encodings"][encoding] += 1
+                        extra_metrics["text_lines"] = text.count("\n") + (0 if text.endswith("\n") or not text else 1)
+                        codes = {m.upper() for m in DTC_RE.findall(text)}
+                else:
+                    cat, fmt = "binary", (ext_of(rel) or "(none)")
+            else:
+                total_read, head = stream_read_file(abs_path, capture=SNIFF_BYTES)
+                py["read_files"] += 1
+                py["read_bytes"] += total_read
+                top_entry["read_files"] += 1
+                top_entry["read_bytes"] += total_read
+                if _text_sniff_like(head):
+                    cat, fmt = "text", (ext_of(rel) or "(none)")
+                else:
+                    cat, fmt = "binary", (ext_of(rel) or "(none)")
+        else:
+            # Structured / text / source parseable format: read once fully.
+            with open(abs_path, "rb") as fh:
+                data = fh.read()
+            total_read = len(data)
+            py["read_files"] += 1
+            py["read_bytes"] += total_read
+            top_entry["read_files"] += 1
+            top_entry["read_bytes"] += total_read
+            if len(data) > MAX_TEXT_DECODE_BYTES:
+                # Safety valve for unexpectedly huge text; streamed read was
+                # already done by fh.read(); parse is skipped with an explicit
+                # note rather than silent skip.
+                parse_error = f"{mode}: file exceeds {MAX_TEXT_DECODE_BYTES} byte parse cap"
+            else:
+                text, encoding, fallback = decode_bytes(data)
+                py["encodings"][encoding] += 1
+                top_entry["encodings"][encoding] += 1
+                if fallback:
+                    py["fallback"] += 1
+                    top_entry["fallback"] += 1
+                    py["fallback_by_encoding"][encoding] += 1
+                repaired_lines = 0
+                if mode == "json":
+                    repaired_kind, parse_error = parse_json_text(text)
+                elif mode == "jsonl":
+                    rows, repaired_lines, parse_error = parse_jsonl_text(text)
+                    extra_metrics["jsonl_rows"] = rows
+                    if repaired_lines:
+                        repaired_kind = "jsonl_comments_trailing_commas"
+                elif mode == "csv" or mode == "tsv":
+                    delim = "," if mode == "csv" else "\t"
+                    rows, parse_error = parse_csv_text(text, delim)
+                    extra_metrics[f"{mode}_rows"] = rows
+                elif mode == "xml":
+                    repaired_kind, parse_error = parse_xml_text(text)
+                elif mode == "yaml":
+                    lines, parse_error = parse_yaml_basic(text)
+                    extra_metrics["yaml_lines"] = lines
+                elif mode == "dbc":
+                    msgs, sigs, vals, parse_error = parse_dbc_text(text)
+                    extra_metrics["dbc_messages"] = msgs
+                    extra_metrics["dbc_signals"] = sigs
+                    extra_metrics["dbc_value_tables"] = vals
+                elif mode == "lbl":
+                    lines, parse_error = parse_lbl_text(text)
+                    extra_metrics["lbl_lines"] = lines
+                elif mode == "text":
+                    extra_metrics["text_lines"] = text.count("\n") + (
+                        0 if text.endswith("\n") or not text else 1
+                    )
+                codes = {m.upper() for m in DTC_RE.findall(text)}
+    except OSError as exc:
+        # File could not be opened/read to EOF: the ONLY skipped category.
+        py["skipped"] += 1
+        top_entry["skipped"] += 1
+        py["skip_errors"].append({"path": rel, "error": _short_err(exc)})
+        return
+
+    # Classification / counters.
+    py["categories"][cat] += 1
+    py["formats"][fmt] += 1
+    top_entry["categories"][cat] += 1
+    top_entry["formats"][fmt] += 1
+    for k, v in extra_metrics.items():
+        py["metrics"][k] += v
+    if codes:
+        py["codes"].update(codes)
+        py["files_with_dtc_regex"] += 1
+
+    if parse_error:
+        py["parse_errors"] += 1
+        top_entry["parse_errors"] += 1
+        py["errors"].append({
+            "path": rel,
+            "format": fmt,
+            "reason": parse_error,
+            "fixture": looks_like_fixture(rel),
+        })
+    else:
+        py["ok"] += 1
+        top_entry["ok"] += 1
+
+    if repaired_kind:
+        py["repaired"] += 1
+        top_entry["repaired"] += 1
+        py["repaired_by_kind"][repaired_kind] += 1
+        top_entry["repaired_by_kind"][repaired_kind] += 1
+        if len(py["repaired_files"]) < 200:
+            py["repaired_files"].append({"path": rel, "kind": repaired_kind})
+
+    # Diagnostic candidate / linkage accounting (path + classification based).
+    # Repo metadata, vendored virtualenv, logs, assets and archives are never
+    # diagnostic definitions; binary ECU blobs (.prg/.ipo/...) stay eligible.
+    ext = ext_of(rel)
+    diagnostic_category = cat in {"structured", "text", "source"} or (
+        cat == "binary" and ext in ECU_BINARY_EXTS
+    )
+    if diagnostic_category and is_dtc_candidate(rel):
+        py["dtc"]["candidate_files"] += 1
+        py["dtc"]["candidate_bytes"] += size
+        py["dtc_by_top"][top] += 1
+        consumer = consumer_for(rel)
+        if focus_fe is not None:
+            focus_fe["dtc_candidates"] += 1
+        if consumer:
+            py["dtc"]["linked_files"] += 1
+            py["dtc_linked_by_top"][top] += 1
+            py["linked_by_consumer"][consumer] += 1
+            if focus_fe is not None:
+                focus_fe["dtc_linked"] += 1
+        else:
+            py["dtc"]["unlinked_files"] += 1
+            if focus_fe is not None:
+                focus_fe["dtc_unlinked"] += 1
+            if len(py["unlinked"]) < 50000:
+                py["unlinked"].append(["dtc", rel])
+    if diagnostic_category and is_ecu_candidate(rel):
+        py["ecu"]["candidate_files"] += 1
+        py["ecu"]["candidate_bytes"] += size
+        py["ecu_by_top"][top] += 1
+        consumer = consumer_for(rel)
+        if focus_fe is not None:
+            focus_fe["ecu_candidates"] += 1
+        if consumer:
+            py["ecu"]["linked_files"] += 1
+            py["ecu_linked_by_top"][top] += 1
+            py["linked_by_consumer"][consumer] += 1
+            if focus_fe is not None:
+                focus_fe["ecu_linked"] += 1
+        else:
+            py["ecu"]["unlinked_files"] += 1
+            if focus_fe is not None:
+                focus_fe["ecu_unlinked"] += 1
+            if len(py["unlinked"]) < 50000:
+                py["unlinked"].append(["ecu", rel])
+
+
+def new_partial():
+    return {
+        "files": 0, "bytes": 0, "read_files": 0, "read_bytes": 0,
+        "ok": 0, "skipped": 0, "repaired": 0, "fallback": 0,
+        "parse_errors": 0,
+        "categories": Counter(), "formats": Counter(), "encodings": Counter(),
+        "repaired_by_kind": Counter(), "fallback_by_encoding": Counter(),
+        "by_top": {},
+        "errors": [], "repaired_files": [], "skip_errors": [],
+        "archive_errors": [], "codes": set(), "files_with_dtc_regex": 0,
+        "metrics": Counter(),
+        "dtc": {"candidate_files": 0, "candidate_bytes": 0, "linked_files": 0, "unlinked_files": 0},
+        "ecu": {"candidate_files": 0, "candidate_bytes": 0, "linked_files": 0, "unlinked_files": 0},
+        "dtc_by_top": Counter(), "dtc_linked_by_top": Counter(),
+        "ecu_by_top": Counter(), "ecu_linked_by_top": Counter(),
+        "linked_by_consumer": Counter(),
+        "unlinked": [],
+        "sqlite": [], "archives": Counter(), "zip_samples": [], "focus": {},
+    }
+
+
+def process_batch(batch):
+    partial = new_partial()
+    for item in batch:
+        process_one(item, partial)
+    return partial
+
+
+def merge_partial(acc: dict, p: dict):
+    for k in ("files", "bytes", "read_files", "read_bytes", "ok", "skipped",
+              "repaired", "fallback", "parse_errors", "files_with_dtc_regex"):
+        acc[k] += p[k]
+    for k in ("categories", "formats", "encodings", "repaired_by_kind",
+              "fallback_by_encoding", "dtc_by_top", "dtc_linked_by_top",
+              "ecu_by_top", "ecu_linked_by_top", "linked_by_consumer",
+              "archives", "metrics"):
+        acc[k].update(p[k])
+    for name in ("dtc", "ecu"):
+        for k, v in p[name].items():
+            acc[name][k] += v
+    for list_name in ("errors", "repaired_files", "skip_errors", "archive_errors",
+                      "unlinked", "sqlite", "zip_samples"):
+        acc[list_name].extend(p[list_name])
+    acc["codes"].update(p["codes"])
+    for label, fe in p["focus"].items():
+        dst_f = acc["focus"].get(label)
+        if dst_f is None:
+            dst_f = dict(fe)
+            acc["focus"][label] = dst_f
+        else:
+            for k, v in fe.items():
+                dst_f[k] += v
+    for top, entry in p["by_top"].items():
+        dst = acc["by_top"].get(top)
+        if dst is None:
+            dst = {
+                "files": 0, "bytes": 0, "read_files": 0, "read_bytes": 0,
+                "ok": 0, "skipped": 0, "repaired": 0, "fallback": 0,
+                "parse_errors": 0, "categories": Counter(), "formats": Counter(),
+                "encodings": Counter(), "repaired_by_kind": Counter(),
+            }
+            acc["by_top"][top] = dst
+        for k in ("files", "bytes", "read_files", "read_bytes", "ok", "skipped",
+                  "repaired", "fallback", "parse_errors"):
+            dst[k] += entry[k]
+        for k in ("categories", "formats", "encodings", "repaired_by_kind"):
+            dst[k].update(entry[k])
+
+
+# ---------------------------------------------------------------------------
+# tree scan
+# ---------------------------------------------------------------------------
+
+def scan_tree(root: str):
+    """Return (files, symlinks, scan_errors).
+
+    files: list of (abs_path, rel, size, top, is_symlink) sorted by rel.
+    """
+    real_root = os.path.realpath(root)
+    try:
+        st = os.stat(real_root)
+    except OSError as exc:
+        raise SystemExit(f"cannot stat data root {root!r}: {exc}")
+    if not stat.S_ISDIR(st.st_mode):
+        raise SystemExit(f"data root is not a directory: {root!r}")
+    files = []
+    symlinks = []
+    scan_errors = []
+    stack = [(real_root, "")]
+    while stack:
+        dirpath, relbase = stack.pop()
+        try:
+            entries = list(os.scandir(dirpath))
+        except OSError as exc:
+            scan_errors.append({"path": relbase or ".", "error": _short_err(exc)})
+            continue
+        entries.sort(key=lambda e: e.name)
+        for entry in entries:
+            rel = f"{relbase}/{entry.name}" if relbase else entry.name
+            try:
+                if entry.is_symlink():
+                    try:
+                        target_st = entry.stat(follow_symlinks=True)
+                    except OSError:
+                        symlinks.append({
+                            "path": rel, "kind": "broken", "followed": False,
+                            "target_inside_root": False,
+                        })
+                        continue
+                    target_real = os.path.realpath(entry.path)
+                    inside = target_real == real_root or target_real.startswith(real_root + os.sep)
+                    if stat.S_ISDIR(target_st.st_mode):
+                        symlinks.append({
+                            "path": rel, "kind": "dir", "followed": False,
+                            "target_inside_root": inside,
+                        })
+                        continue
+                    if stat.S_ISREG(target_st.st_mode):
+                        symlinks.append({
+                            "path": rel, "kind": "file", "followed": True,
+                            "target_inside_root": inside,
+                        })
+                        top = rel.split("/", 1)[0] if "/" in rel else "(root)"
+                        files.append((entry.path, rel, target_st.st_size, top, True))
+                        continue
+                    symlinks.append({
+                        "path": rel, "kind": "other", "followed": False,
+                        "target_inside_root": inside,
+                    })
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append((entry.path, rel))
+                elif entry.is_file(follow_symlinks=False):
+                    est = entry.stat(follow_symlinks=False)
+                    top = rel.split("/", 1)[0] if "/" in rel else "(root)"
+                    files.append((entry.path, rel, est.st_size, top, False))
+                else:
+                    # sockets/fifos/devices: record as symlink-ish special skip
+                    symlinks.append({
+                        "path": rel, "kind": "special", "followed": False,
+                        "target_inside_root": True,
+                    })
+            except OSError as exc:
+                scan_errors.append({"path": rel, "error": _short_err(exc)})
+    files.sort(key=lambda t: t[1])
+    symlinks.sort(key=lambda s: s["path"])
+    return files, symlinks, scan_errors
+
+
+# ---------------------------------------------------------------------------
+# inventory driver
+# ---------------------------------------------------------------------------
+
+def run_inventory(root: str, jobs: int = 0) -> dict:
+    started = time.time()
+    if jobs <= 0:
+        jobs = min(8, os.cpu_count() or 1)
+    files, symlinks, scan_errors = scan_tree(root)
+    acc = new_partial()
+    chunk_size = 16
+    batches = [files[i:i + chunk_size] for i in range(0, len(files), chunk_size)]
+    if jobs <= 1 or len(batches) <= 1:
+        for batch in batches:
+            merge_partial(acc, process_batch(batch))
+    else:
+        with concurrent.futures.ProcessPoolExecutor(max_workers=jobs) as pool:
+            for p in pool.map(process_batch, batches):
+                merge_partial(acc, p)
+
+    elapsed = round(time.time() - started, 3)
+    acc["errors"].sort(key=lambda e: e["path"])
+    acc["repaired_files"].sort(key=lambda e: e["path"])
+    acc["skip_errors"].sort(key=lambda e: e["path"])
+    acc["archive_errors"].sort(key=lambda e: e.get("path") or "")
+    acc["sqlite"].sort(key=lambda e: e["path"])
+    acc["zip_samples"].sort(key=lambda e: e["path"])
+    acc["unlinked"].sort(key=lambda x: (x[0], x[1]))
+    codes = acc.pop("codes")
+    codes_4 = sum(1 for c in codes if len(c) == 5)
+    codes_ext = sum(1 for c in codes if len(c) == 7)
+
+    unlinked_by_top = Counter()
+    unlinked_by_dir = Counter()
+    unlinked_samples = []
+    by_top_samples = {}
+    for kind, rel in acc["unlinked"]:
+        top = rel.split("/", 1)[0] if "/" in rel else "(root)"
+        unlinked_by_top[f"{kind}:{top}"] += 1
+        sub = rel.split("/")
+        label = "/".join(sub[:2]) if len(sub) >= 2 else top
+        unlinked_by_dir[f"{kind}:{label}"] += 1
+        # bounded deterministic representative sample: up to 3 per top dir.
+        if by_top_samples.get(top, 0) < 3:
+            by_top_samples[top] = by_top_samples.get(top, 0) + 1
+            if len(unlinked_samples) < 45:
+                unlinked_samples.append({"kind": kind, "path": rel})
+
+    parse_error_files = acc["parse_errors"]
+    totals = {
+        "files": acc["files"],
+        "bytes": acc["bytes"],
+        "read_files": acc["read_files"],
+        "read_bytes": acc["read_bytes"],
+        "ok": acc["ok"],
+        "skipped": acc["skipped"],
+        "repaired": acc["repaired"],
+        "fallback": acc["fallback"],
+        "parse_errors": parse_error_files,
+        "parse_error_fixtures": sum(1 for e in acc["errors"] if e["fixture"]),
+        "files_with_dtc_regex": acc["files_with_dtc_regex"],
+    }
+    # Invariants (should hold by construction).
+    assert totals["files"] == totals["read_files"] + totals["skipped"], totals
+    assert totals["ok"] == totals["read_files"] - totals["parse_errors"], totals
+
+    symlink_counts = Counter(s["kind"] for s in symlinks)
+    linked_consumers = dict(sorted(acc["linked_by_consumer"].items()))
+    diagnostics = {
+        "dtc_candidate_definition": (
+            "non-doc structured/text/source data file (repo metadata, venv, logs, "
+            "assets and archives excluded) whose relative path contains 'dtc' "
+            "(case-insensitive) or starts with automotive9/ or obdex/"
+        ),
+        "ecu_candidate_definition": (
+            "non-doc structured/text/source data file whose relative path has an "
+            "ecu/ecus token, or a binary ECU extension "
+            "(prg/ipo/grp/cbf/sgo/odx/pdx/frf/srf)"
+        ),
+        "linked_definition": (
+            "candidate whose path matches a known runtime engine consumer rule "
+            "(consumer_for in tools/data_inventory.py)"
+        ),
+        "dtc_regex": DTC_RE.pattern,
+        "dtc_regex_method": (
+            "regex approximation over decoded text of structured/text/source "
+            "files; not a semantic DTC database parse"
+        ),
+        "distinct_dtc_codes": len(codes),
+        "distinct_dtc_codes_standard_5char": codes_4,
+        "distinct_dtc_codes_extended_7char": codes_ext,
+        "dtc_candidates": {
+            "files": acc["dtc"]["candidate_files"],
+            "bytes": acc["dtc"]["candidate_bytes"],
+            "linked_files": acc["dtc"]["linked_files"],
+            "unlinked_files": acc["dtc"]["unlinked_files"],
+            "by_top_dir": dict(sorted(acc["dtc_by_top"].items())),
+            "linked_by_top_dir": dict(sorted(acc["dtc_linked_by_top"].items())),
+        },
+        "ecu_candidates": {
+            "files": acc["ecu"]["candidate_files"],
+            "bytes": acc["ecu"]["candidate_bytes"],
+            "linked_files": acc["ecu"]["linked_files"],
+            "unlinked_files": acc["ecu"]["unlinked_files"],
+            "by_top_dir": dict(sorted(acc["ecu_by_top"].items())),
+            "linked_by_top_dir": dict(sorted(acc["ecu_linked_by_top"].items())),
+        },
+        "linked_by_consumer": linked_consumers,
+        "unlinked_samples": unlinked_samples,
+    }
+
+    by_top_out = {}
+    for top in sorted(acc["by_top"]):
+        e = acc["by_top"][top]
+        by_top_out[top] = {
+            "files": e["files"], "bytes": e["bytes"],
+            "read_files": e["read_files"], "read_bytes": e["read_bytes"],
+            "ok": e["ok"], "skipped": e["skipped"],
+            "repaired": e["repaired"], "fallback": e["fallback"],
+            "parse_errors": e["parse_errors"],
+            "categories": dict(sorted(e["categories"].items())),
+            "formats": dict(sorted(e["formats"].items())),
+            "encodings": dict(sorted(e["encodings"].items())),
+            "repaired_by_kind": dict(sorted(e["repaired_by_kind"].items())),
+        }
+
+    sqlite_entries = []
+    for entry in acc["sqlite"]:
+        sqlite_entries.append({
+            "path": entry["path"],
+            "table_count": len(entry["tables"]),
+            "total_rows": entry["total_rows"],
+            "tables": entry["tables"],
+        })
+
+    inventory = {
+        "schema": SCHEMA,
+        "root": root,
+        "vehicle_verified": False,
+        "inventory_only": True,
+        "code_execution": "none; discovered scripts/binaries were only read as bytes",
+        "read_only": "yes; SQLite opened with mode=ro&immutable=1 and no writes to data/",
+        "elapsed_seconds": elapsed,
+        "workers": jobs,
+        "totals": totals,
+        "symlinks": {
+            "total": len(symlinks),
+            "by_kind": dict(sorted(symlink_counts.items())),
+            "file_symlinks_inside_root": sum(
+                1 for s in symlinks if s["kind"] == "file" and s["target_inside_root"]
+            ),
+            "file_symlinks_outside_root": sum(
+                1 for s in symlinks if s["kind"] == "file" and not s["target_inside_root"]
+            ),
+            "dir_symlinks_not_followed": symlink_counts.get("dir", 0),
+            "broken": symlink_counts.get("broken", 0),
+            "entries": symlinks,
+        },
+        "scan_errors": scan_errors,
+        "by_top_dir": by_top_out,
+        "categories": dict(sorted(acc["categories"].items())),
+        "formats": dict(sorted(acc["formats"].items())),
+        "encodings": dict(sorted(acc["encodings"].items())),
+        "repaired_by_kind": dict(sorted(acc["repaired_by_kind"].items())),
+        "repaired_files_sample": acc["repaired_files"][:50],
+        "fallback_by_encoding": dict(sorted(acc["fallback_by_encoding"].items())),
+        "parse_errors": acc["errors"],
+        "skipped_files": acc["skip_errors"],
+        "metrics": dict(sorted(acc["metrics"].items())),
+        "diagnostics": diagnostics,
+        "unlinked_by_top_dir": dict(sorted(unlinked_by_top.items())),
+        "unlinked_by_dir_top": dict(sorted(unlinked_by_dir.items(), key=lambda kv: (-kv[1], kv[0]))[:30]),
+        "sqlite_databases": sqlite_entries,
+        "archives": dict(sorted(acc["archives"].items())),
+        "archive_errors": acc["archive_errors"],
+        "zip_samples": acc["zip_samples"],
+        "focus_dirs": {
+            label: acc["focus"][label]
+            for label, _ in FOCUS_DIRS
+            if label in acc["focus"]
+        },
+    }
+    return inventory
+
+
+# ---------------------------------------------------------------------------
+# markdown report
+# ---------------------------------------------------------------------------
+
+def _fmt_int(n) -> str:
+    if isinstance(n, int):
+        return f"{n:,}"
+    return str(n)
+
+
+def _md_escape(text: str) -> str:
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def render_report(inv: dict) -> str:
+    t = inv["totals"]
+    diag = inv["diagnostics"]
+    lines = []
+    lines.append("# Data Inventory Report")
+    lines.append("")
+    lines.append("> **Status:** inventory only — `vehicle_verified: false`. No discovered "
+                 "Python/shell/binary/code was imported or executed; files were only read "
+                 "as bytes, and SQLite databases were opened read-only "
+                 "(`mode=ro&immutable=1`). Runtime-only local data; no corpus copies were "
+                 "committed.")
+    lines.append("")
+    lines.append(f"- Root: `{_md_escape(inv['root'])}`")
+    lines.append(f"- Generated by: `tools/data_inventory.py` (stdlib-only, deterministic)")
+    lines.append(f"- Elapsed: **{inv['elapsed_seconds']} s** with {inv['workers']} worker(s)")
+    lines.append(f"- Schema: `{inv['schema']}`")
+    lines.append("")
+    lines.append("## Headline counts")
+    lines.append("")
+    lines.append("| Metric | Count |")
+    lines.append("| :--- | ---: |")
+    lines.append(f"| Total file entries | {_fmt_int(t['files'])} |")
+    lines.append(f"| Total bytes (stat) | {_fmt_int(t['bytes'])} |")
+    lines.append(f"| Read files | {_fmt_int(t['read_files'])} |")
+    lines.append(f"| Read bytes | {_fmt_int(t['read_bytes'])} |")
+    lines.append(f"| OK files (read − parse errors) | {_fmt_int(t['ok'])} |")
+    lines.append(f"| Skipped (unopenable/unreadable) | {_fmt_int(t['skipped'])} |")
+    lines.append(f"| Repaired files (subset of OK) | {_fmt_int(t['repaired'])} |")
+    lines.append(f"| Fallback-decoded files (subset of OK) | {_fmt_int(t['fallback'])} |")
+    lines.append(f"| Parse errors (remaining after repair) | {_fmt_int(t['parse_errors'])} |")
+    lines.append(f"| Parse errors flagged as fixtures | {_fmt_int(t['parse_error_fixtures'])} |")
+    lines.append(f"| Files with regex DTC hits | {_fmt_int(t['files_with_dtc_regex'])} |")
+    lines.append("")
+    lines.append("`skipped` is strictly files that could not be opened/read to EOF; binary, "
+                 "asset, archive, `.git`, virtualenv and fixture files are classified, not skipped. "
+                 "`ok = read_files − parse_errors`; repaired and fallback files remain `ok`.")
+    lines.append("")
+    sl = inv["symlinks"]
+    lines.append(f"Symlinks: **{sl['total']}** total ({sl['by_kind'].get('file', 0)} file, "
+                 f"{sl['dir_symlinks_not_followed']} dir not followed, "
+                 f"{sl['broken']} broken; {sl['file_symlinks_inside_root']} file symlinks inside "
+                 f"root, {sl['file_symlinks_outside_root']} outside root).")
+    lines.append("")
+    lines.append("## Categories and formats")
+    lines.append("")
+    lines.append("| Category | Files |")
+    lines.append("| :--- | ---: |")
+    for k, v in sorted(inv["categories"].items(), key=lambda kv: (-kv[1], kv[0])):
+        lines.append(f"| {k} | {_fmt_int(v)} |")
+    lines.append("")
+    top_formats = sorted(inv["formats"].items(), key=lambda kv: (-kv[1], kv[0]))[:20]
+    lines.append("Top formats: " + ", ".join(f"`{k}` {_fmt_int(v)}" for k, v in top_formats) + ".")
+    lines.append("")
+    lines.append("Encodings (decoded text files only): " + ", ".join(
+        f"`{k}` {_fmt_int(v)}" for k, v in sorted(inv["encodings"].items(), key=lambda kv: (-kv[1], kv[0]))
+    ) + ".")
+    lines.append(f"Fallback sources: " + (", ".join(
+        f"`{k}` {_fmt_int(v)}" for k, v in inv["fallback_by_encoding"].items()
+    ) or "none") + ".")
+    if inv["repaired_by_kind"]:
+        lines.append("Repairs: " + ", ".join(
+            f"`{k}` {_fmt_int(v)}" for k, v in inv["repaired_by_kind"].items()
+        ) + ".")
+    else:
+        lines.append("Repairs: none.")
+    lines.append("")
+    lines.append("## Per top-level directory")
+    lines.append("")
+    lines.append("| Top dir | Files | Bytes | Read | OK | Skipped | Repaired | Fallback | Parse errors |")
+    lines.append("| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    for top, e in sorted(inv["by_top_dir"].items(), key=lambda kv: (-kv[1]["files"], kv[0])):
+        lines.append(
+            f"| `{_md_escape(top)}` | {_fmt_int(e['files'])} | {_fmt_int(e['bytes'])} | "
+            f"{_fmt_int(e['read_files'])} | {_fmt_int(e['ok'])} | {_fmt_int(e['skipped'])} | "
+            f"{_fmt_int(e['repaired'])} | {_fmt_int(e['fallback'])} | {_fmt_int(e['parse_errors'])} |"
+        )
+    lines.append("")
+    lines.append("## Repaired files and parse errors")
+    lines.append("")
+    lines.append("Repair policy: JSON/JSONL files are retried after stripping BOM, `//` / `/* */` "
+                 "comments and trailing commas outside strings; XML is retried after removing the "
+                 "XML declaration for string parsing and stripping illegal control bytes. "
+                 "Remaining failures are reported below; fixture-flagged entries stay in the error "
+                 "list. Malformed archives are listed separately.")
+    lines.append("")
+    if inv["repaired_files_sample"]:
+        lines.append("Repaired sample (up to 50):")
+        lines.append("")
+        for r in inv["repaired_files_sample"]:
+            lines.append(f"- `{_md_escape(r['path'])}` — {r['kind']}")
+        if t["repaired"] > len(inv["repaired_files_sample"]):
+            lines.append(f"- … and {t['repaired'] - len(inv['repaired_files_sample'])} more")
+        lines.append("")
+    else:
+        lines.append("No files required repair.")
+        lines.append("")
+    if inv["parse_errors"]:
+        lines.append(f"Parse errors ({len(inv['parse_errors'])}):")
+        lines.append("")
+        lines.append("| Path | Format | Fixture | Reason |")
+        lines.append("| :--- | :--- | :---: | :--- |")
+        for err in inv["parse_errors"][:80]:
+            lines.append(
+                f"| `{_md_escape(err['path'])}` | {err['format']} | "
+                f"{'yes' if err['fixture'] else 'no'} | {_md_escape(err['reason'])} |"
+            )
+        if len(inv["parse_errors"]) > 80:
+            lines.append(f"| … | | | {len(inv['parse_errors']) - 80} more in JSON output |")
+        lines.append("")
+    else:
+        lines.append("No unresolved parse errors.")
+        lines.append("")
+    if inv["skipped_files"]:
+        lines.append(f"Skipped files ({len(inv['skipped_files'])}):")
+        lines.append("")
+        for s in inv["skipped_files"][:40]:
+            lines.append(f"- `{_md_escape(s['path'])}` — {_md_escape(s['error'])}")
+        lines.append("")
+    if inv["scan_errors"]:
+        lines.append(f"Directory scan errors ({len(inv['scan_errors'])}):")
+        lines.append("")
+        for s in inv["scan_errors"][:20]:
+            lines.append(f"- `{_md_escape(s['path'])}` — {_md_escape(s['error'])}")
+        lines.append("")
+    lines.append("## Diagnostics inventory (DTC / ECU)")
+    lines.append("")
+    lines.append("Honest methodology:")
+    lines.append("")
+    lines.append(f"- Distinct DTC-code approximation: **{_fmt_int(diag['distinct_dtc_codes'])}** "
+                 f"({_fmt_int(diag['distinct_dtc_codes_standard_5char'])} standard 5-char, "
+                 f"{_fmt_int(diag['distinct_dtc_codes_extended_7char'])} extended 7-char). "
+                 f"Method: {diag['dtc_regex_method']}; regex `{diag['dtc_regex']}`.")
+    lines.append(f"- DTC candidates: {diag['dtc_candidate_definition']}")
+    lines.append(f"- ECU candidates: {diag['ecu_candidate_definition']}")
+    lines.append(f"- Linked: {diag['linked_definition']}")
+    lines.append("")
+    lines.append("| Diagnostic kind | Candidate files | Candidate bytes | Linked | Unlinked |")
+    lines.append("| :--- | ---: | ---: | ---: | ---: |")
+    for kind, key in (("DTC", "dtc_candidates"), ("ECU", "ecu_candidates")):
+        c = diag[key]
+        lines.append(
+            f"| {kind} | {_fmt_int(c['files'])} | {_fmt_int(c['bytes'])} | "
+            f"{_fmt_int(c['linked_files'])} | {_fmt_int(c['unlinked_files'])} |"
+        )
+    lines.append("")
+    lines.append("Linked candidates by consumer: " + (", ".join(
+        f"`{k}` {_fmt_int(v)}" for k, v in diag["linked_by_consumer"].items()
+    ) or "none") + ".")
+    lines.append("")
+    if diag["unlinked_samples"]:
+        lines.append("Unlinked candidate sample (bounded; full counts in JSON output):")
+        lines.append("")
+        for s in diag["unlinked_samples"]:
+            lines.append(f"- `{s['kind']}` `{_md_escape(s['path'])}`")
+        lines.append("")
+    if inv["unlinked_by_dir_top"]:
+        lines.append("Top unlinked candidate directories:")
+        lines.append("")
+        lines.append("| Group | Files |")
+        lines.append("| :--- | ---: |")
+        for k, v in list(inv["unlinked_by_dir_top"].items())[:20]:
+            lines.append(f"| `{_md_escape(k)}` | {_fmt_int(v)} |")
+        lines.append("")
+    if inv["unlinked_by_top_dir"]:
+        lines.append("Unlinked candidates by top-level directory and kind:")
+        lines.append("")
+        lines.append("| Kind: top dir | Unlinked |")
+        lines.append("| :--- | ---: |")
+        for k, v in sorted(inv["unlinked_by_top_dir"].items()):
+            lines.append(f"| `{_md_escape(k)}` | {_fmt_int(v)} |")
+        lines.append("")
+    if inv.get("focus_dirs"):
+        lines.append("Concrete ECU/DTC directory checks (exact scanned counts):")
+        lines.append("")
+        lines.append("| Directory | Files | Bytes | DTC candidates | DTC linked | DTC unlinked | ECU candidates | ECU linked | ECU unlinked |")
+        lines.append("| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+        for label, f in inv["focus_dirs"].items():
+            lines.append(
+                f"| `{_md_escape(label)}` | {_fmt_int(f['files'])} | {_fmt_int(f['bytes'])} | "
+                f"{_fmt_int(f['dtc_candidates'])} | {_fmt_int(f['dtc_linked'])} | {_fmt_int(f['dtc_unlinked'])} | "
+                f"{_fmt_int(f['ecu_candidates'])} | {_fmt_int(f['ecu_linked'])} | {_fmt_int(f['ecu_unlinked'])} |"
+            )
+        lines.append("")
+        lines.append("Notes: `stellantis/psa-re` holds AEE2004/AEE2010 YAML including "
+                     "`diag/**/dtcs.yml` DTC tables and ECU-named YAML definitions "
+                     "(unlinked; needs a YAML DTC/ECU importer, not a trivial wiring change). "
+                     "`honda/honda-diagnostic-suite` is mostly Rust sources/docs, "
+                     "`nissan/howroyd-elevate` is logs/CSVs without DTC/ECU path candidates, and "
+                     "`toyota/gon7187-techstream` is a Python toolkit/docs tree explicitly left "
+                     "out of `community_sheets.rs`; none has a low-cost semantic consumer to wire "
+                     "in this pass.")
+        lines.append("")
+    lines.append("## SQLite and archives")
+    lines.append("")
+    if inv["sqlite_databases"]:
+        lines.append("| Database | Tables | Rows |")
+        lines.append("| :--- | ---: | ---: |")
+        for db in inv["sqlite_databases"]:
+            lines.append(
+                f"| `{_md_escape(db['path'])}` | {_fmt_int(db['table_count'])} | "
+                f"{_fmt_int(db['total_rows'])} |"
+            )
+        lines.append("")
+    else:
+        lines.append("No SQLite databases found.")
+        lines.append("")
+    if inv["archives"]:
+        lines.append("Archives (fully stream-read; ZIP central directories listed, XZ header "
+                     "and 4 KiB prefix probed, gzip magic checked): " + ", ".join(
+                         f"`{k}` {_fmt_int(v)}" for k, v in inv["archives"].items()
+                     ) + ".")
+        lines.append("")
+    if inv["archive_errors"]:
+        lines.append(f"Archive inspection errors: {len(inv['archive_errors'])} (see JSON output / "
+                     "list below).")
+        lines.append("")
+        for e in inv["archive_errors"][:20]:
+            lines.append(f"- `{_md_escape(e.get('path') or '?')}` — {_md_escape(e['reason'])}")
+        lines.append("")
+    m = inv["metrics"]
+    if m:
+        lines.append("Parsed structure metrics (heuristic / line-scan where noted): " + ", ".join(
+            f"`{k}` {_fmt_int(v)}" for k, v in m.items()
+        ) + ".")
+        lines.append("")
+    lines.append("## Local wiring and remaining gaps")
+    lines.append("")
+    lines.append("- Local DTC wiring: `crates/openlaunch-core/src/automotive9.rs` merges "
+                 "runtime-only `data/` brand DTC directories (Toyota, Hyundai, Mercedes, "
+                 "Stellantis/PSA + Fiat, BMW, Honda, Ford/Mazda, VAG, GM, Nissan, Mitsubishi, "
+                 "Lada, EV Renault/Dacia/Nissan files, global brand files, Rising BYD/MG files) "
+                 "through `merge_local_dtc_dir` / per-file flexible JSON merges, keeping official "
+                 "Automotive-9 entries first.")
+    lines.append("- JSON-only limitation: brand `dtc/` files in TSV/TXT/MD/SQLite formats (for "
+                 "example dsoprea/driveforgelabs lists) stay unlinked until a non-JSON reader is "
+                 "wired; they are counted above as unlinked DTC candidates.")
+    lines.append("- ECU candidates outside the conservative consumer rules remain unlinked "
+                 "above; adding parsers for them is deliberately out of scope for this inventory "
+                 "pass. `vehicle_verified` stays `false`; no hardware/bench verification was "
+                 "performed.")
+    lines.append("")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# selftest
+# ---------------------------------------------------------------------------
+
+def run_selftest() -> int:
+    with tempfile.TemporaryDirectory(prefix="openlaunch-inv-selftest-") as tmp:
+        root = Path(tmp) / "data"
+        (root / "automotive9").mkdir(parents=True)
+        (root / "bmw" / "dtc").mkdir(parents=True)
+        (root / "bmw" / "ecu-json").mkdir(parents=True)
+        (root / "ddt4all" / "ecu-json").mkdir(parents=True)
+        (root / "test_tools" / "fixtures").mkdir(parents=True)
+        (root / "staged").mkdir(parents=True)
+        (root / "test_tools" / ".venv" / "bin").mkdir(parents=True)
+
+        # Valid JSON DTC dictionary (linked automotive9 candidate).
+        (root / "bmw" / "dtc" / "good.json").write_text(
+            '{"P0301":"Cylinder 1 misfire","B1000":"ECU fault"}', encoding="utf-8"
+        )
+        # JSON with comments + trailing commas (repaired).
+        (root / "automotive9" / "Ford.json").write_text(
+            '{\n // comment\n "P0301": "Cylinder 1",\n "P0420": "Catalyst",\n}\n',
+            encoding="utf-8",
+        )
+        # CP1252 JSON (right single quote 0x92, invalid UTF-8) -> fallback.
+        (root / "bmw" / "dtc" / "cp1252.json").write_bytes(
+            b'{"P0171":"System too lean \x92bank one\x92"}'
+        )
+        # Latin-1 fallback (0x81 undefined in cp1252, 0xe9 e-acute).
+        (root / "bmw" / "dtc" / "latin1.txt").write_bytes(b"caf\xe9 \x81 legacy list\n")
+        # Invalid XML with control byte (repaired).
+        (root / "staged" / "recover.xml").write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n<root><a>ok\x01</a></root>',
+            encoding="utf-8",
+        )
+        # Still-malformed fixture JSON / XML (fixture flagged, parse errors).
+        (root / "test_tools" / "fixtures" / "broken.json").write_text(
+            '{"a": 1 "b": 2}', encoding="utf-8"
+        )
+        (root / "test_tools" / "fixtures" / "broken.xml").write_text(
+            "<root><unclosed></root>", encoding="utf-8"
+        )
+        # CSV / TSV / YAML / DBC / LBL.
+        (root / "bmw" / "ecu-json" / "rows.csv").write_text(
+            "code,desc\nP0100,MAF\nP0101,MAF range\n", encoding="utf-8"
+        )
+        (root / "ddt4all" / "ecu-json" / "rows.tsv").write_text(
+            "code\tdesc\nP0110\tIAT\n", encoding="utf-8"
+        )
+        (root / "staged" / "signals.yml").write_text(
+            "signals:\n  engine_rpm:\n    unit: rpm\n", encoding="utf-8"
+        )
+        (root / "staged" / "sample.dbc").write_text(
+            'VERSION ""\nBO_ 256 Engine: 8 ECU\n SG_ RPM : 0|16@1+ (1,0) [0|8000] "rpm" ECU\n',
+            encoding="utf-8",
+        )
+        (root / "staged" / "sample.lbl").write_text(
+            "; label comment\nP0301 Cylinder 1 misfire\n", encoding="utf-8"
+        )
+        # SQLite database.
+        db_path = root / "staged" / "fixture.sqlite"
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("CREATE TABLE dtc (code TEXT, desc TEXT)")
+        conn.executemany(
+            "INSERT INTO dtc VALUES (?, ?)", [("P0301", "Misfire"), ("P0420", "Catalyst")]
+        )
+        conn.commit()
+        conn.close()
+        db_bytes = db_path.read_bytes()
+        # Not-a-sqlite .db (binary classification, not parse error).
+        (root / "staged" / "device.db").write_bytes(b"\x00\x01NOT SQLITE\xff" * 8)
+        # Binary, asset, .git metadata, venv, archive, JSONL, DTC regex.
+        (root / "bmw" / "ecu.bin").write_bytes(b"\x00\x01\x02" * 10)
+        (root / "staged" / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+        (root / "staged" / ".git" / "objects").mkdir(parents=True)
+        (root / "staged" / ".git" / "objects" / "pack-x.pack").write_bytes(b"PACK\x00" * 10)
+        (root / "test_tools" / ".venv" / "bin" / "python").write_bytes(b"#!/bin/false\n")
+        (root / "staged" / "lines.jsonl").write_text(
+            '{"dtc":"P0A0D","l_dsc":"Interlock"}\n{"dtc":"B110811","l_dsc":"Short"}\n',
+            encoding="utf-8",
+        )
+        (root / "staged" / "codes.txt").write_text(
+            "P0301 misfire; P0A0D interlock; U1000 bus; B110811 short\n", encoding="utf-8"
+        )
+        zip_path = root / "staged" / "bundle.zip"
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("a.txt", "hello")
+            zf.writestr("b.txt", "world")
+        xz_path = root / "staged" / "blob.xz"
+        xz_path.write_bytes(lzma.compress(b"hello xz world"))
+
+        # Symlink to file (counted + read) and directory symlink loop (not followed).
+        os.symlink("codes.txt", root / "staged" / "codes-link.txt")
+        os.symlink("..", root / "staged" / "loop-dir")
+
+        inv = run_inventory(str(root), jobs=1)
+        t = inv["totals"]
+        assert t["skipped"] == 0, t
+        assert t["files"] == t["read_files"], t
+        assert t["parse_errors"] == 2, inv["parse_errors"]
+        assert t["parse_error_fixtures"] == 2, inv["parse_errors"]
+        assert t["repaired"] == 2, inv["repaired_by_kind"]
+        assert inv["repaired_by_kind"].get("json_comments_trailing_commas") == 1
+        assert inv["repaired_by_kind"].get("xml_control_chars") == 1
+        assert inv["fallback_by_encoding"].get("cp1252") == 1, inv["fallback_by_encoding"]
+        assert inv["fallback_by_encoding"].get("latin-1") == 1, inv["fallback_by_encoding"]
+        assert inv["symlinks"]["by_kind"].get("dir") == 1
+        assert inv["symlinks"]["dir_symlinks_not_followed"] == 1
+        assert inv["symlinks"]["by_kind"].get("file") == 1
+        assert inv["categories"].get("repo_metadata") == 1, inv["categories"]
+        assert inv["categories"].get("venv") == 1, inv["categories"]
+        assert inv["categories"].get("binary", 0) >= 2, inv["categories"]
+        assert inv["categories"].get("asset") == 1, inv["categories"]
+        assert inv["categories"].get("archive") == 2, inv["categories"]
+        assert inv["archives"].get("zip_entries") == 2, inv["archives"]
+        assert inv["sqlite_databases"] and inv["sqlite_databases"][0]["total_rows"] == 2
+        # SQLite read-only: file bytes unchanged.
+        assert db_path.read_bytes() == db_bytes
+        # JSON-with-comments repaired file parses to expected codes; regex hits
+        # include cross-file distinct codes (P0301, B1000, P0420, ...).
+        codes = inv["diagnostics"]["distinct_dtc_codes"]
+        assert codes >= 6, codes
+        # CSV/TSV/DBC/YAML/LBL metrics present.
+        assert inv["metrics"].get("csv_rows") == 3, inv["metrics"]
+        assert inv["metrics"].get("tsv_rows") == 2, inv["metrics"]
+        assert inv["metrics"].get("dbc_messages") == 1, inv["metrics"]
+        assert inv["metrics"].get("dbc_signals") == 1, inv["metrics"]
+        assert inv["metrics"].get("yaml_lines") == 3, inv["metrics"]
+        assert inv["metrics"].get("lbl_lines") == 1, inv["metrics"]
+        # Linked/unlinked: brand/dtc JSON linked; latin1.txt unlinked generic
+        # DTC txt (non-JSON under dtc); fixtures unlinked; ECU csv unlinked.
+        dtc = inv["diagnostics"]["dtc_candidates"]
+        assert dtc["files"] >= 4, dtc
+        assert dtc["linked_files"] >= 3, dtc
+        assert dtc["unlinked_files"] >= 1, dtc
+        assert inv["diagnostics"]["ecu_candidates"]["files"] >= 2
+        # Determinism: second run matches excluding volatile timing/workers.
+        inv2 = run_inventory(str(root), jobs=1)
+        a = {k: v for k, v in inv.items() if k not in ("elapsed_seconds",)}
+        b = {k: v for k, v in inv2.items() if k not in ("elapsed_seconds",)}
+        assert a == b, "inventory output was not deterministic"
+
+        # Unreadable path handling: chmod 000 file -> skipped=1, no crash.
+        unreadable = root / "staged" / "unreadable.txt"
+        unreadable.write_text("secret", encoding="utf-8")
+        os.chmod(unreadable, 0)
+        try:
+            inv3 = run_inventory(str(root), jobs=1)
+            if os.geteuid() != 0:
+                assert inv3["totals"]["skipped"] == 1, inv3["totals"]
+                assert inv3["totals"]["read_files"] == inv3["totals"]["files"] - 1
+                assert inv3["skipped_files"] and inv3["skipped_files"][0]["path"].endswith("unreadable.txt")
+            else:  # root can read chmod-000; ensure invariant still holds
+                assert inv3["totals"]["skipped"] == 0
+            assert inv3["totals"]["files"] == inv3["totals"]["read_files"] + inv3["totals"]["skipped"]
+        finally:
+            os.chmod(unreadable, 0o600)
+
+        # Report renderer smoke.
+        report = render_report(inv)
+        assert "vehicle_verified: false" in report
+        assert "Parse errors" in report
+        assert "Diagnostics inventory" in report
+        print("data_inventory selftest: OK")
+        print(
+            "fixture totals: files={files} read={read_files} ok={ok} skipped={skipped} "
+            "repaired={repaired} fallback={fallback} parse_errors={parse_errors} "
+            "dtc_codes={codes}".format(
+                codes=inv["diagnostics"]["distinct_dtc_codes"], **t
+            )
+        )
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--root", default=DATA_ROOT_DEFAULT, help="data root to scan (default: data)")
+    parser.add_argument("--json", dest="json_path", default=None, help="optional JSON output path")
+    parser.add_argument("--report", default=REPORT_ROOT_DEFAULT, help="markdown report path (default: docs/DATA_INVENTORY_REPORT.md)")
+    parser.add_argument("--jobs", type=int, default=0, help="worker processes (default: min(8, cpu_count))")
+    parser.add_argument("--selftest", action="store_true", help="run temporary-fixture self test and exit")
+    parser.add_argument("--no-report", action="store_true", help="do not write the markdown report")
+    args = parser.parse_args(argv)
+    if args.selftest:
+        return run_selftest()
+    inv = run_inventory(args.root, jobs=args.jobs)
+    if args.json_path:
+        out = Path(args.json_path)
+        if out.parent and str(out.parent) not in ("", "."):
+            out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(inv, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
+    if not args.no_report:
+        report_path = Path(args.report)
+        if report_path.parent and str(report_path.parent) not in ("", "."):
+            report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(render_report(inv), encoding="utf-8")
+    t = inv["totals"]
+    d = inv["diagnostics"]
+    print(
+        "data_inventory: files={files} bytes={bytes} read={read_files} ok={ok} skipped={skipped} "
+        "repaired={repaired} fallback={fallback} parse_errors={parse_errors} "
+        "dtc_codes={codes} dtc_unlinked={du} ecu_unlinked={eu} elapsed={elapsed}s".format(
+            codes=d["distinct_dtc_codes"],
+            du=d["dtc_candidates"]["unlinked_files"],
+            eu=d["ecu_candidates"]["unlinked_files"],
+            elapsed=inv["elapsed_seconds"],
+            **t,
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
