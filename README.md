@@ -95,6 +95,11 @@ python3 tools/data_inventory.py --selftest                                      
 python3 tools/data_inventory.py --strict                                                   # full label-ledger scan (0 skipped / 0 unaccounted; ~1 min)
 python3 tools/bench_check.py selftest                                                      # WP16 bench harness selftest (hardware still BLOCKED)
 ./target/release/openlaunch-slice                                                          # WP16 Clio IV X98 EMS3140 simulation slice (vehicle_verified:false)
+python3 tools/manuals_fetch.py                                                             # public official TR owner's manuals -> gitignored data/ (reference only)
+python3 tools/ocr_schematics.py                                                            # OCR local image-only diagnostic schematics into data/
+./target/release/openlaunch-cli manuals-kb data/staged/manuals_pipeline turkey-public Togg  # public TR manual index/filter
+./target/release/openlaunch-cli caruspex data summary                                       # Caruspex ECU CSV catalog (65 files)
+./target/release/openlaunch-cli psa-re data/stellantis/psa-re-parsed summary               # PSA-RE ECU metadata (486 ECUs)
 python3 tools/build_unified_sqlite.py && python3 tools/test_unified_sqlite.py               # WP10 unified SQLite/FTS5 (146 MB, 177,963 rows)
 data/test_tools/.venv/bin/python tools/run_cross_tests.py                                 # WP11 independent cross pipeline (61 PASS / 0 SKIP when optional tools installed)
 python3 tools/replay_ecu.py --selftest                                                    # WP11 replay parser selftest
@@ -267,11 +272,15 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
                  cross-test suite and CI release archives/launchers
 ✅ WP16 ready      local DTC dictionary merges + Clio IV X98 EMS3140 end-to-end simulation slice (openlaunch-slice, fixture, provenance);
                  bench_check.py runbook/selftest; real bench execution BLOCKED (no hardware; vehicle_verified:false)
-✅ WP17 ready      exhaustive read-only data/ inventory (102,745 entries / 11.45 GB, 0 skipped, 0 unaccounted, 7-label ledger,
-                 1 quarantined XML); 15+ local DTC dirs wired (JSON/TSV/TXT + numeric hex/PSA hyphen codes), PSA-RE 363 YAML
+✅ WP17 ready      exhaustive read-only data/ inventory (final: 102,779 entries / ~11.6 GB, 0 skipped, 0 unaccounted, 7-label ledger,
+                 0 quarantined; 11 repairs); 15+ local DTC dirs wired (JSON/TSV/TXT + numeric hex/PSA hyphen codes), PSA-RE 363 YAML
                  -> 7,630 codes, health resolver enrichment, recursive ddt4all/PSA ECU index
-✅ Quality       TDD, 763 core + 31 proptest_fuzz + 77 CLI + 1 integration = 872 passed (+1 ignored) at last green commit,
-                 Linux + Windows CI, offline tests/build
+✅ Goal round      K-Line StartCommunication 81/C1 8F 8F + echo stripping, UDS malformed-DTC rejection, ISO-TP/CAN-FD/UDsoncan vectors;
+                 Caruspex 65 ECU CSV + BMW 1,144 6-hex numbers + PyPSADiag metadata + PSA-RE 486 ECUs (9 platform JSON);
+                 real-trace replay 7 formats + 3 sanitized fixtures; wire RealWrite gate + ELM327 K-Line cross suites;
+                 9 public TR owner's manuals (139 MB / 3,406 pages) + 2 OCR schematics; clean-checkout CI safe
+✅ Quality       TDD, 791 core + 31 proptest_fuzz + 77 CLI + 3 real_trace + 1 local_dtc integration = 903 passed (+1 ignored)
+                 at last green commit, Linux + Windows CI, offline tests/build
 ```
 
 **Not done yet (honest list):**
@@ -279,8 +288,9 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
 ```text
 🟡 WP4  Renault/Dacia Tier A + VW + Stellantis + GM/Opel + Hyundai/Kia + Toyota/Lexus + Mercedes/Smart + BMW/MINI + Honda/Acura + Mitsubishi + Nissan/Infiniti + Lada/VAZ + global #15a + rising #15b + EV special + Ford/Mazda done (all 15 WP4 brand groups);
         remaining: 14 Renault Tier B projects + ICE OEM DTC + ECU JSON/ODX/DTC dictionaries (user deep-search prompts in docs/gaps_*.md);
-        WP17 data ledger deferred groups (raw PSA-RE ECU YAML, CanZE/Caruspex CSV, etc.) inventoried but not all parsed yet — see docs/DATA_INVENTORY_REPORT.md
-⬜ Real hardware validation: ELM/STN adapter, J2534 DLL, KKL serial link, real cars
+        remaining 51 deferred inventory candidates (46 PSA-RE DID/LID/ioctl YAML, 3 Caruspex tools CSV, 1 buses YAML, 1 VAG ODX) — see docs/DATA_INVENTORY_REPORT.md
+⬜ Real hardware validation: ELM/STN adapter, J2534 DLL, KKL serial link, real cars (bench status BLOCKED/exit 2)
+⬜ Next optional data: Jengacat/subaru-dit-defs (GPL-3.0) selective import, TP2.0 vectors, Windows J2534 mock DLL
 ⬜ Native desktop/tablet/Android UI (web GUI exists; Tauri needs download approval)
 ⬜ Legacy `--unsafe-write` flag (not implemented; explicit real writes are limited to `--allow-clear-dtc` / `--allow-write` with backup and voltage/KOEO preflight)
 ```
@@ -471,9 +481,10 @@ Detailed plan and vehicle tracker: **[PLAN.md](PLAN.md) §10–§11** · **[VEHI
 | [docs/README_DETAILED.md](docs/README_DETAILED.md) | Full feature reference (all commands, modules, formats and examples moved from the old long README) |
 | [PLAN.md](PLAN.md) | Living plan: current status, gap analysis vs PAD9 LINK, OEM content-depth goal, brand-sequential execution, backlog |
 | [VEHICLE_COVERAGE.md](VEHICLE_COVERAGE.md) | 179-vehicle coverage list with years/Tier, per-brand percentages, gaps and next steps |
-| [docs/DATA_INVENTORY_REPORT.md](docs/DATA_INVENTORY_REPORT.md) | WP17 read-only `data/` inventory: 102,745 entries, 7-label ledger, 0 skipped/unaccounted, deferred/quarantined path groups |
+| [docs/DATA_INVENTORY_REPORT.md](docs/DATA_INVENTORY_REPORT.md) | WP17/Goal read-only `data/` inventory: 102,779 entries, 7-label ledger, 0 skipped/unaccounted/quarantined, 51 deferred path groups |
 | [docs/DEEP_RESEARCH_SOURCES.md](docs/DEEP_RESEARCH_SOURCES.md) | Multilingual open-source diagnostic/data source directory with 5-filter verdicts, licenses and priorities |
 | [docs/BENCH_VERIFICATION.md](docs/BENCH_VERIFICATION.md) | WP16 physical bench capture/checklist/runbook (hardware execution BLOCKED, `vehicle_verified:false`) |
+| [docs/TURKEY_PUBLIC_MANUALS.md](docs/TURKEY_PUBLIC_MANUALS.md) | Public official TR owner's manuals (9 PDFs), extraction stats, blocked sources and OCR schematic extracts (`vehicle_verified:false`) |
 | [docs/gaps_renault.md](docs/gaps_renault.md) | Renault/Dacia WP4 gap report: 23 Tier A verification table, Tier B, sources, deep-search prompt |
 | [docs/gaps_vag.md](docs/gaps_vag.md) | VW Group WP4 gap report: 36-model catalog, `.lbl`/DBC/Caruspex/DTC ledger, deep-search prompt |
 | [docs/gaps_ford.md](docs/gaps_ford.md) | Ford/Mazda WP4 gap report: 22-model catalog, DBC/OBDb/Caruspex/DTC ledger, deep-search prompt |

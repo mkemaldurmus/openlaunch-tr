@@ -1204,6 +1204,16 @@ all real-vehicle paths).
 - Cold-load guard: `health --oem-dir data/ddt4all` takes >120 s and is never
   auto-loaded by default commands, MCP, status, CI or tests. WP16 bench
   execution remains `BLOCKED` (`tools/bench_check.py status` exit 2).
+- Goal round (2026-12-25): K-Line StartCommunication `[0x81]`/`C1 8F 8F` and
+  serial echo stripping; UDS malformed DTC rejection + UDsoncan/ISO-TP/CAN-FD
+  vectors; `caruspex.rs` (65 ECU CSV), BMW 6-hex catalog (1,144), PyPSADiag
+  metadata (102/55/195), `psa_re.rs` + `import_psa_re.py --ecus` (486 ECU
+  metadata / 9 platform JSONs), `caruspex`/`psa-re`/`pypsadiag metadata`/
+  `dtc-bulk bmw-numbers` CLI; 7-format real trace replay + sanitized fixtures;
+  `real-write-gate`/`elm327-kline`/`realtrace-corpus` cross suites (80/80 PASS);
+  public TR manuals (9 PDFs, `manuals-kb ... turkey-public`) + OCR schematics
+  (`tools/ocr_schematics.py`); inventory final 102,779 files, 0 skipped,
+  0 unaccounted/quarantined, 51 deferred candidates in the ledger.
 
 ## Next spikes
 

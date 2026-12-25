@@ -170,9 +170,11 @@ flags:\n\
   oem-rising <dir> [dtc <code> [auto9_dir]]           Rising brands (BYD/MG/Chery/Geely/GWM/Hongqi/Rivian) catalog + DBC/OBDb/Caruspex/DTC scan (+ forward-compatible DTC lookup)\n\
   oem-ev <dir> [dtc <code> [auto9_dir] | ovms [filter] [limit] | iternio [filter] [limit]]  EV special catalog + DBC/OBDb/PID/battery-signal/DTC/OVMS poll tables/Iternio profiles scan (+ Automotive-9 Nissan DTC)\n\
   delphi <catalog_dir> summary | brand <key> | dtc <key> | wmi <code> | search-did <q> [limit]  Delphi-OBD catalogs/VIN-WMI/provenance (verified:false preserved)\n\
-  dtc-bulk <data_global_dir> summary | lookup <code> [brand] | search <q> [limit]  bulk DTC index (lucasveneno/caruspex/wal33d)\n\
+  dtc-bulk <data_global_dir> summary | lookup <code> [brand] | search <q> [limit] | bmw-numbers [code]  bulk DTC index (lucasveneno/caruspex/wal33d) + BMW six-hex catalog\n\
+  caruspex <data_root> summary | search <q> [limit] | family <family> | addr <req> <resp>  Caruspex ECU CSV catalog (family/kind/CAN ids, read-only)\n\
+  psa-re <root> summary | platform <name> | node <name> | model <name> | part <part>  PSA-RE generated ECU metadata catalog (Apache-2.0)\n\
   wican <profiles_json> summary | search <q> [limit] | eval <profile> <expr> <hex_bytes>  WiCAN vehicle profiles + expression evaluator\n\
-  pypsadiag <dir> summary | dtc [filter] [limit] | ecus [filter] [limit] | tr-search <q> [limit]  PyPSADiag DTC/ECU JSON + TR translations + e-CMP/Alfa PIDs\n\
+  pypsadiag <dir> summary | dtc [filter] [limit] | ecus [filter] [limit] | tr-search <q> [limit] | metadata [filter] [limit]  PyPSADiag DTC/ECU JSON + TR translations + metadata failure/family/supplier\n\
   bmw-extra <data_dir> bimmercode <code_or_query> [limit] | ms4x [filter] [limit] | mb-w203 [filter] [limit]  BMW BimmerCode DTCs + MS4x CAN + Mercedes W203/W204\n\
   renault-wp9 <data_renault_dir> spring [filter] [limit] | k9k [filter] [limit] | r5 [filter] [limit] | df <code>  Renault/Dacia Spring CanZE+, K9K, R5 E-Tech PIDs + DF/P map\n\
   community-sheets <data_dir> gmlan [filter] | fiesta [filter] | nissan [filter] | pids <brand> [filter]  GMLAN/Ford/Nissan sheets + Elantra/GR Yaris/VW PID loaders\n\
@@ -3083,9 +3085,201 @@ fn run(parsed: &Parsed) -> Result<String> {
                     ("results".into(), Json::Array(results)),
                 ])));
             }
+            if action.eq_ignore_ascii_case("bmw-numbers") {
+                let catalog = openlaunch_core::dtc_bulk::load_bmw_numbers(dir)?;
+                let query = args.get(3).map(|s| s.trim()).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n: &usize| *n > 0)
+                    .unwrap_or(20);
+                let found = if query.is_empty() {
+                    Json::Null
+                } else {
+                    catalog
+                        .lookup(query)
+                        .map(|e| e.to_json())
+                        .unwrap_or(Json::Null)
+                };
+                let matches = if query.is_empty() {
+                    Json::Array(Vec::new())
+                } else {
+                    Json::Array(
+                        catalog
+                            .search(query, limit)
+                            .iter()
+                            .map(|e| e.to_json())
+                            .collect(),
+                    )
+                };
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("dtc-bulk".into())),
+                    ("mode".into(), Json::String("bmw-numbers".into())),
+                    ("dir".into(), Json::String(dir.to_string())),
+                    ("query".into(), Json::String(query.to_string())),
+                    ("found".into(), Json::Bool(!matches!(found, Json::Null))),
+                    ("entry".into(), found),
+                    ("matches".into(), matches),
+                    ("summary".into(), catalog.summary_json()),
+                    ("vehicle_verified".into(), Json::Bool(false)),
+                ])));
+            }
             Err(Error::Protocol(format!(
-                "unknown dtc-bulk action '{action}' (try summary|lookup|search)\n{USAGE}"
+                "unknown dtc-bulk action '{action}' (try summary|lookup|search|bmw-numbers)\n{USAGE}"
             )))
+        }
+        "caruspex" => {
+            let root = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing data root dir\n{USAGE}")))?;
+            let action = args.get(2).map(String::as_str).unwrap_or("summary");
+            let catalog = openlaunch_core::caruspex::load_caruspex_ecus(root)?;
+            let body = if action.eq_ignore_ascii_case("summary") {
+                catalog.summary_json()
+            } else if action.eq_ignore_ascii_case("search") {
+                let query = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n: &usize| *n > 0)
+                    .unwrap_or(20);
+                let rows = catalog.search(query, limit);
+                let total = catalog.search(query, usize::MAX).len();
+                Json::Object(vec![
+                    ("query".into(), Json::String(query.to_string())),
+                    ("total".into(), Json::Number(total as f64)),
+                    ("count".into(), Json::Number(rows.len() as f64)),
+                    ("matches".into(), openlaunch_core::caruspex::lookup_json(&rows)),
+                ])
+            } else if action.eq_ignore_ascii_case("family") {
+                let family = args.get(3).map(String::as_str).unwrap_or("");
+                let rows = catalog.lookup_family(family);
+                Json::Object(vec![
+                    ("family".into(), Json::String(family.to_string())),
+                    ("count".into(), Json::Number(rows.len() as f64)),
+                    ("matches".into(), openlaunch_core::caruspex::lookup_json(&rows)),
+                ])
+            } else if action.eq_ignore_ascii_case("addr") {
+                let request = args
+                    .get(3)
+                    .ok_or_else(|| Error::Protocol(format!("missing request CAN id\n{USAGE}")))?;
+                let response = args
+                    .get(4)
+                    .ok_or_else(|| Error::Protocol(format!("missing response CAN id\n{USAGE}")))?;
+                let rows = catalog.lookup_address(request, response);
+                Json::Object(vec![
+                    ("request".into(), Json::String(request.to_string())),
+                    ("response".into(), Json::String(response.to_string())),
+                    ("count".into(), Json::Number(rows.len() as f64)),
+                    ("matches".into(), openlaunch_core::caruspex::lookup_json(&rows)),
+                ])
+            } else {
+                return Err(Error::Protocol(format!(
+                    "unknown caruspex action '{action}' (try summary|search|family|addr)\n{USAGE}"
+                )));
+            };
+            Ok(json::stringify(&Json::Object(vec![
+                ("command".into(), Json::String("caruspex".into())),
+                ("mode".into(), Json::String(action.to_string())),
+                ("root".into(), Json::String(root.to_string())),
+                ("result".into(), body),
+                ("vehicle_verified".into(), Json::Bool(false)),
+            ])))
+        }
+        "psa-re" => {
+            let root = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing psa-re-parsed root dir\n{USAGE}")))?;
+            let action = args.get(2).map(String::as_str).unwrap_or("summary");
+            let catalog = openlaunch_core::psa_re::load_psa_re_ecus(root)?;
+            let body = if action.eq_ignore_ascii_case("summary") {
+                catalog.summary_json()
+            } else if action.eq_ignore_ascii_case("platform") {
+                let name = args.get(3).map(String::as_str).unwrap_or("");
+                let rows = catalog.ecus_for_platform(name);
+                Json::Object(vec![
+                    ("platform".into(), Json::String(name.to_string())),
+                    ("count".into(), Json::Number(rows.len() as f64)),
+                    (
+                        "matches".into(),
+                        Json::Array(rows.iter().map(|e| e.summary_json()).collect()),
+                    ),
+                ])
+            } else if action.eq_ignore_ascii_case("node") {
+                let name = args.get(3).map(String::as_str).unwrap_or("");
+                let rows = catalog.ecus_for_node(name);
+                Json::Object(vec![
+                    ("node".into(), Json::String(name.to_string())),
+                    ("count".into(), Json::Number(rows.len() as f64)),
+                    (
+                        "matches".into(),
+                        Json::Array(rows.iter().map(|e| e.summary_json()).collect()),
+                    ),
+                ])
+            } else if action.eq_ignore_ascii_case("model") {
+                let name = args.get(3).map(String::as_str).unwrap_or("");
+                let rows = catalog.ecus_for_model(name);
+                Json::Object(vec![
+                    ("model".into(), Json::String(name.to_string())),
+                    ("count".into(), Json::Number(rows.len() as f64)),
+                    (
+                        "matches".into(),
+                        Json::Array(rows.iter().map(|e| e.summary_json()).collect()),
+                    ),
+                ])
+            } else if action.eq_ignore_ascii_case("part") {
+                let part = args.get(3).map(String::as_str).unwrap_or("");
+                let hits = catalog.lookup_part(part);
+                let matches: Vec<Json> = hits
+                    .iter()
+                    .map(|hit| {
+                        Json::Object(vec![
+                            ("ecu".into(), hit.ecu.summary_json()),
+                            ("variant".into(), Json::String(hit.variant.name.clone())),
+                            (
+                                "parts".into(),
+                                Json::Array(
+                                    hit.variant
+                                        .parts
+                                        .iter()
+                                        .cloned()
+                                        .map(Json::String)
+                                        .collect(),
+                                ),
+                            ),
+                            (
+                                "cars".into(),
+                                Json::Array(
+                                    hit.variant
+                                        .cars
+                                        .iter()
+                                        .cloned()
+                                        .map(Json::String)
+                                        .collect(),
+                                ),
+                            ),
+                        ])
+                    })
+                    .collect();
+                Json::Object(vec![
+                    ("part".into(), Json::String(part.to_string())),
+                    ("count".into(), Json::Number(matches.len() as f64)),
+                    ("matches".into(), Json::Array(matches)),
+                ])
+            } else {
+                return Err(Error::Protocol(format!(
+                    "unknown psa-re action '{action}' (try summary|platform|node|model|part)\n{USAGE}"
+                )));
+            };
+            Ok(json::stringify(&Json::Object(vec![
+                ("command".into(), Json::String("psa-re".into())),
+                ("mode".into(), Json::String(action.to_string())),
+                ("root".into(), Json::String(root.to_string())),
+                ("result".into(), body),
+                ("vehicle_verified".into(), Json::Bool(false)),
+            ])))
         }
         "wican" => {
             let raw_path = args
@@ -3329,8 +3523,42 @@ fn run(parsed: &Parsed) -> Result<String> {
                     ("matches".into(), Json::Array(items)),
                 ])));
             }
+            if action.eq_ignore_ascii_case("metadata") {
+                let meta = openlaunch_core::pypsadiag::load_pypsadiag_metadata(base.join("data"))?;
+                let filter = args.get(3).map(|s| s.trim()).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n: &usize| *n > 0)
+                    .unwrap_or(50);
+                let failure_matches: Vec<Json> = meta
+                    .search_failure_types(filter, limit)
+                    .iter()
+                    .map(|e| e.to_json())
+                    .collect();
+                let family_matches: Vec<Json> = meta
+                    .search_ecu_families(filter, limit)
+                    .iter()
+                    .map(|e| e.to_json())
+                    .collect();
+                let supplier_matches: Vec<Json> = meta
+                    .search_ecu_suppliers(filter, limit)
+                    .iter()
+                    .map(|e| e.to_json())
+                    .collect();
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("pypsadiag".into())),
+                    ("mode".into(), Json::String("metadata".into())),
+                    ("dir".into(), Json::String(dir.to_string())),
+                    ("filter".into(), Json::String(filter.to_string())),
+                    ("summary".into(), meta.summary_json()),
+                    ("failure_types".into(), Json::Array(failure_matches)),
+                    ("ecu_families".into(), Json::Array(family_matches)),
+                    ("ecu_suppliers".into(), Json::Array(supplier_matches)),
+                ])));
+            }
             Err(Error::Protocol(format!(
-                "unknown pypsadiag action '{action}' (try summary|dtc|ecus|tr-search)\n{USAGE}"
+                "unknown pypsadiag action '{action}' (try summary|dtc|ecus|tr-search|metadata)\n{USAGE}"
             )))
         }
         "bmw-extra" => {
@@ -10467,6 +10695,8 @@ const MCP_READ_ONLY_COMMANDS: &[&str] = &[
     "oem-ev",
     "delphi",
     "dtc-bulk",
+    "caruspex",
+    "psa-re",
     "wican",
     "pypsadiag",
     "bmw-extra",

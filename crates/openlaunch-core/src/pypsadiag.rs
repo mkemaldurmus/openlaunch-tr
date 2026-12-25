@@ -3395,7 +3395,8 @@ mod tests {
 
     #[test]
     fn pypsadiag_metadata_real_data_counts_lookup_and_overlap() {
-        let root = stellantis_root().join("pypsadiag");
+        let Some(stellantis) = stellantis_root() else { return; };
+        let root = stellantis.join("pypsadiag");
         let meta = load_pypsadiag_metadata(&root).expect("load real PyPSADiag metadata");
         assert_eq!(meta.failure_types.len(), 102);
         assert_eq!(meta.ecu_families.len(), 55);
