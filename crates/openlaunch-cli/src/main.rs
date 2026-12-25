@@ -175,6 +175,7 @@ flags:\n\
   caruspex-tools <data_root> summary | lookup <family> <code> | search <q> [limit]  Caruspex scopes/unconfirmed/variants CSV tables\n\
   psa-re <root> summary | platform <name> | node <name> | model <name> | part <part>  PSA-RE generated ECU metadata catalog (Apache-2.0)\n\
   psa-re-diag <root> summary | lookup <category> <code> | search <q> [limit]  PSA-RE DID/LID/routine/ioctl catalog (Apache-2.0)\n\
+  psa-re-buses <root> summary | id <hex> [platform] | name <q> | signal <q> [limit] | node <name> [platform] | car <q>  PSA-RE bus frames/topology catalog (Apache-2.0)\n\
   subaru-dit <root> summary | profile <q> | param <q> [limit] | pid <hex> | dtc <code> | dbc <q> [limit] | signal <q> [limit]  Subaru DIT logger/DBC corpus (GPL-3.0, read-only)\n\
   wican <profiles_json> summary | search <q> [limit] | eval <profile> <expr> <hex_bytes>  WiCAN vehicle profiles + expression evaluator\n\
   pypsadiag <dir> summary | dtc [filter] [limit] | ecus [filter] [limit] | tr-search <q> [limit] | metadata [filter] [limit]  PyPSADiag DTC/ECU JSON + TR translations + metadata failure/family/supplier\n\
@@ -3393,6 +3394,194 @@ fn run(parsed: &Parsed) -> Result<String> {
             };
             Ok(json::stringify(&Json::Object(vec![
                 ("command".into(), Json::String("psa-re-diag".into())),
+                ("mode".into(), Json::String(action.to_string())),
+                ("root".into(), Json::String(root.to_string())),
+                ("result".into(), body),
+                ("vehicle_verified".into(), Json::Bool(false)),
+            ])))
+        }
+        "psa-re-buses" => {
+            let root = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing psa-re-parsed root dir\n{USAGE}")))?;
+            let action = args.get(2).map(String::as_str).unwrap_or("summary");
+            let catalog = openlaunch_core::psa_re_buses::load_psa_re_buses_if_present(root)?
+                .ok_or_else(|| Error::Io(format!("PSA-RE bus JSON not found under {root}")))?;
+            let body = if action.eq_ignore_ascii_case("summary") {
+                catalog.summary_json()
+            } else if action.eq_ignore_ascii_case("id") {
+                let id = args.get(3).map(String::as_str).unwrap_or("");
+                let platform = args.get(4).map(String::as_str);
+                let rows = catalog.lookup_by_id(id, platform);
+                Json::Object(vec![
+                    ("id".into(), Json::String(id.to_string())),
+                    ("platform".into(), platform.map_or(Json::Null, |p| Json::String(p.to_string()))),
+                    ("count".into(), Json::Number(rows.len() as f64)),
+                    ("matches".into(), Json::Array(rows.iter().map(|f| f.summary_json()).collect())),
+                ])
+            } else if action.eq_ignore_ascii_case("name") {
+                let query = args.get(3).map(String::as_str).unwrap_or("");
+                let rows = catalog.search_frames(query);
+                Json::Object(vec![
+                    ("query".into(), Json::String(query.to_string())),
+                    ("count".into(), Json::Number(rows.len() as f64)),
+                    ("matches".into(), Json::Array(rows.iter().map(|f| f.summary_json()).collect())),
+                ])
+            } else if action.eq_ignore_ascii_case("signal") {
+                let query = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n: &usize| *n > 0)
+                    .unwrap_or(20);
+                let rows = catalog.search_signals(query);
+                let matches: Vec<Json> = rows
+                    .iter()
+                    .take(limit)
+                    .map(|(frame, signal)| {
+                        Json::Object(vec![
+                            ("platform".into(), Json::String(frame.platform.clone())),
+                            ("bus".into(), Json::String(frame.bus.clone())),
+                            ("frame_id".into(), Json::String(frame.id.clone())),
+                            ("frame_name".into(), Json::String(frame.name.clone())),
+                            ("signal".into(), Json::String(signal.name.clone())),
+                            ("bits".into(), Json::String(signal.bits.clone())),
+                            (
+                                "type".into(),
+                                signal
+                                    .signal_type
+                                    .as_ref()
+                                    .map_or(Json::Null, |t| Json::String(t.clone())),
+                            ),
+                            (
+                                "comment".into(),
+                                signal
+                                    .comment_en()
+                                    .map_or(Json::Null, |c| Json::String(c.to_string())),
+                            ),
+                            (
+                                "units".into(),
+                                signal
+                                    .units
+                                    .as_ref()
+                                    .map_or(Json::Null, |u| Json::String(u.clone())),
+                            ),
+                        ])
+                    })
+                    .collect();
+                Json::Object(vec![
+                    ("query".into(), Json::String(query.to_string())),
+                    ("total".into(), Json::Number(rows.len() as f64)),
+                    ("matches".into(), Json::Array(matches)),
+                ])
+            } else if action.eq_ignore_ascii_case("node") {
+                let name = args.get(3).map(String::as_str).unwrap_or("");
+                let platform = args.get(4).map(String::as_str);
+                let nodes: Vec<Json> = catalog
+                    .lookup_node(name, platform)
+                    .iter()
+                    .map(|n| {
+                        let names: Vec<Json> = n
+                            .name
+                            .iter()
+                            .map(|(k, v)| {
+                                Json::Object(vec![
+                                    ("lang".into(), Json::String(k.clone())),
+                                    ("text".into(), Json::String(v.clone())),
+                                ])
+                            })
+                            .collect();
+                        Json::Object(vec![
+                            ("platform".into(), Json::String(n.platform.clone())),
+                            ("node".into(), Json::String(n.node.clone())),
+                            ("names".into(), Json::Array(names)),
+                            (
+                                "buses".into(),
+                                Json::Array(n.buses.iter().map(|b| Json::String(b.clone())).collect()),
+                            ),
+                            (
+                                "ids".into(),
+                                Json::Object(
+                                    n.ids
+                                        .iter()
+                                        .map(|(k, v)| (k.clone(), Json::String(v.clone())))
+                                        .collect(),
+                                ),
+                            ),
+                            (
+                                "alt".into(),
+                                Json::Array(n.alt.iter().map(|a| Json::String(a.clone())).collect()),
+                            ),
+                        ])
+                    })
+                    .collect();
+                Json::Object(vec![
+                    ("node".into(), Json::String(name.to_string())),
+                    ("count".into(), Json::Number(nodes.len() as f64)),
+                    ("matches".into(), Json::Array(nodes)),
+                ])
+            } else if action.eq_ignore_ascii_case("car") {
+                let query = args.get(3).map(String::as_str).unwrap_or("");
+                let cars: Vec<Json> = catalog
+                    .lookup_car(query)
+                    .iter()
+                    .map(|c| {
+                        let codes: Vec<Json> = c
+                            .codes
+                            .iter()
+                            .map(|(code, names)| {
+                                Json::Object(vec![
+                                    ("code".into(), Json::String(code.clone())),
+                                    (
+                                        "names".into(),
+                                        Json::Array(
+                                            names.iter().map(|n| Json::String(n.clone())).collect(),
+                                        ),
+                                    ),
+                                ])
+                            })
+                            .collect();
+                        Json::Object(vec![
+                            ("id".into(), Json::String(c.id.clone())),
+                            (
+                                "brands".into(),
+                                Json::Array(c.brands.iter().map(|b| Json::String(b.clone())).collect()),
+                            ),
+                            (
+                                "names".into(),
+                                Json::Array(c.names.iter().map(|n| Json::String(n.clone())).collect()),
+                            ),
+                            (
+                                "platform".into(),
+                                c.platform
+                                    .as_ref()
+                                    .map_or(Json::Null, |p| Json::String(p.clone())),
+                            ),
+                            (
+                                "years".into(),
+                                c.years.as_ref().map_or(Json::Null, |y| Json::String(y.clone())),
+                            ),
+                            ("codes".into(), Json::Array(codes)),
+                            (
+                                "versions".into(),
+                                Json::Number(c.versions.len() as f64),
+                            ),
+                        ])
+                    })
+                    .collect();
+                Json::Object(vec![
+                    ("query".into(), Json::String(query.to_string())),
+                    ("count".into(), Json::Number(cars.len() as f64)),
+                    ("matches".into(), Json::Array(cars)),
+                ])
+            } else {
+                return Err(Error::Protocol(format!(
+                    "unknown psa-re-buses action '{action}' (try summary|id|name|signal|node|car)\n{USAGE}"
+                )));
+            };
+            Ok(json::stringify(&Json::Object(vec![
+                ("command".into(), Json::String("psa-re-buses".into())),
                 ("mode".into(), Json::String(action.to_string())),
                 ("root".into(), Json::String(root.to_string())),
                 ("result".into(), body),
@@ -16277,7 +16466,7 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
             parsed.unified_db = Some(db.clone());
             parsed.args = vec!["unified".into(), db.clone(), "stats".into()];
             let out = run(&parsed).unwrap();
-            assert!(out.contains("\"total_rows\":177963"), "{out}");
+            assert!(out.contains("\"total_rows\":203163"), "{out}");
             assert!(out.contains("\"all_vehicle_verified_false\":true"), "{out}");
 
             parsed.args = vec![

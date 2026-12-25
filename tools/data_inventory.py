@@ -437,12 +437,25 @@ def consumer_for(rel: str):
         return "psa_re"
     if low.startswith("stellantis/psa-re-parsed/diag/") and ext == "json":
         return "psa_re_diag"
+    if low.startswith("stellantis/psa-re-parsed/buses/") and ext == "json":
+        return "psa_re_buses"
+    if low == "stellantis/psa-re-parsed/topology.json":
+        return "psa_re_buses"
     if low.startswith("stellantis/psa-re/") and low.endswith(("/dtcs.yml", "/ecu.yml")):
         return "psa_re_importer"
     if low.startswith("stellantis/psa-re/diag/") and ext == "yml":
         parts = low.split("/")
         if len(parts) >= 2 and parts[-2] in {"dids", "lids", "routines", "ioctls"}:
             return "psa_re_importer"
+    if low.startswith("stellantis/psa-re/buses/") and ext == "yml":
+        return "psa_re_buses_importer"
+    if low == "stellantis/psa-re/architectures.yml":
+        return "psa_re_buses_importer"
+    if (
+        (low.startswith("stellantis/psa-re/nodes/") or low.startswith("stellantis/psa-re/cars/"))
+        and ext == "yml"
+    ):
+        return "psa_re_buses_importer"
     # Caruspex ECU CSV corpus loaded by caruspex::load_caruspex_ecus.
     if (
         low.startswith("global/sensei-caruspex/data/ecus/")
@@ -2173,15 +2186,20 @@ def render_report(inv: dict) -> str:
                      f"`ecu.yml` metadata ({_fmt_int(m.get('psa_re_ecu_files', 0))} ECUs) into "
                      "`data/stellantis/psa-re-parsed/ecu/<platform>.json` (read by "
                      "`psa_re::load_psa_re_ecus`, classified `linked`). Generated `summary.json` is "
-                     "`parsed`. Raw `psa-re/**` `dtcs.yml`/`ecu.yml` are classified `linked` to "
-                     "`psa_re_importer` because the build-time converter reads them; other raw "
-                     "YAML files without a runtime consumer remain `parsed`/`deferred` as listed in "
-                     "the ledger (unmodified source provenance; no upstream bytes changed).")
+                     "`parsed`. Raw `psa-re/**` `dtcs.yml`/`ecu.yml` and the 20,513 "
+                     "`diag/**/{dids,lids,routines,ioctls}/*.yml` files are classified `linked` to "
+                     "`psa_re_importer` (converted to `diag/{dids,lids,routines,ioctls}.json`, read "
+                     "by `psa_re_diag.rs`). `tools/import_psa_re_buses.py` converts the 2,943 "
+                     "`buses/**/*.yml` frames (27,664 signals) and the topology files "
+                     "(`architectures.yml`, 15 `nodes/*.yml`, 118 `cars/*.yml`) to "
+                     "`buses/<platform>.json` + `topology.json` (read by `psa_re_buses.rs`); those "
+                     "raw inputs are classified `linked` to `psa_re_buses_importer` (unmodified "
+                     "source provenance; no upstream bytes changed).")
         lines.append("")
-        lines.append("Remaining follow-up (future work): the 47 other candidate YAML files "
-                     "(DID/LID/ioctl/routine definitions outside dtcs/ecu) are not yet converted "
-                     "into a Rust-queryable catalog; the existing generated DTC/ECU catalogs cover "
-                     "manufacturer-level codes and platform/node/model/part/variant metadata.")
+        lines.append("All previously deferred PSA-RE diag and Caruspex tools candidates are now "
+                     "converted into linked Rust-queryable catalogs (`psa_re_diag.rs`, "
+                     "`caruspex.rs::CaruspexToolsCatalog`, `psa_re_buses.rs`); the final deferred "
+                     "ledger is empty (0 files).")
         lines.append("")
     if m.get("dtc_table_files"):
         lines.append("### Wired local DTC TSV/TXT tables")
@@ -2252,20 +2270,24 @@ def render_report(inv: dict) -> str:
                  "Automotive-9 entries always win. All 13 brand `*/dtc/` directories (including "
                  "`toyota/dtc/`) are fully wired/covered; docs/licenses are ignored.")
     lines.append("- Remaining unlinked diagnostic data is exactly the `deferred` label set above "
-                 "(the remaining raw PSA-RE/other non-wired dictionaries and tables without a "
-                 "dedicated parser, inventoried by exact path group/sample in the deferred ledger). "
-                 "No non-doc data file inside `*/dtc/` remains unlinked after TSV/TXT wiring.")
+                 "(now 0 files: all PSA-RE diag/buses/topology, Caruspex tools CSVs, VW36X ODX "
+                 "and Subaru DIT corpora are linked to runtime consumers). No non-doc data file "
+                 "inside `*/dtc/` remains unlinked after TSV/TXT wiring.")
     lines.append("- Additional wired local corpora: `caruspex.rs` parses 65 Caruspex ECU CSVs "
-                 "(addressing/bits/kind), `dtc_bulk.rs` parses `sensei-caruspex/tools/dtc/"
-                 "bmw_numbers.csv` (1,144 BMW 6-hex numbers), `pypsadiag.rs` parses the "
-                 "failure-type/ECU-family/ECU-supplier metadata JSONs (102/55/195 entries), and "
-                 "`psa_re.rs` parses generated PSA-RE ECU platform JSONs (486 ECUs / 33,203 "
-                 "variants / 24,315 unique parts). All remain read-only with `vehicle_verified:false`.")
+                 "(addressing/bits/kind) and the three tools CSVs (`scopes.csv` 79, "
+                 "`unconfirmed.csv` 109, `variants.csv` 24), `dtc_bulk.rs` parses "
+                 "`sensei-caruspex/tools/dtc/bmw_numbers.csv` (1,144 BMW 6-hex numbers), "
+                 "`pypsadiag.rs` parses the failure-type/ECU-family/ECU-supplier metadata JSONs "
+                 "(102/55/195 entries), `psa_re.rs` parses generated PSA-RE ECU platform JSONs "
+                 "(486 ECUs / 33,203 variants / 24,315 unique parts), `psa_re_diag.rs` parses "
+                 "20,513 DID/LID/routine/ioctl records, `psa_re_buses.rs` parses 2,943 bus frames "
+                 "(27,664 signals) + 675 topology nodes/118 cars, `odx.rs::OdxVehicleInfo` parses "
+                 "the VW36X `VEHICLE-INFO-SPEC`, and `subaru_dit.rs` parses the selective GPL-3.0 "
+                 "Subaru DIT logger/DBC corpus. All remain read-only with `vehicle_verified:false`.")
     lines.append("- ECU candidates outside the conservative consumer rules are classified "
-                 "`binary` (firmware blobs such as `.prg`/`.ipo`/`.grp`/`.odx` in "
-                 "`bmw/bmw-advanced-tools` etc.) or `deferred` (remaining textual definitions "
-                 "without a parser); `vehicle_verified` stays `false`; no hardware/bench "
-                 "verification was performed.")
+                 "`binary` (firmware blobs such as `.prg`/`.ipo`/`.grp` in "
+                 "`bmw/bmw-advanced-tools` etc.); `vehicle_verified` stays `false`; no "
+                 "hardware/bench verification was performed.")
     lines.append("")
     return "\n".join(lines)
 
@@ -2483,6 +2505,12 @@ def run_selftest() -> int:
         assert consumer_for("stellantis/psa-re/diag/AEE2004.full/ABS/x/lids/80.yml") == "psa_re_importer"
         assert consumer_for("stellantis/psa-re/diag/AEE2004.full/ABS/x/routines/0200.yml") == "psa_re_importer"
         assert consumer_for("stellantis/psa-re/diag/AEE2004.full/ABS/x/ioctls/10_LID.yml") == "psa_re_importer"
+        assert consumer_for("stellantis/psa-re-parsed/buses/AEE2010.full.json") == "psa_re_buses"
+        assert consumer_for("stellantis/psa-re-parsed/topology.json") == "psa_re_buses"
+        assert consumer_for("stellantis/psa-re/buses/AEE2010.full/HS.IS/10C_GAS_ECU_VERSION.yml") == "psa_re_buses_importer"
+        assert consumer_for("stellantis/psa-re/nodes/AEE2001.full.yml") == "psa_re_buses_importer"
+        assert consumer_for("stellantis/psa-re/cars/A0.yml") == "psa_re_buses_importer"
+        assert consumer_for("stellantis/psa-re/architectures.yml") == "psa_re_buses_importer"
         assert consumer_for("global/sensei-caruspex/tools/dtc/scopes.csv") == "caruspex_tools"
         assert consumer_for("global/sensei-caruspex/tools/dtc/unconfirmed.csv") == "caruspex_tools"
         assert consumer_for("global/sensei-caruspex/tools/dtc/variants.csv") == "caruspex_tools"

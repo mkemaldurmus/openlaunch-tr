@@ -91,6 +91,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 ./target/release/openlaunch-cli identify renault --ecu-dir data/ddt4all                    # recursive ddt4all/PSA ECU index (WP17)
 ./target/release/openlaunch-cli health fiat --auto9 data/automotive9                       # local DTC merge + resolver-enriched health JSON/HTML
 python3 tools/import_psa_re.py                                                            # PSA-RE YAML -> gitignored data/ JSON (Apache-2.0)
+python3 tools/import_psa_re_buses.py                                                      # PSA-RE buses/topology YAML -> gitignored data/ JSON (Apache-2.0)
 python3 tools/data_inventory.py --selftest                                                 # read-only data/ inventory selftest
 python3 tools/data_inventory.py --strict                                                   # full label-ledger scan (0 skipped / 0 unaccounted; ~1 min)
 python3 tools/bench_check.py selftest                                                      # WP16 bench harness selftest (hardware still BLOCKED)
@@ -99,9 +100,15 @@ python3 tools/manuals_fetch.py                                                  
 python3 tools/ocr_schematics.py                                                            # OCR local image-only diagnostic schematics into data/
 ./target/release/openlaunch-cli manuals-kb data/staged/manuals_pipeline turkey-public Togg  # public TR manual index/filter
 ./target/release/openlaunch-cli caruspex data summary                                       # Caruspex ECU CSV catalog (65 files)
+./target/release/openlaunch-cli caruspex-tools data summary                                # Caruspex scopes/unconfirmed/variants CSV tables
 ./target/release/openlaunch-cli psa-re data/stellantis/psa-re-parsed summary               # PSA-RE ECU metadata (486 ECUs)
-python3 tools/build_unified_sqlite.py && python3 tools/test_unified_sqlite.py               # WP10 unified SQLite/FTS5 (146 MB, 177,963 rows)
-data/test_tools/.venv/bin/python tools/run_cross_tests.py                                 # WP11 independent cross pipeline (61 PASS / 0 SKIP when optional tools installed)
+./target/release/openlaunch-cli psa-re-diag data/stellantis/psa-re-parsed summary          # PSA-RE DID/LID/routine/ioctl catalog (20,513 records)
+./target/release/openlaunch-cli psa-re-buses data/stellantis/psa-re-parsed summary         # PSA-RE buses/topology catalog (2,943 frames / 675 nodes)
+python3 tools/fetch_subaru_dit.py                                                          # selective GPL-3.0 Subaru DIT logger/CAN import -> data/global/subaru-dit-defs
+./target/release/openlaunch-cli subaru-dit data summary                                    # Subaru DIT logger/DBC summary (5 profiles, 1,216 DTCs, 3 DBC)
+./target/release/openlaunch-cli odx-vehicle data/vag/odx/VI_VW36X_001001.odx               # ODX VEHICLE-INFO-SPEC parser (components/pins/logical links)
+python3 tools/build_unified_sqlite.py && python3 tools/test_unified_sqlite.py               # WP10 unified SQLite/FTS5 (204.7 MiB, 203,163 rows, 290 checks)
+data/test_tools/.venv/bin/python tools/run_cross_tests.py                                 # WP11 independent cross pipeline (82 PASS / 0 SKIP incl. J2534 mock C)
 python3 tools/replay_ecu.py --selftest                                                    # WP11 replay parser selftest
 ./target/release/openlaunch-cli web 127.0.0.1:8080   # open http://127.0.0.1:8080/
 ```
@@ -247,7 +254,7 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
                  Nissan 11 tabs/1,591 rows); CLI subcommands + low-priority dtc_resolver fallbacks
 ✅ WP10 data      Fiat TR (177 UDS PIDs/51 DPF/16 PROXI bytes/Ducato 111 CAN rows/Marelli 541), UnlockECU 3,039 ECUs/PSA 139 keys/
                  Beemuu 235 signals+213 DTCs, manuals (110 EDC16 DTC/39 PQ25/49 reports/56 codes/61 SSP), MQB MDF 528 defs/773 J533
-                 DTC/121 kw1281test files; Python stdlib unified SQLite+FTS5 (177,963 rows, all vehicle_verified=0, 277 checks)
+                 DTC/121 kw1281test files; Python stdlib unified SQLite+FTS5 (203,163 rows, all vehicle_verified=0, 290 checks)
 ✅ Analysis      JSON + printable HTML health report · live-data JSONL logs · Pearson correlation across logs
 ✅ Security      18 seed-key algorithms (UnlockECU ports incl. IC204, vag-kw1281test EDC15 Lvl41, PSA, VW/Audi SA2 bytecode VM) · tiered real modes:
                  RealReadOnly (0x10 01/03 reading sessions, 0x10 02 blocked) · RealClearDtc (DTC clear + SHA-256 pre-clear JSON backup) ·
@@ -256,7 +263,7 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
 ✅ WP11 testbed   3 ISO bugs fixed (DTC count byte, DoIP Table 24, no TCP announcement), fault_sim 45 tests, Zephyr 18/18, IC204 16/16,
                  HyundaiSIMK 6/6, SA2 4/4, EDC15 Lvl41 40/40, EDC15 checksum 12/12, KWP2000 addressing/stale + SensorValue + VDO/Marelli SKC/keyfinder/dump/part-number vectors,
                  cross pipeline 61 PASS/0 FAIL/0 SKIP with optional tools (10 brands + ELM327 TCP/PTY 0+DTC + bidirectional DoIP + trace replay + xaloqi/udslib/gallia/can-replay/can-utils), CI Linux vcan/29-bit/CAN-FD/PTY + Windows TCP
-✅ WP12 ready      rusqlite FTS5 unified query CLI/Web/MCP (177,963 rows, P0100 median ~71 µs), serialport + K-Line fast/5-baud HAL,
+✅ WP12 ready      rusqlite FTS5 unified query CLI/Web/MCP (203,163 rows, P0100 median ~71 µs), serialport + K-Line fast/5-baud HAL,
                  mandatory read-before-write JSON backup/rollback guard, adapter doctor + SGW/SFD + Turkish cable guide, RFC/NIST crypto +
                  31 proptest 0-panic tests; 18 seed-key algorithms; RealReadOnly zero-write gates
 ✅ WP13 ready      tiered real modes (RealReadOnly 0x10 01/03 + RealClearDtc pre-clear JSON backup + RealWrite voltage>=11.8V/RPM=0 KOEO preflight),
@@ -272,15 +279,19 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
                  cross-test suite and CI release archives/launchers
 ✅ WP16 ready      local DTC dictionary merges + Clio IV X98 EMS3140 end-to-end simulation slice (openlaunch-slice, fixture, provenance);
                  bench_check.py runbook/selftest; real bench execution BLOCKED (no hardware; vehicle_verified:false)
-✅ WP17 ready      exhaustive read-only data/ inventory (final: 102,779 entries / ~11.6 GB, 0 skipped, 0 unaccounted, 7-label ledger,
-                 0 quarantined; 11 repairs); 15+ local DTC dirs wired (JSON/TSV/TXT + numeric hex/PSA hyphen codes), PSA-RE 363 YAML
-                 -> 7,630 codes, health resolver enrichment, recursive ddt4all/PSA ECU index
+✅ WP17 ready      exhaustive read-only data/ inventory (final: 102,856 entries / ~11.7 GB, 0 skipped, 0 unaccounted, 7-label ledger,
+                 0 quarantined, 0 deferred; 11 repairs); 15+ local DTC dirs wired (JSON/TSV/TXT + numeric hex/PSA hyphen codes),
+                 PSA-RE 363 YAML -> 7,630 codes + 486 ECUs, health resolver enrichment, recursive ddt4all/PSA ECU index
 ✅ Goal round      K-Line StartCommunication 81/C1 8F 8F + echo stripping, UDS malformed-DTC rejection, ISO-TP/CAN-FD/UDsoncan vectors;
                  Caruspex 65 ECU CSV + BMW 1,144 6-hex numbers + PyPSADiag metadata + PSA-RE 486 ECUs (9 platform JSON);
                  real-trace replay 7 formats + 3 sanitized fixtures; wire RealWrite gate + ELM327 K-Line cross suites;
                  9 public TR owner's manuals (139 MB / 3,406 pages) + 2 OCR schematics; clean-checkout CI safe
-✅ Quality       TDD, 791 core + 31 proptest_fuzz + 77 CLI + 3 real_trace + 1 local_dtc integration = 903 passed (+1 ignored)
-                 at last green commit, Linux + Windows CI, offline tests/build
+✅ Goal round 2    PSA-RE diag 20,513 records + buses 2,943 frames/27,664 signals + topology 675 nodes/118 cars; Caruspex tools
+                 79/109/24 CSV; ODX VEHICLE-INFO-SPEC (VW36X); Subaru DIT GPL-3.0 selective import (59 files, 5 profiles, 1,216 DTCs,
+                 3 DBC/77 msgs/460 signals); VW TP2.0 codec + 9 unit/4 vector tests; Windows J2534 mock DLL + 166-check Linux host
+                 selftest + CI smoke, 04.04 FFI ABI fix; unified SQLite 204.7 MiB/203,163 rows; cross 82/82
+✅ Quality       TDD, 814 core + 31 proptest_fuzz + 77 CLI + 4 tp20_vectors + 3 real_trace + 1 odx_local_file + 1 local_dtc = 931 passed
+                 (+1 ignored) at last green commit, Linux + Windows CI, offline tests/build
 ```
 
 **Not done yet (honest list):**
@@ -288,9 +299,10 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
 ```text
 🟡 WP4  Renault/Dacia Tier A + VW + Stellantis + GM/Opel + Hyundai/Kia + Toyota/Lexus + Mercedes/Smart + BMW/MINI + Honda/Acura + Mitsubishi + Nissan/Infiniti + Lada/VAZ + global #15a + rising #15b + EV special + Ford/Mazda done (all 15 WP4 brand groups);
         remaining: 14 Renault Tier B projects + ICE OEM DTC + ECU JSON/ODX/DTC dictionaries (user deep-search prompts in docs/gaps_*.md);
-        remaining 51 deferred inventory candidates (46 PSA-RE DID/LID/ioctl YAML, 3 Caruspex tools CSV, 1 buses YAML, 1 VAG ODX) — see docs/DATA_INVENTORY_REPORT.md
+        remaining: 0 deferred inventory candidates (all 51 closed; see docs/DATA_INVENTORY_REPORT.md)
 ⬜ Real hardware validation: ELM/STN adapter, J2534 DLL, KKL serial link, real cars (bench status BLOCKED/exit 2)
-⬜ Next optional data: Jengacat/subaru-dit-defs (GPL-3.0) selective import, TP2.0 vectors, Windows J2534 mock DLL
+⬜ Next optional: license-less sources (vag-uds-ids, SubaruDefs, gds4all) until license; brlumen/ddb2cat needs BYO Techstream DDB;
+        Windows J2534 CI/mock execution unproven in this Linux environment
 ⬜ Native desktop/tablet/Android UI (web GUI exists; Tauri needs download approval)
 ⬜ Legacy `--unsafe-write` flag (not implemented; explicit real writes are limited to `--allow-clear-dtc` / `--allow-write` with backup and voltage/KOEO preflight)
 ```
@@ -358,7 +370,7 @@ CLI / Web / MCP
 
 | Decision | Why |
 | :--- | :--- |
-| **Controlled Rust dependencies** | `rusqlite` (`bundled`, FTS5) for the 177,963-row unified SQLite index, `serialport` (`default-features = false`, no libudev) for timeouts/DTR/RTS/break/10400-baud/K-Line, `aes`/`cmac`/`sha2` for NIST/RFC-vector-tested `0x27` helpers, dev-only `proptest`. `Cargo.lock` committed; offline `--locked` builds/tests remain reproducible on Linux/Windows; all other logic is std-only. |
+| **Controlled Rust dependencies** | `rusqlite` (`bundled`, FTS5) for the 203,163-row unified SQLite index, `serialport` (`default-features = false`, no libudev) for timeouts/DTR/RTS/break/10400-baud/K-Line, `aes`/`cmac`/`sha2` for NIST/RFC-vector-tested `0x27` helpers, dev-only `proptest`. `Cargo.lock` committed; offline `--locked` builds/tests remain reproducible on Linux/Windows; all other logic is std-only. |
 | **Simulator-first** | Lets us build and test every diagnostic flow before owning a car or adapter: deterministic ECU responses, session/security gating, live signals, routines, OBD PIDs. Every transport implements the same `Transport` trait, so real hardware plugs in beneath the same code. |
 | **Safety gate in the core** | Tiered real modes are enforced before any frame is sent: default `RealReadOnly` allows read-class UDS (`0x10 01/03`, `0x19/0x21/0x22/0x3E`) and OBD `01/02/03/06/07/09/0A`; `0x10 02` programming is blocked in every real tier. `RealClearDtc` (`--allow-clear-dtc`) adds DTC clear only with a SHA-256 pre-clear JSON backup; `RealWrite` (`--allow-write`) allows only backup-guarded `0x2E` (+ explicit `0x27`) with live-VIN backup/rollback check and PID `0x42` >= 11.8 V / PID `0x0C` == 0 RPM KOEO preflight; unbacked `0x11/0x28/0x2F/0x31/0x85` and raw/macro bypasses are blocked. Web `/api/run` requires a per-launch token + JSON/Origin/loopback checks and cannot escalate the launch mode; MCP is whitelist-only and forced into `RealReadOnly`. |
 | **Data-driven importers instead of hardcoded OEM data** | OEM coverage is huge and comes from different formats (ddt4all JSON/XML, OBDb JSON, OBDex YAML, ODX XML, VCDS `.lbl`, `.x431` binary, DBC). Parsers live in Rust; data stays in `data/`, so coverage can grow by adding datasets, not rewriting code. |
@@ -481,7 +493,7 @@ Detailed plan and vehicle tracker: **[PLAN.md](PLAN.md) §10–§11** · **[VEHI
 | [docs/README_DETAILED.md](docs/README_DETAILED.md) | Full feature reference (all commands, modules, formats and examples moved from the old long README) |
 | [PLAN.md](PLAN.md) | Living plan: current status, gap analysis vs PAD9 LINK, OEM content-depth goal, brand-sequential execution, backlog |
 | [VEHICLE_COVERAGE.md](VEHICLE_COVERAGE.md) | 179-vehicle coverage list with years/Tier, per-brand percentages, gaps and next steps |
-| [docs/DATA_INVENTORY_REPORT.md](docs/DATA_INVENTORY_REPORT.md) | WP17/Goal read-only `data/` inventory: 102,779 entries, 7-label ledger, 0 skipped/unaccounted/quarantined, 51 deferred path groups |
+| [docs/DATA_INVENTORY_REPORT.md](docs/DATA_INVENTORY_REPORT.md) | WP17/Goal read-only `data/` inventory: 102,856 entries, 7-label ledger, 0 skipped/unaccounted/quarantined/deferred |
 | [docs/DEEP_RESEARCH_SOURCES.md](docs/DEEP_RESEARCH_SOURCES.md) | Multilingual open-source diagnostic/data source directory with 5-filter verdicts, licenses and priorities |
 | [docs/BENCH_VERIFICATION.md](docs/BENCH_VERIFICATION.md) | WP16 physical bench capture/checklist/runbook (hardware execution BLOCKED, `vehicle_verified:false`) |
 | [docs/TURKEY_PUBLIC_MANUALS.md](docs/TURKEY_PUBLIC_MANUALS.md) | Public official TR owner's manuals (9 PDFs), extraction stats, blocked sources and OCR schematic extracts (`vehicle_verified:false`) |

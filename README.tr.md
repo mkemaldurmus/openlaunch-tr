@@ -76,6 +76,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 ./target/release/openlaunch-cli identify renault --ecu-dir data/ddt4all                    # özyinelemeli ddt4all/PSA ECU indeksi (WP17)
 ./target/release/openlaunch-cli health fiat --auto9 data/automotive9                       # yerel DTC birleştirme + çözümleyici zengin sağlık JSON/HTML
 python3 tools/import_psa_re.py                                                            # PSA-RE YAML -> gitignored data/ JSON (Apache-2.0)
+python3 tools/import_psa_re_buses.py                                                      # PSA-RE buses/topology YAML -> gitignored data/ JSON (Apache-2.0)
 python3 tools/data_inventory.py --selftest                                                 # salt-okunur data/ envanter öz-testi
 python3 tools/data_inventory.py --strict                                                   # tam etiket defteri taraması (0 skipped / 0 unaccounted; ~1 dk)
 python3 tools/bench_check.py selftest                                                      # WP16 bench koşum self-test (donanım hâlâ BLOCKED)
@@ -84,7 +85,15 @@ python3 tools/manuals_fetch.py                                                  
 python3 tools/ocr_schematics.py                                                            # yerel görüntü-tabanlı teşhis şemalarını OCR ile data/'ya çıkar
 ./target/release/openlaunch-cli manuals-kb data/staged/manuals_pipeline turkey-public Togg  # kamu TR kılavuz dizini/filtresi
 ./target/release/openlaunch-cli caruspex data summary                                       # Caruspex ECU CSV kataloğu (65 dosya)
+./target/release/openlaunch-cli caruspex-tools data summary                                # Caruspex scopes/unconfirmed/variants CSV tabloları
 ./target/release/openlaunch-cli psa-re data/stellantis/psa-re-parsed summary               # PSA-RE ECU metadata (486 ECU)
+./target/release/openlaunch-cli psa-re-diag data/stellantis/psa-re-parsed summary          # PSA-RE DID/LID/routine/ioctl kataloğu (20.513 kayıt)
+./target/release/openlaunch-cli psa-re-buses data/stellantis/psa-re-parsed summary         # PSA-RE bus/topoloji kataloğu (2.943 frame / 675 node)
+python3 tools/fetch_subaru_dit.py                                                          # seçmeli GPL-3.0 Subaru DIT logger/CAN import -> data/global/subaru-dit-defs
+./target/release/openlaunch-cli subaru-dit data summary                                    # Subaru DIT logger/DBC özeti (5 profil, 1.216 DTC, 3 DBC)
+./target/release/openlaunch-cli odx-vehicle data/vag/odx/VI_VW36X_001001.odx               # ODX VEHICLE-INFO-SPEC parser (bileşen/pin/logical link)
+python3 tools/build_unified_sqlite.py && python3 tools/test_unified_sqlite.py               # WP10 unified SQLite/FTS5 (204,7 MiB, 203.163 satır, 290 kontrol)
+data/test_tools/.venv/bin/python tools/run_cross_tests.py                                 # WP11 bağımsız çapraz pipeline (82 PASS / 0 SKIP, J2534 mock C dahil)
 ```
 
 Başlatıcı (terminal kapanmaz):
@@ -244,15 +253,19 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
                  çapraz test paketi ve CI release arşivleri/başlatıcılar
 ✅ WP16 hazır     yerel DTC sözlük birleştirme + Clio IV X98 EMS3140 uçtan uca simülasyon dilimi (openlaunch-slice, fixture, provenance);
                  bench_check.py runbook/self-test; gerçek bench koşusu BLOCKED (donanım yok; vehicle_verified:false)
-✅ WP17 hazır     kapsamlı salt-okunur data/ envanteri (son: 102.779 girdi / ~11,6 GB, 0 skipped, 0 unaccounted, 7 etiketli defter,
-                 0 karantina; 11 onarım); 15+ yerel DTC dizini bağlı (JSON/TSV/TXT + numerik hex/PSA tireli kod), PSA-RE 363 YAML
-                 -> 7.630 kod, health çözümleyici zenginleştirmesi, özyinelemeli ddt4all/PSA ECU indeksi
+✅ WP17 hazır     kapsamlı salt-okunur data/ envanteri (son: 102.856 girdi / ~11,7 GB, 0 skipped, 0 unaccounted, 7 etiketli defter,
+                 0 karantina, 0 ertelenen; 11 onarım); 15+ yerel DTC dizini bağlı (JSON/TSV/TXT + numerik hex/PSA tireli kod),
+                 PSA-RE 363 YAML -> 7.630 kod + 486 ECU, health çözümleyici zenginleştirmesi, özyinelemeli ddt4all/PSA ECU indeksi
 ✅ Goal turu     K-Line StartCommunication 81/C1 8F 8F + echo stripping, UDS bozuk-DTC reddi, ISO-TP/CAN-FD/UDsoncan vektörleri;
                  Caruspex 65 ECU CSV + BMW 1.144 6-hex kod + PyPSADiag metadata + PSA-RE 486 ECU (9 platform JSON);
                  gerçek trace replay 7 format + 3 sanitize fixture; wire RealWrite kapısı + ELM327 K-Line çapraz suite;
                  9 kamu TR kullanım kılavuzu (139 MB / 3.406 sayfa) + 2 OCR şema; temiz-checkout CI güvenli
-✅ Kalite        TDD, son yeşil commit'te 791 core + 31 proptest_fuzz + 77 CLI + 3 real_trace + 1 local_dtc entegrasyonu = 903 geçen test
-                 (+1 ignored), Linux + Windows CI, çevrimdışı test/build
+✅ Goal tur 2    PSA-RE diag 20.513 kayıt + buses 2.943 frame/27.664 sinyal + topoloji 675 node/118 araç; Caruspex tools
+                 79/109/24 CSV; ODX VEHICLE-INFO-SPEC (VW36X); Subaru DIT GPL-3.0 seçmeli import (59 dosya, 5 profil, 1.216 DTC,
+                 3 DBC/77 mesaj/460 sinyal); VW TP2.0 codec + 9 birim/4 vektör testi; Windows J2534 mock DLL + 166 kontrol Linux host
+                 self-test + CI smoke, 04.04 FFI ABI düzeltmesi; unified SQLite 204,7 MiB/203.163 satır; cross 82/82
+✅ Kalite        TDD, son yeşil commit'te 814 core + 31 proptest_fuzz + 77 CLI + 4 tp20_vectors + 3 real_trace + 1 odx_local_file
+                 + 1 local_dtc = 931 geçen test (+1 ignored), Linux + Windows CI, çevrimdışı test/build
 ```
 
 **Henüz bitmeyenler (dürüst liste):**
@@ -260,9 +273,10 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
 ```text
 🟡 WP4  Renault/Dacia Tier A + VW + Stellantis + GM/Opel + Hyundai/Kia + Toyota/Lexus + Mercedes/Smart + BMW/MINI + Honda/Acura + Mitsubishi + Nissan/Infiniti + Lada/VAZ + global #15a + rising #15b + EV özel + Ford/Mazda bitti (15 WP4 marka grubu tamam); kalan:
         14 Renault Tier B proje + ICE OEM DTC + ECU JSON/ODX (kullanıcı promptları docs/gaps_*.md);
-        envanterde kalan 51 deferred aday (46 PSA-RE DID/LID/ioctl YAML, 3 Caruspex tools CSV, 1 buses YAML, 1 VAG ODX) — bkz. docs/DATA_INVENTORY_REPORT.md
+        envanterde kalan 0 deferred aday (51 adayın tamamı kapatıldı; bkz. docs/DATA_INVENTORY_REPORT.md)
 ⬜ Gerçek donanım doğrulaması: ELM/STN adaptör, J2534 DLL, KKL seri link, gerçek araçlar (bench status BLOCKED/exit 2)
-⬜ Sonraki opsiyonel veri: Jengacat/subaru-dit-defs (GPL-3.0) seçmeli import, TP2.0 vektörleri, Windows J2534 mock DLL
+⬜ Sonraki opsiyonel: lisanssız kaynaklar (vag-uds-ids, SubaruDefs, gds4all); brlumen/ddb2cat için BYO Techstream DDB;
+        Windows J2534 CI/mock koşumu bu Linux ortamında kanıtlanmadı
 ⬜ Native masaüstü/tablet/Android UI (web GUI var; Tauri indirme onayı gerekli)
 ⬜ Eski `--unsafe-write` bayrağı (uygulanmadı; açık gerçek yazma yalnız `--allow-clear-dtc` / `--allow-write` ile yedek ve voltaj/KOEO ön kontrolü altında)
 ```

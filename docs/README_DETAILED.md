@@ -896,7 +896,7 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp1281-clear vag --allow-cl
 ### WP12/WP13: unified DB, adapter doctor, backups and real-mode safety tiers
 
 - `unified <db> stats|search|dtc|vehicle|proxi|routines|seedkey|wmi` queries
-  the read-only rusqlite FTS5 `data/openlaunch_unified.sqlite` (177,963 rows,
+  the read-only rusqlite FTS5 `data/openlaunch_unified.sqlite` (203,163 rows,
   `vehicle_verified:false`); `dtc-code` and `health` auto-enrich from the
   default DB when present, Web exposes `GET /api/unified/search`, and MCP
   adds `unified_search`.
@@ -1212,8 +1212,31 @@ all real-vehicle paths).
   `dtc-bulk bmw-numbers` CLI; 7-format real trace replay + sanitized fixtures;
   `real-write-gate`/`elm327-kline`/`realtrace-corpus` cross suites (80/80 PASS);
   public TR manuals (9 PDFs, `manuals-kb ... turkey-public`) + OCR schematics
-  (`tools/ocr_schematics.py`); inventory final 102,779 files, 0 skipped,
-  0 unaccounted/quarantined, 51 deferred candidates in the ledger.
+  (`tools/ocr_schematics.py`); inventory snapshot at round 1: 102,779 files,
+  0 skipped, 0 unaccounted/quarantined, 51 deferred candidates (all closed
+  in round 2 below).
+- Goal round 2 (2026-12-25): closed all 51 deferred candidates. PSA-RE
+  `dids/lids/routines/ioctls` YAML -> 20,513 records (`psa_re_diag.rs`,
+  `psa-re-diag` CLI), PSA-RE buses/topology -> 2,943 frame files / 27,664
+  signals / 11 platform JSONs / 675 topology nodes / 118 cars
+  (`psa_re_buses.rs`, `psa-re-buses` CLI), Caruspex `scopes/unconfirmed/
+  variants` CSV (79/109/24 rows, `caruspex-tools` CLI), ODX
+  `VEHICLE-INFO-SPEC` parser (`OdxVehicleInfo`, `odx-vehicle` CLI, VW36X
+  file). Selective GPL-3.0 Subaru DIT import (`tools/fetch_subaru_dit.py`,
+  `subaru_dit.rs`, `subaru-dit` CLI): 59 files / 3.65 MB, 5 logger
+  profiles, 1,216 DTCs, 3 DBCs (77 msgs / 460 signals). VW TP2.0 codec/state
+  machine (`tp20.rs`, 9 unit + 4 CSV-vector integration tests). J2534 mock
+  DLL (`tools/mock_j2534.c`, 166-check Linux host selftest
+  `tools/j2534_mock_selftest.c`) + Windows CI smoke; J2534 Rust FFI fixed
+  to classic 04.04 ABI (5-arg Connect, 4-arg WriteMsgs). Unified SQLite now
+  204.7 MiB / 203,163 rows (PSA-RE diag/buses/ECUs/nodes + Subaru DTC/DBC
+  added), 290/290 checks; cross pipeline 82/82 (new `j2534-mock` suite).
+  Inventory final: 102,856 files / 11,737,745,656 bytes, 0 skipped,
+  0 unaccounted, 0 quarantined, 0 deferred. Cargo test: 814 core + 31
+  proptest_fuzz + 77 CLI + 4 tp20_vectors + 3 real_trace + 1 odx_local_file
+  + 1 local_dtc = 931 passed (+1 ignored). All imported records remain
+  `vehicle_verified:false`; real vehicle/bench and Windows CI/mock execution
+  remain unverified.
 
 ## Next spikes
 

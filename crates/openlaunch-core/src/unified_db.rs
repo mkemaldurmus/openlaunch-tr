@@ -1359,7 +1359,7 @@ mod tests {
             assert!(path.is_file(), "resolved path must exist: {}", path.display());
             let db = UnifiedDb::open_read_only(&path).expect("open default unified DB");
             let stats = db.stats().expect("stats");
-            assert_eq!(stats.total_rows, 177_963);
+            assert_eq!(stats.total_rows, 203_163);
         } else {
             eprintln!("skip: default unified DB not present");
         }
@@ -1372,17 +1372,17 @@ mod tests {
         };
         let stats = db.stats().expect("stats");
         let expected: [(&str, u64); 11] = [
-            ("dtcs", 86_989),
-            ("dids_pids", 64_948),
+            ("dtcs", 87_462),
+            ("dids_pids", 83_989),
             ("proxi_coding", 3_627),
-            ("ecus", 3_729),
+            ("ecus", 4_890),
             ("seedkey_refs", 2_828),
-            ("routines", 4_014),
-            ("can_messages", 82),
+            ("routines", 5_486),
+            ("can_messages", 3_102),
             ("manuals", 127),
             ("translations", 10_109),
             ("wmi", 913),
-            ("sources", 597),
+            ("sources", 630),
         ];
         assert_eq!(stats.tables.len(), expected.len());
         for (stat, (table, rows)) in stats.tables.iter().zip(expected) {
@@ -1390,7 +1390,7 @@ mod tests {
             assert_eq!(stat.rows, rows, "row count for {table}");
             assert_eq!(stat.vehicle_verified_nonzero, 0, "verified rows in {table}");
         }
-        assert_eq!(stats.total_rows, 177_963);
+        assert_eq!(stats.total_rows, 203_163);
         assert_eq!(stats.vehicle_verified_nonzero, 0);
         assert!(stats.all_vehicle_verified_false);
 
@@ -1414,13 +1414,13 @@ mod tests {
         assert_eq!(confidence("oem_manual"), 228);
         assert_eq!(confidence("multi_source_confirmed"), 986);
         assert_eq!(confidence("forum_reported"), 610);
-        assert_eq!(confidence("imported_unverified"), 176_139);
+        assert_eq!(confidence("imported_unverified"), 201_339);
 
         let json_text = db.stats_json();
         let parsed = json::parse(&json_text).expect("stats_json must be valid JSON");
         assert_eq!(
             parsed.get("total_rows").and_then(Json::as_f64),
-            Some(177_963.0)
+            Some(203_163.0)
         );
         assert_eq!(
             parsed
@@ -1529,7 +1529,7 @@ mod tests {
             .search_codes("'; DROP TABLE dtcs; --", 5)
             .expect("injection text")
             .is_empty());
-        assert_eq!(db.stats().expect("stats after weird query").tables[0].rows, 86_989);
+        assert_eq!(db.stats().expect("stats after weird query").tables[0].rows, 87_462);
     }
 
     #[test]
@@ -1574,8 +1574,11 @@ mod tests {
             return;
         };
         let fiat = db.routines_for(Some("Fiat")).expect("Fiat routines");
-        assert_eq!(fiat.len(), 1);
-        let routine = &fiat[0];
+        assert_eq!(fiat.len(), 180);
+        let routine = fiat
+            .iter()
+            .find(|r| r.kind == "manual_service_procedure")
+            .expect("manual Fiat service routine");
         assert_eq!(routine.kind, "manual_service_procedure");
         assert_eq!(routine.identifier, "FIAT_EDC16C39_SERVICE_COMMANDS");
         assert_eq!(
@@ -1589,7 +1592,7 @@ mod tests {
         assert_json_roundtrip(&routine.to_json());
 
         let all = db.routines_for(None).expect("all routines");
-        assert_eq!(all.len(), 4_014);
+        assert_eq!(all.len(), 5_486);
         assert!(all.iter().all(|r| !r.vehicle_verified));
         assert!(all.iter().all(|r| assert_valid_confidence(&r.confidence)));
         assert!(all.iter().all(|r| !r.brand.is_empty()));
@@ -1710,11 +1713,11 @@ mod tests {
         };
         let summary = db.vehicle_summary("Fiat").expect("Fiat summary");
         assert_eq!(summary.brand, "fiat");
-        assert_eq!(summary.ecu_count, 544);
+        assert_eq!(summary.ecu_count, 600);
         assert_eq!(summary.dtc_count, 647);
-        assert_eq!(summary.did_count, 256);
+        assert_eq!(summary.did_count, 2890);
         assert_eq!(summary.proxi_count, 98);
-        assert_eq!(summary.routine_count, 1);
+        assert_eq!(summary.routine_count, 180);
         assert!(!summary.vehicle_verified);
         assert!(!summary.top_ecus.is_empty());
         assert!(summary
@@ -1743,7 +1746,7 @@ mod tests {
         assert_eq!(parsed.get("brand").and_then(Json::as_str), Some("fiat"));
         assert_eq!(
             parsed.get("ecu_count").and_then(Json::as_f64),
-            Some(544.0)
+            Some(600.0)
         );
         assert_json_roundtrip(&summary.to_json());
 
@@ -1822,7 +1825,7 @@ mod tests {
         assert!(db.search_fts("P0100", 0).expect("zero limit").is_empty());
         assert_eq!(
             db.stats().expect("stats after malformed queries").tables[0].rows,
-            86_989
+            87_462
         );
 
         // Warm the prepared FTS5 statement, then measure a few runs.
@@ -1904,7 +1907,7 @@ mod tests {
         assert!(db.proxi_bytes(Some(255)).expect("proxi unused byte").is_empty());
         assert_eq!(
             db.stats().expect("stats after malformed inputs").total_rows,
-            177_963
+            203_163
         );
     }
 
