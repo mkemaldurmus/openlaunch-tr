@@ -1225,16 +1225,18 @@ all real-vehicle paths).
   file). Selective GPL-3.0 Subaru DIT import (`tools/fetch_subaru_dit.py`,
   `subaru_dit.rs`, `subaru-dit` CLI): 59 files / 3.65 MB, 5 logger
   profiles, 1,216 DTCs, 3 DBCs (77 msgs / 460 signals). VW TP2.0 codec/state
-  machine (`tp20.rs`, 9 unit + 4 CSV-vector integration tests). J2534 mock
+  machine (`tp20.rs`, 12 unit + 5 CSV-vector integration tests including
+  MNTC/MNT timeout retries, RNR `T_WAIT_MS`/`MNTB`, and A3 active
+  keep-alive). J2534 mock
   DLL (`tools/mock_j2534.c`, 166-check Linux host selftest
   `tools/j2534_mock_selftest.c`) + Windows CI smoke; J2534 Rust FFI fixed
   to classic 04.04 ABI (5-arg Connect, 4-arg WriteMsgs). Unified SQLite now
   204.7 MiB / 203,163 rows (PSA-RE diag/buses/ECUs/nodes + Subaru DTC/DBC
   added), 290/290 checks; cross pipeline 82/82 (new `j2534-mock` suite).
   Inventory final: 102,856 files / 11,737,745,656 bytes, 0 skipped,
-  0 unaccounted, 0 quarantined, 0 deferred. Cargo test: 814 core + 31
-  proptest_fuzz + 77 CLI + 4 tp20_vectors + 3 real_trace + 1 odx_local_file
-  + 1 local_dtc = 931 passed (+1 ignored). All imported records remain
+  0 unaccounted, 0 quarantined, 0 deferred. Cargo test: 817 core + 31
+  proptest_fuzz + 77 CLI + 5 tp20_vectors + 3 real_trace + 1 odx_local_file
+  + 1 local_dtc = 935 passed (+1 ignored). All imported records remain
   `vehicle_verified:false`; real vehicle/bench and Windows CI/mock execution
   remain unverified.
 

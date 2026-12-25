@@ -31,8 +31,12 @@
 //!   255-byte guard, this codec accepts the full 16-bit wire length prefix.
 //!
 //! Protocol gaps are rejected with explicit [`Tp20Error`] values instead of
-//! panicking. Higher-level session negotiation/retry timers, flow-control
-//! `RNR` waiting, and real CAN/hardware I/O are intentionally out of scope.
+//! panicking. The tester state machine also supports deterministic,
+//! clock-free timeout retries (`MNTC` setup/parameter retries, `MNT` ACK
+//! retries), receiver-not-ready `RNR` (`0x9?`) `T_WAIT_MS` wait accounting
+//! with the `MNTB` limit, and active channel-test keep-alive (`0xA3` every
+//! `T_CT_AKTIV_MS`). Real CAN/hardware I/O and wall-clock sleeps remain out
+//! of scope: callers supply elapsed milliseconds explicitly.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -82,6 +86,23 @@ pub const MAX_CAN_DATA_LEN: usize = 8;
 /// 16-bit wire length prefix limits one KWP payload to 65535 bytes.
 pub const MAX_MESSAGE_LEN: usize = u16::MAX as usize;
 
+/// TP2.0 §5.1/§6 constants from the local `KWP2000-CAN` reference.
+pub const T_WAIT_MS: u32 = 100;
+pub const T_E_MS: u32 = 50;
+pub const TN_MS: u32 = 50;
+/// Maximum connection-setup repetitions (`RC_E > MNTC` closes; 11 attempts).
+pub const MNTC: u32 = 10;
+/// Maximum ACK-timeout retries (`RC_S > MNT` closes; 3rd timeout closes).
+pub const MNT: u32 = 2;
+/// Maximum channel-test timeouts before closing the channel.
+pub const MNCT: u32 = 5;
+/// Maximum RNR blocks (`BEC > MNTB` closes; 6th RNR closes).
+pub const MNTB: u32 = 5;
+/// Active channel-test keep-alive interval.
+pub const T_CT_AKTIV_MS: u32 = 1000;
+/// Passive channel-test timeout (`T_CT_AKTIV_MS + TN_MS`).
+pub const T_CT_PASSIV_MS: u32 = 1050;
+
 /// Explicit protocol/codec errors. No frame parser or session method panics.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tp20Error {
@@ -113,6 +134,14 @@ pub enum Tp20Error {
     PayloadTooLong { len: usize, max: usize },
     /// Peer sent an `0xA8` disconnect frame.
     Disconnected,
+    /// A deterministic timeout/retry limit was exceeded (channel closed).
+    RetryLimitExceeded {
+        context: &'static str,
+        count: u32,
+        max: u32,
+    },
+    /// Receiver-Not-Ready (`0x9?`) burst exceeded `MNTB` (channel closed).
+    RnrLimitExceeded { count: u32, max: u32 },
 }
 
 impl fmt::Display for Tp20Error {
@@ -157,6 +186,18 @@ impl fmt::Display for Tp20Error {
                 write!(f, "TP2.0 payload too long: {len} bytes (max {max})")
             }
             Self::Disconnected => write!(f, "TP2.0 channel disconnected (0xA8)"),
+            Self::RetryLimitExceeded {
+                context,
+                count,
+                max,
+            } => write!(
+                f,
+                "TP2.0 {context} retry limit exceeded ({count} > {max}); channel closed"
+            ),
+            Self::RnrLimitExceeded { count, max } => write!(
+                f,
+                "TP2.0 receiver-not-ready count exceeded ({count} > {max}); channel closed"
+            ),
         }
     }
 }
@@ -175,6 +216,11 @@ pub fn timing_tenths_ms(byte: u8) -> u32 {
         _ => 1000,
     };
     unit_tenths * u32::from(byte & 0x3F)
+}
+
+/// Decode a timing parameter byte (T1/T3) into whole milliseconds.
+pub fn timing_ms(byte: u8) -> u32 {
+    timing_tenths_ms(byte) / 10
 }
 
 /// 11-bit CAN-ID field with the TP2.0 `V` validity bit (`true` = valid).
@@ -830,6 +876,17 @@ pub struct TesterCanIds {
     pub tester_rx: u16,
 }
 
+/// Deterministic timeout event passed to [`TesterSession::on_timeout`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tp20Timeout {
+    /// No setup response within `T_E_MS + TN_MS`.
+    SetupResponse,
+    /// No parameter response within `T_E_MS + TN_MS`.
+    ParametersResponse,
+    /// No ACK within `T1 + TN_MS` for the pending data block.
+    Ack,
+}
+
 /// Result of feeding one CAN frame into [`TesterSession::on_frame`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StepResult {
@@ -839,6 +896,9 @@ pub struct StepResult {
     pub message: Option<Vec<u8>>,
     /// Incoming ACK outcome, when the frame was an ACK.
     pub ack: Option<AckResult>,
+    /// For a not-ready ACK (`0x9?`, RNR): deterministic wait before
+    /// continuing to wait for a ready ACK (`T_WAIT_MS`).
+    pub wait_ms: Option<u32>,
 }
 
 /// Parsed ACK outcome returned in [`StepResult::ack`].
@@ -866,9 +926,14 @@ pub struct TesterSession {
     rx_can_id: Option<u16>,
     tx_sequence: u8,
     pending_acks: VecDeque<u8>,
+    pending_ack_frames: VecDeque<Tp20CanFrame>,
     rx_expected_sequence: Option<u8>,
     rx_declared_len: Option<usize>,
     rx_buffer: Vec<u8>,
+    setup_attempts: u32,
+    ack_timeout_count: u32,
+    rnr_count: u32,
+    idle_ms: u32,
 }
 
 impl TesterSession {
@@ -884,9 +949,14 @@ impl TesterSession {
             rx_can_id: None,
             tx_sequence: 0,
             pending_acks: VecDeque::new(),
+            pending_ack_frames: VecDeque::new(),
             rx_expected_sequence: None,
             rx_declared_len: None,
             rx_buffer: Vec::new(),
+            setup_attempts: 0,
+            ack_timeout_count: 0,
+            rnr_count: 0,
+            idle_ms: 0,
         }
     }
 
@@ -923,6 +993,31 @@ impl TesterSession {
         self.negotiated_parameters
     }
 
+    /// Consecutive setup/parameter timeout attempts (`RC_E`).
+    pub const fn setup_attempt_count(&self) -> u32 {
+        self.setup_attempts
+    }
+
+    /// Consecutive ACK timeout retries (`RC_S`).
+    pub const fn ack_timeout_count(&self) -> u32 {
+        self.ack_timeout_count
+    }
+
+    /// Consecutive receiver-not-ready responses (`BEC`).
+    pub const fn rnr_count(&self) -> u32 {
+        self.rnr_count
+    }
+
+    /// Accumulated idle milliseconds since the last accepted frame/keep-alive.
+    pub const fn idle_ms(&self) -> u32 {
+        self.idle_ms
+    }
+
+    /// Number of data blocks still waiting for an ACK.
+    pub fn pending_ack_count(&self) -> usize {
+        self.pending_acks.len()
+    }
+
     pub fn can_ids(&self) -> Option<TesterCanIds> {
         Some(TesterCanIds {
             setup_request: CAN_ID_SETUP_REQUEST,
@@ -952,7 +1047,7 @@ impl TesterSession {
 
     /// Feed one CAN frame from the ECU/peer into the session.
     pub fn on_frame(&mut self, frame: &Tp20CanFrame) -> Result<StepResult, Tp20Error> {
-        match self.state {
+        let result = match self.state {
             TesterState::Closed => Err(Tp20Error::InvalidState(
                 "channel is closed; call setup_request first",
             )),
@@ -960,7 +1055,11 @@ impl TesterSession {
             TesterState::AwaitingParametersResponse => self.on_parameters_response(frame),
             TesterState::Ready => self.on_ready_frame(frame),
             TesterState::Disconnected => Err(Tp20Error::Disconnected),
+        };
+        if result.is_ok() {
+            self.idle_ms = 0;
         }
+        result
     }
 
     fn on_setup_response(&mut self, frame: &Tp20CanFrame) -> Result<StepResult, Tp20Error> {
@@ -982,6 +1081,7 @@ impl TesterSession {
         self.setup_response = Some(response);
         self.tx_can_id = Some(tx_can_id);
         self.rx_can_id = Some(rx_can_id);
+        self.setup_attempts = 0;
 
         let params_request = self.local_parameters.encode_request()?;
         let outbound = Tp20CanFrame::new(tx_can_id, params_request)?;
@@ -1008,6 +1108,7 @@ impl TesterSession {
             ..remote
         };
         self.negotiated_parameters = Some(effective);
+        self.setup_attempts = 0;
         self.state = TesterState::Ready;
         Ok(StepResult::default())
     }
@@ -1054,6 +1155,7 @@ impl TesterSession {
                 }
                 self.state = TesterState::Disconnected;
                 self.pending_acks.clear();
+                self.pending_ack_frames.clear();
                 self.reset_rx();
                 Err(Tp20Error::Disconnected)
             }
@@ -1079,14 +1181,37 @@ impl TesterSession {
                 }
                 if ack.ready {
                     self.pending_acks.pop_front();
+                    self.pending_ack_frames.pop_front();
+                    self.ack_timeout_count = 0;
+                    self.rnr_count = 0;
+                    Ok(StepResult {
+                        ack: Some(AckResult {
+                            sequence: ack.sequence,
+                            ready: true,
+                        }),
+                        ..StepResult::default()
+                    })
+                } else {
+                    self.rnr_count = self.rnr_count.saturating_add(1);
+                    if self.rnr_count > MNTB {
+                        self.state = TesterState::Disconnected;
+                        self.pending_acks.clear();
+                        self.pending_ack_frames.clear();
+                        self.reset_rx();
+                        return Err(Tp20Error::RnrLimitExceeded {
+                            count: self.rnr_count,
+                            max: MNTB,
+                        });
+                    }
+                    Ok(StepResult {
+                        ack: Some(AckResult {
+                            sequence: ack.sequence,
+                            ready: false,
+                        }),
+                        wait_ms: Some(T_WAIT_MS),
+                        ..StepResult::default()
+                    })
                 }
-                Ok(StepResult {
-                    ack: Some(AckResult {
-                        sequence: ack.sequence,
-                        ready: ack.ready,
-                    }),
-                    ..StepResult::default()
-                })
             }
             Tp20Frame::Data(data) => {
                 if frame.can_id != rx_can_id {
@@ -1165,6 +1290,7 @@ impl TesterSession {
                 outbound,
                 message: Some(message),
                 ack: None,
+                wait_ms: None,
             })
         } else {
             Ok(StepResult {
@@ -1202,14 +1328,17 @@ impl TesterSession {
         let frames = segment_message(kwp_payload, self.tx_sequence, params.block_size)?;
         let mut outbound = Vec::with_capacity(frames.len());
         for frame in &frames {
+            let wire = Tp20CanFrame::new(tx_can_id, frame.encode()?)?;
             if frame.opcode.wants_ack() {
                 self.pending_acks.push_back((frame.sequence + 1) & 0x0F);
+                self.pending_ack_frames.push_back(wire.clone());
             }
-            outbound.push(Tp20CanFrame::new(tx_can_id, frame.encode()?)?);
+            outbound.push(wire);
         }
         if let Some(last) = frames.last() {
             self.tx_sequence = (last.sequence + 1) & 0x0F;
         }
+        self.idle_ms = 0;
         Ok(outbound)
     }
 
@@ -1225,8 +1354,114 @@ impl TesterSession {
         let frame = Tp20CanFrame::new(tx_can_id, ControlFrame::Disconnect.encode())?;
         self.state = TesterState::Disconnected;
         self.pending_acks.clear();
+        self.pending_ack_frames.clear();
         self.reset_rx();
+        self.idle_ms = 0;
         Ok(frame)
+    }
+
+    /// Handle a deterministic timeout event (caller supplies elapsed time).
+    ///
+    /// * Setup/parameter response timeouts retransmit the request until
+    ///   `MNTC` repetitions are exceeded (11th timeout closes the channel).
+    /// * ACK timeouts retransmit the pending data block until `MNT` retries
+    ///   are exceeded (3rd timeout closes the channel).
+    ///
+    /// The returned frame is the retransmission to send; no wall-clock sleep
+    /// or hardware I/O is performed here.
+    pub fn on_timeout(&mut self, timeout: Tp20Timeout) -> Result<Tp20CanFrame, Tp20Error> {
+        match timeout {
+            Tp20Timeout::SetupResponse => {
+                if self.state != TesterState::AwaitingSetupResponse {
+                    return Err(Tp20Error::InvalidState(
+                        "setup timeout requires AwaitingSetupResponse state",
+                    ));
+                }
+                self.setup_attempts = self.setup_attempts.saturating_add(1);
+                if self.setup_attempts > MNTC {
+                    self.state = TesterState::Disconnected;
+                    self.reset_rx();
+                    return Err(Tp20Error::RetryLimitExceeded {
+                        context: "setup response",
+                        count: self.setup_attempts,
+                        max: MNTC,
+                    });
+                }
+                let data = SetupRequest::default_for(self.dest).encode()?;
+                Tp20CanFrame::new(CAN_ID_SETUP_REQUEST, data)
+            }
+            Tp20Timeout::ParametersResponse => {
+                if self.state != TesterState::AwaitingParametersResponse {
+                    return Err(Tp20Error::InvalidState(
+                        "parameters timeout requires AwaitingParametersResponse state",
+                    ));
+                }
+                self.setup_attempts = self.setup_attempts.saturating_add(1);
+                if self.setup_attempts > MNTC {
+                    self.state = TesterState::Disconnected;
+                    self.pending_acks.clear();
+                    self.pending_ack_frames.clear();
+                    self.reset_rx();
+                    return Err(Tp20Error::RetryLimitExceeded {
+                        context: "parameters response",
+                        count: self.setup_attempts,
+                        max: MNTC,
+                    });
+                }
+                let tx_can_id = self
+                    .tx_can_id
+                    .ok_or(Tp20Error::InvalidState("missing negotiated TX CAN ID"))?;
+                let data = self.local_parameters.encode_request()?;
+                Tp20CanFrame::new(tx_can_id, data)
+            }
+            Tp20Timeout::Ack => {
+                if self.state != TesterState::Ready {
+                    return Err(Tp20Error::InvalidState(
+                        "ACK timeout requires Ready state",
+                    ));
+                }
+                if self.pending_acks.is_empty() {
+                    return Err(Tp20Error::InvalidState(
+                        "ACK timeout with no pending acknowledgment",
+                    ));
+                }
+                self.ack_timeout_count = self.ack_timeout_count.saturating_add(1);
+                if self.ack_timeout_count > MNT {
+                    self.state = TesterState::Disconnected;
+                    self.pending_acks.clear();
+                    self.pending_ack_frames.clear();
+                    self.reset_rx();
+                    return Err(Tp20Error::RetryLimitExceeded {
+                        context: "ACK",
+                        count: self.ack_timeout_count,
+                        max: MNT,
+                    });
+                }
+                self.pending_ack_frames
+                    .front()
+                    .cloned()
+                    .ok_or(Tp20Error::InvalidState("missing pending ACK data frame"))
+            }
+        }
+    }
+
+    /// Advance the deterministic keep-alive timer by `elapsed_ms`.
+    ///
+    /// While `Ready`, once `T_CT_AKTIV_MS` (1000 ms) of inactivity has
+    /// accumulated, returns an active channel-test (`0xA3`) frame on the
+    /// negotiated tester TX CAN ID and resets the timer. Returns `Ok(None)`
+    /// before the interval or when the channel is not ready.
+    pub fn poll_keepalive(&mut self, elapsed_ms: u32) -> Result<Option<Tp20CanFrame>, Tp20Error> {
+        self.idle_ms = self.idle_ms.saturating_add(elapsed_ms);
+        if self.state != TesterState::Ready || self.idle_ms < T_CT_AKTIV_MS {
+            return Ok(None);
+        }
+        let tx_can_id = self
+            .tx_can_id
+            .ok_or(Tp20Error::InvalidState("missing negotiated TX CAN ID"))?;
+        self.idle_ms = 0;
+        let frame = Tp20CanFrame::new(tx_can_id, ControlFrame::ChannelTest.encode())?;
+        Ok(Some(frame))
     }
 }
 
@@ -1425,6 +1660,185 @@ mod tests {
             DataFrame::decode(&[0x41]),
             Err(Tp20Error::UnexpectedFrame(_))
         ));
+    }
+
+    fn open_ready_for_timeout_tests() -> TesterSession {
+        let mut session = TesterSession::new(DEFAULT_DEST);
+        let setup = session.setup_request().unwrap();
+        assert_eq!(setup.can_id, CAN_ID_SETUP_REQUEST);
+        let response = Tp20CanFrame::new(
+            DEFAULT_DEST as u16 + CAN_ID_SETUP_RESPONSE_BASE,
+            [0x00, 0xD0, 0x00, 0x03, 0x40, 0x07, 0x01],
+        )
+        .unwrap();
+        let step = session.on_frame(&response).unwrap();
+        assert_eq!(step.outbound.len(), 1);
+        let params = Tp20CanFrame::new(0x300, [0xA1, 0x0F, 0x8A, 0xFF, 0x4A, 0xFF]).unwrap();
+        let step = session.on_frame(&params).unwrap();
+        assert_eq!(step, StepResult::default());
+        assert_eq!(session.state(), TesterState::Ready);
+        session
+    }
+
+    #[test]
+    fn setup_and_parameter_timeouts_retry_until_mntc() {
+        let mut session = TesterSession::new(DEFAULT_DEST);
+        let initial = session.setup_request().unwrap();
+        for attempt in 1..=MNTC {
+            let retry = session.on_timeout(Tp20Timeout::SetupResponse).unwrap();
+            assert_eq!(retry, initial, "attempt {attempt}");
+            assert_eq!(session.setup_attempt_count(), attempt);
+            assert_eq!(session.state(), TesterState::AwaitingSetupResponse);
+        }
+        assert_eq!(
+            session.on_timeout(Tp20Timeout::SetupResponse),
+            Err(Tp20Error::RetryLimitExceeded {
+                context: "setup response",
+                count: MNTC + 1,
+                max: MNTC,
+            })
+        );
+        assert_eq!(session.state(), TesterState::Disconnected);
+        assert!(matches!(
+            session.on_timeout(Tp20Timeout::SetupResponse),
+            Err(Tp20Error::InvalidState(_))
+        ));
+
+        // Parameter negotiation retries use the same MNTC counter and stop
+        // with a closed channel after the 11th timeout.
+        let mut session = TesterSession::new(DEFAULT_DEST);
+        session.setup_request().unwrap();
+        let response = Tp20CanFrame::new(
+            0x201,
+            [0x00, 0xD0, 0x00, 0x03, 0x40, 0x07, 0x01],
+        )
+        .unwrap();
+        let step = session.on_frame(&response).unwrap();
+        let params_req = step.outbound[0].clone();
+        assert_eq!(&params_req.data[..2], &[0xA0, 0x0F]);
+        for attempt in 1..=MNTC {
+            assert_eq!(
+                session.on_timeout(Tp20Timeout::ParametersResponse).unwrap(),
+                params_req
+            );
+            assert_eq!(session.setup_attempt_count(), attempt);
+        }
+        assert_eq!(
+            session.on_timeout(Tp20Timeout::ParametersResponse),
+            Err(Tp20Error::RetryLimitExceeded {
+                context: "parameters response",
+                count: MNTC + 1,
+                max: MNTC,
+            })
+        );
+        assert_eq!(session.state(), TesterState::Disconnected);
+    }
+
+    #[test]
+    fn ack_timeout_retries_and_rnr_wait_limits() {
+        let mut session = open_ready_for_timeout_tests();
+        let sent = session.send_message(&[0x10, 0x89]).unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(session.pending_ack_count(), 1);
+        for attempt in 1..=MNT {
+            let retry = session.on_timeout(Tp20Timeout::Ack).unwrap();
+            assert_eq!(retry, sent[0], "ACK retry {attempt}");
+            assert_eq!(session.ack_timeout_count(), attempt);
+            assert_eq!(session.state(), TesterState::Ready);
+        }
+        assert_eq!(
+            session.on_timeout(Tp20Timeout::Ack),
+            Err(Tp20Error::RetryLimitExceeded {
+                context: "ACK",
+                count: MNT + 1,
+                max: MNT,
+            })
+        );
+        assert_eq!(session.state(), TesterState::Disconnected);
+        assert_eq!(session.pending_ack_count(), 0);
+
+        // RNR (0x9?) returns wait_ms=T_WAIT_MS, allows up to MNTB blocks, then
+        // closes on the 6th; a ready ACK in between resets the counters.
+        let mut session = open_ready_for_timeout_tests();
+        session.send_message(&[0x21, 0x01]).unwrap();
+        for rnr in 1..=MNTB {
+            let step = session
+                .on_frame(&Tp20CanFrame::new(0x300, [0x91]).unwrap())
+                .unwrap();
+            assert_eq!(
+                step.ack,
+                Some(AckResult {
+                    sequence: 1,
+                    ready: false
+                })
+            );
+            assert_eq!(step.wait_ms, Some(T_WAIT_MS));
+            assert_eq!(step.outbound, Vec::new());
+            assert_eq!(session.rnr_count(), rnr);
+            assert_eq!(session.state(), TesterState::Ready);
+        }
+        assert_eq!(
+            session.on_frame(&Tp20CanFrame::new(0x300, [0x91]).unwrap()),
+            Err(Tp20Error::RnrLimitExceeded {
+                count: MNTB + 1,
+                max: MNTB,
+            })
+        );
+        assert_eq!(session.state(), TesterState::Disconnected);
+
+        let mut session = open_ready_for_timeout_tests();
+        session.send_message(&[0x21, 0x01]).unwrap();
+        for _ in 0..3 {
+            let step = session
+                .on_frame(&Tp20CanFrame::new(0x300, [0x91]).unwrap())
+                .unwrap();
+            assert_eq!(step.wait_ms, Some(T_WAIT_MS));
+        }
+        let step = session
+            .on_frame(&Tp20CanFrame::new(0x300, [0xB1]).unwrap())
+            .unwrap();
+        assert_eq!(
+            step.ack,
+            Some(AckResult {
+                sequence: 1,
+                ready: true
+            })
+        );
+        assert_eq!(session.rnr_count(), 0);
+        assert_eq!(session.ack_timeout_count(), 0);
+        assert_eq!(session.pending_ack_count(), 0);
+    }
+
+    #[test]
+    fn keepalive_poll_interval_and_channel_test_reply() {
+        let mut session = TesterSession::new(DEFAULT_DEST);
+        assert_eq!(session.poll_keepalive(T_CT_AKTIV_MS + 1).unwrap(), None);
+        let setup = session.setup_request().unwrap();
+        assert_eq!(setup.can_id, CAN_ID_SETUP_REQUEST);
+        assert_eq!(session.poll_keepalive(T_CT_AKTIV_MS + 1).unwrap(), None);
+
+        let mut session = open_ready_for_timeout_tests();
+        assert_eq!(session.poll_keepalive(T_CT_AKTIV_MS - 1).unwrap(), None);
+        assert_eq!(session.idle_ms(), T_CT_AKTIV_MS - 1);
+        let keepalive = session.poll_keepalive(1).unwrap().expect("A3 due");
+        assert_eq!(keepalive.can_id, 0x740);
+        assert_eq!(keepalive.data, vec![0xA3]);
+        assert_eq!(session.idle_ms(), 0);
+        assert_eq!(session.poll_keepalive(10).unwrap(), None);
+
+        // An incoming channel test resets idle and is answered on the TX ID.
+        assert_eq!(session.poll_keepalive(600).unwrap(), None);
+        let step = session
+            .on_frame(&Tp20CanFrame::new(0x300, [0xA3]).unwrap())
+            .unwrap();
+        assert_eq!(step.outbound.len(), 1);
+        assert_eq!(step.outbound[0].can_id, 0x740);
+        assert_eq!(step.outbound[0].data, vec![0xA3]);
+        assert_eq!(session.idle_ms(), 0);
+        assert_eq!(session.poll_keepalive(999).unwrap(), None);
+        assert_eq!(session.poll_keepalive(1).unwrap().unwrap().data, vec![0xA3]);
+        assert_eq!(timing_ms(0x8A), 100);
+        assert_eq!(timing_ms(0x4A), 10);
     }
 
     #[test]

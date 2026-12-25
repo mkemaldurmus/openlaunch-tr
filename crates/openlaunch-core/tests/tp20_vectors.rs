@@ -9,7 +9,7 @@
 
 use openlaunch_core::tp20::{
     decode_frame, AckResult, StepResult, TesterCanIds, TesterSession, TesterState, Tp20CanFrame,
-    Tp20Error, Tp20Frame, VEHICLE_VERIFIED,
+    Tp20Error, Tp20Frame, Tp20Timeout, MNT, MNTB, T_CT_AKTIV_MS, T_WAIT_MS, VEHICLE_VERIFIED,
 };
 
 const NORMAL_CSV: &str = include_str!("fixtures/tp20/01_normal_flow/can_messages.csv");
@@ -259,6 +259,67 @@ fn disconnect_flow_vector_replay() {
         session.disconnect(),
         Err(Tp20Error::InvalidState(_))
     ));
+}
+
+#[test]
+fn retry_rnr_and_keepalive_vectors_are_deterministic() {
+    let rows = parse_vector_csv(NORMAL_CSV);
+    assert_eq!(rows.len(), 16);
+
+    // ACK timeout: resend the exact row-4 data frame up to MNT times, then
+    // close the channel on the 3rd timeout (reference TP2.0 §6.3.1).
+    let mut session = open_ready_session(&rows);
+    let sent = session.send_message(&[0x10, 0x89]).unwrap();
+    assert_eq!(sent, vec![rows[4].frame.clone()]);
+    for _ in 0..MNT {
+        let retry = session.on_timeout(Tp20Timeout::Ack).unwrap();
+        assert_eq!(retry, rows[4].frame);
+    }
+    assert_eq!(
+        session.on_timeout(Tp20Timeout::Ack),
+        Err(Tp20Error::RetryLimitExceeded {
+            context: "ACK",
+            count: MNT + 1,
+            max: MNT,
+        })
+    );
+    assert_eq!(session.state(), TesterState::Disconnected);
+
+    // RNR (0x9?) requires T_WAIT_MS and closes after MNTB blocks.
+    let mut session = open_ready_session(&rows);
+    session.send_message(&[0x10, 0x89]).unwrap();
+    for _ in 0..MNTB {
+        let step = session
+            .on_frame(&Tp20CanFrame::new(0x300, [0x91]).unwrap())
+            .unwrap();
+        assert_eq!(step.wait_ms, Some(T_WAIT_MS));
+        assert!(step.outbound.is_empty());
+    }
+    assert_eq!(
+        session.on_frame(&Tp20CanFrame::new(0x300, [0x91]).unwrap()),
+        Err(Tp20Error::RnrLimitExceeded {
+            count: MNTB + 1,
+            max: MNTB,
+        })
+    );
+
+    // Active keep-alive A3 on the negotiated tester TX CAN ID every 1000 ms,
+    // and reply to an incoming channel test without changing state.
+    let mut session = open_ready_session(&rows);
+    assert_eq!(session.poll_keepalive(T_CT_AKTIV_MS - 1).unwrap(), None);
+    let keepalive = session
+        .poll_keepalive(1)
+        .unwrap()
+        .expect("keep-alive due at 1000 ms");
+    assert_eq!(keepalive.can_id, 0x740);
+    assert_eq!(keepalive.data, vec![0xA3]);
+    let step = session
+        .on_frame(&Tp20CanFrame::new(0x300, [0xA3]).unwrap())
+        .unwrap();
+    assert_eq!(step.outbound.len(), 1);
+    assert_eq!(step.outbound[0].can_id, 0x740);
+    assert_eq!(step.outbound[0].data, vec![0xA3]);
+    assert_eq!(session.state(), TesterState::Ready);
 }
 
 #[test]

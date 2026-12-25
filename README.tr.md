@@ -262,10 +262,10 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
                  9 kamu TR kullanım kılavuzu (139 MB / 3.406 sayfa) + 2 OCR şema; temiz-checkout CI güvenli
 ✅ Goal tur 2    PSA-RE diag 20.513 kayıt + buses 2.943 frame/27.664 sinyal + topoloji 675 node/118 araç; Caruspex tools
                  79/109/24 CSV; ODX VEHICLE-INFO-SPEC (VW36X); Subaru DIT GPL-3.0 seçmeli import (59 dosya, 5 profil, 1.216 DTC,
-                 3 DBC/77 mesaj/460 sinyal); VW TP2.0 codec + 9 birim/4 vektör testi; Windows J2534 mock DLL + 166 kontrol Linux host
+                 3 DBC/77 mesaj/460 sinyal); VW TP2.0 codec + 12 birim/5 vektör testi (MNTC/MNT retry, RNR T_WAIT/MNTB, A3 keep-alive); Windows J2534 mock DLL + 166 kontrol Linux host
                  self-test + CI smoke, 04.04 FFI ABI düzeltmesi; unified SQLite 204,7 MiB/203.163 satır; cross 82/82
-✅ Kalite        TDD, son yeşil commit'te 814 core + 31 proptest_fuzz + 77 CLI + 4 tp20_vectors + 3 real_trace + 1 odx_local_file
-                 + 1 local_dtc = 931 geçen test (+1 ignored), Linux + Windows CI, çevrimdışı test/build
+✅ Kalite        TDD, son yeşil commit'te 817 core + 31 proptest_fuzz + 77 CLI + 5 tp20_vectors + 3 real_trace + 1 odx_local_file
+                 + 1 local_dtc = 935 geçen test (+1 ignored), Linux + Windows CI, çevrimdışı test/build
 ```
 
 **Henüz bitmeyenler (dürüst liste):**

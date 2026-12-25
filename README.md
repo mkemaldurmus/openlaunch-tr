@@ -288,9 +288,9 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
                  9 public TR owner's manuals (139 MB / 3,406 pages) + 2 OCR schematics; clean-checkout CI safe
 ✅ Goal round 2    PSA-RE diag 20,513 records + buses 2,943 frames/27,664 signals + topology 675 nodes/118 cars; Caruspex tools
                  79/109/24 CSV; ODX VEHICLE-INFO-SPEC (VW36X); Subaru DIT GPL-3.0 selective import (59 files, 5 profiles, 1,216 DTCs,
-                 3 DBC/77 msgs/460 signals); VW TP2.0 codec + 9 unit/4 vector tests; Windows J2534 mock DLL + 166-check Linux host
+                 3 DBC/77 msgs/460 signals); VW TP2.0 codec + 12 unit/5 vector tests (MNTC/MNT retry, RNR T_WAIT/MNTB, A3 keep-alive); Windows J2534 mock DLL + 166-check Linux host
                  selftest + CI smoke, 04.04 FFI ABI fix; unified SQLite 204.7 MiB/203,163 rows; cross 82/82
-✅ Quality       TDD, 814 core + 31 proptest_fuzz + 77 CLI + 4 tp20_vectors + 3 real_trace + 1 odx_local_file + 1 local_dtc = 931 passed
+✅ Quality       TDD, 817 core + 31 proptest_fuzz + 77 CLI + 5 tp20_vectors + 3 real_trace + 1 odx_local_file + 1 local_dtc = 935 passed
                  (+1 ignored) at last green commit, Linux + Windows CI, offline tests/build
 ```
 
