@@ -1,4 +1,4 @@
-//! Caruspex ECU address CSV parser (read-only local corpus).
+//! Caruspex ECU address and DTC-tool CSV parsers (read-only local corpus).
 //!
 //! Parses the Caruspex ECU address tables found under the local `data/`
 //! mirror (65 CSV files across `data/{global,ev,ford,gm,rising,stellantis,
@@ -6,6 +6,12 @@
 //! plus `data/ev/caruspex/*-ecus.csv` and the mirrored
 //! `data/global/sensei-caruspex/data/ecus` copies) and exposes a
 //! deterministic catalog with lookup and summary helpers.
+//!
+//! It also parses the three deferred DTC-tool tables under
+//! `data/global/sensei-caruspex/tools/dtc/` (`scopes.csv` model-line ranges,
+//! `unconfirmed.csv` unsourced codes, `variants.csv` model-specific notes)
+//! into [`CaruspexToolsCatalog`] with comment/provenance preservation,
+//! lookup and search helpers.
 //!
 //! Supported CSV shape (header after optional `#` comment lines, optional
 //! UTF-8 BOM, comma-separated RFC 4180 quoting with commas/quotes/newlines):
@@ -786,6 +792,716 @@ pub fn to_json_string(row: &CaruspexEcu) -> String {
     json::stringify(&row.to_json())
 }
 
+/// Relative directory of the deferred Caruspex DTC-tool CSVs under `data/`.
+pub const CARUSPEX_TOOLS_DIR: &str = "global/sensei-caruspex/tools/dtc";
+
+/// One `scopes.csv` row: a run of codes documented only for some model lines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CaruspexScope {
+    /// Provenance CSV path (relative when loaded through [`load_caruspex_tools`]).
+    pub source: String,
+    pub family: String,
+    pub first: String,
+    pub last: String,
+    pub count: u32,
+    /// Model names exactly as the sources write them (not translated).
+    pub cars: String,
+}
+
+impl CaruspexScope {
+    /// True when `code` lies inside the inclusive `[first, last]` range.
+    pub fn contains_code(&self, code: &str) -> bool {
+        let wanted = code.trim().to_ascii_uppercase();
+        !wanted.is_empty() && self.first <= wanted && wanted <= self.last
+    }
+
+    /// Deterministic JSON object for this scope row.
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("source".into(), Json::String(self.source.clone())),
+            ("family".into(), Json::String(self.family.clone())),
+            ("first".into(), Json::String(self.first.clone())),
+            ("last".into(), Json::String(self.last.clone())),
+            ("count".into(), Json::Number(self.count as f64)),
+            ("cars".into(), Json::String(self.cars.clone())),
+            ("vehicle_verified".into(), Json::Bool(VEHICLE_VERIFIED)),
+        ])
+    }
+}
+
+/// One `unconfirmed.csv` row: a written-out code with no source found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CaruspexUnconfirmed {
+    pub source: String,
+    pub family: String,
+    pub code: String,
+}
+
+impl CaruspexUnconfirmed {
+    /// Deterministic JSON object for this unconfirmed row.
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("source".into(), Json::String(self.source.clone())),
+            ("family".into(), Json::String(self.family.clone())),
+            ("code".into(), Json::String(self.code.clone())),
+            ("vehicle_verified".into(), Json::Bool(VEHICLE_VERIFIED)),
+        ])
+    }
+}
+
+/// One `variants.csv` row: model-specific meaning notes with source refs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CaruspexVariantNote {
+    pub source: String,
+    pub family: String,
+    pub code: String,
+    pub note_de: String,
+    pub note_en: String,
+    /// Comma-separated reference ids split and trimmed (`11035909`, ...).
+    pub source_refs: Vec<String>,
+}
+
+impl CaruspexVariantNote {
+    /// Deterministic JSON object for this variant note row.
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("source".into(), Json::String(self.source.clone())),
+            ("family".into(), Json::String(self.family.clone())),
+            ("code".into(), Json::String(self.code.clone())),
+            ("note_de".into(), Json::String(self.note_de.clone())),
+            ("note_en".into(), Json::String(self.note_en.clone())),
+            (
+                "source_refs".into(),
+                Json::Array(
+                    self.source_refs
+                        .iter()
+                        .cloned()
+                        .map(Json::String)
+                        .collect(),
+                ),
+            ),
+            ("vehicle_verified".into(), Json::Bool(VEHICLE_VERIFIED)),
+        ])
+    }
+}
+
+/// Leading/interleaved `#` comment lines from the three tool CSVs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CaruspexToolsComments {
+    pub scopes: Vec<String>,
+    pub unconfirmed: Vec<String>,
+    pub variants: Vec<String>,
+}
+
+fn collect_csv_comments(input: &str) -> Vec<String> {
+    let text = input.strip_prefix('\u{feff}').unwrap_or(input);
+    let mut out = Vec::new();
+    let mut in_quotes = false;
+    for raw in text.split_inclusive('\n') {
+        let content = raw.trim_end_matches(['\r', '\n']);
+        if !in_quotes {
+            let trimmed = content.trim();
+            if trimmed.starts_with('#') {
+                out.push(trimmed.to_string());
+                continue;
+            }
+        }
+        let mut chars = content.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if in_quotes {
+                if ch == '"' {
+                    if chars.peek() == Some(&'"') {
+                        chars.next();
+                    } else {
+                        in_quotes = false;
+                    }
+                }
+            } else if ch == '"' {
+                in_quotes = true;
+            }
+        }
+    }
+    out
+}
+
+fn normalize_tool_family(raw: &str, line: usize) -> Result<String> {
+    let family = normalize_required(raw, "family", line)?;
+    Ok(family.to_ascii_uppercase())
+}
+
+fn normalize_tool_code(raw: &str, column: &str, line: usize) -> Result<String> {
+    let value = normalize_required(raw, column, line)?;
+    let code = value.to_ascii_uppercase();
+    if !(3..=8).contains(&code.len()) || !code.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(Error::Protocol(format!(
+            "csv line {line}: invalid {column} code '{value}' (expected 3-8 alphanumeric characters)"
+        )));
+    }
+    Ok(code)
+}
+
+fn parse_tool_csv_records(
+    input: &str,
+    expected_fields: usize,
+    file_label: &str,
+) -> Result<Vec<CsvRecord>> {
+    let records = parse_csv_records(input, ';')?;
+    for record in &records {
+        if record.fields.len() != expected_fields {
+            return Err(Error::Protocol(format!(
+                "{file_label} line {}: expected {expected_fields} ';'-separated fields, got {}",
+                record.line,
+                record.fields.len()
+            )));
+        }
+    }
+    Ok(records)
+}
+
+/// Parse one `scopes.csv` text. Returned rows have an empty `source`.
+pub fn parse_caruspex_scopes_csv(input: &str) -> Result<Vec<CaruspexScope>> {
+    parse_caruspex_scopes_csv_source(input, "")
+}
+
+/// Parse one `scopes.csv` text and attach `source` to every row.
+pub fn parse_caruspex_scopes_csv_source(
+    input: &str,
+    source: &str,
+) -> Result<Vec<CaruspexScope>> {
+    let records = parse_tool_csv_records(input, 5, "scopes.csv")?;
+    let mut entries = Vec::with_capacity(records.len());
+    for record in records {
+        let line = record.line;
+        let family = normalize_tool_family(&record.fields[0], line)?;
+        let first = normalize_tool_code(&record.fields[1], "first", line)?;
+        let last = normalize_tool_code(&record.fields[2], "last", line)?;
+        if first > last {
+            return Err(Error::Protocol(format!(
+                "scopes.csv line {line}: first code '{first}' is after last code '{last}'"
+            )));
+        }
+        let count_raw = normalize_required(&record.fields[3], "count", line)?;
+        let count = count_raw.parse::<u32>().map_err(|_| {
+            Error::Protocol(format!(
+                "scopes.csv line {line}: invalid count '{count_raw}' (expected non-negative integer)"
+            ))
+        })?;
+        let cars = normalize_required(&record.fields[4], "cars", line)?;
+        entries.push(CaruspexScope {
+            source: source.to_string(),
+            family,
+            first,
+            last,
+            count,
+            cars,
+        });
+    }
+    Ok(entries)
+}
+
+/// Parse one `unconfirmed.csv` text. Returned rows have an empty `source`.
+pub fn parse_caruspex_unconfirmed_csv(input: &str) -> Result<Vec<CaruspexUnconfirmed>> {
+    parse_caruspex_unconfirmed_csv_source(input, "")
+}
+
+/// Parse one `unconfirmed.csv` text and attach `source` to every row.
+pub fn parse_caruspex_unconfirmed_csv_source(
+    input: &str,
+    source: &str,
+) -> Result<Vec<CaruspexUnconfirmed>> {
+    let records = parse_tool_csv_records(input, 2, "unconfirmed.csv")?;
+    let mut seen = BTreeSet::new();
+    let mut entries = Vec::with_capacity(records.len());
+    for record in records {
+        let line = record.line;
+        let family = normalize_tool_family(&record.fields[0], line)?;
+        let code = normalize_tool_code(&record.fields[1], "code", line)?;
+        if !seen.insert((family.clone(), code.clone())) {
+            return Err(Error::Protocol(format!(
+                "unconfirmed.csv line {line}: duplicate {family} {code}"
+            )));
+        }
+        entries.push(CaruspexUnconfirmed {
+            source: source.to_string(),
+            family,
+            code,
+        });
+    }
+    Ok(entries)
+}
+
+/// Parse one `variants.csv` text. Returned rows have an empty `source`.
+pub fn parse_caruspex_variants_csv(input: &str) -> Result<Vec<CaruspexVariantNote>> {
+    parse_caruspex_variants_csv_source(input, "")
+}
+
+/// Parse one `variants.csv` text and attach `source` to every row.
+pub fn parse_caruspex_variants_csv_source(
+    input: &str,
+    source: &str,
+) -> Result<Vec<CaruspexVariantNote>> {
+    let records = parse_tool_csv_records(input, 5, "variants.csv")?;
+    let mut seen = BTreeSet::new();
+    let mut entries = Vec::with_capacity(records.len());
+    for record in records {
+        let line = record.line;
+        let family = normalize_tool_family(&record.fields[0], line)?;
+        let code = normalize_tool_code(&record.fields[1], "code", line)?;
+        let note_de = normalize_required(&record.fields[2], "note_de", line)?;
+        let note_en = normalize_required(&record.fields[3], "note_en", line)?;
+        let refs_raw = normalize_required(&record.fields[4], "source", line)?;
+        let mut source_refs = Vec::new();
+        for part in refs_raw.split(',') {
+            let reference = part.trim();
+            if reference.is_empty() {
+                return Err(Error::Protocol(format!(
+                    "variants.csv line {line}: empty source reference"
+                )));
+            }
+            source_refs.push(reference.to_string());
+        }
+        if source_refs.len() < 2 {
+            return Err(Error::Protocol(format!(
+                "variants.csv line {line}: a variant note needs at least two source references"
+            )));
+        }
+        if !seen.insert((family.clone(), code.clone())) {
+            return Err(Error::Protocol(format!(
+                "variants.csv line {line}: duplicate {family} {code}"
+            )));
+        }
+        entries.push(CaruspexVariantNote {
+            source: source.to_string(),
+            family,
+            code,
+            note_de,
+            note_en,
+            source_refs,
+        });
+    }
+    Ok(entries)
+}
+
+/// Result of [`CaruspexToolsCatalog::lookup`] for one family + code.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CaruspexToolsLookup<'a> {
+    pub scopes: Vec<&'a CaruspexScope>,
+    pub unconfirmed: Option<&'a CaruspexUnconfirmed>,
+    pub variant: Option<&'a CaruspexVariantNote>,
+}
+
+/// One free-text search hit across the three Caruspex tool tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaruspexToolsHit<'a> {
+    Scope(&'a CaruspexScope),
+    Unconfirmed(&'a CaruspexUnconfirmed),
+    Variant(&'a CaruspexVariantNote),
+}
+
+impl CaruspexToolsHit<'_> {
+    /// Table label (`scope`, `unconfirmed` or `variant`).
+    pub fn category(&self) -> &'static str {
+        match self {
+            Self::Scope(_) => "scope",
+            Self::Unconfirmed(_) => "unconfirmed",
+            Self::Variant(_) => "variant",
+        }
+    }
+
+    /// Deterministic JSON object for this hit (`category` + row fields).
+    pub fn to_json(&self) -> Json {
+        let (category, row) = match self {
+            Self::Scope(scope) => ("scope", scope.to_json()),
+            Self::Unconfirmed(entry) => ("unconfirmed", entry.to_json()),
+            Self::Variant(entry) => ("variant", entry.to_json()),
+        };
+        let mut fields = vec![(
+            "category".to_string(),
+            Json::String(category.to_string()),
+        )];
+        if let Json::Object(row_fields) = row {
+            fields.extend(row_fields);
+        }
+        Json::Object(fields)
+    }
+}
+
+/// Catalog over `scopes.csv`, `unconfirmed.csv` and `variants.csv`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CaruspexToolsCatalog {
+    pub scopes: Vec<CaruspexScope>,
+    pub unconfirmed: Vec<CaruspexUnconfirmed>,
+    pub variants: Vec<CaruspexVariantNote>,
+    pub comments: CaruspexToolsComments,
+}
+
+impl CaruspexToolsCatalog {
+    /// Build a deterministic catalog from parsed rows (comments empty).
+    pub fn from_parts(
+        mut scopes: Vec<CaruspexScope>,
+        mut unconfirmed: Vec<CaruspexUnconfirmed>,
+        mut variants: Vec<CaruspexVariantNote>,
+    ) -> Self {
+        scopes.sort_by(|a, b| {
+            a.family
+                .cmp(&b.family)
+                .then_with(|| a.first.cmp(&b.first))
+                .then_with(|| a.last.cmp(&b.last))
+                .then_with(|| a.source.cmp(&b.source))
+        });
+        unconfirmed.sort_by(|a, b| {
+            a.family
+                .cmp(&b.family)
+                .then_with(|| a.code.cmp(&b.code))
+                .then_with(|| a.source.cmp(&b.source))
+        });
+        variants.sort_by(|a, b| {
+            a.family
+                .cmp(&b.family)
+                .then_with(|| a.code.cmp(&b.code))
+                .then_with(|| a.source.cmp(&b.source))
+        });
+        Self {
+            scopes,
+            unconfirmed,
+            variants,
+            comments: CaruspexToolsComments::default(),
+        }
+    }
+
+    /// Number of scope rows.
+    pub fn scopes_len(&self) -> usize {
+        self.scopes.len()
+    }
+
+    /// Number of unconfirmed-code rows.
+    pub fn unconfirmed_len(&self) -> usize {
+        self.unconfirmed.len()
+    }
+
+    /// Number of variant-note rows.
+    pub fn variants_len(&self) -> usize {
+        self.variants.len()
+    }
+
+    /// Total rows across the three tables.
+    pub fn len(&self) -> usize {
+        self.scopes.len() + self.unconfirmed.len() + self.variants.len()
+    }
+
+    /// True when all three tables are empty.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Distinct CSV source paths across all rows, sorted.
+    pub fn sources(&self) -> Vec<&str> {
+        self.scopes
+            .iter()
+            .map(|row| row.source.as_str())
+            .chain(self.unconfirmed.iter().map(|row| row.source.as_str()))
+            .chain(self.variants.iter().map(|row| row.source.as_str()))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    /// Scope runs for one family (case-insensitive).
+    pub fn scopes_for_family(&self, family: &str) -> Vec<&CaruspexScope> {
+        let wanted = family.trim();
+        if wanted.is_empty() {
+            return Vec::new();
+        }
+        self.scopes
+            .iter()
+            .filter(|scope| scope.family.eq_ignore_ascii_case(wanted))
+            .collect()
+    }
+
+    /// Unconfirmed codes for one family (case-insensitive).
+    pub fn unconfirmed_for_family(&self, family: &str) -> Vec<&CaruspexUnconfirmed> {
+        let wanted = family.trim();
+        if wanted.is_empty() {
+            return Vec::new();
+        }
+        self.unconfirmed
+            .iter()
+            .filter(|entry| entry.family.eq_ignore_ascii_case(wanted))
+            .collect()
+    }
+
+    /// Variant notes for one family (case-insensitive).
+    pub fn variants_for_family(&self, family: &str) -> Vec<&CaruspexVariantNote> {
+        let wanted = family.trim();
+        if wanted.is_empty() {
+            return Vec::new();
+        }
+        self.variants
+            .iter()
+            .filter(|entry| entry.family.eq_ignore_ascii_case(wanted))
+            .collect()
+    }
+
+    /// Find the variant note for one family + code (case-insensitive).
+    pub fn variant_note(&self, family: &str, code: &str) -> Option<&CaruspexVariantNote> {
+        let family = family.trim();
+        let code = code.trim();
+        if family.is_empty() || code.is_empty() {
+            return None;
+        }
+        self.variants.iter().find(|entry| {
+            entry.family.eq_ignore_ascii_case(family) && entry.code.eq_ignore_ascii_case(code)
+        })
+    }
+
+    /// True when the family + code is listed in `unconfirmed.csv`.
+    pub fn is_unconfirmed(&self, family: &str, code: &str) -> bool {
+        self.lookup(family, code).unconfirmed.is_some()
+    }
+
+    /// Combined lookup for one family + code: matching inclusive scope runs,
+    /// the unconfirmed entry and the variant note (all case-insensitive).
+    pub fn lookup(&self, family: &str, code: &str) -> CaruspexToolsLookup<'_> {
+        let family_trimmed = family.trim();
+        let code_trimmed = code.trim();
+        if family_trimmed.is_empty() || code_trimmed.is_empty() {
+            return CaruspexToolsLookup::default();
+        }
+        let wanted_code = code_trimmed.to_ascii_uppercase();
+        let scopes = self
+            .scopes
+            .iter()
+            .filter(|scope| {
+                scope.family.eq_ignore_ascii_case(family_trimmed)
+                    && scope.contains_code(&wanted_code)
+            })
+            .collect();
+        let unconfirmed = self.unconfirmed.iter().find(|entry| {
+            entry.family.eq_ignore_ascii_case(family_trimmed)
+                && entry.code.eq_ignore_ascii_case(code_trimmed)
+        });
+        let variant = self.variant_note(family_trimmed, code_trimmed);
+        CaruspexToolsLookup {
+            scopes,
+            unconfirmed,
+            variant,
+        }
+    }
+
+    /// Free-text search across all three tables. All whitespace-separated
+    /// query tokens must match one row; results are returned in deterministic
+    /// order (scopes, unconfirmed, variants; each sorted by family/code).
+    pub fn search(&self, query: &str, limit: usize) -> Vec<CaruspexToolsHit<'_>> {
+        let tokens: Vec<String> = query
+            .split_whitespace()
+            .map(|token| token.to_ascii_lowercase())
+            .collect();
+        if tokens.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        let matches = |haystack: &str| {
+            let haystack = haystack.to_ascii_lowercase();
+            tokens.iter().all(|token| haystack.contains(token))
+        };
+        let mut out = Vec::new();
+        for scope in &self.scopes {
+            if out.len() >= limit {
+                return out;
+            }
+            let haystack = format!(
+                "{} {} {} {} {} {}",
+                scope.source, scope.family, scope.first, scope.last, scope.count, scope.cars
+            );
+            if matches(&haystack) {
+                out.push(CaruspexToolsHit::Scope(scope));
+            }
+        }
+        for entry in &self.unconfirmed {
+            if out.len() >= limit {
+                return out;
+            }
+            let haystack = format!(
+                "{} {} {}",
+                entry.source, entry.family, entry.code
+            );
+            if matches(&haystack) {
+                out.push(CaruspexToolsHit::Unconfirmed(entry));
+            }
+        }
+        for entry in &self.variants {
+            if out.len() >= limit {
+                return out;
+            }
+            let haystack = format!(
+                "{} {} {} {} {} {}",
+                entry.source,
+                entry.family,
+                entry.code,
+                entry.note_de,
+                entry.note_en,
+                entry.source_refs.join(",")
+            );
+            if matches(&haystack) {
+                out.push(CaruspexToolsHit::Variant(entry));
+            }
+        }
+        out
+    }
+
+    /// Deterministic summary JSON (counts, family maps, provenance/comments).
+    pub fn summary_json(&self) -> Json {
+        let count_by_family = |families: &mut dyn Iterator<Item = &str>| {
+            let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+            for family in families {
+                *counts.entry(family.to_string()).or_insert(0) += 1;
+            }
+            Json::Object(
+                counts
+                    .into_iter()
+                    .map(|(family, count)| (family, Json::Number(count as f64)))
+                    .collect(),
+            )
+        };
+        let mut scope_families_iter = self.scopes.iter().map(|row| row.family.as_str());
+        let scope_families = count_by_family(&mut scope_families_iter);
+        let mut unconfirmed_families_iter =
+            self.unconfirmed.iter().map(|row| row.family.as_str());
+        let unconfirmed_families = count_by_family(&mut unconfirmed_families_iter);
+        let mut variant_families_iter = self.variants.iter().map(|row| row.family.as_str());
+        let variant_families = count_by_family(&mut variant_families_iter);
+        let sources = Json::Array(
+            self.sources()
+                .into_iter()
+                .map(|source| Json::String(source.to_string()))
+                .collect(),
+        );
+        Json::Object(vec![
+            (
+                "files".into(),
+                Json::Number(self.sources().len() as f64),
+            ),
+            ("scopes".into(), Json::Number(self.scopes.len() as f64)),
+            (
+                "unconfirmed".into(),
+                Json::Number(self.unconfirmed.len() as f64),
+            ),
+            (
+                "variants".into(),
+                Json::Number(self.variants.len() as f64),
+            ),
+            ("scope_families".into(), scope_families),
+            ("unconfirmed_families".into(), unconfirmed_families),
+            ("variant_families".into(), variant_families),
+            ("sources".into(), sources),
+            (
+                "comment_lines".into(),
+                Json::Object(vec![
+                    (
+                        "scopes".into(),
+                        Json::Number(self.comments.scopes.len() as f64),
+                    ),
+                    (
+                        "unconfirmed".into(),
+                        Json::Number(self.comments.unconfirmed.len() as f64),
+                    ),
+                    (
+                        "variants".into(),
+                        Json::Number(self.comments.variants.len() as f64),
+                    ),
+                ]),
+            ),
+            ("vehicle_verified".into(), Json::Bool(VEHICLE_VERIFIED)),
+            ("read_only".into(), Json::Bool(true)),
+        ])
+    }
+}
+
+fn resolve_caruspex_tools(data_root: &str) -> Option<(PathBuf, String)> {
+    let root = Path::new(data_root);
+    let nested = root.join(CARUSPEX_TOOLS_DIR);
+    if nested.is_dir() {
+        return Some((nested, CARUSPEX_TOOLS_DIR.to_string()));
+    }
+    if root.is_dir()
+        && ["scopes.csv", "unconfirmed.csv", "variants.csv"]
+            .iter()
+            .any(|name| root.join(name).is_file())
+    {
+        return Some((root.to_path_buf(), String::new()));
+    }
+    None
+}
+
+fn source_label(prefix: &str, file_name: &str) -> String {
+    if prefix.is_empty() {
+        file_name.to_string()
+    } else {
+        format!("{prefix}/{file_name}")
+    }
+}
+
+fn load_caruspex_tools_from_dir(dir: &Path, prefix: &str) -> Result<CaruspexToolsCatalog> {
+    let scopes_path = dir.join("scopes.csv");
+    let unconfirmed_path = dir.join("unconfirmed.csv");
+    let variants_path = dir.join("variants.csv");
+    let scopes_source = source_label(prefix, "scopes.csv");
+    let unconfirmed_source = source_label(prefix, "unconfirmed.csv");
+    let variants_source = source_label(prefix, "variants.csv");
+
+    let scopes_text = decode_text(&scopes_path)?;
+    let unconfirmed_text = decode_text(&unconfirmed_path)?;
+    let variants_text = decode_text(&variants_path)?;
+
+    let scopes = parse_caruspex_scopes_csv_source(&scopes_text, &scopes_source)
+        .map_err(|err| match err {
+            Error::Protocol(msg) => Error::Protocol(format!("{scopes_source}: {msg}")),
+            other => other,
+        })?;
+    let unconfirmed = parse_caruspex_unconfirmed_csv_source(
+        &unconfirmed_text,
+        &unconfirmed_source,
+    )
+    .map_err(|err| match err {
+        Error::Protocol(msg) => Error::Protocol(format!("{unconfirmed_source}: {msg}")),
+        other => other,
+    })?;
+    let variants = parse_caruspex_variants_csv_source(&variants_text, &variants_source)
+        .map_err(|err| match err {
+            Error::Protocol(msg) => Error::Protocol(format!("{variants_source}: {msg}")),
+            other => other,
+        })?;
+    let mut catalog = CaruspexToolsCatalog::from_parts(scopes, unconfirmed, variants);
+    catalog.comments = CaruspexToolsComments {
+        scopes: collect_csv_comments(&scopes_text),
+        unconfirmed: collect_csv_comments(&unconfirmed_text),
+        variants: collect_csv_comments(&variants_text),
+    };
+    Ok(catalog)
+}
+
+/// Load `scopes.csv`, `unconfirmed.csv` and `variants.csv` under
+/// `<data_root>/global/sensei-caruspex/tools/dtc/` (or directly from a
+/// directory containing the three CSVs).
+pub fn load_caruspex_tools(data_root: &str) -> Result<CaruspexToolsCatalog> {
+    let (dir, prefix) = resolve_caruspex_tools(data_root).ok_or_else(|| {
+        Error::Io(format!(
+            "caruspex tools CSV directory not found under {data_root}"
+        ))
+    })?;
+    load_caruspex_tools_from_dir(&dir, &prefix)
+}
+
+/// Like [`load_caruspex_tools`], but returns `Ok(None)` when the tools CSV
+/// directory is absent (clean checkout without gitignored `data/`).
+pub fn load_caruspex_tools_if_present(
+    data_root: &str,
+) -> Result<Option<CaruspexToolsCatalog>> {
+    match resolve_caruspex_tools(data_root) {
+        None => Ok(None),
+        Some((dir, prefix)) => load_caruspex_tools_from_dir(&dir, &prefix).map(Some),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1097,6 +1813,456 @@ MG,body,740,748,11,Bordnetz,Body control,OVMS,,yes\n",
         // Deterministic repeat load.
         let again =
             load_caruspex_ecus(&root.to_string_lossy()).expect("reload real caruspex ECUs");
+        assert_eq!(catalog, again);
+    }
+
+    const SCOPES_FIXTURE: &str = "\
+# Scopes comment one
+# scopes comment two
+MITSUBISHI;B102A;B107B;5;Outlander PHEV 2025
+SUZUKI;P1382;P1382;1;Verona 2005
+";
+
+    const UNCONFIRMED_FIXTURE: &str = "\
+# Unconfirmed comment
+VAG;P1102
+FORD;C1234
+";
+
+    const VARIANTS_FIXTURE: &str = r#"# Variant comment
+PORSCHE;P17D0;so beim Macan 95B;so on the Macan 95B;11035909,10120619
+TOYOTA;P1400;"so bei Camry; RAV4 mit ""Zitat""";"so on the Camry; RAV4";11010071,GM-Toyota_Prizm_Vibe
+"#;
+
+    #[test]
+    fn parses_tool_csvs_with_comments_quotes_and_normalization() {
+        let scopes =
+            parse_caruspex_scopes_csv_source(SCOPES_FIXTURE, "tools/scopes.csv").unwrap();
+        assert_eq!(scopes.len(), 2);
+        assert_eq!(scopes[0].source, "tools/scopes.csv");
+        assert_eq!(scopes[0].family, "MITSUBISHI");
+        assert_eq!(scopes[0].first, "B102A");
+        assert_eq!(scopes[0].last, "B107B");
+        assert_eq!(scopes[0].count, 5);
+        assert_eq!(scopes[0].cars, "Outlander PHEV 2025");
+        assert!(scopes[0].contains_code("b1040"));
+        assert!(!scopes[0].contains_code("B107C"));
+        assert!(parse_caruspex_scopes_csv(SCOPES_FIXTURE).unwrap()[0]
+            .source
+            .is_empty());
+        let lower = parse_caruspex_scopes_csv("mitsubishi;b102a;b107b;2;Cars\n").unwrap();
+        assert_eq!(lower[0].family, "MITSUBISHI");
+        assert_eq!(lower[0].first, "B102A");
+        assert_eq!(lower[0].last, "B107B");
+
+        let unconfirmed =
+            parse_caruspex_unconfirmed_csv_source(UNCONFIRMED_FIXTURE, "tools/unconfirmed.csv")
+                .unwrap();
+        assert_eq!(unconfirmed.len(), 2);
+        assert_eq!(unconfirmed[0].source, "tools/unconfirmed.csv");
+        assert_eq!(unconfirmed[0].family, "VAG");
+        assert_eq!(unconfirmed[0].code, "P1102");
+        assert_eq!(unconfirmed[1].family, "FORD");
+        assert!(parse_caruspex_unconfirmed_csv("vag;p1102\n")
+            .unwrap()
+            .iter()
+            .all(|row| row.family == "VAG" && row.code == "P1102"));
+
+        let variants =
+            parse_caruspex_variants_csv_source(VARIANTS_FIXTURE, "tools/variants.csv").unwrap();
+        assert_eq!(variants.len(), 2);
+        assert_eq!(variants[0].source, "tools/variants.csv");
+        assert_eq!(variants[0].family, "PORSCHE");
+        assert_eq!(variants[0].code, "P17D0");
+        assert_eq!(variants[0].note_de, "so beim Macan 95B");
+        assert_eq!(variants[0].note_en, "so on the Macan 95B");
+        assert_eq!(variants[0].source_refs, vec!["11035909", "10120619"]);
+        assert_eq!(variants[1].family, "TOYOTA");
+        assert_eq!(variants[1].note_de, "so bei Camry; RAV4 mit \"Zitat\"");
+        assert_eq!(variants[1].note_en, "so on the Camry; RAV4");
+        assert_eq!(
+            variants[1].source_refs,
+            vec!["11010071", "GM-Toyota_Prizm_Vibe"]
+        );
+        assert!(parse_caruspex_variants_csv(VARIANTS_FIXTURE).unwrap()[0]
+            .source
+            .is_empty());
+
+        // Comment extraction keeps the top `#` lines of each table.
+        let comments = collect_csv_comments(SCOPES_FIXTURE);
+        assert_eq!(comments.len(), 2);
+        assert_eq!(comments[0], "# Scopes comment one");
+        assert_eq!(
+            collect_csv_comments(UNCONFIRMED_FIXTURE),
+            vec!["# Unconfirmed comment"]
+        );
+        assert_eq!(
+            collect_csv_comments(VARIANTS_FIXTURE),
+            vec!["# Variant comment"]
+        );
+        assert!(collect_csv_comments("VAG;P1102\n").is_empty());
+    }
+
+    #[test]
+    fn rejects_malformed_tool_csv_rows() {
+        // Empty/comment-only inputs parse to an empty table.
+        assert!(parse_caruspex_scopes_csv("# only comment\n").unwrap().is_empty());
+        assert!(parse_caruspex_unconfirmed_csv("").unwrap().is_empty());
+        assert!(parse_caruspex_variants_csv("# only comment\n").unwrap().is_empty());
+
+        // scopes.csv: field count, family, codes, range, count, cars.
+        assert!(parse_caruspex_scopes_csv("MITSUBISHI;B102A;B107B;5\n").is_err());
+        assert!(parse_caruspex_scopes_csv(";B102A;B107B;5;Cars\n").is_err());
+        assert!(parse_caruspex_scopes_csv("MITSUBISHI;B102A;B107B;five;Cars\n").is_err());
+        assert!(parse_caruspex_scopes_csv("MITSUBISHI;B102A;B107B;-1;Cars\n").is_err());
+        assert!(parse_caruspex_scopes_csv("MITSUBISHI;B107B;B102A;1;Cars\n").is_err());
+        assert!(parse_caruspex_scopes_csv("MITSUBISHI;B-01;B107B;1;Cars\n").is_err());
+        assert!(parse_caruspex_scopes_csv("MITSUBISHI;BA;B107B;1;Cars\n").is_err());
+        assert!(parse_caruspex_scopes_csv("MITSUBISHI;B102A;B107B;1;\n").is_err());
+        assert!(parse_caruspex_scopes_csv("MITSUBISHI;B102A;B107B;1;Cars;extra\n").is_err());
+
+        // unconfirmed.csv: field count, codes, duplicates.
+        assert!(parse_caruspex_unconfirmed_csv("VAG\n").is_err());
+        assert!(parse_caruspex_unconfirmed_csv("VAG;P1102;extra\n").is_err());
+        assert!(parse_caruspex_unconfirmed_csv(";P1102\n").is_err());
+        assert!(parse_caruspex_unconfirmed_csv("VAG;\n").is_err());
+        assert!(parse_caruspex_unconfirmed_csv("VAG;P-1102\n").is_err());
+        assert!(parse_caruspex_unconfirmed_csv("VAG;P1102\nvag;p1102\n").is_err());
+
+        // variants.csv: field count, notes, references, duplicates, quotes.
+        assert!(parse_caruspex_variants_csv(
+            "PORSCHE;P17D0;de;en\n"
+        )
+        .is_err());
+        assert!(parse_caruspex_variants_csv(
+            "PORSCHE;P17D0;;en;1,2\n"
+        )
+        .is_err());
+        assert!(parse_caruspex_variants_csv(
+            "PORSCHE;P17D0;de;;1,2\n"
+        )
+        .is_err());
+        assert!(parse_caruspex_variants_csv(
+            "PORSCHE;P17D0;de;en;11035909\n"
+        )
+        .is_err());
+        assert!(parse_caruspex_variants_csv(
+            "PORSCHE;P17D0;de;en;11035909,\n"
+        )
+        .is_err());
+        assert!(parse_caruspex_variants_csv(
+            "PORSCHE;P17D0;de;en;11035909,10120619\nPORSCHE;P17D0;de2;en2;1,2\n"
+        )
+        .is_err());
+        assert!(parse_caruspex_variants_csv(
+            "PORSCHE;P17D0;\"unterminated;en;11035909,10120619\n"
+        )
+        .is_err());
+        assert!(parse_caruspex_variants_csv(
+            "PORSCHE;P17D0;de\"stray;en;11035909,10120619\n"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn tools_loader_lookup_search_summary_and_missing_dirs() {
+        let root = temp_root("tools-fixture");
+        let dir = root.join(CARUSPEX_TOOLS_DIR);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("scopes.csv"), SCOPES_FIXTURE).unwrap();
+        fs::write(dir.join("unconfirmed.csv"), UNCONFIRMED_FIXTURE).unwrap();
+        fs::write(dir.join("variants.csv"), VARIANTS_FIXTURE).unwrap();
+        fs::write(dir.join("notes.txt"), "ignored").unwrap();
+
+        let catalog = load_caruspex_tools(&root.to_string_lossy()).unwrap();
+        assert_eq!(catalog.scopes_len(), 2);
+        assert_eq!(catalog.unconfirmed_len(), 2);
+        assert_eq!(catalog.variants_len(), 2);
+        assert_eq!(catalog.len(), 6);
+        assert!(!catalog.is_empty());
+        assert_eq!(
+            catalog.sources(),
+            vec![
+                "global/sensei-caruspex/tools/dtc/scopes.csv",
+                "global/sensei-caruspex/tools/dtc/unconfirmed.csv",
+                "global/sensei-caruspex/tools/dtc/variants.csv",
+            ]
+        );
+        assert_eq!(catalog.scopes[0].family, "MITSUBISHI");
+        assert_eq!(catalog.unconfirmed[0].family, "FORD");
+        assert_eq!(catalog.variants[0].family, "PORSCHE");
+        assert_eq!(catalog.comments.scopes.len(), 2);
+        assert_eq!(catalog.comments.unconfirmed.len(), 1);
+        assert_eq!(catalog.comments.variants.len(), 1);
+
+        let scope_hit = catalog.lookup("mitsubishi", "b1040");
+        assert_eq!(scope_hit.scopes.len(), 1);
+        assert_eq!(scope_hit.scopes[0].last, "B107B");
+        assert!(scope_hit.unconfirmed.is_none());
+        assert!(scope_hit.variant.is_none());
+        assert_eq!(catalog.lookup("MITSUBISHI", "B107B").scopes.len(), 1);
+        assert!(catalog.lookup("MITSUBISHI", "B107C").scopes.is_empty());
+        assert!(catalog.lookup("MITSUBISHI", "B102A").scopes[0].contains_code("b102a"));
+        assert!(catalog.lookup("", "B102A").scopes.is_empty());
+        assert!(catalog.lookup("MITSUBISHI", "").scopes.is_empty());
+
+        let unconfirmed_hit = catalog.lookup("vag", "p1102");
+        assert_eq!(
+            unconfirmed_hit.unconfirmed.map(|row| row.code.as_str()),
+            Some("P1102")
+        );
+        assert!(unconfirmed_hit.scopes.is_empty());
+        assert!(unconfirmed_hit.variant.is_none());
+        assert!(catalog.is_unconfirmed("VAG", "P1102"));
+        assert!(!catalog.is_unconfirmed("VAG", "P9999"));
+
+        let variant_hit = catalog.lookup("Porsche", "p17d0");
+        assert_eq!(
+            variant_hit.variant.map(|row| row.note_en.as_str()),
+            Some("so on the Macan 95B")
+        );
+        assert!(variant_hit.scopes.is_empty());
+        assert!(variant_hit.unconfirmed.is_none());
+        assert_eq!(
+            catalog
+                .variant_note("TOYOTA", "P1400")
+                .unwrap()
+                .note_de,
+            "so bei Camry; RAV4 mit \"Zitat\""
+        );
+        assert!(catalog.variant_note("TOYOTA", "P9999").is_none());
+        assert!(catalog.variant_note("", "P1400").is_none());
+
+        assert_eq!(catalog.scopes_for_family("mitsubishi").len(), 1);
+        assert!(catalog.scopes_for_family("").is_empty());
+        assert_eq!(catalog.unconfirmed_for_family("ford").len(), 1);
+        assert!(catalog.unconfirmed_for_family("").is_empty());
+        assert_eq!(catalog.variants_for_family("toyota").len(), 1);
+        assert!(catalog.variants_for_family("").is_empty());
+
+        let scope_search = catalog.search("outlander phev", 10);
+        assert_eq!(scope_search.len(), 1);
+        assert_eq!(scope_search[0].category(), "scope");
+        match scope_search[0] {
+            CaruspexToolsHit::Scope(scope) => assert_eq!(scope.first, "B102A"),
+            other => panic!("expected scope hit, got {other:?}"),
+        }
+        assert!(json::stringify(&scope_search[0].to_json())
+            .contains("\"category\":\"scope\""));
+
+        let variant_search = catalog.search("camry zitat", 10);
+        assert_eq!(variant_search.len(), 1);
+        assert_eq!(variant_search[0].category(), "variant");
+        match variant_search[0] {
+            CaruspexToolsHit::Variant(note) => assert_eq!(note.code, "P1400"),
+            other => panic!("expected variant hit, got {other:?}"),
+        }
+        let unconfirmed_search = catalog.search("ford c1234", 10);
+        assert_eq!(unconfirmed_search.len(), 1);
+        assert_eq!(unconfirmed_search[0].category(), "unconfirmed");
+        assert_eq!(catalog.search("verona", 10).len(), 1);
+        assert_eq!(catalog.search("macan", 10).len(), 1);
+        assert!(catalog.search("no-such-token", 10).is_empty());
+        assert!(catalog.search("", 10).is_empty());
+        assert!(catalog.search("porsche", 0).is_empty());
+        assert_eq!(catalog.search("20", 1).len(), 1);
+
+        let summary = catalog.summary_json();
+        assert_eq!(summary.get("files").and_then(Json::as_u32), Some(3));
+        assert_eq!(summary.get("scopes").and_then(Json::as_u32), Some(2));
+        assert_eq!(summary.get("unconfirmed").and_then(Json::as_u32), Some(2));
+        assert_eq!(summary.get("variants").and_then(Json::as_u32), Some(2));
+        assert_eq!(summary.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(summary.get("read_only"), Some(&Json::Bool(true)));
+        assert_eq!(
+            summary
+                .get("scope_families")
+                .and_then(|v| v.get("MITSUBISHI"))
+                .and_then(Json::as_u32),
+            Some(1)
+        );
+        assert_eq!(
+            summary
+                .get("unconfirmed_families")
+                .and_then(|v| v.get("VAG"))
+                .and_then(Json::as_u32),
+            Some(1)
+        );
+        assert_eq!(
+            summary
+                .get("comment_lines")
+                .and_then(|v| v.get("scopes"))
+                .and_then(Json::as_u32),
+            Some(2)
+        );
+        assert_eq!(summary.get("sources").and_then(Json::as_array).map(<[Json]>::len), Some(3));
+        assert!(json::stringify(&catalog.scopes[0].to_json())
+            .contains("\"cars\":\"Outlander PHEV 2025\""));
+        assert!(json::stringify(&catalog.variants[0].to_json())
+            .contains("\"source_refs\":[\"11035909\",\"10120619\"]"));
+
+        // Direct tools directory and deterministic repeat load.
+        let direct = load_caruspex_tools(&dir.to_string_lossy()).unwrap();
+        assert_eq!(direct.scopes_len(), 2);
+        assert_eq!(direct.scopes[0].source, "scopes.csv");
+        let again = load_caruspex_tools(&root.to_string_lossy()).unwrap();
+        assert_eq!(catalog, again);
+
+        // Missing directory: optional loader returns None, strict errors.
+        let missing = root.join("missing");
+        let missing_str = missing.to_string_lossy().to_string();
+        assert_eq!(
+            load_caruspex_tools_if_present(&missing_str).unwrap(),
+            None
+        );
+        assert!(matches!(
+            load_caruspex_tools(&missing_str),
+            Err(Error::Io(_))
+        ));
+        let empty = temp_root("tools-empty");
+        assert_eq!(
+            load_caruspex_tools_if_present(&empty.to_string_lossy()).unwrap(),
+            None
+        );
+        assert!(load_caruspex_tools(&empty.to_string_lossy()).is_err());
+
+        // Present tools directory with a missing CSV is an error.
+        let partial = temp_root("tools-partial");
+        let partial_dir = partial.join(CARUSPEX_TOOLS_DIR);
+        fs::create_dir_all(&partial_dir).unwrap();
+        fs::write(partial_dir.join("scopes.csv"), SCOPES_FIXTURE).unwrap();
+        assert!(load_caruspex_tools(&partial.to_string_lossy()).is_err());
+        assert!(load_caruspex_tools_if_present(&partial.to_string_lossy()).is_err());
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&empty);
+        let _ = fs::remove_dir_all(&partial);
+    }
+
+    #[test]
+    fn real_data_smoke_tools_csv_counts_and_samples() {
+        let Some(root) = real_data_root() else {
+            eprintln!("caruspex tools real-data smoke skipped: data/ symlink missing");
+            return;
+        };
+        let root_str = root.to_string_lossy();
+        let catalog = load_caruspex_tools_if_present(&root_str)
+            .expect("load real caruspex tools CSVs")
+            .expect("tools CSV directory present under real data root");
+        assert_eq!(catalog.scopes_len(), 79);
+        assert_eq!(catalog.unconfirmed_len(), 109);
+        assert_eq!(catalog.variants_len(), 24);
+        assert_eq!(catalog.len(), 212);
+        assert_eq!(
+            catalog.sources(),
+            vec![
+                "global/sensei-caruspex/tools/dtc/scopes.csv",
+                "global/sensei-caruspex/tools/dtc/unconfirmed.csv",
+                "global/sensei-caruspex/tools/dtc/variants.csv",
+            ]
+        );
+        assert_eq!(catalog.comments.scopes.len(), 4);
+        assert_eq!(catalog.comments.unconfirmed.len(), 12);
+        assert_eq!(catalog.comments.variants.len(), 5);
+
+        let scope = catalog.lookup("MITSUBISHI", "B102A");
+        assert_eq!(scope.scopes.len(), 1);
+        assert_eq!(scope.scopes[0].first, "B102A");
+        assert_eq!(scope.scopes[0].last, "B107B");
+        assert_eq!(scope.scopes[0].count, 5);
+        assert_eq!(scope.scopes[0].cars, "Outlander PHEV 2025");
+        assert_eq!(catalog.lookup("MITSUBISHI", "B107B").scopes.len(), 1);
+        assert!(catalog.lookup("MITSUBISHI", "B107C").scopes.is_empty());
+        let suzuki = catalog.lookup("SUZUKI", "P1382");
+        assert_eq!(suzuki.scopes.len(), 1);
+        assert_eq!(suzuki.scopes[0].cars, "Verona 2005");
+
+        assert!(catalog.is_unconfirmed("VAG", "P1780"));
+        assert!(catalog.is_unconfirmed("VAG", "P1102"));
+        assert!(!catalog.is_unconfirmed("VAG", "P1101"));
+        let unconfirmed = catalog.lookup("VAG", "P1780");
+        assert_eq!(unconfirmed.unconfirmed.map(|row| row.code.as_str()), Some("P1780"));
+
+        let porsche = catalog
+            .lookup("PORSCHE", "P17D0")
+            .variant
+            .expect("PORSCHE P17D0 variant note");
+        assert_eq!(
+            porsche.note_de,
+            "so beim Macan 95B, beim Panamera 970 der Baujahre 2010 bis 2016 dagegen hydraulische Gangwahl, Systemfehler"
+        );
+        assert!(porsche
+            .note_en
+            .starts_with("so on the Macan 95B, on the Panamera 970"));
+        assert_eq!(porsche.source_refs, vec!["11035909", "10120619"]);
+        let mitsubishi = catalog
+            .lookup("MITSUBISHI", "P1A61")
+            .variant
+            .expect("MITSUBISHI P1A61 variant note");
+        assert!(mitsubishi
+            .note_en
+            .contains("Control unit configuration not completed"));
+        assert_eq!(mitsubishi.source_refs, vec!["10158408", "10246272"]);
+        assert!(catalog.lookup("MITSUBISHI", "B102A").variant.is_none());
+        assert!(catalog.lookup("PORSCHE", "P17D0").scopes.is_empty());
+
+        let outlander = catalog.search("outlander phev", 5);
+        assert_eq!(outlander.len(), 5);
+        assert!(outlander.iter().all(|hit| hit.category() == "scope"));
+        assert_eq!(catalog.search("outlander phev", 1).len(), 1);
+        assert!(catalog
+            .search("p1780", 5)
+            .iter()
+            .any(|hit| hit.category() == "unconfirmed"));
+        assert_eq!(catalog.scopes_for_family("MITSUBISHI").len(), 72);
+        assert_eq!(catalog.unconfirmed_for_family("VAG").len(), 41);
+        assert_eq!(catalog.variants_for_family("MITSUBISHI").len(), 14);
+
+        let summary = catalog.summary_json();
+        assert_eq!(summary.get("files").and_then(Json::as_u32), Some(3));
+        assert_eq!(summary.get("scopes").and_then(Json::as_u32), Some(79));
+        assert_eq!(summary.get("unconfirmed").and_then(Json::as_u32), Some(109));
+        assert_eq!(summary.get("variants").and_then(Json::as_u32), Some(24));
+        assert_eq!(summary.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(summary.get("read_only"), Some(&Json::Bool(true)));
+        assert_eq!(
+            summary
+                .get("scope_families")
+                .and_then(|v| v.get("MITSUBISHI"))
+                .and_then(Json::as_u32),
+            Some(72)
+        );
+        assert_eq!(
+            summary
+                .get("unconfirmed_families")
+                .and_then(|v| v.get("VAG"))
+                .and_then(Json::as_u32),
+            Some(41)
+        );
+        assert_eq!(
+            summary
+                .get("comment_lines")
+                .and_then(|v| v.get("unconfirmed"))
+                .and_then(Json::as_u32),
+            Some(12)
+        );
+        assert_eq!(
+            summary
+                .get("unconfirmed_families")
+                .and_then(Json::as_object)
+                .map_or(0, <[ (String, Json) ]>::len),
+            11
+        );
+        assert_eq!(
+            summary
+                .get("variant_families")
+                .and_then(Json::as_object)
+                .map_or(0, <[ (String, Json) ]>::len),
+            9
+        );
+
+        // Deterministic repeat load.
+        let again = load_caruspex_tools(&root_str).expect("reload real caruspex tools CSVs");
         assert_eq!(catalog, again);
     }
 }
