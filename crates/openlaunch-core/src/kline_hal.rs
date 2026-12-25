@@ -9,8 +9,8 @@
 //!
 //! * **Fast init (KWP2000 / ISO 14230)**: hold the K-Line low for 25 ms
 //!   (TiniL), release it high for 25 ms (TiniH), then send the
-//!   `StartCommunication` request (`0x10 0x81` payload as in
-//!   [`crate::kwp`]) and read/validate the ECU response. Measured low/high
+//!   `StartCommunication` request (`0x81` payload, ISO 14230; positive
+//!   response `0xC1 kb1 kb2`) and read/validate the ECU response. Measured low/high
 //!   durations are checked against 25 ms ± 1 ms.
 //! * **5-baud slow init (KWP1281)**: send the ECU address at 5 baud
 //!   (200 ms per bit, 9 bits: start `0` + 7 data bits LSB-first + stop `1`,
@@ -152,10 +152,12 @@ pub const KWP2000_FAST_INIT_LOW: Duration = Duration::from_millis(25);
 pub const KWP2000_FAST_INIT_HIGH: Duration = Duration::from_millis(25);
 /// Allowed deviation for measured fast-init phases (±1 ms around 25 ms).
 pub const KWP2000_FAST_INIT_TOLERANCE: Duration = Duration::from_millis(1);
-/// StartCommunication request payload used by [`crate::kwp`]: `0x10 0x81`.
-pub const KWP2000_START_COMMUNICATION: [u8; 2] = [0x10, 0x81];
-/// Positive response service id expected from the ECU (StartCommunication).
-pub const KWP2000_START_COMMUNICATION_POSITIVE: u8 = 0x50;
+/// StartCommunication request payload used by [`crate::kwp`]: `0x81`
+/// (ISO 14230-3).
+pub const KWP2000_START_COMMUNICATION: [u8; 1] = [0x81];
+/// Positive response service id expected from the ECU (StartCommunication):
+/// `0xC1` (positive response to `0x81`, with keyword bytes following).
+pub const KWP2000_START_COMMUNICATION_POSITIVE: u8 = 0xC1;
 /// Tester logical address used in the request frame.
 pub const KWP2000_TESTER_ADDRESS: u8 = crate::kwp::TESTER_ADDRESS;
 /// Default ECU logical address used in the request frame.
@@ -872,17 +874,17 @@ mod tests {
     #[test]
     fn fast_init_drives_25ms_low_25ms_high_then_start_communication() {
         let mut clock = SimClock::new();
-        let response = kwp_response(&[0x50, 0x04, 0x86]);
+        let response = kwp_response(&[0xC1, 0x04, 0x86]);
         let mut line = MockLine::with_rx(clock.clone(), &response);
 
         let outcome = fast_init(&mut line, &mut clock).expect("fast init");
         let expected_request =
-            kwp::encode_kwp_frame(kwp::DEFAULT_ECU_ADDRESS, kwp::TESTER_ADDRESS, &[0x10, 0x81])
+            kwp::encode_kwp_frame(kwp::DEFAULT_ECU_ADDRESS, kwp::TESTER_ADDRESS, &[0x81])
                 .unwrap();
 
         assert_eq!(
             expected_request,
-            vec![0x82, 0x33, 0xF1, 0x10, 0x81, 0x37]
+            vec![0x81, 0x33, 0xF1, 0x81, 0x26]
         );
         assert_eq!(outcome.request, expected_request);
         assert_eq!(outcome.request, build_fast_init_request(0x33, 0xF1).unwrap());
@@ -966,7 +968,7 @@ mod tests {
             .all(|(_, e)| matches!(e, Event::SetBreak(_))));
 
         // Non-strict mode still reports the measured mismatch but proceeds.
-        let response = kwp_response(&[0x50, 0x01, 0x8A]);
+        let response = kwp_response(&[0xC1, 0x01, 0x8A]);
         let mut line = MockLine::with_rx(SimClock::new(), &response);
         let mut clock = SimClock::new();
         let lenient = FastInitConfig {
@@ -992,7 +994,7 @@ mod tests {
         // Wrong response address is rejected.
         let mut clock = SimClock::new();
         let wrong_addr =
-            kwp::encode_kwp_frame(kwp::TESTER_ADDRESS, 0x10, &[0x50, 0x01, 0x8A]).unwrap();
+            kwp::encode_kwp_frame(kwp::TESTER_ADDRESS, 0x10, &[0xC1, 0x01, 0x8A]).unwrap();
         let mut line = MockLine::with_rx(clock.clone(), &wrong_addr);
         let err = fast_init(&mut line, &mut clock).unwrap_err();
         assert!(
@@ -1002,10 +1004,10 @@ mod tests {
 
         // Negative response exposes the NRC.
         let mut clock = SimClock::new();
-        let negative = kwp_response(&[0x7F, 0x10, 0x11]);
+        let negative = kwp_response(&[0x7F, 0x81, 0x11]);
         let mut line = MockLine::with_rx(clock.clone(), &negative);
         let err = fast_init(&mut line, &mut clock).unwrap_err();
-        assert_eq!(err, Error::Nrc { service: 0x10, code: 0x11 });
+        assert_eq!(err, Error::Nrc { service: 0x81, code: 0x11 });
     }
 
     #[test]

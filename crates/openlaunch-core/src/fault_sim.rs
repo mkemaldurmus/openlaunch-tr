@@ -1905,7 +1905,7 @@ mod tests {
 
         // Exhaustive KWP SID allowlist.
         for sid in 0u8..=255 {
-            let allowed = matches!(sid, 0x10 | 0x18 | 0x21 | 0x3E);
+            let allowed = matches!(sid, 0x10 | 0x81 | 0x18 | 0x21 | 0x3E);
             assert_eq!(
                 kwp::kwp_allows(SafetyMode::RealReadOnly, sid),
                 allowed,

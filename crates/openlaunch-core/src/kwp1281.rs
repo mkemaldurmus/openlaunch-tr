@@ -409,6 +409,13 @@ pub struct SerialKklLine<C: KLineClock = SystemClock> {
     line: SerialKLine,
     clock: C,
     strict_timing: bool,
+    /// Bytes written to the half-duplex K-Line that have not yet been
+    /// matched with their adapter echo (normally one byte: KWP1281 is
+    /// byte-acknowledged, but a queue keeps direct callers safe too).
+    echo_pending: VecDeque<u8>,
+    /// Bytes read ahead while distinguishing an echoed byte from a real
+    /// response byte with the same value.
+    rx_pending: VecDeque<u8>,
 }
 
 impl SerialKklLine<SystemClock> {
@@ -434,6 +441,8 @@ impl<C: KLineClock> SerialKklLine<C> {
             line,
             clock,
             strict_timing,
+            echo_pending: VecDeque::new(),
+            rx_pending: VecDeque::new(),
         })
     }
 
@@ -458,8 +467,44 @@ impl<C: KLineClock> SerialKklLine<C> {
     }
 }
 
+/// Bounded wait used to tell an echoed tester byte from an actual response
+/// byte that happens to have the same value. On KWP1281 the ECU waits for the
+/// tester's complement after every byte, so a byte that is immediately
+/// followed by another byte without a tester write must be the echo.
+const KWP1281_ECHO_PROBE_TIMEOUT: Duration = Duration::from_millis(200);
+
+impl<C: KLineClock> SerialKklLine<C> {
+    fn read_line_byte(&mut self, probe_timeout: Option<Duration>) -> Result<u8> {
+        let Some(probe) = probe_timeout else {
+            return KLineLine::read_byte(&mut self.line);
+        };
+        let original = self.line.port().timeout();
+        let bounded = if original.is_zero() {
+            probe
+        } else {
+            original.min(probe)
+        };
+        if self.line.port_mut().set_timeout(bounded).is_err() {
+            return KLineLine::read_byte(&mut self.line);
+        }
+        let read = KLineLine::read_byte(&mut self.line);
+        let restore = self.line.port_mut().set_timeout(original);
+        match (read, restore) {
+            (Ok(byte), Ok(())) => Ok(byte),
+            (Ok(_), Err(e)) => Err(e),
+            (Err(e), _) => Err(e),
+        }
+    }
+
+    fn next_raw_byte(&mut self, probe_timeout: Option<Duration>) -> Result<u8> {
+        self.read_line_byte(probe_timeout)
+    }
+}
+
 impl<C: KLineClock> Kwp1281Line for SerialKklLine<C> {
     fn wake_up(&mut self, address: u8) -> Result<()> {
+        self.echo_pending.clear();
+        self.rx_pending.clear();
         let config = SlowInitConfig {
             strict_timing: self.strict_timing,
         };
@@ -468,11 +513,61 @@ impl<C: KLineClock> Kwp1281Line for SerialKklLine<C> {
     }
 
     fn write_byte(&mut self, byte: u8) -> Result<()> {
-        KLineLine::write_byte(&mut self.line, byte)
+        KLineLine::write_byte(&mut self.line, byte)?;
+        self.echo_pending.push_back(byte);
+        Ok(())
     }
 
+    /// Read the next ECU byte, stripping an exact adapter echo when present.
+    ///
+    /// Some K-Line adapters (and ELM327-emulator `-K`) echo every transmitted
+    /// byte before the ECU answer; others do not. Echo bytes are matched
+    /// against the exact byte(s) written by this link. If the candidate byte
+    /// equals the expected echo, a bounded probe checks whether another byte
+    /// follows immediately: KWP1281 ECUs wait for the tester's complement
+    /// after each response byte, so a following byte proves the candidate was
+    /// only the echo. If the probe times out, the candidate is the real
+    /// response byte and is returned unchanged.
     fn read_byte(&mut self) -> Result<u8> {
-        KLineLine::read_byte(&mut self.line)
+        loop {
+            if let Some(expected) = self.echo_pending.front().copied() {
+                let candidate = match self.rx_pending.pop_front() {
+                    Some(byte) => byte,
+                    None => self.next_raw_byte(None)?,
+                };
+                if candidate != expected {
+                    // The adapter did not echo this write; the byte is a real
+                    // response byte.
+                    self.echo_pending.clear();
+                    return Ok(candidate);
+                }
+                // Ambiguous: echo and response byte can share the same value.
+                // Wait briefly for a following byte. If one arrives without a
+                // tester write, the candidate was the echo.
+                if let Some(next) = self.rx_pending.pop_front() {
+                    self.echo_pending.pop_front();
+                    self.rx_pending.push_front(next);
+                    continue;
+                }
+                match self.next_raw_byte(Some(KWP1281_ECHO_PROBE_TIMEOUT)) {
+                    Ok(next) => {
+                        self.echo_pending.pop_front();
+                        self.rx_pending.push_front(next);
+                        continue;
+                    }
+                    Err(Error::Timeout) => {
+                        // No echo followed: keep the candidate as the response.
+                        self.echo_pending.clear();
+                        return Ok(candidate);
+                    }
+                    Err(e) => return Err(e),
+                }
+            } else if let Some(byte) = self.rx_pending.pop_front() {
+                return Ok(byte);
+            } else {
+                return self.next_raw_byte(None);
+            }
+        }
     }
 }
 
@@ -1444,5 +1539,220 @@ mod tests {
 
         done_tx.send(()).unwrap();
         server.join().expect("KWP1281 PTY server thread");
+    }
+
+    /// Echoing peer helpers: every tester byte is echoed before the ECU
+    /// complement/next block byte, matching half-duplex KKL adapters.
+    #[cfg(unix)]
+    fn pty_send_block_echo(port: &mut serialport::TTYPort, block: &[u8]) {
+        for (i, &byte) in block.iter().enumerate() {
+            pty_write_all(port, &[byte]);
+            if i + 1 < block.len() {
+                let mut ack = [0u8; 1];
+                pty_read_exact(port, &mut ack);
+                assert_eq!(ack[0], !byte, "tester complement for 0x{byte:02X}");
+                pty_write_all(port, &ack); // echo the tester's byte
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn pty_recv_block_echo(port: &mut serialport::TTYPort) -> Vec<u8> {
+        let mut first = [0u8; 1];
+        pty_read_exact(port, &mut first);
+        let length = first[0] as usize;
+        let total = length + 1;
+        assert!(total >= 4, "short tester block length {length}");
+        let mut block = vec![first[0]];
+        pty_write_all(port, &first); // echo tester byte
+        pty_write_all(port, &[!first[0]]); // ECU complement
+        while block.len() < total {
+            let mut byte = [0u8; 1];
+            pty_read_exact(port, &mut byte);
+            block.push(byte[0]);
+            pty_write_all(port, &byte); // echo tester byte (including final 0x03)
+            if block.len() < total {
+                pty_write_all(port, &[!byte[0]]); // ECU complement
+            }
+        }
+        block
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn serial_kkl_line_strips_half_duplex_echo_over_pty() {
+        use crate::kline_hal::SimClock;
+
+        let Some(pty) = pty_pair() else {
+            eprintln!("skipping KWP1281 echo PTY test: no pseudo-terminal available");
+            return;
+        };
+        let PtyPair {
+            master,
+            _slave,
+            path,
+        } = pty;
+        let ident = "OPENLAUNCH PTY ECHO KPW1281 ECU";
+        let server_ident = ident.to_string();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let mut master = master;
+            pty_write_all(&mut master, &[SYNC, KEYWORD_LSB, KEYWORD_MSB]);
+            let mut reply = [0u8; 1];
+            pty_read_exact(&mut master, &mut reply);
+            pty_write_all(&mut master, &reply); // echo init reply
+            assert_eq!(reply[0], init_reply(KEYWORD_MSB));
+
+            // Spontaneous ident block + trailing ACK, with echo of every
+            // tester block byte / complement.
+            let ident_block = encode_block(0, TITLE_ASCII_DATA, server_ident.as_bytes()).unwrap();
+            pty_send_block_echo(&mut master, &ident_block);
+            let tester_ack = parse_block(&pty_recv_block_echo(&mut master)).unwrap();
+            assert_eq!(tester_ack.counter, 1);
+            assert_eq!(tester_ack.title, TITLE_ACK);
+            let trailing_ack = encode_block(2, TITLE_ACK, &[]).unwrap();
+            pty_send_block_echo(&mut master, &trailing_ack);
+
+            // Explicit ReadIdent request (counter 3).
+            let request = parse_block(&pty_recv_block_echo(&mut master)).unwrap();
+            assert_eq!(request.counter, 3);
+            assert_eq!(request.title, TITLE_READ_IDENT);
+            let ident_block = encode_block(4, TITLE_ASCII_DATA, server_ident.as_bytes()).unwrap();
+            pty_send_block_echo(&mut master, &ident_block);
+            let tester_ack = parse_block(&pty_recv_block_echo(&mut master)).unwrap();
+            assert_eq!(tester_ack.counter, 5);
+            assert_eq!(tester_ack.title, TITLE_ACK);
+            let trailing_ack = encode_block(6, TITLE_ACK, &[]).unwrap();
+            pty_send_block_echo(&mut master, &trailing_ack);
+            let _ = done_rx.recv();
+        });
+
+        let mut line = SerialKklLine::open_with_clock(
+            &path,
+            Duration::from_millis(800),
+            SimClock::new(),
+            true,
+        )
+        .expect("open serial KKL PTY line");
+        let mut client = Kwp1281Client::new(&mut line, SafetyMode::RealReadOnly);
+        let session = client.connect(ADDR_ENGINE).expect("echoed connect over PTY");
+        assert_eq!(session.protocol_version, 1281);
+        assert_eq!(session.address, ADDR_ENGINE);
+        assert_eq!(session.ident_text(), ident);
+
+        let ident_blocks = client.read_ident().expect("echoed read ident over PTY");
+        let joined = ident_blocks
+            .iter()
+            .filter(|b| b.title == TITLE_ASCII_DATA)
+            .map(|b| b.ascii_text())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(joined, ident);
+        assert!(matches!(client.clear_fault_codes(), Err(Error::Blocked(_))));
+
+        done_tx.send(()).unwrap();
+        server.join().expect("KWP1281 echo PTY server thread");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn serial_kkl_line_no_echo_corrupt_block_end_over_pty() {
+        use crate::kline_hal::SimClock;
+
+        let Some(pty) = pty_pair() else {
+            eprintln!("skipping KWP1281 corrupt PTY test: no pseudo-terminal available");
+            return;
+        };
+        let PtyPair {
+            master,
+            _slave,
+            path,
+        } = pty;
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let mut master = master;
+            pty_write_all(&mut master, &[SYNC, KEYWORD_LSB, KEYWORD_MSB]);
+            let mut reply = [0u8; 1];
+            pty_read_exact(&mut master, &mut reply);
+            assert_eq!(reply[0], init_reply(KEYWORD_MSB));
+
+            // No echo; send an ident block whose end byte is 0x04 instead of
+            // 0x03 (checksum/terminator corruption).
+            let mut block = encode_block(0, TITLE_ASCII_DATA, b"X").unwrap();
+            *block.last_mut().unwrap() = 0x04;
+            for (i, &byte) in block.iter().enumerate() {
+                pty_write_all(&mut master, &[byte]);
+                if i + 1 < block.len() {
+                    let mut ack = [0u8; 1];
+                    pty_read_exact(&mut master, &mut ack);
+                    assert_eq!(ack[0], !byte);
+                }
+            }
+            let _ = done_rx.recv();
+        });
+
+        let mut line = SerialKklLine::open_with_clock(
+            &path,
+            Duration::from_millis(800),
+            SimClock::new(),
+            false,
+        )
+        .expect("open serial KKL PTY line");
+        let mut client = Kwp1281Client::new(&mut line, SafetyMode::Simulation);
+        let err = client.connect(ADDR_ENGINE).unwrap_err();
+        assert!(
+            matches!(err, Error::Protocol(ref msg) if msg.contains("end 0x03")),
+            "expected corrupt block-end protocol error, got {err:?}"
+        );
+
+        done_tx.send(()).unwrap();
+        server.join().expect("KWP1281 corrupt PTY server thread");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn serial_kkl_line_never_strips_real_response_equal_to_written_byte() {
+        use crate::kline_hal::SimClock;
+
+        let Some(pty) = pty_pair() else {
+            eprintln!("skipping KWP1281 same-byte PTY test: no pseudo-terminal available");
+            return;
+        };
+        let PtyPair {
+            master,
+            _slave,
+            path,
+        } = pty;
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let mut master = master;
+
+            // Phase 1: no echo; the actual response equals the written byte.
+            let mut byte = [0u8; 1];
+            pty_read_exact(&mut master, &mut byte);
+            assert_eq!(byte[0], 0x75);
+            pty_write_all(&mut master, &[0x75]);
+
+            // Phase 2: echo + actual response are both 0x75; strip one only.
+            pty_read_exact(&mut master, &mut byte);
+            assert_eq!(byte[0], 0x75);
+            pty_write_all(&mut master, &[0x75, 0x75]);
+            let _ = done_rx.recv();
+        });
+
+        let mut line = SerialKklLine::open_with_clock(
+            &path,
+            Duration::from_millis(800),
+            SimClock::new(),
+            false,
+        )
+        .expect("open serial KKL PTY line");
+        line.write_byte(0x75).unwrap();
+        assert_eq!(line.read_byte().unwrap(), 0x75);
+        line.write_byte(0x75).unwrap();
+        assert_eq!(line.read_byte().unwrap(), 0x75);
+
+        done_tx.send(()).unwrap();
+        server.join().expect("KWP1281 same-byte PTY server thread");
     }
 }

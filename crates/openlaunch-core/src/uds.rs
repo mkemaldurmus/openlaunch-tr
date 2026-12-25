@@ -322,7 +322,17 @@ impl<'a, T: Transport> UdsClient<'a, T> {
         if data.len() < 2 || data[0] != 0x67 || data[1] != level {
             return Err(Error::Protocol("unexpected seed response".into()));
         }
-        let key = derive_key(&data[2..]);
+        let seed = &data[2..];
+        if seed.is_empty() {
+            return Err(Error::Protocol(
+                "truncated SecurityAccess seed response".into(),
+            ));
+        }
+        if seed.iter().all(|byte| *byte == 0) {
+            // An all-zero seed means the ECU is already unlocked; no key is sent.
+            return Ok(());
+        }
+        let key = derive_key(seed);
         if key.is_empty() {
             return Err(Error::Blocked(EMPTY_SECURITY_KEY.into()));
         }
@@ -473,9 +483,9 @@ impl<'a, T: Transport> UdsClient<'a, T> {
     pub fn read_did(&mut self, request_id: u32, did: u16) -> Result<Vec<u8>> {
         let [hi, lo] = did.to_be_bytes();
         let data = self.request(request_id, &[0x22, hi, lo])?;
-        if data.len() < 3 || data[0] != 0x62 || data[1] != hi || data[2] != lo {
+        if data.len() < 4 || data[0] != 0x62 || data[1] != hi || data[2] != lo {
             return Err(Error::Protocol(format!(
-                "unexpected read DID response for 0x{did:04X}"
+                "unexpected or incomplete read DID response for 0x{did:04X}"
             )));
         }
         Ok(data[3..].to_vec())
@@ -504,13 +514,21 @@ impl<'a, T: Transport> UdsClient<'a, T> {
         let mut wanted = dids.to_vec();
         while pos + 2 <= data.len() && !wanted.is_empty() {
             let did = u16::from_be_bytes([data[pos], data[pos + 1]]);
-            if let Some(idx) = wanted.iter().position(|d| *d == did) {
-                wanted.remove(idx);
-            }
+            let Some(idx) = wanted.iter().position(|d| *d == did) else {
+                return Err(Error::Protocol(format!(
+                    "unexpected or duplicate DID 0x{did:04X} in multi-DID read response"
+                )));
+            };
+            wanted.remove(idx);
             let value_start = pos + 2;
+            if value_start >= data.len() {
+                return Err(Error::Protocol(format!(
+                    "incomplete multi-DID record for 0x{did:04X}"
+                )));
+            }
             let mut end = data.len();
             // The next record starts at the next echo of a still-wanted DID.
-            let mut scan = value_start;
+            let mut scan = value_start + 1;
             while scan + 2 <= data.len() {
                 let candidate = u16::from_be_bytes([data[scan], data[scan + 1]]);
                 if wanted.contains(&candidate) {
@@ -590,15 +608,23 @@ impl<'a, T: Transport> UdsClient<'a, T> {
         if data.len() < 2 || data[0] != 0x67 || data[1] != level {
             return Err(Error::Protocol("unexpected seed response".into()));
         }
-        let key = derive_key(&data[2..]);
-        if key.is_empty() {
-            return Err(Error::Blocked(EMPTY_SECURITY_KEY.into()));
+        let seed = &data[2..];
+        if seed.is_empty() {
+            return Err(Error::Protocol(
+                "truncated SecurityAccess seed response".into(),
+            ));
         }
-        let mut payload = vec![0x27, level + 1];
-        payload.extend_from_slice(&key);
-        let data = self.request(request_id, &payload)?;
-        if data.len() < 2 || data[0] != 0x67 || data[1] != level + 1 {
-            return Err(Error::Protocol("unexpected security access response".into()));
+        if !seed.iter().all(|byte| *byte == 0) {
+            let key = derive_key(seed);
+            if key.is_empty() {
+                return Err(Error::Blocked(EMPTY_SECURITY_KEY.into()));
+            }
+            let mut payload = vec![0x27, level + 1];
+            payload.extend_from_slice(&key);
+            let data = self.request(request_id, &payload)?;
+            if data.len() < 2 || data[0] != 0x67 || data[1] != level + 1 {
+                return Err(Error::Protocol("unexpected security access response".into()));
+            }
         }
         // Remember the unlocked level so a reset/relock can be recovered.
         self.unlocked.retain(|(id, _)| *id != request_id);
@@ -650,24 +676,7 @@ impl<'a, T: Transport> UdsClient<'a, T> {
         if data.len() < 3 || data[0] != 0x59 || data[1] != 0x02 {
             return Err(Error::Protocol("unexpected DTC response".into()));
         }
-        let mut out = Vec::new();
-        for chunk in data[3..].as_chunks::<4>().0 {
-            let code = dtc::decode_uds(&chunk[..3])?;
-            out.push(DtcRecord {
-                code,
-                status: chunk[3],
-                failure_type: chunk[2],
-                snapshot: None,
-                extended: None,
-                obdex_title: None,
-                obdex_causes: Vec::new(),
-                local_description: None,
-                local_description_tr: None,
-                dtc_source: None,
-                dtc_tier: None,
-            });
-        }
-        Ok(out)
+        parse_dtc_records(&data[3..], "ReadDTCInformation 0x02")
     }
 
     /// Read DTCs (0x19 0x02). Returns 5-char codes like "P0301".
@@ -792,6 +801,12 @@ impl<'a, T: Transport> UdsClient<'a, T> {
                 "DTC detail response echoes a different DTC".into(),
             ));
         }
+        if record != 0xFF && data[6] != record {
+            return Err(Error::Protocol(format!(
+                "DTC detail response echoes record 0x{:02X}, expected 0x{record:02X}",
+                data[6]
+            )));
+        }
         Ok((
             code.to_ascii_uppercase(),
             data[4],
@@ -830,14 +845,15 @@ impl<'a, T: Transport> UdsClient<'a, T> {
     }
 }
 
-fn parse_dtc_list(data: &[u8], sub: u8) -> Result<Vec<DtcRecord>> {
-    if data.len() < 3 || data[0] != 0x59 || data[1] != sub {
+fn parse_dtc_records(data: &[u8], context: &str) -> Result<Vec<DtcRecord>> {
+    if !data.len().is_multiple_of(4) {
         return Err(Error::Protocol(format!(
-            "unexpected DTC list response for subfunction 0x{sub:02X}"
+            "{context}: DTC payload of {} bytes is not a multiple of 4",
+            data.len()
         )));
     }
-    let mut out = Vec::new();
-    for chunk in data[3..].as_chunks::<4>().0 {
+    let mut out = Vec::with_capacity(data.len() / 4);
+    for chunk in data.as_chunks::<4>().0 {
         let code = dtc::decode_uds(&chunk[..3])?;
         out.push(DtcRecord {
             code,
@@ -854,6 +870,15 @@ fn parse_dtc_list(data: &[u8], sub: u8) -> Result<Vec<DtcRecord>> {
         });
     }
     Ok(out)
+}
+
+fn parse_dtc_list(data: &[u8], sub: u8) -> Result<Vec<DtcRecord>> {
+    if data.len() < 3 || data[0] != 0x59 || data[1] != sub {
+        return Err(Error::Protocol(format!(
+            "unexpected DTC list response for subfunction 0x{sub:02X}"
+        )));
+    }
+    parse_dtc_records(&data[3..], &format!("ReadDTCInformation 0x{sub:02X}"))
 }
 
 /// One UDS DTC record returned by ReadDTCInformation (0x19 0x02 / 0x0A).
@@ -2138,5 +2163,371 @@ mod tests {
             other => panic!("expected Blocked, got {other:?}"),
         }
         assert!(scripted.frames.is_empty());
+    }
+
+    #[test]
+    fn malformed_dtc_layouts_return_protocol_error() {
+        let req = 0x7E0;
+        // Every truncated 0x19 0x01 response (must be at least 6 bytes) is a
+        // protocol error; the harmless trailing-extra-byte reference vector
+        // from python-udsoncan stays accepted.
+        for response in [
+            vec![0x59],
+            vec![0x59, 0x01],
+            vec![0x59, 0x01, 0xFB],
+            vec![0x59, 0x01, 0xFB, 0x01],
+            vec![0x59, 0x01, 0xFB, 0x01, 0x12],
+        ] {
+            let mut scripted = ScriptedUds::new(vec![response.clone()]);
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let err = client.dtc_count(req, 0x5A).unwrap_err();
+            assert!(
+                matches!(err, Error::Protocol(_)),
+                "0x19 01 response {response:02X?} should be malformed, got {err:?}"
+            );
+        }
+        let mut scripted = ScriptedUds::new(vec![vec![
+            0x59, 0x01, 0xFB, 0x01, 0x12, 0x34, 0x00, 0x11, 0x22,
+        ]]);
+        let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+        let count = client.dtc_count(req, 0x5A).unwrap();
+        assert_eq!(
+            count,
+            DtcCount {
+                availability_mask: 0xFB,
+                format: 0x01,
+                count: 0x1234,
+            }
+        );
+
+        // 0x19 0x02 body after the 3-byte header must be a multiple of 4.
+        let valid_record = [0x12, 0x34, 0x56, 0x20];
+        for extra in 1..=3 {
+            let mut response = vec![0x59, 0x02, 0xFB];
+            response.extend_from_slice(&valid_record[..extra]);
+            let mut scripted = ScriptedUds::new(vec![response.clone()]);
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let err = client.read_dtc_records(req).unwrap_err();
+            assert!(
+                matches!(err, Error::Protocol(_)),
+                "0x19 02 response with {extra} payload bytes should fail, got {err:?}"
+            );
+        }
+        for response in [
+            vec![0x59],
+            vec![0x59, 0x02],
+            vec![0x59, 0x02, 0xFB],
+        ] {
+            let mut scripted = ScriptedUds::new(vec![response.clone()]);
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let result = client.read_dtc_records(req);
+            if response.len() < 3 {
+                assert!(
+                    matches!(result, Err(Error::Protocol(_))),
+                    "0x19 02 header {response:02X?} should fail, got {result:?}"
+                );
+            } else {
+                assert_eq!(result.unwrap(), Vec::new());
+            }
+        }
+        let mut scripted = ScriptedUds::new(vec![vec![
+            0x59, 0x02, 0xFB, 0x12, 0x34, 0x56, 0x20, 0x12, 0x34, 0x57, 0x60,
+        ]]);
+        let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+        let records = client.read_dtc_records(req).unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].code, "P1234");
+        assert_eq!(records[0].failure_type, 0x56);
+        assert_eq!(records[0].status, 0x20);
+        assert_eq!(records[1].failure_type, 0x57);
+        assert_eq!(records[1].status, 0x60);
+
+        // 0x19 0x0A uses the same 4-byte record payload rule.
+        for extra in 1..=3 {
+            let mut response = vec![0x59, 0x0A, 0xFB];
+            response.extend_from_slice(&valid_record[..extra]);
+            let mut scripted = ScriptedUds::new(vec![response]);
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let err = client.read_supported_dtcs(req).unwrap_err();
+            assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+        }
+        for response in [vec![0x59], vec![0x59, 0x0A]] {
+            let mut scripted = ScriptedUds::new(vec![response]);
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            assert!(matches!(
+                client.read_supported_dtcs(req),
+                Err(Error::Protocol(_))
+            ));
+        }
+        let mut scripted = ScriptedUds::new(vec![vec![0x59, 0x0A, 0xFB]]);
+        let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+        assert!(client.read_supported_dtcs(req).unwrap().is_empty());
+
+        // 0x19 0x04 / 0x06 need SID+sub+DTC(3)+status+recordNumber (7 bytes),
+        // must echo the requested DTC and, unless record 0xFF was requested,
+        // must echo the requested record number.
+        let dtc_bytes = dtc::encode_uds("P1234", 0x2F).unwrap();
+        let mut header = vec![0x59, 0x04];
+        header.extend_from_slice(&dtc_bytes);
+        for response in [
+            header[..4].to_vec(),
+            header[..5].to_vec(),
+            vec![0x59, 0x04, 0x12, 0x34, 0x2F, 0x24],
+        ] {
+            for sub in [0x04u8, 0x06u8] {
+                let mut response = response.clone();
+                response[1] = sub;
+                let mut scripted = ScriptedUds::new(vec![response]);
+                let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+                let err = if sub == 0x04 {
+                    client.read_dtc_snapshot(req, "P1234", 0x01).unwrap_err()
+                } else {
+                    client.read_dtc_extended_data(req, "P1234", 0x01).unwrap_err()
+                };
+                assert!(matches!(err, Error::Protocol(_)), "sub 0x{sub:02X}: {err:?}");
+            }
+        }
+        for sub in [0x04u8, 0x06u8] {
+            // Wrong DTC echo.
+            let mut response = header.clone();
+            response[1] = sub;
+            response[4] ^= 0x01;
+            response.extend_from_slice(&[0x24, 0x01, 0xAA]);
+            let mut scripted = ScriptedUds::new(vec![response]);
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let err = if sub == 0x04 {
+                client.read_dtc_snapshot(req, "P1234", 0x01).unwrap_err()
+            } else {
+                client.read_dtc_extended_data(req, "P1234", 0x01).unwrap_err()
+            };
+            assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+
+            // Wrong echoed record number for a specific-record request.
+            let mut response = header.clone();
+            response[1] = sub;
+            response.extend_from_slice(&[0x24, 0x02, 0xAA]);
+            let mut scripted = ScriptedUds::new(vec![response.clone()]);
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let err = if sub == 0x04 {
+                client.read_dtc_snapshot(req, "P1234", 0x01).unwrap_err()
+            } else {
+                client.read_dtc_extended_data(req, "P1234", 0x01).unwrap_err()
+            };
+            assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+
+            // Record 0xFF (all records) accepts the ECU's concrete record number.
+            let mut scripted = ScriptedUds::new(vec![response]);
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let snapshot = if sub == 0x04 {
+                client.read_dtc_snapshot(req, "P1234", 0xFF).unwrap()
+            } else {
+                let ext = client.read_dtc_extended_data(req, "P1234", 0xFF).unwrap();
+                DtcSnapshotRecord {
+                    code: ext.code,
+                    failure_type: ext.failure_type,
+                    status: ext.status,
+                    record: ext.record,
+                    data: ext.data,
+                }
+            };
+            assert_eq!(snapshot.record, 0x02);
+            assert_eq!(snapshot.data, vec![0xAA]);
+        }
+    }
+
+    #[test]
+    fn security_access_reference_truncated_and_unlocked_vectors() {
+        let req = 0x7E0;
+        let derive = |seed: &[u8]| -> Vec<u8> {
+            assert_eq!(seed, &[0x99, 0x88, 0x77, 0x66]);
+            vec![0x11, 0x22, 0x33, 0x44]
+        };
+
+        // Seed + key success (python-udsoncan TestRequestSeed/TestSendKey).
+        let mut scripted = ScriptedUds::new(vec![
+            vec![0x67, 0x05, 0x99, 0x88, 0x77, 0x66],
+            vec![0x67, 0x06],
+        ]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            client.security_access(req, 0x05, derive).unwrap();
+        }
+        assert_eq!(
+            crate::isotp::decode_single_frame(&scripted.frames[0].data).unwrap(),
+            vec![0x27, 0x05]
+        );
+        assert_eq!(
+            crate::isotp::decode_single_frame(&scripted.frames[1].data).unwrap(),
+            vec![0x27, 0x06, 0x11, 0x22, 0x33, 0x44]
+        );
+
+        // Suppress-positive-response bit (0x80) is preserved in both the
+        // seed and key subfunction bytes when the caller passes the flagged
+        // level; this client still reads a positive response when one is sent.
+        let mut scripted = ScriptedUds::new(vec![
+            vec![0x67, 0x85, 0x99, 0x88, 0x77, 0x66],
+            vec![0x67, 0x86],
+        ]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            client.security_access(req, 0x85, derive).unwrap();
+        }
+        assert_eq!(
+            crate::isotp::decode_single_frame(&scripted.frames[0].data).unwrap(),
+            vec![0x27, 0x85]
+        );
+        assert_eq!(
+            crate::isotp::decode_single_frame(&scripted.frames[1].data).unwrap(),
+            vec![0x27, 0x86, 0x11, 0x22, 0x33, 0x44]
+        );
+
+        // Truncated seed response `67 05` must fail as a protocol error
+        // before deriving/sending any key (python-udsoncan
+        // test_request_seed_incomplete_response_exception).
+        let mut scripted = ScriptedUds::new(vec![vec![0x67, 0x05]]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let err = client
+                .security_access(req, 0x05, |_| vec![0x01, 0x02])
+                .unwrap_err();
+            assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+        }
+        assert_eq!(scripted.frames.len(), 1);
+
+        // Truncated key response `67` -> protocol error.
+        let mut scripted = ScriptedUds::new(vec![
+            vec![0x67, 0x05, 0x99, 0x88, 0x77, 0x66],
+            vec![0x67],
+        ]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let err = client.security_access(req, 0x05, derive).unwrap_err();
+            assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+        }
+
+        // Wrong seed subfunction / wrong service / NRC vectors.
+        let mut scripted = ScriptedUds::new(vec![vec![0x67, 0x06, 0x99, 0x88, 0x77, 0x66]]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let err = client.security_access(req, 0x05, derive).unwrap_err();
+            assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+        }
+        let mut scripted = ScriptedUds::new(vec![vec![0x7E, 0x00]]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let err = client.security_access(req, 0x05, derive).unwrap_err();
+            assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+        }
+        let mut scripted = ScriptedUds::new(vec![vec![0x7F, 0x27, 0x22]]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let err = client.security_access(req, 0x05, derive).unwrap_err();
+            assert_eq!(err, Error::Nrc { service: 0x27, code: 0x22 });
+        }
+        let mut scripted = ScriptedUds::new(vec![
+            vec![0x67, 0x05, 0x99, 0x88, 0x77, 0x66],
+            vec![0x7F, 0x27, 0x35],
+        ]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let err = client.security_access(req, 0x05, derive).unwrap_err();
+            assert_eq!(err, Error::Nrc { service: 0x27, code: 0x35 });
+        }
+        let mut scripted = ScriptedUds::new(vec![
+            vec![0x67, 0x05, 0x99, 0x88, 0x77, 0x66],
+            vec![0x67, 0x08, 0x99, 0x88, 0x77, 0x66],
+        ]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let err = client.security_access(req, 0x05, derive).unwrap_err();
+            assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+        }
+
+        // All-zero seed means the ECU is already unlocked: accept without
+        // deriving or sending a key frame (python-udsoncan
+        // test_unlock_already_unlocked).
+        let mut scripted = ScriptedUds::new(vec![vec![0x67, 0x05, 0x00, 0x00, 0x00, 0x00]]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            client
+                .security_access(req, 0x05, |_| panic!("derive_key must not run for zero seed"))
+                .unwrap();
+        }
+        assert_eq!(scripted.frames.len(), 1);
+        assert_eq!(
+            crate::isotp::decode_single_frame(&scripted.frames[0].data).unwrap(),
+            vec![0x27, 0x05]
+        );
+    }
+
+    #[test]
+    fn multi_did_incomplete_and_unknown_vectors() {
+        let req = 0x7E0;
+        // Request with <=3 DIDs fits one single frame for ScriptedUds.
+        let mut scripted = ScriptedUds::new(vec![vec![
+            0x62, 0x00, 0x01, 0x12, 0x34, 0x00, 0x02, 0x56, 0x78, 0x00, 0x03, 0x11,
+        ]]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let records = client.read_dids(req, &[1, 2, 3]).unwrap();
+            assert_eq!(
+                records,
+                vec![
+                    (1, vec![0x12, 0x34]),
+                    (2, vec![0x56, 0x78]),
+                    (3, vec![0x11]),
+                ]
+            );
+        }
+
+        // Incomplete last record (python-udsoncan
+        // test_rdbi_incomplete_response_exception).
+        let mut scripted = ScriptedUds::new(vec![vec![
+            0x62, 0x00, 0x01, 0x12, 0x34, 0x00, 0x02, 0x56, 0x78, 0x00, 0x03,
+        ]]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let err = client.read_dids(req, &[1, 2, 3]).unwrap_err();
+            assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+        }
+
+        // Unknown/unrequested DID in the response (python-udsoncan
+        // test_rdbi_unknown_did_exception).
+        let mut scripted = ScriptedUds::new(vec![vec![
+            0x62, 0x00, 0x09, 0x12, 0x34, 0x00, 0x02, 0x56, 0x78, 0x00, 0x03, 0x11,
+        ]]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let err = client.read_dids(req, &[1, 2, 3]).unwrap_err();
+            assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+        }
+
+        // Note: an unrequested DID that appears between requested records
+        // cannot be distinguished from opaque value bytes without per-DID
+        // length metadata, so only an unrequested DID at a record boundary
+        // (the first record above) is detected by this architecture.
+
+        // Fewer records than requested stay absent.
+        let mut scripted = ScriptedUds::new(vec![vec![
+            0x62, 0x00, 0x01, 0x12, 0x34, 0x00, 0x02, 0x56, 0x78,
+        ]]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let records = client.read_dids(req, &[1, 2, 3]).unwrap();
+            assert_eq!(records, vec![(1, vec![0x12, 0x34]), (2, vec![0x56, 0x78])]);
+        }
+
+        // Single-DID response header without value data is incomplete.
+        let mut scripted = ScriptedUds::new(vec![vec![0x62, 0x00, 0x01]]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let err = client.read_did(req, 0x0001).unwrap_err();
+            assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+        }
+        let mut scripted = ScriptedUds::new(vec![vec![0x62, 0x00, 0x01, 0x12, 0x34]]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            assert_eq!(client.read_did(req, 0x0001).unwrap(), vec![0x12, 0x34]);
+        }
     }
 }

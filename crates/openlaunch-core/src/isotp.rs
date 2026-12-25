@@ -105,6 +105,13 @@ pub fn decode_single_frame(payload: &[u8]) -> Result<Vec<u8>> {
         }
         return Ok(payload[2..2 + len].to_vec());
     }
+    if payload.len() > 8 {
+        // ISO 15765-2 requires CAN FD single frames longer than 8 bytes to
+        // use the escape form `[0x00][length][data...]`.
+        return Err(Error::Protocol(
+            "CAN FD single frame longer than 8 bytes requires escape sequence".into(),
+        ));
+    }
     let len = (payload[0] & 0x0F) as usize;
     if len == 0 || len > payload.len() - 1 {
         return Err(Error::Protocol("truncated single frame".into()));
@@ -333,6 +340,10 @@ pub const DEFAULT_N_BS_MS: u64 = 1000;
 /// next ConsecutiveFrame after an FF/CF).
 pub const DEFAULT_N_CR_MS: u64 = 1000;
 
+/// Maximum consecutive FlowControl WAIT frames accepted before giving up
+/// (the `wftmax` limit; a CTS resets the counter).
+pub const MAX_FC_WAIT_FRAMES: usize = 16;
+
 /// Decode a FlowControl STmin byte to milliseconds.
 ///
 /// `0x00..=0x7F` are milliseconds, `0xF1..=0xF9` are 100..900 microseconds
@@ -429,13 +440,14 @@ impl TimedSender {
                 }
                 self.block_size = fc.block_size;
                 self.block_sent = 0;
+                self.wait_count = 0;
                 self.deadline_ms = None;
                 self.state = SenderState::SendingBlock;
                 Ok(())
             }
             1 => {
                 self.wait_count = self.wait_count.saturating_add(1);
-                if self.wait_count > 16 {
+                if self.wait_count > MAX_FC_WAIT_FRAMES as u32 {
                     return Err(Error::Protocol(
                         "too many ISO-TP FlowControl WAIT frames".into(),
                     ));
