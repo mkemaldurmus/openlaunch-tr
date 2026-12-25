@@ -2040,6 +2040,33 @@ exit 0
         )
 
 
+def suite_realtrace_corpus(td: Path) -> None:
+    del td
+    suite = "RealTrace-Corpus"
+    script = TOOLS / "cross_suites" / "realtrace_corpus.py"
+    if not script.is_file():
+        skip(suite, "suite", f"missing {script}")
+        return
+    try:
+        spec = importlib.util.spec_from_file_location("openlaunch_realtrace_corpus", script)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"cannot load {script}")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        results = mod.run_checks(ROOT)
+    except Exception as exc:  # noqa: BLE001
+        record(suite, "suite-error", False, repr(exc))
+        return
+    for result in results:
+        name = str(result.get("name", "check"))
+        detail = str(result.get("detail", ""))
+        status = result.get("status")
+        if status == "SKIP":
+            skip(suite, name, detail)
+        else:
+            record(suite, name, status == "PASS", detail)
+
+
 # ---------------------------------------------------------------------------
 # Suite selection, report paths and CLI
 # ---------------------------------------------------------------------------
@@ -2091,6 +2118,11 @@ SUITES: dict[str, dict[str, Any]] = {
         "binaries": ("cli", "can-sim"),
         "run": lambda td, _launcher: suite_real_write_gate(td),
     },
+    "realtrace-corpus": {
+        "description": "Real-trace corpus summaries/fixtures via tools/cross_suites/realtrace_corpus.py",
+        "binaries": (),
+        "run": lambda td, _launcher: suite_realtrace_corpus(td),
+    },
 }
 
 SUITE_ORDER = [
@@ -2102,6 +2134,7 @@ SUITE_ORDER = [
     "realtrace-replay",
     "optional-tools",
     "real-write-gate",
+    "realtrace-corpus",
 ]
 
 
