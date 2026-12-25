@@ -5,12 +5,27 @@ Stdlib only. Parses:
   * Vector ASCII CAN logs (``.asc``): timestamps, 11/29-bit IDs, DLC/data.
   * can-utils ``candump`` logs (both ``-L`` log and screen lines).
   * FCA/Fiat-TR 29-bit UDS PID profile JSONs (``fiat_fca_29bit_uds_pids.json``).
+  * talking-with-cars ``can0 TX/RX - - ID [dlc] data 'ascii'`` logs.
+  * Fiatcan annotated ``(ts) can0 ID#data`` traces (with trailing annotations).
+  * Volvo CSV traces (``Time Stamp,ID,Extended,Dir,...``).
+  * Nissan Leaf TSV traces (``ParserFlags...``; data column 8, CAN ID col 6).
+  * Dacia Spring PuTTY logs (``(ts) RX0 ID [len] bytes``).
+  * BMW i3 PP2CAN logs (``> n time St 0xID dlc bytes``).
+  * Kia EV6 Vector ``.asc`` logs via the existing Vector parser.
+
+All local-trace parsers are deterministic streaming line parsers: only one
+line/frame is held at a time, sample frames are bounded, and malformed lines
+are ignored and counted (``ignored_lines`` / ``malformed_lines``) instead of
+aborting or allocating unbounded memory.
 
 Library use (imported by ``tools/run_cross_tests.py``):
 
     from tools.replay_ecu import (
         summarize_asc_paths, summarize_candump_paths, parse_fiat_tr_json,
         iter_asc_frames, iter_candump_frames,
+        summarize_talking_with_cars_paths, summarize_fiatcan_paths,
+        summarize_volvo_csv_paths, summarize_nissan_leaf_paths,
+        summarize_dacia_putty_paths, summarize_bmw_i3_paths,
     )
 
 CLI use:
@@ -21,8 +36,10 @@ CLI use:
 
 The command prints a deterministic JSON summary (sorted keys, no wall-clock
 timestamps) and exits nonzero on malformed input or self-test failure.
-``--selftest`` exercises extended-ID parsing, ISO-TP/UDS DID extraction and
-29-bit Fiat request/response ID derivation on synthetic fixtures.
+``--selftest`` exercises extended-ID parsing, ISO-TP/UDS DID extraction,
+29-bit Fiat request/response ID derivation and every local-trace line format
+(plus malformed-line tolerance and deterministic output) on synthetic
+fixtures, cleaning its temporary directory before exit.
 """
 from __future__ import annotations
 
@@ -32,10 +49,19 @@ import re
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 SAMPLE_LIMIT = 5
 LFS_POINTER_PREFIX = "version https://git-lfs.github.com/spec/v1"
+
+_HEX_RE = re.compile(r"^[0-9A-Fa-f]+$")
+_BYTE_RE = re.compile(r"^[0-9A-Fa-f]{2}$")
+_BYTE1_RE = re.compile(r"^[0-9A-Fa-f]{1,2}$")
+_FLOAT_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?$")
+_FIATCAN_RE = re.compile(
+    r"^\s*\(\s*(?P<ts>[0-9]+(?:\.[0-9]+)?)\s*\)\s+(?P<iface>\S+)\s+"
+    r"(?P<can_id>[0-9A-Fa-f]+)#(?P<data>[0-9A-Fa-f]*)(?:\s+.*)?$"
+)
 
 _CANDUMP_LOG_RE = re.compile(
     r"^\((?P<ts>[0-9]+\.[0-9]+)\)\s+(?P<iface>\S+)\s+"
@@ -131,6 +157,8 @@ class _Stats:
         self.dids: set[int] = set()
         self.dlc_histogram: dict[int, int] = {}
         self.directions: dict[str, int] = {}
+        self.ignored_lines = 0
+        self.malformed_lines = 0
         self.sample_frames: list[dict[str, Any]] = []
         self.per_file: list[dict[str, Any]] = []
 
@@ -181,6 +209,8 @@ class _Stats:
             "files_parsed": self.files_parsed,
             "files_lfs_pointer": self.files_lfs_pointer,
             "files_failed": self.files_failed,
+            "ignored_lines": self.ignored_lines,
+            "malformed_lines": self.malformed_lines,
             "messages": self.messages,
             "unique_ids": len(self.ids),
             "ids": [
@@ -484,6 +514,496 @@ def summarize_candump_paths(
     return stats.summary()
 
 
+# ---------------------------------------------------------------------------
+# Local real-trace streaming parsers (talking-with-cars, Fiatcan, Volvo CSV,
+# Nissan Leaf TSV, Dacia Spring PuTTY, BMW i3 PP2CAN).
+# ---------------------------------------------------------------------------
+def _parse_talking_with_cars_line(line: str) -> dict[str, Any] | None:
+    s = line.strip()
+    if not s or s.startswith("#"):
+        return None
+    tokens = s.split()
+    if len(tokens) < 6 or tokens[0] != "can0":
+        return None
+    direction = tokens[1]
+    if direction not in ("TX", "RX") or tokens[2] != "-" or tokens[3] != "-":
+        return None
+    id_token = tokens[4]
+    if not (3 <= len(id_token) <= 8) or not _HEX_RE.fullmatch(id_token):
+        return None
+    dlc_token = tokens[5]
+    if not (dlc_token.startswith("[") and dlc_token.endswith("]")):
+        return None
+    dlc_text = dlc_token[1:-1]
+    if not dlc_text.isdigit():
+        return None
+    dlc = int(dlc_text)
+    if dlc > 64 or len(tokens) < 6 + dlc:
+        return None
+    data_tokens = tokens[6 : 6 + dlc]
+    if any(not _BYTE_RE.fullmatch(tok) for tok in data_tokens):
+        return None
+    data = bytes.fromhex("".join(data_tokens)) if data_tokens else b""
+    can_id = int(id_token, 16)
+    return {
+        "timestamp": "",
+        "channel": "can0",
+        "can_id": can_id,
+        "extended": len(id_token) > 3 or can_id > 0x7FF,
+        "direction": direction,
+        "dlc": dlc,
+        "data": data,
+    }
+
+
+def _parse_fiatcan_line(line: str) -> dict[str, Any] | None:
+    m = _FIATCAN_RE.match(line)
+    if not m:
+        return None
+    id_token = m.group("can_id")
+    data_hex = m.group("data")
+    if len(data_hex) % 2:
+        return None
+    try:
+        data = bytes.fromhex(data_hex)
+    except ValueError:
+        return None
+    can_id = int(id_token, 16)
+    return {
+        "timestamp": m.group("ts"),
+        "can_id": can_id,
+        "extended": len(id_token) > 3 or can_id > 0x7FF,
+        "direction": None,
+        "dlc": len(data),
+        "data": data,
+    }
+
+
+def _parse_volvo_csv_line(line: str) -> dict[str, Any] | None:
+    fields = line.split(",")
+    if fields[0].lstrip("\ufeff").strip() == "Time Stamp":
+        return None
+    if len(fields) < 6:
+        return None
+    ts = fields[0].lstrip("\ufeff").strip()
+    id_token = fields[1].strip()
+    if not id_token or not _HEX_RE.fullmatch(id_token):
+        return None
+    ext_text = fields[2].strip().lower()
+    if ext_text in ("true", "1", "yes"):
+        extended_flag = True
+    elif ext_text in ("false", "0", "no"):
+        extended_flag = False
+    else:
+        return None
+    direction = fields[3].strip() or None
+    len_text = fields[5].strip()
+    if not len_text.isdigit():
+        return None
+    dlc = int(len_text)
+    if dlc > 64 or len(fields) < 6 + dlc:
+        return None
+    data_fields = [f.strip() for f in fields[6 : 6 + dlc]]
+    joined = "".join(data_fields)
+    if len(joined) != dlc * 2 or not _HEX_RE.fullmatch(joined or "00"):
+        return None
+    data = bytes.fromhex(joined) if joined else b""
+    can_id = int(id_token, 16)
+    return {
+        "timestamp": ts,
+        "can_id": can_id,
+        "extended": extended_flag or can_id > 0x7FF,
+        "direction": direction,
+        "dlc": dlc,
+        "data": data,
+    }
+
+
+def _parse_nissan_leaf_line(line: str) -> dict[str, Any] | None:
+    parts = line.rstrip("\r\n").split("\t")
+    if parts and parts[0].lstrip("\ufeff").strip() == "ParserFlags":
+        return None
+    if len(parts) < 9:
+        return None
+    direction = parts[3].strip() or None
+    ts = parts[4].strip()
+    id_token = parts[6].strip()
+    if id_token.lower().startswith("0x"):
+        id_token = id_token[2:]
+    if not id_token or not _HEX_RE.fullmatch(id_token):
+        return None
+    len_text = parts[7].strip()
+    if not len_text.isdigit():
+        return None
+    dlc = int(len_text)
+    if dlc > 64:
+        return None
+    data_clean = parts[8].strip().replace("0x", "").replace("0X", "")
+    data_tokens = data_clean.split()
+    joined = "".join(data_tokens)
+    if len(data_tokens) != dlc or len(joined) != dlc * 2:
+        return None
+    if joined and not _HEX_RE.fullmatch(joined):
+        return None
+    data = bytes.fromhex(joined) if joined else b""
+    can_id = int(id_token, 16)
+    return {
+        "timestamp": ts,
+        "can_id": can_id,
+        "extended": can_id > 0x7FF,
+        "direction": direction,
+        "dlc": dlc,
+        "data": data,
+    }
+
+
+def _parse_dacia_putty_line(line: str) -> dict[str, Any] | None:
+    s = line.strip()
+    if not s.startswith("("):
+        return None
+    close = s.find(")")
+    if close < 0:
+        return None
+    ts = s[1:close].strip()
+    if not ts or not _FLOAT_RE.fullmatch(ts):
+        return None
+    tokens = s[close + 1 :].split()
+    if len(tokens) < 4:
+        return None
+    channel = tokens[0]
+    if channel not in ("RX0", "TX0"):
+        return None
+    id_token = tokens[1]
+    if not (1 <= len(id_token) <= 8) or not _HEX_RE.fullmatch(id_token):
+        return None
+    len_token = tokens[2]
+    if not (len_token.startswith("[") and len_token.endswith("]")):
+        return None
+    dlc_text = len_token[1:-1]
+    if not dlc_text.isdigit():
+        return None
+    dlc = int(dlc_text)
+    if dlc > 64 or len(tokens) != 3 + dlc:
+        return None
+    data_tokens = tokens[3:]
+    if any(not _BYTE_RE.fullmatch(tok) for tok in data_tokens):
+        return None
+    data = bytes.fromhex("".join(data_tokens)) if data_tokens else b""
+    can_id = int(id_token, 16)
+    return {
+        "timestamp": ts,
+        "can_id": can_id,
+        "extended": len(id_token) > 3 or can_id > 0x7FF,
+        "direction": "RX" if channel == "RX0" else "TX",
+        "dlc": dlc,
+        "data": data,
+    }
+
+
+def _parse_bmw_i3_line(line: str) -> dict[str, Any] | None:
+    s = line.strip()
+    if not s.startswith(">"):
+        return None
+    parts = s.split("\t")
+    if len(parts) < 8 or parts[0].strip() != ">":
+        return None
+    ts = parts[2].strip()
+    frame_type = parts[3].strip()
+    if not frame_type:
+        return None
+    id_token = parts[4].strip()
+    if not id_token.lower().startswith("0x"):
+        return None
+    id_hex = id_token[2:]
+    if not id_hex or not _HEX_RE.fullmatch(id_hex):
+        return None
+    dlc_text = parts[6].strip()
+    if not dlc_text.isdigit():
+        return None
+    dlc = int(dlc_text)
+    if dlc > 64 or len(parts) < 7 + dlc:
+        return None
+    data_parts = [p.strip() for p in parts[7 : 7 + dlc]]
+    if any(not _BYTE1_RE.fullmatch(p) for p in data_parts):
+        return None
+    joined = "".join(p if len(p) == 2 else "0" + p for p in data_parts)
+    data = bytes.fromhex(joined) if joined else b""
+    can_id = int(id_hex, 16)
+    return {
+        "timestamp": ts,
+        "can_id": can_id,
+        "extended": can_id > 0x7FF,
+        "direction": None,
+        "dlc": dlc,
+        "data": data,
+    }
+
+
+def _iter_format_frames(
+    path: Path, parser: Callable[[str], dict[str, Any] | None]
+) -> Iterator[dict[str, Any]]:
+    with Path(path).open("r", encoding="utf-8", errors="replace") as fh:
+        for raw_line in fh:
+            frame = parser(raw_line.rstrip("\r\n"))
+            if frame is not None:
+                yield frame
+
+
+def iter_talking_with_cars_frames(path: Path) -> Iterator[dict[str, Any]]:
+    """Yield frames from talking-with-cars ``can_logs/*.log`` captures."""
+    yield from _iter_format_frames(path, _parse_talking_with_cars_line)
+
+
+def iter_fiatcan_frames(path: Path) -> Iterator[dict[str, Any]]:
+    """Yield frames from Fiatcan annotated ``(ts) can0 ID#data`` traces."""
+    yield from _iter_format_frames(path, _parse_fiatcan_line)
+
+
+def iter_volvo_csv_frames(path: Path) -> Iterator[dict[str, Any]]:
+    """Yield frames from Volvo CSV ``Time Stamp,ID,Extended,Dir,...`` logs."""
+    yield from _iter_format_frames(path, _parse_volvo_csv_line)
+
+
+def iter_nissan_leaf_frames(path: Path) -> Iterator[dict[str, Any]]:
+    """Yield frames from Nissan Leaf ``ParserFlags`` TSV logs."""
+    yield from _iter_format_frames(path, _parse_nissan_leaf_line)
+
+
+def iter_dacia_putty_frames(path: Path) -> Iterator[dict[str, Any]]:
+    """Yield frames from Dacia Spring PuTTY logs (``(ts) RX0 ID [len] bytes``)."""
+    yield from _iter_format_frames(path, _parse_dacia_putty_line)
+
+
+def iter_bmw_i3_frames(path: Path) -> Iterator[dict[str, Any]]:
+    """Yield frames from BMW i3 PP2CAN logs (``> n time St 0xID dlc bytes``)."""
+    yield from _iter_format_frames(path, _parse_bmw_i3_line)
+
+
+def _looks_like_pp2can_log(path: Path) -> bool:
+    try:
+        with Path(path).open("r", encoding="utf-8", errors="replace") as fh:
+            for _ in range(12):
+                line = fh.readline()
+                if not line:
+                    break
+                if "PP2CAN log file" in line or line.lstrip().startswith(">"):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def _parse_format_file(
+    path: Path,
+    parser: Callable[[str], dict[str, Any] | None],
+    malformed_pred: Callable[[str], bool],
+    stats: _Stats,
+    label: str | None = None,
+) -> None:
+    label = label or Path(path).name
+    file_ids: set[tuple[int, bool]] = set()
+    file_messages = 0
+    ignored = 0
+    malformed = 0
+    try:
+        with Path(path).open("r", encoding="utf-8", errors="replace") as fh:
+            for raw_line in fh:
+                line = raw_line.rstrip("\r\n")
+                if not line.strip():
+                    continue
+                frame = parser(line)
+                if frame is None:
+                    ignored += 1
+                    if malformed_pred(line):
+                        malformed += 1
+                    continue
+                stats.add_frame(
+                    ts=frame["timestamp"],
+                    can_id=frame["can_id"],
+                    extended=frame["extended"],
+                    data=frame["data"],
+                    dlc=frame["dlc"],
+                    direction=frame["direction"],
+                    file_label=label,
+                )
+                file_messages += 1
+                file_ids.add((frame["can_id"], frame["extended"]))
+        stats.ignored_lines += ignored
+        stats.malformed_lines += malformed
+        stats.files_parsed += 1
+        stats.per_file.append(
+            {
+                "file": label,
+                "lfs_pointer": False,
+                "messages": file_messages,
+                "unique_ids": len(file_ids),
+                "ignored_lines": ignored,
+                "malformed_lines": malformed,
+            }
+        )
+    except Exception as exc:  # noqa: BLE001 - report parser failure in output
+        stats.ignored_lines += ignored
+        stats.malformed_lines += malformed
+        stats.files_failed += 1
+        stats.per_file.append(
+            {
+                "file": label,
+                "lfs_pointer": False,
+                "messages": file_messages,
+                "unique_ids": len(file_ids),
+                "ignored_lines": ignored,
+                "malformed_lines": malformed,
+                "error": str(exc)[:160],
+            }
+        )
+
+
+def _collect_format_files(
+    paths: list[str | Path],
+    suffix: str,
+    *,
+    recursive: bool = False,
+    sniff: Callable[[Path], bool] | None = None,
+) -> list[Path]:
+    out: list[Path] = []
+    for raw in paths:
+        p = Path(raw)
+        if p.is_dir():
+            matches = p.rglob(f"*{suffix}") if recursive else p.glob(f"*{suffix}")
+            for f in sorted(matches):
+                if f.is_file() and (sniff is None or sniff(f)):
+                    out.append(f)
+        else:
+            out.append(p)
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for p in out:
+        rp = p.resolve()
+        if rp in seen:
+            continue
+        seen.add(rp)
+        unique.append(p)
+    return unique
+
+
+def _summarize_format_paths(
+    *,
+    dataset: str,
+    paths: list[str | Path],
+    suffix: str,
+    parser: Callable[[str], dict[str, Any] | None],
+    malformed_pred: Callable[[str], bool],
+    sample_limit: int = SAMPLE_LIMIT,
+    recursive: bool = False,
+    sniff: Callable[[Path], bool] | None = None,
+) -> dict[str, Any]:
+    stats = _Stats(dataset, sample_limit)
+    files = _collect_format_files(paths, suffix, recursive=recursive, sniff=sniff)
+    stats.files_discovered = len(files)
+    for p in files:
+        if not p.exists():
+            stats.files_failed += 1
+            stats.per_file.append(
+                {
+                    "file": p.name,
+                    "lfs_pointer": False,
+                    "messages": 0,
+                    "unique_ids": 0,
+                    "ignored_lines": 0,
+                    "malformed_lines": 0,
+                    "error": "missing file",
+                }
+            )
+            continue
+        _parse_format_file(p, parser, malformed_pred, stats)
+    return stats.summary()
+
+
+def summarize_talking_with_cars_paths(
+    paths: list[str | Path], sample_limit: int = SAMPLE_LIMIT
+) -> dict[str, Any]:
+    return _summarize_format_paths(
+        dataset="talking-with-cars",
+        paths=paths,
+        suffix=".log",
+        parser=_parse_talking_with_cars_line,
+        malformed_pred=lambda line: line.lstrip().startswith("can0"),
+        sample_limit=sample_limit,
+    )
+
+
+def summarize_fiatcan_paths(
+    paths: list[str | Path], sample_limit: int = SAMPLE_LIMIT
+) -> dict[str, Any]:
+    return _summarize_format_paths(
+        dataset="fiatcan",
+        paths=paths,
+        suffix=".log",
+        parser=_parse_fiatcan_line,
+        malformed_pred=lambda line: line.lstrip().startswith("("),
+        sample_limit=sample_limit,
+    )
+
+
+def summarize_volvo_csv_paths(
+    paths: list[str | Path], sample_limit: int = SAMPLE_LIMIT
+) -> dict[str, Any]:
+    return _summarize_format_paths(
+        dataset="volvo-csv",
+        paths=paths,
+        suffix=".csv",
+        parser=_parse_volvo_csv_line,
+        malformed_pred=lambda line: (
+            line.split(",")[0].lstrip("\ufeff").strip() != "Time Stamp"
+        ),
+        sample_limit=sample_limit,
+    )
+
+
+def summarize_nissan_leaf_paths(
+    paths: list[str | Path], sample_limit: int = SAMPLE_LIMIT
+) -> dict[str, Any]:
+    return _summarize_format_paths(
+        dataset="nissan-leaf-tsv",
+        paths=paths,
+        suffix=".log",
+        parser=_parse_nissan_leaf_line,
+        malformed_pred=lambda line: (
+            line.lstrip("\ufeff").split("\t", 1)[0].strip() != "ParserFlags"
+        ),
+        sample_limit=sample_limit,
+        recursive=True,
+    )
+
+
+def summarize_dacia_putty_paths(
+    paths: list[str | Path], sample_limit: int = SAMPLE_LIMIT
+) -> dict[str, Any]:
+    return _summarize_format_paths(
+        dataset="dacia-spring-putty",
+        paths=paths,
+        suffix=".log",
+        parser=_parse_dacia_putty_line,
+        malformed_pred=lambda line: not line.lstrip().startswith("=~"),
+        sample_limit=sample_limit,
+    )
+
+
+def summarize_bmw_i3_paths(
+    paths: list[str | Path], sample_limit: int = SAMPLE_LIMIT
+) -> dict[str, Any]:
+    return _summarize_format_paths(
+        dataset="bmw-i3-pp2can",
+        paths=paths,
+        suffix=".log",
+        parser=_parse_bmw_i3_line,
+        malformed_pred=lambda line: line.lstrip().startswith(">"),
+        sample_limit=sample_limit,
+        recursive=True,
+        sniff=_looks_like_pp2can_log,
+    )
+
+
 def normalize_29bit_header(raw: Any) -> int | None:
     """Normalize ELM-style ``DA10F1`` or full ``0x18DA10F1`` headers."""
     if raw is None:
@@ -701,6 +1221,12 @@ def summarize_inputs(
     asc_paths: list[str | Path] | None = None,
     candump_paths: list[str | Path] | None = None,
     fiat_tr_paths: list[str | Path] | None = None,
+    talking_with_cars_paths: list[str | Path] | None = None,
+    fiatcan_paths: list[str | Path] | None = None,
+    volvo_paths: list[str | Path] | None = None,
+    nissan_leaf_paths: list[str | Path] | None = None,
+    dacia_spring_paths: list[str | Path] | None = None,
+    bmw_i3_paths: list[str | Path] | None = None,
     sample_limit: int = SAMPLE_LIMIT,
 ) -> dict[str, Any]:
     summary: dict[str, Any] = {}
@@ -714,13 +1240,39 @@ def summarize_inputs(
         summary["fiat_tr"] = summarize_fiat_tr_paths(
             fiat_tr_paths, sample_limit=sample_limit
         )
+    if talking_with_cars_paths:
+        summary["talking_with_cars"] = summarize_talking_with_cars_paths(
+            talking_with_cars_paths, sample_limit=sample_limit
+        )
+    if fiatcan_paths:
+        summary["fiatcan"] = summarize_fiatcan_paths(
+            fiatcan_paths, sample_limit=sample_limit
+        )
+    if volvo_paths:
+        summary["volvo"] = summarize_volvo_csv_paths(
+            volvo_paths, sample_limit=sample_limit
+        )
+    if nissan_leaf_paths:
+        summary["nissan_leaf"] = summarize_nissan_leaf_paths(
+            nissan_leaf_paths, sample_limit=sample_limit
+        )
+    if dacia_spring_paths:
+        summary["dacia_spring"] = summarize_dacia_putty_paths(
+            dacia_spring_paths, sample_limit=sample_limit
+        )
+    if bmw_i3_paths:
+        summary["bmw_i3"] = summarize_bmw_i3_paths(
+            bmw_i3_paths, sample_limit=sample_limit
+        )
     return summary
 
 
 def _selftest() -> int:
     errors: list[str] = []
-    with tempfile.TemporaryDirectory(prefix="replay_ecu_selftest_") as td:
-        root = Path(td)
+    td_obj = tempfile.TemporaryDirectory(prefix="replay_ecu_selftest_")
+    td_path = Path(td_obj.name)
+    try:
+        root = td_path
         asc = root / "ext.asc"
         asc.write_text(
             "date Tue Apr 7 05:27:30.723 pm 2020\n"
@@ -796,6 +1348,148 @@ def _selftest() -> int:
         if fiat_sum["file_count"] != 1:
             errors.append("fiat file_count mismatch")
 
+        # --- talking-with-cars can0 TX/RX log format ---
+        twc = root / "twc.log"
+        twc.write_text(
+            "  can0  TX - -  713   [8]  02 10 03 00 00 00 00 00   '........'\n"
+            "  can0  RX - -  77D   [8]  06 50 03 00 32 01 F4 AA   '.P..2...'\n"
+            "  can0  RX - -  18DAF128   [8]  05 62 08 80 00 00 00 00   '.b......'\n"
+            "this is not a frame line\n"
+            "  can0  TX - -  713   [8]  02 ZZ 00 00 00 00 00 00   '........'\n",
+            encoding="utf-8",
+        )
+        twc_sum = summarize_talking_with_cars_paths([twc], sample_limit=5)
+        if twc_sum["messages"] != 3:
+            errors.append(f"twc messages={twc_sum['messages']} expected 3")
+        if twc_sum["extended_ids"] != ["0x18DAF128"]:
+            errors.append(f"twc extended ids={twc_sum['extended_ids']}")
+        if twc_sum["directions"] != {"RX": 2, "TX": 1}:
+            errors.append(f"twc directions={twc_sum['directions']}")
+        if "0x0880" not in twc_sum["dids"]:
+            errors.append(f"twc dids={twc_sum['dids']} missing 0x0880")
+        if twc_sum["malformed_lines"] != 1 or twc_sum["ignored_lines"] != 2:
+            errors.append(
+                f"twc bad-line summary ignored={twc_sum['ignored_lines']} "
+                f"malformed={twc_sum['malformed_lines']}"
+            )
+
+        # --- Fiatcan annotated (ts) can0 ID#data format ---
+        fiatcan = root / "fiatcan.log"
+        fiatcan.write_text(
+            "(         0.450024) can0 0E094000#001C00000001\t\t\t\tbody computer wake\n"
+            "(1517155327.508190) can0 0E094003#000A\n"
+            "File decoded, known messages=1; unknown=0\n"
+            "not a trace row\n"
+            "(0.1) can0 123#ZZ\n",
+            encoding="utf-8",
+        )
+        fiatcan_sum = summarize_fiatcan_paths([fiatcan], sample_limit=5)
+        if fiatcan_sum["messages"] != 2:
+            errors.append(f"fiatcan messages={fiatcan_sum['messages']} expected 2")
+        if fiatcan_sum["extended_ids"] != ["0x0E094000", "0x0E094003"]:
+            errors.append(f"fiatcan extended ids={fiatcan_sum['extended_ids']}")
+        if fiatcan_sum["sample_frames"][0]["timestamp"] != "0.450024":
+            errors.append("fiatcan timestamp normalization mismatch")
+        if fiatcan_sum["malformed_lines"] != 1 or fiatcan_sum["ignored_lines"] != 3:
+            errors.append(
+                f"fiatcan bad-line summary ignored={fiatcan_sum['ignored_lines']} "
+                f"malformed={fiatcan_sum['malformed_lines']}"
+            )
+
+        # --- Volvo CSV format ---
+        volvo = root / "volvo.csv"
+        volvo.write_text(
+            "\ufeffTime Stamp,ID,Extended,Dir,Bus,LEN,D1,D2,D3,D4,D5,D6,D7,D8\n"
+            "117762809,0110483C,true,Rx,0,8,08,E7,62,00,44,66,FC,52,\n"
+            "2,123,false,Tx,0,2,AA,BB,,,,,,\n"
+            "3,123,false,Tx,0,2,AA,ZZ,,,,,,\n",
+            encoding="utf-8",
+        )
+        volvo_sum = summarize_volvo_csv_paths([volvo], sample_limit=5)
+        if volvo_sum["messages"] != 2:
+            errors.append(f"volvo messages={volvo_sum['messages']} expected 2")
+        if volvo_sum["extended_ids"] != ["0x0110483C"]:
+            errors.append(f"volvo extended ids={volvo_sum['extended_ids']}")
+        if volvo_sum["directions"] != {"Rx": 1, "Tx": 1}:
+            errors.append(f"volvo directions={volvo_sum['directions']}")
+        if volvo_sum["malformed_lines"] != 1:
+            errors.append(f"volvo malformed={volvo_sum['malformed_lines']} expected 1")
+
+        # --- Nissan Leaf ParserFlags TSV format ---
+        nissan = root / "leaf.log"
+        nissan.write_text(
+            "ParserFlags\tCh\tCounter\tT/R\tTime\tFlags\tCAN ID\tLen\tData\tParser Name\tdefault\n"
+            "1\t0\t1\tRX\t4651298\t\t0x00000120\t4\t0x00 00 02 8f \tDefault Parser\t\n"
+            "1\t0\t2\tTX\t4651301\t\t0x0000011a\t1\t0x55 \tDefault Parser\t\n"
+            "1\t0\t3\tRX\t4651302\t\t0x00000120\t4\t0x00 00 \tDefault Parser\t\n",
+            encoding="utf-8",
+        )
+        nissan_sum = summarize_nissan_leaf_paths([nissan], sample_limit=5)
+        if nissan_sum["messages"] != 2:
+            errors.append(f"nissan messages={nissan_sum['messages']} expected 2")
+        if nissan_sum["ids"] != ["0x11A", "0x120"]:
+            errors.append(f"nissan ids={nissan_sum['ids']}")
+        if nissan_sum["directions"] != {"RX": 1, "TX": 1}:
+            errors.append(f"nissan directions={nissan_sum['directions']}")
+        if nissan_sum["malformed_lines"] != 1:
+            errors.append(f"nissan malformed={nissan_sum['malformed_lines']} expected 1")
+
+        # --- Dacia Spring PuTTY format ---
+        dacia = root / "dacia.log"
+        dacia.write_text(
+            "=~=~=~=~=~= PuTTY log 2026.04.03 13:04:27 =~=~=~=~=~=\n"
+            "(360.26) RX0 142 [8] 40 6E 3E 73 E1 01 00 00\n"
+            "(361.00) RX0 18DADBF1 [8] 03 22 91 C1 00 00 00 00\n"
+            "(360.30) RX0 142 [8] 40 6E\n",
+            encoding="utf-8",
+        )
+        dacia_sum = summarize_dacia_putty_paths([dacia], sample_limit=5)
+        if dacia_sum["messages"] != 2:
+            errors.append(f"dacia messages={dacia_sum['messages']} expected 2")
+        if dacia_sum["extended_ids"] != ["0x18DADBF1"]:
+            errors.append(f"dacia extended ids={dacia_sum['extended_ids']}")
+        if "0x91C1" not in dacia_sum["dids"]:
+            errors.append(f"dacia dids={dacia_sum['dids']} missing 0x91C1")
+        if dacia_sum["malformed_lines"] != 1:
+            errors.append(f"dacia malformed={dacia_sum['malformed_lines']} expected 1")
+
+        # --- BMW i3 PP2CAN format ---
+        bmw = root / "i3.log"
+        bmw.write_text(
+            "Sended messages\n"
+            "PP2CAN log file - CANLAB s.r.o. - www.canlab.cz\n"
+            ">\t0\t   17:18:39.303:4446.00\tSt\t0x197\t0\t4\t64\tE0\t9E\tC0\t \t \t \t \tp:1\n"
+            ">\t1\t   17:18:39.334:2993.00\tSt\t0x18DA10F1\t0\t8\t03\t22\tF1\t90\t00\t00\t00\t00\tp:2\n"
+            ">\t2\t   17:18:39.355:2240.00\tSt\t0x112\t0\t4\tFF\t \t \t \tp:1\n",
+            encoding="utf-8",
+        )
+        bmw_sum = summarize_bmw_i3_paths([bmw], sample_limit=5)
+        if bmw_sum["messages"] != 2:
+            errors.append(f"bmw messages={bmw_sum['messages']} expected 2")
+        if bmw_sum["extended_ids"] != ["0x18DA10F1"]:
+            errors.append(f"bmw extended ids={bmw_sum['extended_ids']}")
+        if "0xF190" not in bmw_sum["dids"]:
+            errors.append(f"bmw dids={bmw_sum['dids']} missing 0xF190")
+        if bmw_sum["malformed_lines"] != 1:
+            errors.append(f"bmw malformed={bmw_sum['malformed_lines']} expected 1")
+
+        # Deterministic output for every new streaming parser.
+        repeats = [
+            ("twc", summarize_talking_with_cars_paths([twc], sample_limit=5), twc_sum),
+            ("fiatcan", summarize_fiatcan_paths([fiatcan], sample_limit=5), fiatcan_sum),
+            ("volvo", summarize_volvo_csv_paths([volvo], sample_limit=5), volvo_sum),
+            ("nissan", summarize_nissan_leaf_paths([nissan], sample_limit=5), nissan_sum),
+            ("dacia", summarize_dacia_putty_paths([dacia], sample_limit=5), dacia_sum),
+            ("bmw", summarize_bmw_i3_paths([bmw], sample_limit=5), bmw_sum),
+        ]
+        for name, again, first in repeats:
+            if json.dumps(again, sort_keys=True) != json.dumps(first, sort_keys=True):
+                errors.append(f"{name} summary is not deterministic")
+    finally:
+        td_obj.cleanup()
+    if td_path.exists():
+        errors.append("selftest temporary directory was not cleaned up")
+
     out = {
         "selftest": "pass" if not errors else "fail",
         "errors": errors,
@@ -806,14 +1500,17 @@ def _selftest() -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Deterministic audit/replay parser for ASC, candump and Fiat TR profiles."
+        description=(
+            "Deterministic audit/replay parser for Vector ASC, candump, Fiat TR "
+            "profiles and local real-trace formats."
+        )
     )
     parser.add_argument(
         "--asc",
         action="append",
         default=[],
         metavar="PATH",
-        help="Vector .asc file or directory (repeatable)",
+        help="Vector .asc file or directory (repeatable; also Kia EV6 .asc)",
     )
     parser.add_argument(
         "--candump",
@@ -830,6 +1527,48 @@ def main(argv: list[str] | None = None) -> int:
         help="Fiat TR 29-bit JSON profile file or directory (repeatable)",
     )
     parser.add_argument(
+        "--talking-with-cars",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="talking-with-cars can0 TX/RX .log file or directory (repeatable)",
+    )
+    parser.add_argument(
+        "--fiatcan",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="Fiatcan annotated (ts) can0 ID#data .log file or directory (repeatable)",
+    )
+    parser.add_argument(
+        "--volvo",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="Volvo CSV (Time Stamp,ID,Extended,Dir,...) file or directory (repeatable)",
+    )
+    parser.add_argument(
+        "--nissan-leaf",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="Nissan Leaf ParserFlags TSV .log file or directory (repeatable, recursive)",
+    )
+    parser.add_argument(
+        "--dacia-spring",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="Dacia Spring PuTTY (ts) RX0 ID [len] bytes .log file or directory (repeatable)",
+    )
+    parser.add_argument(
+        "--bmw-i3",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="BMW i3 PP2CAN > n time St 0xID dlc bytes .log file or directory (repeatable, recursive)",
+    )
+    parser.add_argument(
         "--samples", type=int, default=SAMPLE_LIMIT, help="sample frames/PIDs to keep"
     )
     parser.add_argument("--out", metavar="FILE", help="also write JSON summary to FILE")
@@ -840,13 +1579,33 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.selftest:
         return _selftest()
-    if not (args.asc or args.candump or args.fiat_tr):
-        parser.error("provide at least one of --asc, --candump, --fiat-tr (or --selftest)")
+    if not (
+        args.asc
+        or args.candump
+        or args.fiat_tr
+        or args.talking_with_cars
+        or args.fiatcan
+        or args.volvo
+        or args.nissan_leaf
+        or args.dacia_spring
+        or args.bmw_i3
+    ):
+        parser.error(
+            "provide at least one trace/profile input "
+            "(--asc/--candump/--fiat-tr/--talking-with-cars/--fiatcan/--volvo/"
+            "--nissan-leaf/--dacia-spring/--bmw-i3) or --selftest"
+        )
 
     summary = summarize_inputs(
         asc_paths=args.asc or None,
         candump_paths=args.candump or None,
         fiat_tr_paths=args.fiat_tr or None,
+        talking_with_cars_paths=args.talking_with_cars or None,
+        fiatcan_paths=args.fiatcan or None,
+        volvo_paths=args.volvo or None,
+        nissan_leaf_paths=args.nissan_leaf or None,
+        dacia_spring_paths=args.dacia_spring or None,
+        bmw_i3_paths=args.bmw_i3 or None,
         sample_limit=max(0, args.samples),
     )
     text = json.dumps(summary, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
