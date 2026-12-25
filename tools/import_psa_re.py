@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Convert the local prototux/PSA-RE diag/**/{dtcs,ecu}.yml corpus to JSON.
+"""Convert the local prototux/PSA-RE diag/** YAML corpus to JSON.
 
 The upstream repository (Apache-2.0) keeps diagnostic trouble-code tables as
-small YAML files under ``data/stellantis/psa-re/diag/<platform>/.../dtcs.yml``
-and ECU metadata as ``.../ecu.yml``. This stdlib-only converter reads the
-restricted YAML subset used there and writes normalized JSON files under
+small YAML files under ``data/stellantis/psa-re/diag/<platform>/.../dtcs.yml``,
+ECU metadata as ``.../ecu.yml``, and diagnostic data/control objects as
+``.../{dids,lids,routines,ioctls}/*.yml``. This stdlib-only converter reads
+the restricted YAML subset used there and writes normalized JSON files under
 ``data/stellantis/psa-re-parsed/``:
 
 * ``dtc/{peugeot,citroen,ds,opel,fiat,mitsubishi,toyota}.json`` — per-brand
@@ -13,8 +14,12 @@ restricted YAML subset used there and writes normalized JSON files under
   (node/model/display_name/protocols/cars/addressing/services/variants/
   identification/sessions/security_access/tester_present/resets/comment),
   schema ``openlaunch.psa_re_ecu_import.v1``.
-* ``summary.json`` — DTC summary keys preserved plus an ``ecu`` section with
-  counts, provenance, malformed-line report and output paths.
+* ``diag/{dids,lids,routines,ioctls}.json`` — one compact deterministic
+  aggregate per diagnostic object category (platform/node/model/ECU path/code/
+  name/resolved display_name en+fr/kind/access/length/control/param+result+
+  value+test counts/source path), schema ``openlaunch.psa_re_diag_import.v1``.
+* ``summary.json`` — DTC summary keys preserved plus ``ecu`` and ``diag``
+  sections with counts, provenance, malformed-line report and output paths.
 
 Output stays under gitignored ``data/``; no upstream file is modified and no
 data is copied into git. All records remain ``vehicle_verified: false`` and
@@ -38,9 +43,18 @@ from pathlib import Path
 
 SCHEMA = "openlaunch.psa_re_import.v1"
 ECU_SCHEMA = "openlaunch.psa_re_ecu_import.v1"
+DIAG_SCHEMA = "openlaunch.psa_re_diag_import.v1"
 DEFAULT_ROOT = "data/stellantis/psa-re"
 DEFAULT_OUT = "data/stellantis/psa-re-parsed"
 LICENSE = "Apache-2.0"
+DIAG_CATEGORIES = ("dids", "lids", "routines", "ioctls")
+DIAG_CODE_KEYS = {
+    "dids": "did",
+    "lids": "lid",
+    "routines": "routine",
+    "ioctls": "ioctl",
+}
+DIAG_DISPLAY_PREFERENCE = ("en", "fr", "de", "es", "pl", "hu")
 
 # Platform directory -> PSA/Stellantis brand output files. AEE platforms are
 # shared by Peugeot/Citroen/DS/Opel; FIAT/MMC/TOYOTA are explicit upstream
@@ -1020,10 +1034,340 @@ def convert_ecus(root: Path, out: Path):
     }
 
 
+def _resolve_display_name(display, name: str, preference: tuple[str, ...]) -> str:
+    """Resolve en/fr display text with deterministic fallback to ``name``."""
+    if display:
+        for lang in preference:
+            text = display.get(lang)
+            if text:
+                return text
+        for lang in sorted(display):
+            text = display[lang]
+            if text:
+                return text
+    return name
+
+
+def _diag_param_stats(raw: dict, field: str, errors: list[str]):
+    """Return ``(param_count, value_count)`` for one ``params``/``results``."""
+    if field not in raw or raw[field] is None:
+        return 0, 0
+    value = raw[field]
+    if not isinstance(value, dict):
+        errors.append(f"{field}: expected a mapping")
+        return 0, 0
+    value_count = 0
+    for entry_name, item in value.items():
+        if not isinstance(item, dict):
+            errors.append(f"{field}.{entry_name}: expected a mapping")
+            continue
+        values = item.get("values")
+        if values is None:
+            continue
+        if isinstance(values, (dict, list)):
+            value_count += len(values)
+        else:
+            errors.append(f"{field}.{entry_name}.values: expected a mapping")
+    return len(value), value_count
+
+
+def _normalize_diag_record(raw, rel_path: str, platform: str, category: str):
+    """Validate/normalize one parsed diag object YAML into compact output."""
+    errors: list[str] = []
+    if not isinstance(raw, dict):
+        return None, ["root must be a mapping"]
+    parts = rel_path.split("/")
+    if len(parts) != 5 or parts[0] != platform or parts[3] != category:
+        return None, [
+            "unexpected path layout (expected "
+            "<platform>/<node>/<model>/<category>/<file>.yml)"
+        ]
+    node = parts[1].strip()
+    model = parts[2].strip()
+    if not node:
+        errors.append("node: empty directory name")
+    if not model:
+        errors.append("model: empty directory name")
+
+    code_key = DIAG_CODE_KEYS[category]
+    raw_code = raw.get(code_key)
+    if not isinstance(raw_code, str) or not raw_code.strip():
+        errors.append(f"{code_key}: expected non-empty string")
+        code = None
+    else:
+        code = raw_code.strip()
+        if not re.fullmatch(r"0[xX][0-9A-Fa-f]+", code):
+            errors.append(f"{code_key}: expected 0x-prefixed hex code, got {code!r}")
+
+    name = _nonempty_str(raw.get("name"), "name", errors)
+
+    display = None
+    if "display_name" in raw:
+        display = _localized_map(raw["display_name"], "display_name", errors)
+
+    kind = None
+    if "kind" in raw:
+        kind = _nonempty_str(raw["kind"], "kind", errors)
+    access = None
+    if "access" in raw:
+        access = _nonempty_str(raw["access"], "access", errors)
+
+    length = None
+    if "length" in raw:
+        raw_length = raw["length"]
+        if isinstance(raw_length, str) and re.fullmatch(r"\d+", raw_length.strip()):
+            length = int(raw_length.strip())
+        elif (
+            isinstance(raw_length, int)
+            and not isinstance(raw_length, bool)
+            and raw_length >= 0
+        ):
+            length = raw_length
+        else:
+            errors.append("length: expected non-negative decimal integer")
+
+    control = None
+    if category == "routines" and "control" not in raw:
+        errors.append("control: missing required list for routine")
+    if "control" in raw:
+        control = _string_list(raw["control"], "control", errors, allow_empty=False)
+
+    controls = None
+    if "controls" in raw:
+        raw_controls = raw["controls"]
+        if not isinstance(raw_controls, dict) or not raw_controls:
+            errors.append("controls: expected a non-empty mapping")
+        else:
+            controls = {}
+            for control_key, control_value in raw_controls.items():
+                if not isinstance(control_key, str) or not control_key.strip():
+                    errors.append(f"controls: invalid key {control_key!r}")
+                    continue
+                key = control_key.strip()
+                if not re.fullmatch(r"0[xX][0-9A-Fa-f]+|\d+", key):
+                    errors.append(f"controls.{key}: invalid control code")
+                    continue
+                localized = _localized_map(
+                    control_value, f"controls.{key}", errors
+                )
+                if localized is not None:
+                    controls[key] = localized
+            controls = {
+                key: controls[key]
+                for key in sorted(controls, key=_hex_sort_key)
+            }
+
+    param_count, param_values = _diag_param_stats(raw, "params", errors)
+    result_count, result_values = _diag_param_stats(raw, "results", errors)
+    test_count = 0
+    if "tests" in raw and raw["tests"] is not None:
+        if isinstance(raw["tests"], list):
+            test_count = len(raw["tests"])
+        else:
+            errors.append("tests: expected a list")
+
+    if errors:
+        return None, errors
+
+    display_en = _resolve_display_name(
+        display, name, DIAG_DISPLAY_PREFERENCE
+    )
+    display_fr = _resolve_display_name(
+        display,
+        name,
+        ("fr",) + tuple(lang for lang in DIAG_DISPLAY_PREFERENCE if lang != "fr"),
+    )
+    record = {
+        "platform": platform,
+        "path": "/".join(parts[:3]),
+        "source_file": rel_path,
+        "node": node,
+        "model": model,
+        "code": code,
+        "name": name,
+        "display_name_en": display_en,
+        "display_name_fr": display_fr,
+        "param_count": param_count,
+        "result_count": result_count,
+        "value_count": param_values + result_values,
+        "test_count": test_count,
+        "license": LICENSE,
+        "vehicle_verified": False,
+    }
+    if kind is not None:
+        record["kind"] = kind
+    if access is not None:
+        record["access"] = access
+    if length is not None:
+        record["length"] = length
+    if control is not None:
+        record["control"] = control
+    if controls is not None:
+        record["controls"] = controls
+    return record, []
+
+
+def parse_diag_yaml(text: str):
+    """Parse one restricted YAML diag object file (did/lid/routine/ioctl)."""
+    return parse_ecu_yaml(text)
+
+
+def convert_diag(root: Path, out: Path):
+    """Convert all diag/**/{dids,lids,routines,ioctls}/*.yml files to JSON."""
+    diag = root / "diag"
+    if not diag.is_dir():
+        raise SystemExit(f"PSA-RE diag directory not found: {diag}")
+
+    files_by_category = {category: [] for category in DIAG_CATEGORIES}
+    for path in sorted(diag.rglob("*.yml")):
+        category = path.parent.name
+        if category in files_by_category:
+            files_by_category[category].append(path)
+
+    diag_out = out / "diag"
+    diag_out.mkdir(parents=True, exist_ok=True)
+    expected_outputs = {f"{category}.json" for category in DIAG_CATEGORIES}
+    for stale in sorted(diag_out.glob("*.json")):
+        if stale.is_file() and stale.name not in expected_outputs:
+            stale.unlink()
+
+    category_stats = {}
+    outputs = []
+    malformed_total = 0
+    malformed_samples: list[dict] = []
+
+    def add_error(path: str, line, error: str):
+        nonlocal malformed_total
+        malformed_total += 1
+        if len(malformed_samples) < 40:
+            malformed_samples.append({"path": path, "line": line, "error": error})
+
+    for category in DIAG_CATEGORIES:
+        files = files_by_category[category]
+        records = []
+        files_converted = 0
+        files_failed = 0
+        files_skipped_malformed = 0
+        category_malformed = 0
+        platform_records: Counter = Counter()
+        param_total = 0
+        result_total = 0
+        value_total = 0
+        test_total = 0
+
+        for path in files:
+            rel = path.relative_to(diag).as_posix()
+            platform = rel.split("/", 1)[0] if "/" in rel else ""
+            try:
+                text = _read_text(path)
+            except OSError as exc:
+                files_failed += 1
+                category_malformed += 1
+                add_error(f"diag/{rel}", None, str(exc))
+                continue
+            raw, parse_errors = parse_diag_yaml(text)
+            if parse_errors:
+                files_skipped_malformed += 1
+                for err in parse_errors:
+                    category_malformed += 1
+                    add_error(
+                        f"diag/{rel}",
+                        err.get("line"),
+                        err.get("error", "parse error"),
+                    )
+                continue
+            record, schema_errors = _normalize_diag_record(
+                raw, rel, platform, category
+            )
+            if schema_errors:
+                files_skipped_malformed += 1
+                for err in schema_errors:
+                    category_malformed += 1
+                    add_error(f"diag/{rel}", None, err)
+                continue
+            files_converted += 1
+            platform_records[platform] += 1
+            param_total += record["param_count"]
+            result_total += record["result_count"]
+            value_total += record["value_count"]
+            test_total += record["test_count"]
+            records.append(record)
+
+        records.sort(
+            key=lambda r: (
+                r["platform"],
+                r["node"],
+                r["model"],
+                _hex_sort_key(r["code"]),
+                r["source_file"],
+            )
+        )
+        payload = {
+            "schema": DIAG_SCHEMA,
+            "category": category,
+            "source": "prototux/PSA-RE",
+            "license": LICENSE,
+            "read_only": True,
+            "vehicle_verified": False,
+            "counts_by_platform": {
+                platform: platform_records[platform]
+                for platform in sorted(platform_records)
+            },
+            "records": records,
+        }
+        (diag_out / f"{category}.json").write_text(
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+            + "\n",
+            encoding="utf-8",
+        )
+        outputs.append(f"diag/{category}.json")
+        category_stats[category] = {
+            "files_found": len(files),
+            "files_converted": files_converted,
+            "files_failed": files_failed,
+            "files_skipped_malformed": files_skipped_malformed,
+            "malformed_lines": category_malformed,
+            "records": len(records),
+            "platform_records": {
+                platform: platform_records[platform]
+                for platform in sorted(platform_records)
+            },
+            "param_count": param_total,
+            "result_count": result_total,
+            "value_count": value_total,
+            "test_count": test_total,
+            "output": f"stellantis/psa-re-parsed/diag/{category}.json",
+        }
+
+    total_records = sum(stats["records"] for stats in category_stats.values())
+    return {
+        "schema": DIAG_SCHEMA,
+        "source": "prototux/PSA-RE",
+        "source_root": str(root),
+        "license": LICENSE,
+        "vehicle_verified": False,
+        "read_only": True,
+        "files_found": sum(stats["files_found"] for stats in category_stats.values()),
+        "files_converted": sum(
+            stats["files_converted"] for stats in category_stats.values()
+        ),
+        "files_failed": sum(stats["files_failed"] for stats in category_stats.values()),
+        "files_skipped_malformed": sum(
+            stats["files_skipped_malformed"] for stats in category_stats.values()
+        ),
+        "malformed_lines": malformed_total,
+        "malformed_samples": malformed_samples,
+        "total_records": total_records,
+        "categories": category_stats,
+        "outputs": sorted(outputs),
+    }
+
+
 def convert(root: Path, out: Path):
-    """Convert both dtcs.yml and ecu.yml corpora; write merged summary.json."""
+    """Convert dtcs.yml, ecu.yml and diag objects; write merged summary.json."""
     summary = _convert_dtc(root, out)
     summary["ecu"] = convert_ecus(root, out)
+    summary["diag"] = convert_diag(root, out)
     (out / "summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
@@ -1141,6 +1485,95 @@ display_name:
 protocols: ['UDS']
 """
 
+SELFTEST_DID_YAML = """did: 0x0021
+name: 'VEHICLE_MILEAGE'
+display_name:
+  en: 'Vehicle mileage'
+  fr: 'Kilométrage du véhicule'
+kind: 'live'
+access: 'read'
+length: 2
+params:
+  VEHICLE_MILEAGE:
+    bits: '1.7-2.0'
+    type: 'uint'
+    values:
+      0x01:
+        en: 'One kilometre'
+      0x02:
+        en: 'Two kilometres'
+"""
+
+SELFTEST_LID_YAML = """lid: 0x80
+name: 'IDENTIFICATION'
+display_name:
+  fr: 'Identification du calculateur'
+kind: 'identification'
+access: 'read'
+length: 3
+params:
+  PART_NUMBER:
+    bits: '1.7-3.0'
+    type: 'bcd'
+"""
+
+SELFTEST_ROUTINE_YAML = """routine: 0xB9
+name: 'ROUTINE_B9'
+display_name:
+  en: 'Routine B9'
+control: ['start', 'stop']
+comment:
+  en: 'Starts or stops the routine'
+params:
+  CONTROL_PARAMETER:
+    bits: '1.7-1.0'
+    type: 'enum'
+results:
+  STATUS:
+    bits: '1.7-1.0'
+    type: 'enum'
+    values:
+      0x01:
+        en: 'Done'
+      0x02:
+        en: 'Failed'
+      0x03:
+        en: 'Pending'
+"""
+
+SELFTEST_IOCTL_YAML = """ioctl: 0x24
+name: 'AIR_CONDITIONING_RELAY'
+controls:
+  0x00:
+    en: 'Return control to the ECU'
+    fr: 'Rendre la main au calculateur'
+  0x01:
+    en: 'Activate relay'
+params:
+  CONTROL_PARAMETER:
+    bits: '1.7-1.0'
+    type: 'enum'
+results:
+  ACTUATOR_TEST:
+    bits: '1.7-1.0'
+    type: 'enum'
+    values:
+      0x01:
+        en: 'Running'
+      0x02:
+        en: 'Stopped'
+tests:
+  - display_name:
+      en: 'Relay test'
+    max_duration_ms: 10000
+"""
+
+SELFTEST_DID_MALFORMED_YAML = """did: 0x9999
+name: 'BAD'
+display_name:
+  en: 'unterminated quote
+"""
+
 
 def run_selftest() -> int:
     with tempfile.TemporaryDirectory(prefix="openlaunch-psa-re-selftest-") as tmp:
@@ -1166,6 +1599,20 @@ def run_selftest() -> int:
         (root / "diag" / "TOYOTA.full" / "BAD" / "BROKEN").mkdir(parents=True)
         (root / "diag" / "TOYOTA.full" / "BAD" / "BROKEN" / "ecu.yml").write_text(
             SELFTEST_ECU_MALFORMED_YAML, encoding="utf-8"
+        )
+        diag_bsi = root / "diag" / "AEE2004.full" / "BSI" / "BSI_KILO"
+        for category, filename, content in (
+            ("dids", "0021.yml", SELFTEST_DID_YAML),
+            ("lids", "80.yml", SELFTEST_LID_YAML),
+            ("routines", "B9_LID.yml", SELFTEST_ROUTINE_YAML),
+            ("ioctls", "24_LID.yml", SELFTEST_IOCTL_YAML),
+        ):
+            (diag_bsi / category).mkdir(parents=True)
+            (diag_bsi / category / filename).write_text(content, encoding="utf-8")
+        diag_bad = root / "diag" / "TOYOTA.full" / "BAD" / "BROKEN" / "dids"
+        diag_bad.mkdir(parents=True)
+        (diag_bad / "9999.yml").write_text(
+            SELFTEST_DID_MALFORMED_YAML, encoding="utf-8"
         )
         summary = convert(root, out)
         assert summary["files_scanned"] == 2, summary
@@ -1248,6 +1695,96 @@ def run_selftest() -> int:
         assert bsi["variants"]["T3_V2"]["comment"]["en"] == "Second hardware variant"
         assert bsi["comment"]["en"] == "Fixture ECU note"
 
+        diag = summary["diag"]
+        assert diag["schema"] == DIAG_SCHEMA, diag
+        assert diag["license"] == "Apache-2.0", diag
+        assert diag["vehicle_verified"] is False, diag
+        assert diag["read_only"] is True, diag
+        assert diag["files_found"] == 5, diag
+        assert diag["files_converted"] == 4, diag
+        assert diag["files_failed"] == 0, diag
+        assert diag["files_skipped_malformed"] == 1, diag
+        assert diag["malformed_lines"] >= 1, diag
+        assert diag["total_records"] == 4, diag
+        assert any(
+            sample["path"] == "diag/TOYOTA.full/BAD/BROKEN/dids/9999.yml"
+            for sample in diag["malformed_samples"]
+        ), diag["malformed_samples"]
+        assert diag["outputs"] == [
+            "diag/dids.json",
+            "diag/ioctls.json",
+            "diag/lids.json",
+            "diag/routines.json",
+        ], diag["outputs"]
+        cats = diag["categories"]
+        assert cats["dids"]["files_found"] == 2, cats["dids"]
+        assert cats["dids"]["files_converted"] == 1, cats["dids"]
+        assert cats["dids"]["files_skipped_malformed"] == 1, cats["dids"]
+        assert cats["dids"]["param_count"] == 1, cats["dids"]
+        assert cats["dids"]["value_count"] == 2, cats["dids"]
+        assert cats["lids"]["records"] == 1, cats["lids"]
+        assert cats["routines"]["records"] == 1, cats["routines"]
+        assert cats["ioctls"]["records"] == 1, cats["ioctls"]
+
+        dids_payload = json.loads((out / "diag" / "dids.json").read_text(encoding="utf-8"))
+        assert dids_payload["schema"] == DIAG_SCHEMA
+        assert dids_payload["category"] == "dids"
+        assert dids_payload["license"] == "Apache-2.0"
+        assert dids_payload["vehicle_verified"] is False
+        assert dids_payload["read_only"] is True
+        assert dids_payload["counts_by_platform"] == {"AEE2004.full": 1}
+        assert len(dids_payload["records"]) == 1
+        did = dids_payload["records"][0]
+        assert did["platform"] == "AEE2004.full", did
+        assert did["node"] == "BSI" and did["model"] == "BSI_KILO", did
+        assert did["path"] == "AEE2004.full/BSI/BSI_KILO", did
+        assert did["source_file"] == "AEE2004.full/BSI/BSI_KILO/dids/0021.yml", did
+        assert did["code"] == "0x0021" and did["name"] == "VEHICLE_MILEAGE", did
+        assert did["display_name_en"] == "Vehicle mileage", did
+        assert did["display_name_fr"] == "Kilométrage du véhicule", did
+        assert did["kind"] == "live" and did["access"] == "read", did
+        assert did["length"] == 2, did
+        assert did["param_count"] == 1 and did["value_count"] == 2, did
+        assert did["result_count"] == 0 and did["test_count"] == 0, did
+        assert did["license"] == "Apache-2.0" and did["vehicle_verified"] is False
+        assert "control" not in did and "controls" not in did
+
+        lids_payload = json.loads((out / "diag" / "lids.json").read_text(encoding="utf-8"))
+        lid = lids_payload["records"][0]
+        assert lid["code"] == "0x80" and lid["kind"] == "identification", lid
+        assert lid["display_name_fr"] == "Identification du calculateur", lid
+        assert lid["display_name_en"] == "Identification du calculateur", lid
+        assert lid["length"] == 3 and lid["value_count"] == 0, lid
+
+        routines_payload = json.loads(
+            (out / "diag" / "routines.json").read_text(encoding="utf-8")
+        )
+        routine = routines_payload["records"][0]
+        assert routine["code"] == "0xB9" and routine["name"] == "ROUTINE_B9"
+        assert routine["control"] == ["start", "stop"], routine
+        assert routine["display_name_en"] == "Routine B9", routine
+        assert routine["param_count"] == 1 and routine["result_count"] == 1, routine
+        assert routine["value_count"] == 3, routine
+        assert "kind" not in routine and "access" not in routine
+
+        ioctls_payload = json.loads(
+            (out / "diag" / "ioctls.json").read_text(encoding="utf-8")
+        )
+        ioctl = ioctls_payload["records"][0]
+        assert ioctl["code"] == "0x24" and ioctl["name"] == "AIR_CONDITIONING_RELAY"
+        assert ioctl["display_name_en"] == "AIR_CONDITIONING_RELAY", ioctl
+        assert ioctl["display_name_fr"] == "AIR_CONDITIONING_RELAY", ioctl
+        assert ioctl["controls"]["0x00"]["en"] == "Return control to the ECU"
+        assert ioctl["controls"]["0x00"]["fr"] == "Rendre la main au calculateur"
+        assert ioctl["controls"]["0x01"]["en"] == "Activate relay"
+        assert ioctl["param_count"] == 1 and ioctl["result_count"] == 1, ioctl
+        assert ioctl["value_count"] == 2 and ioctl["test_count"] == 1, ioctl
+
+        # Compact deterministic aggregate output.
+        raw_diag = (out / "diag" / "dids.json").read_bytes()
+        assert raw_diag.endswith(b"\n") and raw_diag.count(b"\n") == 1
+        assert b'": ' not in raw_diag and b", " not in raw_diag
+
         # Compact deterministic output: one line per platform file, no spaces
         # around separators, and byte-identical on a second run.
         raw_payload = (out / "ecu" / "AEE2004.full.json").read_bytes()
@@ -1255,6 +1792,10 @@ def run_selftest() -> int:
         assert b'": ' not in raw_payload and b", " not in raw_payload
         convert(root, out)
         assert (out / "ecu" / "AEE2004.full.json").read_bytes() == raw_payload
+        assert (out / "diag" / "dids.json").read_bytes() == raw_diag
+        assert json.loads((out / "summary.json").read_text(encoding="utf-8"))[
+            "diag"
+        ]["total_records"] == 4
 
         # Direct parser robustness: BOM, CRLF, double quotes and inline list.
         parsed, errs = parse_ecu_yaml(
@@ -1307,6 +1848,11 @@ def main(argv=None) -> int:
         action="store_true",
         help="convert ecu.yml metadata too (default; flag kept for explicitness)",
     )
+    parser.add_argument(
+        "--diag",
+        action="store_true",
+        help="convert diag {dids,lids,routines,ioctls} YAML too (default; flag kept for explicitness)",
+    )
     parser.add_argument("--quiet", action="store_true", help="only errors")
     args = parser.parse_args(argv)
     if args.selftest:
@@ -1329,9 +1875,25 @@ def main(argv=None) -> int:
             f"variants={ecu['total_variants']} unique_parts={ecu['unique_parts']} "
             f"malformed_lines={ecu['malformed_lines']}"
         )
-        if summary["files_failed"] or ecu["files_failed"]:
+        diag = summary["diag"]
+        diag_counts = " ".join(
+            f"{category}={diag['categories'][category]['records']}"
+            for category in DIAG_CATEGORIES
+        )
+        print(
+            f"PSA-RE DIAG -> {args.out}: files={diag['files_converted']} "
+            f"records={diag['total_records']} ({diag_counts}) "
+            f"malformed_lines={diag['malformed_lines']}"
+        )
+        if summary["files_failed"] or ecu["files_failed"] or diag["files_failed"]:
             print("warning: some files failed to read", file=sys.stderr)
-    return 0 if summary["files_failed"] == 0 and summary["ecu"]["files_failed"] == 0 else 1
+    return (
+        0
+        if summary["files_failed"] == 0
+        and summary["ecu"]["files_failed"] == 0
+        and summary["diag"]["files_failed"] == 0
+        else 1
+    )
 
 
 if __name__ == "__main__":
