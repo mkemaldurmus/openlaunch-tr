@@ -16,11 +16,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Fetch dependencies
+        run: cargo fetch --locked
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --offline --locked -- -D warnings
+
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --offline --locked
 
       - name: Build release (Linux)
-        run: cargo build --workspace --release --locked
+        run: cargo build --workspace --release --offline --locked
+
+      - name: Smoke test unified mini fixture SQLite (Linux)
+        run: |
+          FIXTURE=crates/openlaunch-core/tests/fixtures/unified_mini.sqlite
+          ./target/release/openlaunch-cli unified "$FIXTURE" stats | grep -q '"vehicle_verified":false'
+          ./target/release/openlaunch-cli unified "$FIXTURE" search P0100 1 | grep -q '"P0100"'
+          ./target/release/openlaunch-cli unified "$FIXTURE" search P0100 1 | grep -q '"vehicle_verified":false'
+          ./target/release/openlaunch-cli dtc-code P0100 --unified-db "$FIXTURE" | grep -q '"unified":{"best":{"code":"P0100"'
+          ./target/release/openlaunch-cli dtc-code P0100 --unified-db "$FIXTURE" | grep -q '"vehicle_verified":false'
+          ./target/release/openlaunch-cli health renault --unified-db "$FIXTURE" | grep -q '"unified":{"brand":"renault"'
+          ./target/release/openlaunch-cli health renault --unified-db "$FIXTURE" | grep -q '"vehicle_verified":false'
+          ./target/release/openlaunch-cli auto --mode real --no-session-log --unified-db "$FIXTURE" | grep -q '"vehicle_verified":false'
+          ./target/release/openlaunch-cli auto --mode real --no-session-log --unified-db "$FIXTURE" | grep -q '"brand":"renault"'
+
+      - name: Cross-test multibrand ELM sub-suite
+        run: python3 tools/run_cross_tests.py --suite multibrand-elm
 
       - name: Smoke test CLI
         run: |
@@ -522,11 +547,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Fetch dependencies
+        run: cargo fetch --locked
+
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --offline --locked
 
       - name: Build release (Windows)
-        run: cargo build --workspace --release --locked
+        run: cargo build --workspace --release --offline --locked
 
       - name: Smoke test CLI (Windows)
         shell: pwsh
@@ -537,6 +565,28 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "scan failed" }
           ./target/release/openlaunch-cli.exe seedkey sim 12345678
           if ($LASTEXITCODE -ne 0) { throw "seedkey failed" }
+
+      - name: Smoke test Windows cmd launcher
+        shell: cmd
+        env:
+          OPENLAUNCH_NO_PAUSE: "1"
+        run: |
+          call openlaunch.cmd --version > nul
+          if errorlevel 1 exit /b 1
+          call openlaunch.cmd brands | findstr /c:"renault" > nul
+          if errorlevel 1 exit /b 1
+
+      - name: Smoke test Windows PowerShell launcher
+        shell: pwsh
+        env:
+          OPENLAUNCH_NO_PAUSE: "1"
+        run: |
+          $version = & ./openlaunch.ps1 --version
+          if ($LASTEXITCODE -ne 0) { throw "openlaunch.ps1 --version failed" }
+          if (($version | Out-String).Trim().Length -eq 0) { throw "openlaunch.ps1 --version produced no output" }
+          $brands = & ./openlaunch.ps1 brands
+          if ($LASTEXITCODE -ne 0) { throw "openlaunch.ps1 brands failed" }
+          if (($brands | Out-String) -notmatch "renault") { throw "openlaunch.ps1 brands missing renault" }
 
       - name: Smoke test ELM327 + DoIP TCP loopback (Windows)
         shell: pwsh
@@ -632,6 +682,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -640,7 +692,52 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p release
+          set -euo pipefail
+          rm -rf release stage
+          mkdir -p release stage/linux stage/windows
+
+          # Linux archive: 4 binaries + launcher + README + LICENSE
+          cp dist/openlaunch-linux-x86_64/openlaunch-cli stage/linux/openlaunch-cli
+          cp dist/openlaunch-linux-x86_64/openlaunch-sim stage/linux/openlaunch-sim
+          cp dist/openlaunch-linux-x86_64/openlaunch-can-sim stage/linux/openlaunch-can-sim
+          cp dist/openlaunch-linux-x86_64/openlaunch-doip-sim stage/linux/openlaunch-doip-sim
+          cp openlaunch.sh README.md LICENSE stage/linux/
+          chmod +x stage/linux/openlaunch-cli stage/linux/openlaunch-sim \
+            stage/linux/openlaunch-can-sim stage/linux/openlaunch-doip-sim \
+            stage/linux/openlaunch.sh
+          tar -czf release/openlaunch-linux-x86_64.tar.gz -C stage/linux \
+            openlaunch-cli openlaunch-sim openlaunch-can-sim openlaunch-doip-sim \
+            openlaunch.sh README.md LICENSE
+
+          # Windows archive: 4 exes + cmd/ps1 launchers + README + LICENSE
+          cp dist/openlaunch-windows-x86_64/openlaunch-cli.exe stage/windows/openlaunch-cli.exe
+          cp dist/openlaunch-windows-x86_64/openlaunch-sim.exe stage/windows/openlaunch-sim.exe
+          cp dist/openlaunch-windows-x86_64/openlaunch-can-sim.exe stage/windows/openlaunch-can-sim.exe
+          cp dist/openlaunch-windows-x86_64/openlaunch-doip-sim.exe stage/windows/openlaunch-doip-sim.exe
+          cp openlaunch.cmd openlaunch.ps1 README.md LICENSE stage/windows/
+          python3 - "$PWD/release/openlaunch-windows-x86_64.zip" <<'PY'
+          import sys
+          import zipfile
+          from pathlib import Path
+
+          out = Path(sys.argv[1])
+          base = Path("stage/windows")
+          names = [
+              "openlaunch-cli.exe",
+              "openlaunch-sim.exe",
+              "openlaunch-can-sim.exe",
+              "openlaunch-doip-sim.exe",
+              "openlaunch.cmd",
+              "openlaunch.ps1",
+              "README.md",
+              "LICENSE",
+          ]
+          with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+              for name in names:
+                  archive.write(base / name, arcname=name)
+          PY
+
+          # Existing loose binaries
           cp dist/openlaunch-linux-x86_64/openlaunch-cli release/openlaunch-cli-linux-x86_64
           cp dist/openlaunch-linux-x86_64/openlaunch-sim release/openlaunch-sim-linux-x86_64
           cp dist/openlaunch-linux-x86_64/openlaunch-can-sim release/openlaunch-can-sim-linux-x86_64
@@ -649,4 +746,15 @@ jobs:
           cp dist/openlaunch-windows-x86_64/openlaunch-sim.exe release/openlaunch-sim-windows-x86_64.exe
           cp dist/openlaunch-windows-x86_64/openlaunch-can-sim.exe release/openlaunch-can-sim-windows-x86_64.exe
           cp dist/openlaunch-windows-x86_64/openlaunch-doip-sim.exe release/openlaunch-doip-sim-windows-x86_64.exe
+
+          # SHA256SUMS over every staged release asset, excluding itself
+          (
+            cd release
+            assets=$(LC_ALL=C ls -1 | grep -v '^SHA256SUMS$')
+            rm -f SHA256SUMS
+            for f in $assets; do
+              sha256sum "$f" >> SHA256SUMS
+            done
+          )
+          ( cd release && sha256sum -c SHA256SUMS )
           gh release create "${GITHUB_REF_NAME}" release/* --repo "${GITHUB_REPOSITORY}" --generate-notes

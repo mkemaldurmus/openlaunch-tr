@@ -22,8 +22,9 @@ pub struct VinInfo {
     pub vds: String,
     /// Model-year code character (position 10).
     pub model_year_char: char,
-    /// Model year decoded from the code char (2010-based 30-year cycle;
-    /// the code repeats every 30 years, so this is the most recent cycle).
+    /// Model year decoded from the code char (30-year cycle: letters map to
+    /// 2010–2030 and digits `1`–`9` to 2001–2009; the code repeats every 30
+    /// years, so this is the most recent cycle).
     pub model_year: u16,
     /// Assembly plant code (position 11).
     pub plant: char,
@@ -142,15 +143,17 @@ pub fn find_vin_in_hex_text(text: &str) -> Option<String> {
     find_vin_in_bytes(&bytes)
 }
 
-/// Model year for a VIN year-code character (2010-based cycle, see
-/// [`VinInfo::model_year`]). Returns `None` for non-year characters.
+/// Model year for a VIN year-code character (30-year cycle, see
+/// [`VinInfo::model_year`]): letters A–Y (excluding I/O/Q/U/Z) map to
+/// 2010–2030 and digits `1`–`9` to 2001–2009. Returns `None` for non-year
+/// characters.
 pub fn model_year_for_char(c: char) -> Option<u16> {
     const LETTERS: &str = "ABCDEFGHJKLMNPRSTVWXY"; // no I, O, Q, U, Z
     if let Some(idx) = LETTERS.find(c) {
         return Some(2010 + idx as u16);
     }
     if ('1'..='9').contains(&c) {
-        return Some(2031 + (c as u16 - '1' as u16));
+        return Some(2001 + (c as u16 - '1' as u16));
     }
     None
 }
@@ -276,14 +279,15 @@ mod tests {
         assert_eq!(info.wmi, "VF1");
         assert_eq!(info.vds, "123456");
         assert_eq!(info.model_year_char, '7');
-        assert_eq!(info.model_year, 2037);
+        assert_eq!(info.model_year, 2007);
         assert_eq!(info.plant, '8');
         assert_eq!(info.serial, "901234");
         assert_eq!(model_year_for_char('A'), Some(2010));
         assert_eq!(model_year_for_char('P'), Some(2023));
         assert_eq!(model_year_for_char('Y'), Some(2030));
-        assert_eq!(model_year_for_char('1'), Some(2031));
-        assert_eq!(model_year_for_char('9'), Some(2039));
+        assert_eq!(model_year_for_char('1'), Some(2001));
+        assert_eq!(model_year_for_char('9'), Some(2009));
+        assert_eq!(model_year_for_char('0'), None);
         assert_eq!(model_year_for_char('U'), None);
         // Lowercase input is normalized; unknown WMI still decodes.
         let info = decode_vin("zzz12345a67890123").unwrap();
