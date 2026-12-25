@@ -714,7 +714,9 @@ jobs:
       - name: Verify openlaunch-can-sim is Linux-only (Windows)
         shell: pwsh
         run: |
-          $canOut = & ./target/release/openlaunch-can-sim.exe renault vcan0 2>&1
+          # cmd.exe captures the intentional stderr diagnostic without tripping
+          # PowerShell's native-stderr error handling on the expected exit code 2.
+          $canOut = & cmd.exe /d /c ".\target\release\openlaunch-can-sim.exe renault vcan0 2>&1"
           $canRc = $LASTEXITCODE
           $canText = ($canOut | Out-String)
           Write-Host $canText
