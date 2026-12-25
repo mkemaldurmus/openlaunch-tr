@@ -1,0 +1,256 @@
+{
+  "endian": "Big",
+  "ecuname": "EMS3140_0C00_600_570_340_V1.4",
+  "obd": {
+    "protocol": "CAN",
+    "send_id": "7E0",
+    "recv_id": "7E8",
+    "baudrate": 10400,
+    "funcaddr": "7A",
+    "funcname": "ECM"
+  },
+  "autoidents": [],
+  "devices": [],
+  "requests": [
+    {
+      "minbytes": 5,
+      "replybytes": "6220010000",
+      "sentbytes": "222001",
+      "name": "DataRead.Engine coolant temperature",
+      "deny_sds": [],
+      "receivebyte_dataitems": {
+        "Engine coolant temperature": {
+          "firstbyte": 4,
+          "ref": true
+        }
+      }
+    },
+    {
+      "minbytes": 5,
+      "replybytes": "6220020000",
+      "sentbytes": "222002",
+      "name": "DataRead.Engine speed",
+      "deny_sds": [],
+      "receivebyte_dataitems": {
+        "Engine speed": {
+          "firstbyte": 4,
+          "ref": true
+        }
+      }
+    },
+    {
+      "minbytes": 5,
+      "replybytes": "6220030000",
+      "sentbytes": "222003",
+      "name": "DataRead.Vehicle speed",
+      "deny_sds": [],
+      "receivebyte_dataitems": {
+        "Vehicle speed": {
+          "firstbyte": 4,
+          "ref": true
+        }
+      }
+    },
+    {
+      "minbytes": 5,
+      "replybytes": "6220050000",
+      "sentbytes": "222005",
+      "name": "DataRead.Battery voltage",
+      "deny_sds": [],
+      "receivebyte_dataitems": {
+        "Battery voltage": {
+          "firstbyte": 4,
+          "ref": true
+        }
+      }
+    },
+    {
+      "minbytes": 13,
+      "replybytes": "62F18700000000000000000000",
+      "sentbytes": "22F187",
+      "name": "DataRead.vehicleManufacturerSparePartNumber",
+      "deny_sds": [],
+      "receivebyte_dataitems": {
+        "vehicleManufacturerSparePartNumber": {
+          "firstbyte": 4,
+          "ref": true
+        }
+      }
+    },
+    {
+      "minbytes": 3,
+      "shiftbytescount": 4,
+      "replybytes": "59020000000000",
+      "sentbytes": "1902AF",
+      "name": "ReadDTCInformation.ReportDTC",
+      "deny_sds": [],
+      "receivebyte_dataitems": {
+        "StatusOfDTC": {
+          "firstbyte": 7
+        },
+        "DTCStatus.testFailed": {
+          "firstbyte": 7,
+          "bitoffset": 7
+        },
+        "DTCStatus.testFailedThisMonitoringCycle": {
+          "firstbyte": 7,
+          "bitoffset": 6
+        },
+        "DTCStatus.pendingDTC": {
+          "firstbyte": 7,
+          "bitoffset": 5
+        },
+        "DTCStatus.confirmedDTC": {
+          "firstbyte": 7,
+          "bitoffset": 4
+        },
+        "DTCStatus.testNotCompletedSinceLastClear": {
+          "firstbyte": 7,
+          "bitoffset": 3
+        },
+        "DTCStatus.testFailedSinceLastClear": {
+          "firstbyte": 7,
+          "bitoffset": 2
+        },
+        "DTCStatus.testNotCompletedThisMonitoringCycle": {
+          "firstbyte": 7,
+          "bitoffset": 1
+        },
+        "DTCStatus.warningIndicatorRequested": {
+          "firstbyte": 7
+        },
+        "DTCFailureType.Category": {
+          "firstbyte": 6
+        },
+        "DTCFailureType": {
+          "firstbyte": 6
+        },
+        "DTCDeviceIdentifier": {
+          "firstbyte": 4
+        },
+        "DTCDeviceAndFailureTypeOBD": {
+          "firstbyte": 4
+        },
+        "DTCFailureType.ManufacturerOrSupplier": {
+          "firstbyte": 6,
+          "bitoffset": 4
+        },
+        "DTCStatusAvailabilityMask": {
+          "firstbyte": 3
+        }
+      }
+    },
+    {
+      "minbytes": 20,
+      "replybytes": "62F1900000000000000000000000000000000000",
+      "sentbytes": "22F190",
+      "name": "DataRead.VIN",
+      "deny_sds": [],
+      "receivebyte_dataitems": {
+        "VIN": {
+          "firstbyte": 4,
+          "ref": true
+        }
+      }
+    },
+    {
+      "minbytes": 5,
+      "replybytes": "7101020800",
+      "manualsend": true,
+      "sentbytes": "3101020800",
+      "name": "Catalyst Routine Start",
+      "deny_sds": [],
+      "receivebyte_dataitems": {
+        "RoutineStatusRecord": {
+          "firstbyte": 5,
+          "bitoffset": 4
+        }
+      }
+    },
+    {
+      "minbytes": 5,
+      "replybytes": "7102020800",
+      "manualsend": true,
+      "sentbytes": "3102020800",
+      "name": "Catalyst Routine Stop",
+      "deny_sds": [],
+      "receivebyte_dataitems": {
+        "RoutineStatusRecord": {
+          "firstbyte": 5,
+          "bitoffset": 4
+        }
+      }
+    },
+    {
+      "minbytes": 5,
+      "replybytes": "7103020800",
+      "manualsend": true,
+      "sentbytes": "3103020800",
+      "name": "Catalyst Routine Status",
+      "deny_sds": [],
+      "receivebyte_dataitems": {
+        "RoutineStatusRecord": {
+          "firstbyte": 5,
+          "bitoffset": 4
+        }
+      }
+    }
+  ],
+  "data": {
+    "VIN": {
+      "bitscount": 136,
+      "byte": true,
+      "bytescount": 17,
+      "bytesascii": true,
+      "comment": "Vehicle Identification Number"
+    },
+    "vehicleManufacturerSparePartNumber": {
+      "bitscount": 80,
+      "byte": true,
+      "bytescount": 10,
+      "bytesascii": true,
+      "comment": "Ordered Part Number - This value shall contain the number of the part ordered by OEM"
+    },
+    "Engine coolant temperature": {
+      "bitscount": 16,
+      "scaled": true,
+      "bytescount": 2,
+      "step": 0.1,
+      "offset": -273.0,
+      "comment": "Température du liquide de refroidissement"
+    },
+    "Engine speed": {
+      "bitscount": 16,
+      "scaled": true,
+      "bytescount": 2,
+      "step": 0.25,
+      "unit": "rpm",
+      "comment": "Regime moteur"
+    },
+    "Vehicle speed": {
+      "bitscount": 16,
+      "scaled": true,
+      "bytescount": 2,
+      "step": 0.01,
+      "unit": "km/h",
+      "comment": "Vitesse vehicule"
+    },
+    "Battery voltage": {
+      "bitscount": 16,
+      "scaled": true,
+      "bytescount": 2,
+      "step": 0.01,
+      "unit": "V",
+      "comment": "Tension batterie"
+    },
+    "RoutineStatusRecord": {
+      "bitscount": 4,
+      "lists": {
+        "1": "Routine aborted or disabled",
+        "0": "Routine completed",
+        "2": "Routine running"
+      },
+      "comment": "Routine information"
+    }
+  }
+}
