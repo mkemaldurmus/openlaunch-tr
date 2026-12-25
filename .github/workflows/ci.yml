@@ -553,6 +553,57 @@ jobs:
       - name: Build release (Windows)
         run: cargo build --workspace --release --offline --locked
 
+      - name: Build Windows J2534 mock DLL (MSVC)
+        shell: cmd
+        run: |
+          set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+          if not exist "%VSWHERE%" (
+            echo vswhere.exe not found at "%VSWHERE%"
+            exit /b 1
+          )
+          set "VSINSTALL="
+          for /f "usebackq tokens=*" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
+          if not defined VSINSTALL (
+            echo Visual Studio C++ x64 toolset not found via vswhere
+            exit /b 1
+          )
+          call "%VSINSTALL%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 -no_logo
+          if errorlevel 1 exit /b 1
+          if not exist build\j2534 mkdir build\j2534
+          cl /nologo /std:c11 /LD /MT /O2 /W3 /WX /Fo:build\j2534\mock_j2534.obj /Fe:build\j2534\mock_j2534.dll tools\mock_j2534.c
+          if errorlevel 1 exit /b 1
+          if not exist build\j2534\mock_j2534.dll exit /b 1
+          dumpbin /nologo /exports build\j2534\mock_j2534.dll | findstr /c:"PassThruOpen" > nul
+          if errorlevel 1 exit /b 1
+          dumpbin /nologo /exports build\j2534\mock_j2534.dll | findstr /c:"PassThruWriteMsgs" > nul
+          if errorlevel 1 exit /b 1
+          dumpbin /nologo /exports build\j2534\mock_j2534.dll | findstr /c:"PassThruStartMsgFilter" > nul
+          if errorlevel 1 exit /b 1
+          dir build\j2534\mock_j2534.dll
+
+      - name: Smoke test J2534 mock DLL (Windows)
+        shell: pwsh
+        run: |
+          $dll = (Resolve-Path "build\j2534\mock_j2534.dll").Path
+          if (-not (Test-Path $dll)) { throw "mock_j2534.dll missing" }
+          $vinOut = & ./target/release/openlaunch-cli.exe read-vin renault 0 --j2534 $dll
+          if ($LASTEXITCODE -ne 0) { throw "J2534 read-vin failed (exit $LASTEXITCODE)" }
+          $vinText = ($vinOut | Out-String)
+          Write-Host $vinText.Trim()
+          if ($vinText -notmatch '"command":"read-vin"') { throw "J2534 read-vin missing command" }
+          if ($vinText -notmatch '"vin":"VF112345678901234"') { throw "J2534 read-vin returned wrong VIN" }
+          $obdOut = & ./target/release/openlaunch-cli.exe obd-status renault --j2534 $dll
+          if ($LASTEXITCODE -ne 0) { throw "J2534 obd-status failed (exit $LASTEXITCODE)" }
+          $obdText = ($obdOut | Out-String)
+          Write-Host $obdText.Trim()
+          if ($obdText -notmatch '"command":"obd-status"') { throw "J2534 obd-status missing command" }
+          if ($obdText -notmatch '"brand":"renault"') { throw "J2534 obd-status wrong brand" }
+          if ($obdText -notmatch '"mode":"sim"') { throw "J2534 obd-status unexpected mode" }
+          if ($obdText -notmatch '"mil":false') { throw "J2534 obd-status unexpected MIL" }
+          if ($obdText -notmatch '"dtc_count":0') { throw "J2534 obd-status unexpected DTC count" }
+          if ($obdText -notmatch '"ignition":"spark"') { throw "J2534 obd-status unexpected ignition type" }
+          if ($obdText -notmatch '"readiness_complete":true') { throw "J2534 obd-status readiness incomplete" }
+
       - name: Smoke test CLI (Windows)
         shell: pwsh
         run: |
