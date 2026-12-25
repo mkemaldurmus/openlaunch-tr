@@ -28,6 +28,11 @@ jobs:
       - name: Compile J2534 mock DLL source (Linux syntax gate)
         run: gcc -std=c11 -Wall -Wextra -Werror -pedantic -c tools/mock_j2534.c -o /tmp/mock_j2534.o
 
+      - name: J2534 mock C host self-test (Linux)
+        run: |
+          gcc -std=c11 -Wall -Wextra -Werror -pedantic tools/mock_j2534.c tools/j2534_mock_selftest.c -o /tmp/j2534_mock_selftest
+          /tmp/j2534_mock_selftest
+
       - name: Build release (Linux)
         run: cargo build --workspace --release --offline --locked
 

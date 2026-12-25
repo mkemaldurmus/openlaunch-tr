@@ -2154,6 +2154,44 @@ def suite_realtrace_corpus(td: Path) -> None:
             record(suite, name, status == "PASS", detail)
 
 
+def suite_j2534_mock(td: Path) -> None:
+    suite = "J2534-Mock"
+    cc = shutil.which("gcc") or shutil.which("clang") or shutil.which("cc")
+    if not cc:
+        skip(suite, "host-selftest", "no C compiler (gcc/clang/cc) in PATH")
+        return
+    src = TOOLS / "mock_j2534.c"
+    harness = TOOLS / "j2534_mock_selftest.c"
+    if not src.is_file() or not harness.is_file():
+        skip(suite, "host-selftest", "mock_j2534.c or j2534_mock_selftest.c missing")
+        return
+    out = td / "j2534_mock_selftest"
+    cmd = [
+        cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic",
+        str(src), str(harness), "-o", str(out),
+    ]
+    started = time.time()
+    cp = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    compile_ms = (time.time() - started) * 1000.0
+    if cp.returncode != 0:
+        record(suite, "compile-c11-pedantic", False,
+               (cp.stderr or cp.stdout or "compile failed")[-400:], compile_ms)
+        return
+    record(suite, "compile-c11-pedantic", True,
+           f"gcc strict compile ok ({src.name} + {harness.name})", compile_ms)
+    started = time.time()
+    try:
+        rp = subprocess.run([str(out)], capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        record(suite, "host-selftest-166", False, "selftest timed out", 30000.0)
+        return
+    elapsed_ms = (time.time() - started) * 1000.0
+    lines = [ln.strip() for ln in (rp.stdout or "").splitlines() if ln.strip()]
+    tail = lines[-1] if lines else (rp.stderr or "").strip()[-200:]
+    ok = rp.returncode == 0 and "ALL 166 CHECKS PASSED" in (rp.stdout or "")
+    record(suite, "host-selftest-166", ok, tail, elapsed_ms)
+
+
 # ---------------------------------------------------------------------------
 # Suite selection, report paths and CLI
 # ---------------------------------------------------------------------------
@@ -2215,6 +2253,11 @@ SUITES: dict[str, dict[str, Any]] = {
         "binaries": (),
         "run": lambda td, _launcher: suite_realtrace_corpus(td),
     },
+    "j2534-mock": {
+        "description": "J2534 mock DLL C11 host self-test (166 checks, strict gcc compile)",
+        "binaries": (),
+        "run": lambda td, _launcher: suite_j2534_mock(td),
+    },
 }
 
 SUITE_ORDER = [
@@ -2228,6 +2271,7 @@ SUITE_ORDER = [
     "optional-tools",
     "real-write-gate",
     "realtrace-corpus",
+    "j2534-mock",
 ]
 
 
