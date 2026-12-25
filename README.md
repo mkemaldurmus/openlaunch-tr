@@ -291,7 +291,7 @@ Plus 5 training/test projects (`Contrôle`, `DDT-Training`). Full per-vehicle li
                  3 DBC/77 msgs/460 signals); VW TP2.0 codec + 12 unit/5 vector tests (MNTC/MNT retry, RNR T_WAIT/MNTB, A3 keep-alive); Windows J2534 mock DLL + 166-check Linux host
                  selftest + CI smoke, 04.04 FFI ABI fix; unified SQLite 204.7 MiB/203,163 rows; cross 82/82
 ✅ Quality       TDD, 817 core + 31 proptest_fuzz + 77 CLI + 5 tp20_vectors + 3 real_trace + 1 odx_local_file + 1 local_dtc = 935 passed
-                 (+1 ignored) at last green commit, Linux + Windows CI, offline tests/build
+                 (+1 ignored) at last green commit, Linux + Windows CI green (run 51723886911 incl. MSVC J2534 mock DLL + smoke), offline tests/build
 ```
 
 **Not done yet (honest list):**

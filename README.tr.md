@@ -265,7 +265,7 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
                  3 DBC/77 mesaj/460 sinyal); VW TP2.0 codec + 12 birim/5 vektör testi (MNTC/MNT retry, RNR T_WAIT/MNTB, A3 keep-alive); Windows J2534 mock DLL + 166 kontrol Linux host
                  self-test + CI smoke, 04.04 FFI ABI düzeltmesi; unified SQLite 204,7 MiB/203.163 satır; cross 82/82
 ✅ Kalite        TDD, son yeşil commit'te 817 core + 31 proptest_fuzz + 77 CLI + 5 tp20_vectors + 3 real_trace + 1 odx_local_file
-                 + 1 local_dtc = 935 geçen test (+1 ignored), Linux + Windows CI, çevrimdışı test/build
+                 + 1 local_dtc = 935 geçen test (+1 ignored), Linux + Windows CI yeşil (run 51723886911; MSVC J2534 mock DLL + smoke), çevrimdışı test/build
 ```
 
 **Henüz bitmeyenler (dürüst liste):**

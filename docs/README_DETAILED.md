@@ -1237,8 +1237,12 @@ all real-vehicle paths).
   0 unaccounted, 0 quarantined, 0 deferred. Cargo test: 817 core + 31
   proptest_fuzz + 77 CLI + 5 tp20_vectors + 3 real_trace + 1 odx_local_file
   + 1 local_dtc = 935 passed (+1 ignored). All imported records remain
-  `vehicle_verified:false`; real vehicle/bench and Windows CI/mock execution
-  remain unverified.
+  `vehicle_verified:false`. Round 3 (push `becc482`): deterministic TP2.0
+  timeout/retry (`MNTC`/`MNT`), RNR `T_WAIT_MS`/`MNTB`, and A3 keep-alive
+  added (12 unit + 5 vector tests; total 935 passed); real GitHub Actions CI
+  run 51723886911 is green on Linux and Windows, including MSVC build of
+  `mock_j2534.dll`, `dumpbin /exports`, and `read-vin`/`obd-status --j2534`
+  smoke. Real vehicle/bench hardware remains unverified.
 
 ## Next spikes
 
