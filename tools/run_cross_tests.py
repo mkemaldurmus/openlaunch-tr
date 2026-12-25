@@ -1790,6 +1790,93 @@ exit 0
             record(suite, "can-utils-canplayer", False, "timeout (30s)")
 
 # ---------------------------------------------------------------------------
+# Suite H: Independent ELM327-emulator K-Line PTY cross-test
+# ---------------------------------------------------------------------------
+def suite_elm327_kline(td: Path) -> None:
+    suite = "ELM327-KLine"
+    if os.name == "nt":
+        skip(suite, "kline-pty", "pseudo-terminals are Unix-only")
+        return
+    if not shutil.which("socat"):
+        skip(suite, "kline-pty", "socat not installed")
+        return
+    if not _module_available("elm"):
+        skip(suite, "kline-pty", "ELM327-emulator `elm` package not available in this Python")
+        return
+    ecu_pty = td / "kline_ecu"
+    cli_pty = td / "kline_cli"
+    elm_log = td / "kline_elm.log"
+    socat = subprocess.Popen(
+        ["socat", f"pty,raw,echo=0,link={ecu_pty}", f"pty,raw,echo=0,link={cli_pty}"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and not (ecu_pty.exists() and cli_pty.exists()):
+        time.sleep(0.05)
+    if not (ecu_pty.exists() and cli_pty.exists()):
+        stop_proc(socat)
+        record(suite, "pty-start", False, "socat did not create K-Line PTY pair")
+        return
+    log_handle = elm_log.open("w", encoding="utf-8")
+    elm = subprocess.Popen(
+        [PYTHON, "-m", "elm", "-K", str(ecu_pty), "-s", "car"],
+        stdout=log_handle,
+        stderr=subprocess.STDOUT,
+        cwd=td,
+        text=True,
+    )
+    try:
+        time.sleep(0.7)
+        rc, out, err, ms = run_cli(
+            ["kwp-start", "fiat", "--kline", str(cli_pty), "--mode", "real"],
+            timeout=12.0,
+        )
+        ok = (
+            rc == 0
+            and '"command":"kwp-start"' in out
+            and '"transport":"kwp-kline"' in out
+            and '"mode":"real"' in out
+            and '"kb1":"0x8F"' in out
+            and '"kb2":"0x8F"' in out
+        )
+        record(
+            suite,
+            "kwp-start-real-via-elm-kline",
+            ok,
+            "kwp-start real via echoed ELM327-emulator K-Line: C1 8F 8F" if ok else err_detail(rc, out, err),
+            ms,
+        )
+        rc2, out2, err2, ms2 = run_cli(
+            ["kwp-clear", "fiat", "--kline", str(cli_pty), "--mode", "real"],
+            timeout=10.0,
+        )
+        msg2 = out2 + err2
+        ok2 = rc2 != 0 and "blocked" in msg2.lower()
+        record(
+            suite,
+            "kwp-clear-real-blocked",
+            ok2,
+            "kwp-clear blocked in real mode without --allow-clear-dtc" if ok2 else err_detail(rc2, out2, err2),
+            ms2,
+        )
+    finally:
+        stop_proc(elm)
+        stop_proc(socat)
+        log_handle.close()
+    log_text = elm_log.read_text(encoding="utf-8", errors="replace") if elm_log.is_file() else ""
+    legacy = "Unknown request: '1081'" in log_text
+    record(
+        suite,
+        "emulator-no-legacy-1081",
+        not legacy,
+        "emulator log has no legacy 10 81 request" if not legacy else "emulator saw legacy request '1081'",
+        0.0,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Suite G: Wire-level RealReadOnly/RealClearDtc/RealWrite safety gate
 # ---------------------------------------------------------------------------
 def _capture_payloads(capture: Path) -> list[bytes]:
@@ -2093,6 +2180,11 @@ SUITES: dict[str, dict[str, Any]] = {
         "binaries": ("cli",),
         "run": suite_elm327_emulator_pty,
     },
+    "elm327-kline": {
+        "description": "ELM327-emulator K-Line echoed PTY <-> openlaunch-cli kwp-start (needs socat + elm)",
+        "binaries": ("cli",),
+        "run": lambda td, _launcher: suite_elm327_kline(td),
+    },
     "doip-cross-client": {
         "description": "doipclient 1.3.0 -> openlaunch-doip-sim loopback (needs Python doipclient)",
         "binaries": ("doip-sim",),
@@ -2129,6 +2221,7 @@ SUITE_ORDER = [
     "multibrand-elm",
     "elm327-emulator-tcp",
     "elm327-emulator-pty",
+    "elm327-kline",
     "doip-cross-client",
     "doip-cli-simulator",
     "realtrace-replay",
