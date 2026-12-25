@@ -173,6 +173,7 @@ flags:\n\
   dtc-bulk <data_global_dir> summary | lookup <code> [brand] | search <q> [limit] | bmw-numbers [code]  bulk DTC index (lucasveneno/caruspex/wal33d) + BMW six-hex catalog\n\
   caruspex <data_root> summary | search <q> [limit] | family <family> | addr <req> <resp>  Caruspex ECU CSV catalog (family/kind/CAN ids, read-only)\n\
   psa-re <root> summary | platform <name> | node <name> | model <name> | part <part>  PSA-RE generated ECU metadata catalog (Apache-2.0)\n\
+  subaru-dit <root> summary | profile <q> | param <q> [limit] | pid <hex> | dtc <code> | dbc <q> [limit] | signal <q> [limit]  Subaru DIT logger/DBC corpus (GPL-3.0, read-only)\n\
   wican <profiles_json> summary | search <q> [limit] | eval <profile> <expr> <hex_bytes>  WiCAN vehicle profiles + expression evaluator\n\
   pypsadiag <dir> summary | dtc [filter] [limit] | ecus [filter] [limit] | tr-search <q> [limit] | metadata [filter] [limit]  PyPSADiag DTC/ECU JSON + TR translations + metadata failure/family/supplier\n\
   bmw-extra <data_dir> bimmercode <code_or_query> [limit] | ms4x [filter] [limit] | mb-w203 [filter] [limit]  BMW BimmerCode DTCs + MS4x CAN + Mercedes W203/W204\n\
@@ -3278,6 +3279,215 @@ fn run(parsed: &Parsed) -> Result<String> {
                 ("command".into(), Json::String("psa-re".into())),
                 ("mode".into(), Json::String(action.to_string())),
                 ("root".into(), Json::String(root.to_string())),
+                ("result".into(), body),
+                ("vehicle_verified".into(), Json::Bool(false)),
+            ])))
+        }
+        "subaru-dit" => {
+            let root = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing Subaru DIT data root\n{USAGE}")))?;
+            let action = args.get(2).map(String::as_str).unwrap_or("summary");
+            let catalog = openlaunch_core::subaru_dit::load_subaru_dit_if_present(root)?
+                .ok_or_else(|| {
+                    Error::Io(format!(
+                        "Subaru DIT corpus not found under {root} (run tools/fetch_subaru_dit.py)"
+                    ))
+                })?;
+            let param_json = |m: &openlaunch_core::subaru_dit::LoggerParameterMatch<'_>| {
+                let addrs: Vec<Json> = m
+                    .parameter
+                    .addresses
+                    .iter()
+                    .map(|a| {
+                        Json::Object(vec![
+                            ("address".into(), Json::String(a.address.clone())),
+                            (
+                                "length".into(),
+                                a.length.map_or(Json::Null, |v| Json::Number(v as f64)),
+                            ),
+                            (
+                                "ecu_ids".into(),
+                                Json::Array(
+                                    a.ecu_ids
+                                        .iter()
+                                        .map(|id| Json::String(id.clone()))
+                                        .collect(),
+                                ),
+                            ),
+                        ])
+                    })
+                    .collect();
+                Json::Object(vec![
+                    ("profile".into(), Json::String(m.profile_name.to_string())),
+                    ("file".into(), Json::String(m.file_name.to_string())),
+                    ("protocol".into(), Json::String(m.protocol_id.to_string())),
+                    ("id".into(), Json::String(m.parameter.id.clone())),
+                    ("name".into(), Json::String(m.parameter.name.clone())),
+                    (
+                        "kind".into(),
+                        Json::String(m.parameter.kind.as_str().to_string()),
+                    ),
+                    (
+                        "description".into(),
+                        Json::String(m.parameter.description.clone()),
+                    ),
+                    (
+                        "addresses".into(),
+                        Json::Array(addrs),
+                    ),
+                    (
+                        "conversions".into(),
+                        Json::Number(m.parameter.conversions.len() as f64),
+                    ),
+                ])
+            };
+            let msg_json = |m: &openlaunch_core::subaru_dit::DbcMessageMatch<'_>| {
+                Json::Object(vec![
+                    ("source_path".into(), Json::String(m.source_path.to_string())),
+                    ("id".into(), Json::String(format!("0x{:X}", m.message.id))),
+                    ("name".into(), Json::String(m.message.name.clone())),
+                    ("dlc".into(), Json::Number(m.message.dlc as f64)),
+                    ("sender".into(), Json::String(m.message.sender.clone())),
+                    (
+                        "signals".into(),
+                        Json::Number(m.message.signals.len() as f64),
+                    ),
+                ])
+            };
+            let signal_json = |m: &openlaunch_core::subaru_dit::DbcSignalMatch<'_>| {
+                Json::Object(vec![
+                    ("source_path".into(), Json::String(m.source_path.to_string())),
+                    ("message".into(), Json::String(m.message.name.clone())),
+                    ("message_id".into(), Json::String(format!("0x{:X}", m.message.id))),
+                    ("name".into(), Json::String(m.signal.name.clone())),
+                    ("start_bit".into(), Json::Number(m.signal.start_bit as f64)),
+                    ("length".into(), Json::Number(m.signal.length as f64)),
+                    ("little_endian".into(), Json::Bool(m.signal.little_endian)),
+                    ("signed".into(), Json::Bool(m.signal.signed)),
+                    ("scale".into(), Json::Number(m.signal.scale)),
+                    ("offset".into(), Json::Number(m.signal.offset)),
+                    ("unit".into(), Json::String(m.signal.unit.clone())),
+                ])
+            };
+            let body = if action.eq_ignore_ascii_case("summary") {
+                catalog.summary_json()
+            } else if action.eq_ignore_ascii_case("profile") {
+                let query = args.get(3).map(String::as_str).unwrap_or("");
+                catalog
+                    .lookup_profile(query)
+                    .map(|p| p.summary_json())
+                    .unwrap_or(Json::Null)
+            } else if action.eq_ignore_ascii_case("param") {
+                let query = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n: &usize| *n > 0)
+                    .unwrap_or(20);
+                let hits = catalog.search_parameters(query);
+                let total = hits.len();
+                Json::Object(vec![
+                    ("query".into(), Json::String(query.to_string())),
+                    ("total".into(), Json::Number(total as f64)),
+                    (
+                        "matches".into(),
+                        Json::Array(hits.iter().take(limit).map(&param_json).collect()),
+                    ),
+                ])
+            } else if action.eq_ignore_ascii_case("pid") {
+                let raw = args.get(3).map(String::as_str).unwrap_or("");
+                let clean = raw
+                    .trim()
+                    .strip_prefix("0x")
+                    .or_else(|| raw.trim().strip_prefix("0X"))
+                    .unwrap_or(raw.trim());
+                let pid = u16::from_str_radix(clean, 16)
+                    .map_err(|_| Error::Protocol(format!("invalid OBD PID hex '{raw}'")))?;
+                let hits = catalog.lookup_pid(pid);
+                Json::Object(vec![
+                    ("pid".into(), Json::String(format!("0x{pid:02X}"))),
+                    ("count".into(), Json::Number(hits.len() as f64)),
+                    (
+                        "matches".into(),
+                        Json::Array(hits.iter().map(&param_json).collect()),
+                    ),
+                ])
+            } else if action.eq_ignore_ascii_case("dtc") {
+                let code = args.get(3).map(String::as_str).unwrap_or("");
+                let hits: Vec<Json> = catalog
+                    .lookup_dtc(code)
+                    .iter()
+                    .map(|m| {
+                        Json::Object(vec![
+                            ("profile".into(), Json::String(m.profile_name.to_string())),
+                            ("file".into(), Json::String(m.file_name.to_string())),
+                            ("protocol".into(), Json::String(m.protocol_id.to_string())),
+                            ("id".into(), Json::String(m.dtc.id.clone())),
+                            ("name".into(), Json::String(m.dtc.name.clone())),
+                            ("code".into(), Json::String(m.dtc.code.clone())),
+                            (
+                                "mem_addr".into(),
+                                m.dtc.mem_addr.as_ref().map_or(Json::Null, |v| {
+                                    Json::String(v.clone())
+                                }),
+                            ),
+                            (
+                                "tmp_addr".into(),
+                                m.dtc.tmp_addr.as_ref().map_or(Json::Null, |v| {
+                                    Json::String(v.clone())
+                                }),
+                            ),
+                        ])
+                    })
+                    .collect();
+                Json::Object(vec![
+                    ("code".into(), Json::String(code.to_string())),
+                    ("count".into(), Json::Number(hits.len() as f64)),
+                    ("matches".into(), Json::Array(hits)),
+                ])
+            } else if action.eq_ignore_ascii_case("dbc") {
+                let query = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n: &usize| *n > 0)
+                    .unwrap_or(20);
+                let hits = catalog.search_dbc_messages(query);
+                Json::Object(vec![
+                    ("query".into(), Json::String(query.to_string())),
+                    ("total".into(), Json::Number(hits.len() as f64)),
+                    (
+                        "matches".into(),
+                        Json::Array(hits.iter().take(limit).map(&msg_json).collect()),
+                    ),
+                ])
+            } else if action.eq_ignore_ascii_case("signal") {
+                let query = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n: &usize| *n > 0)
+                    .unwrap_or(20);
+                let hits = catalog.search_dbc_signals(query);
+                Json::Object(vec![
+                    ("query".into(), Json::String(query.to_string())),
+                    ("total".into(), Json::Number(hits.len() as f64)),
+                    (
+                        "matches".into(),
+                        Json::Array(hits.iter().take(limit).map(&signal_json).collect()),
+                    ),
+                ])
+            } else {
+                return Err(Error::Protocol(format!(
+                    "unknown subaru-dit action '{action}' (try summary|profile|param|pid|dtc|dbc|signal)\n{USAGE}"
+                )));
+            };
+            Ok(json::stringify(&Json::Object(vec![
+                ("command".into(), Json::String("subaru-dit".into())),
+                ("mode".into(), Json::String(action.to_string())),
+                ("root".into(), Json::String(catalog.root.clone())),
                 ("result".into(), body),
                 ("vehicle_verified".into(), Json::Bool(false)),
             ])))

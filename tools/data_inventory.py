@@ -449,6 +449,16 @@ def consumer_for(rel: str):
     # ODX VEHICLE-INFO-SPEC parser (odx.rs OdxVehicleInfo / `odx-vehicle` CLI).
     if low.startswith("vag/odx/") and ext == "odx":
         return "odx_vehicle"
+    # Selective Subaru DIT corpus read by subaru_dit.rs (logger XML, CAN
+    # DBC/JSON/CSV, manifest/LICENSE provenance); docs stay reference.
+    if low.startswith("global/subaru-dit-defs/"):
+        rest = low[len("global/subaru-dit-defs/"):]
+        if rest in {"manifest.json", "license"}:
+            return "subaru_dit"
+        if rest.startswith("logger/") and ext == "xml":
+            return "subaru_dit"
+        if rest.startswith("extras/can/") and ext in {"dbc", "json", "csv"}:
+            return "subaru_dit"
     if low in {
         "stellantis/pypsadiag/data/DTCFailureType.json".lower(),
         "stellantis/pypsadiag/data/ECU_FAMILIES.json".lower(),
@@ -2447,6 +2457,12 @@ def run_selftest() -> int:
         assert consumer_for("stellantis/psa-re/diag/AEE2004.full/ABS/x/dtcs.yml") == "psa_re_importer"
         assert consumer_for("stellantis/psa-re/diag/AEE2004.full/ABS/x/ecu.yml") == "psa_re_importer"
         assert consumer_for("vag/odx/VI_VW36X_001001.odx") == "odx_vehicle"
+        assert consumer_for("global/subaru-dit-defs/logger/DIT_Logger_SUBUDS.xml") == "subaru_dit"
+        assert consumer_for("global/subaru-dit-defs/extras/can/FA20DIT_CAN.dbc") == "subaru_dit"
+        assert consumer_for("global/subaru-dit-defs/extras/can/FA20DIT_CAN_RAM.csv") == "subaru_dit"
+        assert consumer_for("global/subaru-dit-defs/manifest.json") == "subaru_dit"
+        assert consumer_for("global/subaru-dit-defs/LICENSE") == "subaru_dit"
+        assert consumer_for("global/subaru-dit-defs/docs/guide/C01.md") is None
         assert consumer_for("stellantis/psa-re-parsed/ecu/AEE2004.full.json") == "psa_re"
         assert consumer_for("global/sensei-caruspex/data/ecus/bmw.csv") == "caruspex"
         assert consumer_for("ev/caruspex/nissan-ecus.csv") == "caruspex"
