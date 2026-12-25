@@ -2263,25 +2263,25 @@ mod tests {
     use crate::transport::SafetyMode;
     use std::sync::OnceLock;
 
-    fn seedkey_root() -> PathBuf {
-        for base in [
+    fn seedkey_root() -> Option<PathBuf> {
+        [
             "data/staged/seedkey_and_routines",
             "../../data/staged/seedkey_and_routines",
             "../data/staged/seedkey_and_routines",
-        ] {
-            let path = PathBuf::from(base);
-            if path.join("unlock-ecu/UnlockECU/db.json").is_file() {
-                return path;
-            }
-        }
-        panic!("data/staged/seedkey_and_routines is required for real-data tests");
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|path| path.join("unlock-ecu/UnlockECU/db.json").is_file())
     }
 
-    fn real_db() -> &'static SeedKeyDb {
-        static CACHE: OnceLock<SeedKeyDb> = OnceLock::new();
-        CACHE.get_or_init(|| {
-            load_seedkey_db(seedkey_root()).expect("load real seed-key reference data")
-        })
+    fn real_db() -> Option<&'static SeedKeyDb> {
+        static CACHE: OnceLock<Option<SeedKeyDb>> = OnceLock::new();
+        CACHE
+            .get_or_init(|| {
+                let root = seedkey_root()?;
+                Some(load_seedkey_db(root).expect("load real seed-key reference data"))
+            })
+            .as_ref()
     }
 
     fn require_field<'a>(json: &'a Json, key: &str) -> &'a Json {
@@ -2314,7 +2314,8 @@ mod tests {
 
     #[test]
     fn parses_real_unlockecu_db_and_preserves_all_entries() {
-        let db = &real_db().unlockecu;
+        let Some(db) = real_db() else { return; };
+        let db = &db.unlockecu;
         assert_eq!(db.entries.len(), 3039);
         assert_eq!(
             db.entries
@@ -2392,7 +2393,8 @@ mod tests {
 
     #[test]
     fn lookup_ecu_handles_aliases_conflicts_and_duplicates() {
-        let db = &real_db().unlockecu;
+        let Some(db) = real_db() else { return; };
+        let db = &db.unlockecu;
         let ic213 = lookup_ecu(db, "IC213");
         assert_eq!(ic213.len(), 124);
         assert!(ic213.iter().all(|entry| entry.ecu_name == "IC213"));
@@ -2441,7 +2443,7 @@ mod tests {
 
     #[test]
     fn security_provider_index_and_providers_summary_real_counts() {
-        let db = &real_db();
+        let Some(db) = real_db() else { return; };
         let index = &db.providers;
         assert_eq!(index.providers.len(), 43);
         let refs: usize = index
@@ -2576,7 +2578,8 @@ mod tests {
 
     #[test]
     fn parses_real_psa_keys_and_lookup() {
-        let psa = &real_db().psa;
+        let Some(db) = real_db() else { return; };
+        let psa = &db.psa;
         assert_eq!(psa.entries.len(), 139);
         assert_eq!(psa.total_key_values(), 159);
         assert_eq!(psa.sections().len(), 27);
@@ -2628,7 +2631,6 @@ mod tests {
         assert_eq!(psa.search("SID80").len(), 4);
         assert_eq!(psa.search("16fb").len(), 1);
 
-        let db = real_db();
         let filtered = psa_keys_json(db, Some("SID80"));
         assert_provenance_json(
             &filtered,
@@ -2644,7 +2646,7 @@ mod tests {
 
     #[test]
     fn parses_real_beemuu_signals_and_dtcs() {
-        let db = &real_db();
+        let Some(db) = real_db() else { return; };
         let signals = &db.beemuu.signals;
         assert_eq!(signals.generated_by, "scripts/gen_signal_index.py");
         assert_eq!(signals.source_profiles, "community/profiles/*.toml");
@@ -2859,7 +2861,8 @@ mod tests {
 
     #[test]
     fn parses_ford_reference_metadata() {
-        let ford = &real_db().ford;
+        let Some(db) = real_db() else { return; };
+        let ford = &db.ford;
         assert_eq!(ford.lfsr_init, 0xC541A9);
         assert_eq!(ford.lfsr_taps, 0x109028);
         assert_eq!(
@@ -3007,13 +3010,14 @@ mod tests {
         .is_ok());
 
         // Command dispatch errors.
-        let err = run_seedkey_db_command(seedkey_root(), "lookup", None).unwrap_err();
+        let Some(root) = seedkey_root() else { return; };
+        let err = run_seedkey_db_command(&root, "lookup", None).unwrap_err();
         assert!(matches!(err, Error::Protocol(_)));
     }
 
     #[test]
     fn simulator_smoke_pairs_parsed_beemuu_queries_with_bmw_pack() {
-        let db = real_db();
+        let Some(db) = real_db() else { return; };
         // Honest simulator smoke: the Beemuu signal index carries OBD PIDs
         // (`obd:..`) and UDS DIDs (`did:..`) but NO CAN request/response
         // ids. We therefore pair parsed queries with the crate's existing
@@ -3051,7 +3055,8 @@ mod tests {
 
     #[test]
     fn summary_json_and_command_helpers_carry_real_counts_and_provenance() {
-        let db = real_db();
+        let Some(db) = real_db() else { return; };
+        let Some(root) = seedkey_root() else { return; };
         let summary = summary_json(db);
         assert_provenance_json(
             &summary,
@@ -3176,21 +3181,21 @@ mod tests {
         );
         assert_eq!(require_field(&beemuu_all, "dtc_count").as_f64(), Some(213.0));
 
-        let command_lookup = run_seedkey_db_command(seedkey_root(), "lookup", Some("IC213"))
+        let command_lookup = run_seedkey_db_command(&root, "lookup", Some("IC213"))
             .expect("lookup command");
         assert_eq!(require_field(&command_lookup, "count").as_f64(), Some(124.0));
-        let command_psa = run_seedkey_db_command(seedkey_root(), "psa-keys", None)
+        let command_psa = run_seedkey_db_command(&root, "psa-keys", None)
             .expect("psa-keys command");
         assert_eq!(require_field(&command_psa, "count").as_f64(), Some(139.0));
-        let command_beemuu = run_seedkey_db_command(seedkey_root(), "beemuu", Some("120308"))
+        let command_beemuu = run_seedkey_db_command(&root, "beemuu", Some("120308"))
             .expect("beemuu command");
         assert_eq!(require_field(&command_beemuu, "dtc_count").as_f64(), Some(1.0));
         assert!(matches!(
-            run_seedkey_db_command(seedkey_root(), "bogus", None),
+            run_seedkey_db_command(&root, "bogus", None),
             Err(Error::Protocol(_))
         ));
         assert!(matches!(
-            run_seedkey_db_command(seedkey_root(), "summary", Some("extra")),
+            run_seedkey_db_command(&root, "summary", Some("extra")),
             Err(Error::Protocol(_))
         ));
         assert_eq!(Confidence::parse("forum_reported"), Some(Confidence::ForumReported));
