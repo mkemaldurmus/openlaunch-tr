@@ -123,7 +123,7 @@ flags:\n\
   --html <path>          also write a printable HTML health report to path (with health)\n\
   --obdex <path|dir>     OBDex enriched DTC database (file or directory) for read-dtc/obdex\n\
   --dtc-table <file>     brand/family DTC table JSON for the 3-tier resolver (read-dtc/dtc-info/kwp-dtc)\n\
-  --auto9 <path|dir>     Automotive-9 manufacturer DTC dictionaries for the resolver / dtc-code\n\
+  --auto9 <path|dir>     Automotive-9 DTC dicts for resolver/dtc-code (dir merges sibling local brand dtc dirs)\n\
   --oem-dir <dir>        ddt4all OEM data root for brands/identify/health (projects.json + ecu-json/)\n\
   --oem-cache <file>     OEM index cache path (default <dir>/.oem-index.cache.json)\n\
   --no-oem-cache         never write the OEM index cache (still reads an existing cache)\n\
@@ -590,7 +590,7 @@ fn load_dtc_tables(
 fn load_auto9(parsed: &Parsed) -> Result<Option<openlaunch_core::automotive9::Auto9Db>> {
     match &parsed.auto9 {
         None => Ok(None),
-        Some(path) => openlaunch_core::automotive9::Auto9Db::load(path)
+        Some(path) => openlaunch_core::automotive9::Auto9Db::load_with_local_dirs(path)
             .map(Some)
             .map_err(|e| Error::Protocol(format!("{path}: {e}"))),
     }

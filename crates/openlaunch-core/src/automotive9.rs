@@ -189,6 +189,33 @@ impl Auto9Db {
         }
     }
 
+    /// Load Automotive-9 dictionaries, then merge sibling local brand DTC
+    /// directories when `auto9_path` is a directory.
+    ///
+    /// For `<data>/automotive9`, the data root is `<data>` and every
+    /// existing directory in [`LOCAL_DTC_DIRS`] is merged under its mapped
+    /// manufacturer key via [`Auto9Db::merge_local_dtc_dir`]. Missing local
+    /// directories are ignored; official entries keep precedence over local
+    /// entries. A single JSON file path is loaded unchanged without merging
+    /// sibling directories.
+    pub fn load_with_local_dirs(auto9_path: &str) -> Result<Self> {
+        let mut db = Self::load(auto9_path)?;
+        let path = Path::new(auto9_path);
+        if !path.is_dir() {
+            return Ok(db);
+        }
+        let Some(data_root) = path.parent() else {
+            return Ok(db);
+        };
+        for (manufacturer, relative_dir) in LOCAL_DTC_DIRS {
+            let local_dir = data_root.join(relative_dir);
+            if local_dir.is_dir() {
+                db.merge_local_dtc_dir(manufacturer, &local_dir.to_string_lossy())?;
+            }
+        }
+        Ok(db)
+    }
+
     /// Case-insensitive manufacturer + normalized code lookup.
     pub fn lookup(&self, manufacturer: &str, code: &str) -> Option<&str> {
         let key = code.trim().trim_matches('"').trim().to_ascii_uppercase();
@@ -292,6 +319,25 @@ impl Auto9Db {
         Ok(stats)
     }
 }
+
+/// Local brand DTC directories merged by [`Auto9Db::load_with_local_dirs`]
+/// when the Automotive-9 path is a directory.
+///
+/// Each tuple maps an Automotive-9 manufacturer key to a directory relative
+/// to the data root (`<data>/automotive9` -> `<data>`). Missing directories
+/// are skipped. Local merges run after the official Automotive-9 load and
+/// [`Auto9Db::merge_local_dtc_dir`] keeps existing codes, so official entries
+/// always win over local entries. Peugeot/Citroen/DS share the PSA Diagbox
+/// corpus under `stellantis/dtc/pypsadiag`.
+pub const LOCAL_DTC_DIRS: &[(&str, &str)] = &[
+    ("Hyundai", "hyundai/dtc"),
+    ("Toyota", "toyota/dtc"),
+    ("Mercedes", "mercedes/dtc"),
+    ("Fiat", "stellantis/dtc"),
+    ("Peugeot", "stellantis/dtc/pypsadiag"),
+    ("Citroen", "stellantis/dtc/pypsadiag"),
+    ("DS", "stellantis/dtc/pypsadiag"),
+];
 
 /// Result of merging one local flexible-format DTC directory into an
 /// [`Auto9Db`].
@@ -798,5 +844,237 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_with_local_dirs_merges_sibling_brand_dirs_and_keeps_official_priority() {
+        let root = std::env::temp_dir().join(format!(
+            "openlaunch-auto9-load-local-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let data = root.join("data");
+        let official = data.join("automotive9");
+        let hyundai = data.join("hyundai").join("dtc");
+        let toyota = data.join("toyota").join("dtc");
+        let mercedes = data.join("mercedes").join("dtc");
+        let stellantis_fiat = data.join("stellantis").join("dtc").join("kierandrewett");
+        let stellantis_psa = data.join("stellantis").join("dtc").join("pypsadiag");
+        for dir in [
+            &official,
+            &hyundai,
+            &toyota,
+            &mercedes,
+            &stellantis_fiat,
+            &stellantis_psa,
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(
+            official.join("Fiat.json"),
+            r#"{"P1105":"Official Fiat altitude","P9100":"Official Fiat precedence"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            official.join("Ford.json"),
+            r#"{"P0301":"Official Ford misfire"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            hyundai.join("hyundai.json"),
+            r#"{"codes":{"P1102":{"en":"Local Hyundai HO2S high"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            toyota.join("toyota.json"),
+            r#"{"dtcs":{"P1100":"Local Toyota BARO"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            toyota.join("airbag.json"),
+            r#"[{"dtc":"B0101","l_dsc":"Local Toyota airbag"}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            mercedes.join("mercedes.json"),
+            r#"{"P1105":"Local Mercedes pressure"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            stellantis_fiat.join("fiat.json"),
+            r#"{"P1105":"Local Fiat shadowed","P9100":"Local Fiat shadowed","B2253":"Local Fiat lock"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            stellantis_psa.join("BSI.json"),
+            r#"{"_comment":{"name":"ignore"},"B1000":{"name":"Local PSA parking ECU"}}"#,
+        )
+        .unwrap();
+
+        let auto9 = official.to_string_lossy().to_string();
+        let db = Auto9Db::load_with_local_dirs(&auto9).unwrap();
+        // Official entries are loaded and win over local duplicates.
+        assert_eq!(db.lookup("Ford", "P0301"), Some("Official Ford misfire"));
+        assert_eq!(db.lookup("Fiat", "P1105"), Some("Official Fiat altitude"));
+        assert_eq!(db.lookup("Fiat", "P9100"), Some("Official Fiat precedence"));
+        // Local dialects fill each mapped manufacturer.
+        assert_eq!(
+            db.lookup("Hyundai", "P1102"),
+            Some("Local Hyundai HO2S high")
+        );
+        assert_eq!(
+            db.lookup_for_brand("hyundai", "P1102"),
+            Some(("Hyundai", "Local Hyundai HO2S high"))
+        );
+        assert_eq!(db.lookup("Toyota", "P1100"), Some("Local Toyota BARO"));
+        assert_eq!(db.lookup("Toyota", "B0101"), Some("Local Toyota airbag"));
+        assert_eq!(
+            db.lookup_for_brand("toyota", "P1100"),
+            Some(("Toyota", "Local Toyota BARO"))
+        );
+        assert_eq!(
+            db.lookup("Mercedes", "P1105"),
+            Some("Local Mercedes pressure")
+        );
+        assert_eq!(
+            db.lookup_for_brand("mercedes-benz", "P1105"),
+            Some(("Mercedes", "Local Mercedes pressure"))
+        );
+        assert_eq!(db.lookup("Fiat", "B2253"), Some("Local Fiat lock"));
+        // Fiat merges all of stellantis/dtc; PSA aliases merge pypsadiag.
+        assert_eq!(db.lookup("Fiat", "B1000"), Some("Local PSA parking ECU"));
+        assert_eq!(
+            db.lookup_for_brand("peugeot", "B1000"),
+            Some(("Peugeot", "Local PSA parking ECU"))
+        );
+        assert_eq!(
+            db.lookup_for_brand("citroen", "B1000"),
+            Some(("Citroen", "Local PSA parking ECU"))
+        );
+        assert_eq!(
+            db.lookup_for_brand("ds", "B1000"),
+            Some(("DS", "Local PSA parking ECU"))
+        );
+        // Cross-manufacturer lookup (used by `dtc-code`) includes local brands.
+        assert_eq!(
+            db.find_code("p1102"),
+            vec![("Hyundai", "Local Hyundai HO2S high")]
+        );
+        assert_eq!(
+            db.find_code("B1000"),
+            vec![
+                ("Citroen", "Local PSA parking ECU"),
+                ("DS", "Local PSA parking ECU"),
+                ("Fiat", "Local PSA parking ECU"),
+                ("Peugeot", "Local PSA parking ECU"),
+            ]
+        );
+
+        // Missing sibling dirs are ignored cleanly.
+        let minimal = root.join("minimal");
+        std::fs::create_dir_all(minimal.join("automotive9")).unwrap();
+        std::fs::write(
+            minimal.join("automotive9").join("Fiat.json"),
+            r#"{"P1105":"Minimal Fiat"}"#,
+        )
+        .unwrap();
+        let minimal_path = minimal.join("automotive9");
+        let small = Auto9Db::load_with_local_dirs(&minimal_path.to_string_lossy()).unwrap();
+        assert_eq!(small.len(), 1);
+        assert_eq!(small.manufacturer_names(), vec!["Fiat"]);
+        assert_eq!(small.lookup("Fiat", "P1105"), Some("Minimal Fiat"));
+
+        // Single-file path keeps load() behavior and does not merge siblings.
+        let single_path = official.join("Fiat.json");
+        let single = Auto9Db::load_with_local_dirs(&single_path.to_string_lossy()).unwrap();
+        assert_eq!(single.len(), 2);
+        assert_eq!(single.manufacturer_names(), vec!["Fiat"]);
+        assert_eq!(
+            single.lookup("Fiat", "P1105"),
+            Some("Official Fiat altitude")
+        );
+        assert!(single.lookup("Fiat", "B2253").is_none());
+        assert!(single.lookup("Fiat", "B1000").is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn load_with_local_dirs_real_data_smoke() {
+        for base in ["data", "../../data"] {
+            let auto9 = Path::new(base).join("automotive9");
+            if !auto9.is_dir() {
+                continue;
+            }
+            let db = Auto9Db::load_with_local_dirs(&auto9.to_string_lossy()).unwrap();
+            assert!(
+                db.manufacturer_codes("Hyundai").is_some_and(|n| n >= 261),
+                "Hyundai codes missing"
+            );
+            assert!(
+                db.manufacturer_codes("Toyota").is_some_and(|n| n >= 929),
+                "Toyota codes missing"
+            );
+            assert!(
+                db.manufacturer_codes("Mercedes").is_some_and(|n| n >= 334),
+                "Mercedes codes missing"
+            );
+            assert_eq!(
+                db.lookup_for_brand("hyundai", "P1102"),
+                Some(("Hyundai", "HO2S11 Heater Circuit High Voltage"))
+            );
+            assert_eq!(
+                db.lookup_for_brand("toyota", "B0101"),
+                Some((
+                    "Toyota",
+                    "Open in Driver-Side Air Bag Module Squib Circuit/14"
+                ))
+            );
+            assert_eq!(
+                db.lookup_for_brand("mercedes", "P1105"),
+                Some(("Mercedes", "Atmospheric pressure sensor in control module"))
+            );
+            assert_eq!(
+                db.lookup_for_brand("mercedes-benz", "B1000"),
+                Some((
+                    "Mercedes",
+                    "HRA Headlamp range adjustment: Supply voltage of the control unit is too low (undervoltage)"
+                ))
+            );
+            // Official Fiat entry wins over the local Stellantis copy.
+            assert_eq!(db.lookup("Fiat", "P1105"), Some("Altitude sensor"));
+            assert_eq!(
+                db.lookup("Fiat", "B2253"),
+                Some("Circuito bloccaggio cortocircuito verso positivo")
+            );
+            assert_eq!(
+                db.lookup_for_brand("fiat", "B1000"),
+                Some((
+                    "Fiat",
+                    "Parking assistance ECU calibration downloading fault"
+                ))
+            );
+            for brand in ["peugeot", "citroen", "ds"] {
+                assert_eq!(
+                    db.lookup_for_brand(brand, "B1000").map(|(_, desc)| desc),
+                    Some("Parking assistance ECU calibration downloading fault")
+                );
+            }
+            assert!(db
+                .find_code("P1102")
+                .iter()
+                .any(|(manufacturer, _)| *manufacturer == "Hyundai"));
+            let names = db.manufacturer_names();
+            for expected in [
+                "Hyundai", "Toyota", "Mercedes", "Fiat", "Peugeot", "Citroen", "DS",
+            ] {
+                assert!(names.contains(&expected), "missing {expected} in {names:?}");
+            }
+            eprintln!(
+                "load_with_local_dirs smoke: total={} names={names:?}",
+                db.len()
+            );
+            return;
+        }
     }
 }
