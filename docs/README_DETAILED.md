@@ -1175,6 +1175,36 @@ and creates a GitHub Release on `v*` tags. CI smoke steps are defined in the
 workflow; Windows CI has not been run locally (`vehicle_verified:false` for
 all real-vehicle paths).
 
+## Data inventory and local dictionary wiring (WP15–WP17)
+
+- `tools/data_inventory.py` is a stdlib-only, deterministic, read-only scanner
+  over every file entry in `data/` (BOM/UTF-16/UTF-8/cp1252/Latin-1 fallbacks,
+  JSON/JSONL/CSV/TSV/XML/YAML/DBC/LBL/SQLite/ZIP-XZ inspection, zero execution
+  of discovered code). `--strict` requires `skipped=0`, `unaccounted=0` and a
+  complete 7-label partition (`linked/parsed/read/reference/binary/quarantined/
+  deferred`); `docs/DATA_INVENTORY_REPORT.md` holds the current ledger and the
+  exact deferred/quarantined path groups. Malformed upstream files are
+  quarantined with path+reason and never rewritten (`vehicle_verified: false`).
+- `Auto9Db::load_with_local_dirs` merges runtime-only local dictionaries:
+  brand directories (`hyundai`, `toyota`, `mercedes`, `bmw`, `honda`, `vag`,
+  `gm`, `nissan`, `mitsubishi`, `lada`, `stellantis/dtc/pypsadiag`) plus
+  per-file mappings for mixed trees (`global`, `ev`, `rising`, `ford` Ford vs
+  Mazda, `stellantis/dtc/kierandrewett` marques). JSON flexible schemas,
+  driveforgelabs TSV/dsoprea TXT tables, numeric 24-bit hex codes and
+  hyphenated PSA codes are accepted; official Automotive-9 entries always win.
+- `tools/import_psa_re.py` converts the local Apache-2.0 `data/stellantis/psa-re`
+  `diag/**/dtcs.yml` subset (363 files / 7,630 unique codes) into gitignored
+  `data/stellantis/psa-re-parsed/dtc/*.json`; the 7 brand JSONs are wired via
+  `LOCAL_DTC_FILES`. Upstream YAML/ECU metadata is untouched and remains
+  `deferred` until an ECU parser exists.
+- `--auto9` / `--dtc-table` supplied to `health` resolve module DTCs into
+  `local_description`, `local_description_tr`, `dtc_source` and `dtc_tier` in
+  JSON + HTML (existing fields preserved). `identify --ecu-dir data/ddt4all`
+  recursively indexes nested `ecu-json/` and PyPSADiag ECU JSON metadata.
+- Cold-load guard: `health --oem-dir data/ddt4all` takes >120 s and is never
+  auto-loaded by default commands, MCP, status, CI or tests. WP16 bench
+  execution remains `BLOCKED` (`tools/bench_check.py status` exit 2).
+
 ## Next spikes
 
 - Real hardware validation on bench/vehicle: ELM/STN adapters, J2534 DLL,

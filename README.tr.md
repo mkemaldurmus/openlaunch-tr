@@ -70,6 +70,16 @@ export PATH="$HOME/.cargo/bin:$PATH"
 ./target/release/openlaunch-cli clear-dtc renault 0 --allow-clear-dtc --backup-dir backups  # RealClearDtc: silmeden önce zorunlu JSON yedek, yalnız DTC silme
 ./target/release/openlaunch-cli write-did renault 0 F199 00112233445566778899AABBCCDDEEFF --allow-write --backup-dir backups  # RealWrite: backup guard + >=11.8V ve 0 RPM KOEO
 ./target/release/openlaunch-cli web 127.0.0.1:8080   # tarayıcı: http://127.0.0.1:8080/
+./target/release/openlaunch-cli --version                                                  # WP15 sürüm
+./target/release/openlaunch-cli status                                                     # salt-okunur ortam/veri/db/port öz-kontrol
+./target/release/openlaunch-cli sessions list                                              # kullanıcıya özel session logları (0700/0600)
+./target/release/openlaunch-cli identify renault --ecu-dir data/ddt4all                    # özyinelemeli ddt4all/PSA ECU indeksi (WP17)
+./target/release/openlaunch-cli health fiat --auto9 data/automotive9                       # yerel DTC birleştirme + çözümleyici zengin sağlık JSON/HTML
+python3 tools/import_psa_re.py                                                            # PSA-RE YAML -> gitignored data/ JSON (Apache-2.0)
+python3 tools/data_inventory.py --selftest                                                 # salt-okunur data/ envanter öz-testi
+python3 tools/data_inventory.py --strict                                                   # tam etiket defteri taraması (0 skipped / 0 unaccounted; ~1 dk)
+python3 tools/bench_check.py selftest                                                      # WP16 bench koşum self-test (donanım hâlâ BLOCKED)
+./target/release/openlaunch-slice                                                          # WP16 Clio IV X98 EMS3140 simülasyon dilimi (vehicle_verified:false)
 ```
 
 Başlatıcı (terminal kapanmaz):
@@ -224,7 +234,16 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
                  (yalnız yedekli 0x2E + açık 0x27; canlı-VIN yedek/rollback VIN kontrolü; sim-key fallback yok); Web /api/run token+
                  Origin/Content-Type/loopback + istemci mod yükseltmesi yok + reports/ html sınırı; ELM ATSP3/4/5/6/7/8/9 K-Line düzeltmesi;
                  831 geçen test
-✅ Kalite        TDD, son yeşil commit'te 732 core + 31 proptest_fuzz + 68 CLI testi (+1 ignored), Linux + Windows CI, çevrimdışı test/build
+✅ WP15 hazır     seri K-Line KKL/KWP1281/KWP2000 bağlantısı; imported CAN ID geçersiz kılma (--request-id/--response-id/--ecu/--ecu-index/--kline);
+                 --version + status/selfcheck; kullanıcıya özel 0700/0600 session dizini + sessions list/show/replay; unified mini fixture,
+                 çapraz test paketi ve CI release arşivleri/başlatıcılar
+✅ WP16 hazır     yerel DTC sözlük birleştirme + Clio IV X98 EMS3140 uçtan uca simülasyon dilimi (openlaunch-slice, fixture, provenance);
+                 bench_check.py runbook/self-test; gerçek bench koşusu BLOCKED (donanım yok; vehicle_verified:false)
+✅ WP17 hazır     kapsamlı salt-okunur data/ envanteri (102.745 girdi / 11,45 GB, 0 skipped, 0 unaccounted, 7 etiketli defter,
+                 1 karantina XML); 15+ yerel DTC dizini bağlı (JSON/TSV/TXT + numerik hex/PSA tireli kod), PSA-RE 363 YAML
+                 -> 7.630 kod, health çözümleyici zenginleştirmesi, özyinelemeli ddt4all/PSA ECU indeksi
+✅ Kalite        TDD, son yeşil commit'te 763 core + 31 proptest_fuzz + 77 CLI + 1 entegrasyon = 872 geçen test (+1 ignored),
+                 Linux + Windows CI, çevrimdışı test/build
 ```
 
 **Henüz bitmeyenler (dürüst liste):**
@@ -232,6 +251,7 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
 ```text
 🟡 WP4  Renault/Dacia Tier A + VW + Stellantis + GM/Opel + Hyundai/Kia + Toyota/Lexus + Mercedes/Smart + BMW/MINI + Honda/Acura + Mitsubishi + Nissan/Infiniti + Lada/VAZ + global #15a + rising #15b + EV özel + Ford/Mazda bitti (15 WP4 marka grubu tamam); kalan:
         14 Renault Tier B proje + ICE OEM DTC + ECU JSON/ODX (kullanıcı promptları docs/gaps_*.md);
+        WP17 veri defteri ertelenen gruplar (ham PSA-RE ECU YAML, CanZE/Caruspex CSV vb.) envanterde ama tamamı parse edilmedi — bkz. docs/DATA_INVENTORY_REPORT.md
 ⬜ Gerçek donanım doğrulaması: ELM/STN adaptör, J2534 DLL, KKL seri link, gerçek araçlar
 ⬜ Native masaüstü/tablet/Android UI (web GUI var; Tauri indirme onayı gerekli)
 ⬜ Eski `--unsafe-write` bayrağı (uygulanmadı; açık gerçek yazma yalnız `--allow-clear-dtc` / `--allow-write` ile yedek ve voltaj/KOEO ön kontrolü altında)
