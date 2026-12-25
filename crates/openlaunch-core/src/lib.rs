@@ -65,6 +65,7 @@ pub mod oem_vag;
 pub mod odx;
 pub mod provenance;
 pub mod psa_re;
+pub mod psa_re_buses;
 pub mod pypsadiag;
 pub mod renault_wp9;
 pub mod sa2;
