@@ -250,7 +250,10 @@ pub fn build_fast_init_request(ecu_address: u8, tester_address: u8) -> Result<Ve
     )
 }
 
-fn read_kwp_frame<L: KLineLine>(line: &mut L) -> Result<Vec<u8>> {
+/// Read one complete KWP2000 frame (`[Fmt][Len?][Target][Source][payload][checksum]`)
+/// from a byte-level K-Line. The returned bytes are the wire frame suitable
+/// for [`crate::kwp::decode_kwp_frame`].
+pub fn read_kwp_frame<L: KLineLine>(line: &mut L) -> Result<Vec<u8>> {
     let fmt = line.read_byte()?;
     if fmt & 0xC0 != 0x80 {
         return Err(Error::Protocol(format!(
@@ -281,17 +284,17 @@ pub fn fast_init<L: KLineLine, C: KLineClock>(
     fast_init_with_config(line, clock, &FastInitConfig::default())
 }
 
-/// Run KWP2000 fast init with an explicit configuration.
-///
-/// Timing is measured through `clock`; with `strict_timing` enabled an
-/// out-of-spec measurement aborts before any request byte is written.
-pub fn fast_init_with_config<L: KLineLine, C: KLineClock>(
+/// Perform only the KWP2000 fast-init pulse: hold the K-Line low for
+/// `config.timing.low` (25 ms), release it high for `config.timing.high`
+/// (25 ms), and validate the measured phases (when `config.strict_timing` is
+/// set). No StartCommunication frame is written or read; callers that need
+/// the full handshake use [`fast_init_with_config`], while a serial link that
+/// sends StartCommunication itself (e.g. `SerialKwpLink`) uses this helper.
+pub fn fast_init_pulse<L: KLineLine, C: KLineClock>(
     line: &mut L,
     clock: &mut C,
     config: &FastInitConfig,
-) -> Result<FastInitOutcome> {
-    let request = build_fast_init_request(config.ecu_address, config.tester_address)?;
-
+) -> Result<FastInitTiming> {
     let low_start = clock.now();
     line.set_break(true)?;
     clock.sleep(config.timing.low);
@@ -305,10 +308,24 @@ pub fn fast_init_with_config<L: KLineLine, C: KLineClock>(
         low: low_measured,
         high: high_measured,
     };
-    let timing_ok = measured_timing.is_within_tolerance();
     if config.strict_timing {
         validate_fast_init_timing(measured_timing)?;
     }
+    Ok(measured_timing)
+}
+
+/// Run KWP2000 fast init with an explicit configuration.
+///
+/// Timing is measured through `clock`; with `strict_timing` enabled an
+/// out-of-spec measurement aborts before any request byte is written.
+pub fn fast_init_with_config<L: KLineLine, C: KLineClock>(
+    line: &mut L,
+    clock: &mut C,
+    config: &FastInitConfig,
+) -> Result<FastInitOutcome> {
+    let request = build_fast_init_request(config.ecu_address, config.tester_address)?;
+    let measured_timing = fast_init_pulse(line, clock, config)?;
+    let timing_ok = measured_timing.is_within_tolerance();
 
     line.write_bytes(&request)?;
     let response = read_kwp_frame(line)?;
@@ -487,6 +504,39 @@ fn send_slow_init_address<L: KLineLine, C: KLineClock>(
     Ok(measured)
 }
 
+/// Drive only the 5-baud wake-up address (start bit `0`, 7 address bits
+/// LSB-first, stop bit `1`; 9 × 200 ms) and return the measured duration of
+/// each wire bit.
+///
+/// Validates the 7-bit nonzero address and, when `config.strict_timing` is
+/// set, rejects measured bit timings outside 200 ms ± 10 ms. This helper does
+/// **not** read the sync byte, read the keyword bytes, or write the tester
+/// reply; the caller performs that handshake (e.g.
+/// [`crate::kwp1281::Kwp1281Client::connect`]) via
+/// [`KLineLine::read_byte`]/[`KLineLine::write_byte`].
+pub fn slow_init_address<L: KLineLine, C: KLineClock>(
+    line: &mut L,
+    clock: &mut C,
+    address: u8,
+    config: &SlowInitConfig,
+) -> Result<[Duration; KWP1281_SLOW_INIT_BITS]> {
+    validate_kwp1281_address(address)?;
+    let bit_timings = send_slow_init_address(line, clock, address)?;
+    if config.strict_timing && !validate_slow_init_bit_timings(&bit_timings) {
+        let bad_index = bit_timings
+            .iter()
+            .position(|t| !validate_slow_init_bit_timing(*t))
+            .unwrap_or(0);
+        return Err(Error::Protocol(format!(
+            "KWP1281 slow-init bit {bad_index} timing {} ms outside {}±{} ms",
+            bit_timings[bad_index].as_millis(),
+            KWP1281_SLOW_INIT_BIT_TIME.as_millis(),
+            KWP1281_SLOW_INIT_BIT_TOLERANCE.as_millis()
+        )));
+    }
+    Ok(bit_timings)
+}
+
 /// Run KWP1281 5-baud slow init with the default (strict timing) config.
 pub fn slow_init<L: KLineLine, C: KLineClock>(
     line: &mut L,
@@ -507,21 +557,8 @@ pub fn slow_init_with_config<L: KLineLine, C: KLineClock>(
     address: u8,
     config: &SlowInitConfig,
 ) -> Result<SlowInitOutcome> {
-    validate_kwp1281_address(address)?;
-    let bit_timings = send_slow_init_address(line, clock, address)?;
+    let bit_timings = slow_init_address(line, clock, address, config)?;
     let timing_ok = validate_slow_init_bit_timings(&bit_timings);
-    if config.strict_timing && !timing_ok {
-        let bad_index = bit_timings
-            .iter()
-            .position(|t| !validate_slow_init_bit_timing(*t))
-            .unwrap_or(0);
-        return Err(Error::Protocol(format!(
-            "KWP1281 slow-init bit {bad_index} timing {} ms outside {}±{} ms",
-            bit_timings[bad_index].as_millis(),
-            KWP1281_SLOW_INIT_BIT_TIME.as_millis(),
-            KWP1281_SLOW_INIT_BIT_TOLERANCE.as_millis()
-        )));
-    }
 
     let sync = line.read_byte()?;
     if sync != KWP1281_SYNC {
@@ -719,6 +756,117 @@ mod tests {
     fn kwp_response(payload: &[u8]) -> Vec<u8> {
         kwp::encode_kwp_frame(kwp::TESTER_ADDRESS, kwp::DEFAULT_ECU_ADDRESS, payload)
             .expect("encode KWP response")
+    }
+
+    #[test]
+    fn fast_init_pulse_only_drives_25ms_low_high_without_io() {
+        let mut clock = SimClock::new();
+        let mut line = MockLine::new(clock.clone());
+
+        let timing =
+            fast_init_pulse(&mut line, &mut clock, &FastInitConfig::default()).expect("pulse");
+        assert_eq!(timing, FastInitTiming::default());
+        assert!(timing.is_within_tolerance());
+        assert_eq!(clock.now(), Duration::from_millis(50));
+
+        let events = line.events();
+        assert_eq!(
+            events,
+            vec![
+                (Duration::ZERO, Event::SetBreak(true)),
+                (Duration::from_millis(25), Event::SetBreak(false)),
+            ]
+        );
+        assert!(events.iter().all(|(_, e)| matches!(e, Event::SetBreak(_))));
+        assert!(!events
+            .iter()
+            .any(|(_, e)| matches!(e, Event::Read | Event::Write(_))));
+    }
+
+    #[test]
+    fn slow_init_address_only_drives_9_bits_without_handshake_io() {
+        let mut clock = SimClock::new();
+        let mut line = MockLine::new(clock.clone());
+
+        let timings = slow_init_address(
+            &mut line,
+            &mut clock,
+            kwp1281::ADDR_ENGINE,
+            &SlowInitConfig::default(),
+        )
+        .expect("slow init address");
+        assert_eq!(
+            timings,
+            [Duration::from_millis(200); KWP1281_SLOW_INIT_BITS]
+        );
+        assert!(validate_slow_init_bit_timings(&timings));
+        assert_eq!(clock.now(), KWP1281_SLOW_INIT_TIME);
+
+        let events = line.events();
+        assert_eq!(events.len(), KWP1281_SLOW_INIT_BITS);
+        let break_events: Vec<(Duration, bool)> = events
+            .iter()
+            .filter_map(|(t, e)| match e {
+                Event::SetBreak(on) => Some((*t, *on)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            break_events,
+            vec![
+                (Duration::ZERO, true),
+                (Duration::from_millis(200), false),
+                (Duration::from_millis(400), true),
+                (Duration::from_millis(600), true),
+                (Duration::from_millis(800), true),
+                (Duration::from_millis(1000), true),
+                (Duration::from_millis(1200), true),
+                (Duration::from_millis(1400), true),
+                (Duration::from_millis(1600), false),
+            ]
+        );
+        assert!(!events
+            .iter()
+            .any(|(_, e)| matches!(e, Event::Read | Event::Write(_))));
+
+        // Strict mode rejects a drifting clock after driving the address
+        // bits, without touching sync/keyword reads.
+        let mut line = MockLine::new(SimClock::new());
+        let mut drift = DriftClock {
+            now: Duration::ZERO,
+            step: Duration::from_millis(100),
+        };
+        let err =
+            slow_init_address(&mut line, &mut drift, 0x01, &SlowInitConfig::default()).unwrap_err();
+        assert!(
+            matches!(err, Error::Protocol(ref msg) if msg.contains("timing")),
+            "unexpected error: {err:?}"
+        );
+        assert!(line
+            .events()
+            .iter()
+            .all(|(_, e)| matches!(e, Event::SetBreak(_))));
+
+        // Non-strict mode returns the measured (out-of-spec) timings.
+        let mut line = MockLine::new(SimClock::new());
+        let mut drift = DriftClock {
+            now: Duration::ZERO,
+            step: Duration::from_millis(100),
+        };
+        let timings = slow_init_address(
+            &mut line,
+            &mut drift,
+            0x01,
+            &SlowInitConfig {
+                strict_timing: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            timings,
+            [Duration::from_millis(100); KWP1281_SLOW_INIT_BITS]
+        );
+        assert!(!validate_slow_init_bit_timings(&timings));
     }
 
     #[test]

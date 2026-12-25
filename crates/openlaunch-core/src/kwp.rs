@@ -9,21 +9,27 @@
 //! - Positive responses increment the service id by `0x40`;
 //!   negative responses are `[0x7F, sid, nrc]`.
 //!
-//! The client talks to a byte-oriented [`KwpLink`] (simulator-first; a
-//! real K-line/ELM adapter plugs in behind the same trait later). The
-//! [`SafetyMode`] gate is KWP-specific: real mode allows
-//! StartCommunication/ReadDTC/ReadData/TesterPresent and blocks writes.
-//! `RealClearDtc` additionally allows ClearDTC (`0x14`); `RealWrite` stays
-//! fail-closed on KWP (no backup/snapshot support), so it permits the same
-//! read + clear set and blocks SecurityAccess/WriteData/RoutineControl.
+//! The client talks to a byte-oriented [`KwpLink`]: [`KwpSimLink`] in-memory,
+//! [`ElmKwpLink`] over an ELM327/STN stream, or [`SerialKwpLink`] over a real
+//! K-Line serial port. The [`SafetyMode`] gate is KWP-specific: real mode
+//! allows StartCommunication/ReadDTC/ReadData/TesterPresent and blocks
+//! writes. `RealClearDtc` additionally allows ClearDTC (`0x14`); `RealWrite`
+//! stays fail-closed on KWP (no backup/snapshot support), so it permits the
+//! same read + clear set and blocks SecurityAccess/WriteData/RoutineControl.
+//!
+//! **`vehicle_verified: false`**: [`SerialKwpLink`] is exercised against a
+//! pseudo-terminal simulator with an injected clock; no physical adapter or
+//! vehicle ECU was used.
 
 pub use crate::edc15;
 
 use crate::brands::BrandProfile;
 use crate::dtc;
+use crate::kline_hal::{self, KLineClock, KLineLine, SerialKLine, SystemClock};
 use crate::sim::sim_signal_raw;
 use crate::transport::{Error, Result, SafetyMode};
 use std::collections::VecDeque;
+use std::time::Duration;
 
 /// Tester (client) logical address, conventional KWP tester address.
 pub const TESTER_ADDRESS: u8 = 0xF1;
@@ -573,6 +579,80 @@ impl<S: std::io::Read + std::io::Write> KwpLink for ElmKwpLink<S> {
     }
 }
 
+/// Real serial K-Line adapter for KWP2000 (ISO 14230 fast init).
+///
+/// Wraps [`crate::kline_hal::SerialKLine`] at
+/// [`crate::kline_hal::KLINE_BAUD_RATE`]. The first `StartCommunication`
+/// (`0x10 0x81`) frame triggers a one-time
+/// [`crate::kline_hal::fast_init_pulse`] (25 ms low / 25 ms high) before the
+/// frame bytes are written; every other request is sent/read as a raw KWP
+/// frame. `clear_receive_buffer` is a best-effort no-op because the
+/// [`crate::serial::SerialPort`] wrapper does not expose a buffer-drain call.
+///
+/// **`vehicle_verified: false`**: exercised only against a pseudo-terminal
+/// simulator with an injected [`KLineClock`]; no physical KKL/adapter or
+/// vehicle ECU was used.
+pub struct SerialKwpLink<C: KLineClock = SystemClock> {
+    line: SerialKLine,
+    clock: C,
+    pulsed: bool,
+}
+
+impl SerialKwpLink<SystemClock> {
+    /// Open `path` at `10400` baud K-Line with the wall clock.
+    pub fn open(path: &str, timeout: Duration) -> Result<Self> {
+        Self::open_with_clock(path, timeout, SystemClock::new())
+    }
+}
+
+impl<C: KLineClock> SerialKwpLink<C> {
+    /// Open `path` with an injected clock (deterministic tests never sleep).
+    pub fn open_with_clock(path: &str, timeout: Duration, clock: C) -> Result<Self> {
+        let line = SerialKLine::open(path, kline_hal::KLINE_BAUD_RATE, timeout)?;
+        Ok(Self {
+            line,
+            clock,
+            pulsed: false,
+        })
+    }
+
+    /// Whether the one-time fast-init pulse has already been emitted.
+    pub fn is_pulsed(&self) -> bool {
+        self.pulsed
+    }
+
+    pub fn line(&self) -> &SerialKLine {
+        &self.line
+    }
+
+    pub fn line_mut(&mut self) -> &mut SerialKLine {
+        &mut self.line
+    }
+}
+
+impl<C: KLineClock> KwpLink for SerialKwpLink<C> {
+    fn clear_receive_buffer(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    fn send_bytes(&mut self, bytes: &[u8]) -> Result<()> {
+        let (_, _, payload) = decode_kwp_frame(bytes)?;
+        if !self.pulsed && payload.starts_with(&[0x10, 0x81]) {
+            kline_hal::fast_init_pulse(
+                &mut self.line,
+                &mut self.clock,
+                &kline_hal::FastInitConfig::default(),
+            )?;
+            self.pulsed = true;
+        }
+        KLineLine::write_bytes(&mut self.line, bytes)
+    }
+
+    fn recv_bytes(&mut self) -> Result<Vec<u8>> {
+        kline_hal::read_kwp_frame(&mut self.line)
+    }
+}
+
 impl KwpLink for Box<dyn KwpLink> {
     fn clear_receive_buffer(&mut self) -> Result<()> {
         (**self).clear_receive_buffer()
@@ -945,6 +1025,171 @@ mod tests {
             Err(Error::Timeout) => {}
             other => panic!("expected Timeout, got {other:?}"),
         }
+    }
+
+    #[cfg(unix)]
+    struct PtyPair {
+        master: serialport::TTYPort,
+        _slave: serialport::TTYPort,
+        path: String,
+    }
+
+    #[cfg(unix)]
+    fn pty_pair() -> Option<PtyPair> {
+        use serialport::SerialPort as _;
+        let (master, slave) = serialport::TTYPort::pair().ok()?;
+        let path = slave.name()?;
+        Some(PtyPair {
+            master,
+            _slave: slave,
+            path,
+        })
+    }
+
+    #[cfg(unix)]
+    fn pty_write_all(port: &mut serialport::TTYPort, bytes: &[u8]) {
+        use std::io::Write as _;
+        port.write_all(bytes).expect("PTY write");
+        port.flush().expect("PTY flush");
+    }
+
+    #[cfg(unix)]
+    fn pty_read_exact(port: &mut serialport::TTYPort, buf: &mut [u8]) {
+        use std::io::Read as _;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut filled = 0;
+        while filled < buf.len() {
+            match port.read(&mut buf[filled..]) {
+                Ok(0) => panic!("PTY EOF at byte {filled}/{}", buf.len()),
+                Ok(n) => filled += n,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "PTY read timed out at byte {filled}/{}",
+                        buf.len()
+                    );
+                }
+                Err(e) => panic!("PTY read failed: {e}"),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn pty_read_frame(port: &mut serialport::TTYPort) -> Vec<u8> {
+        let mut fmt = [0u8; 1];
+        pty_read_exact(port, &mut fmt);
+        assert_eq!(
+            fmt[0] & 0xC0,
+            0x80,
+            "unexpected KWP fmt byte 0x{:02X}",
+            fmt[0]
+        );
+        let mut payload_len = (fmt[0] & 0x3F) as usize;
+        let mut frame = vec![fmt[0]];
+        if payload_len == 0 {
+            let mut len = [0u8; 1];
+            pty_read_exact(port, &mut len);
+            frame.push(len[0]);
+            payload_len = len[0] as usize;
+        }
+        let mut rest = vec![0u8; 2 + payload_len + 1];
+        pty_read_exact(port, &mut rest);
+        frame.extend_from_slice(&rest);
+        frame
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn serial_kwp_link_fast_init_and_services_over_pty() {
+        use crate::kline_hal::SimClock;
+
+        let Some(pty) = pty_pair() else {
+            eprintln!("skipping KWP PTY test: no pseudo-terminal available");
+            return;
+        };
+        let PtyPair {
+            master,
+            _slave,
+            path,
+        } = pty;
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let mut master = master;
+
+            // StartCommunication arrives after the 25 ms low / 25 ms high
+            // fast-init pulse.
+            let frame = pty_read_frame(&mut master);
+            let (target, source, payload) =
+                decode_kwp_frame(&frame).expect("decode StartCommunication");
+            assert_eq!(target, DEFAULT_ECU_ADDRESS);
+            assert_eq!(source, TESTER_ADDRESS);
+            assert_eq!(payload, vec![0x10, 0x81]);
+            let response =
+                encode_kwp_frame(TESTER_ADDRESS, DEFAULT_ECU_ADDRESS, &[0x50, 0x04, 0x86]).unwrap();
+            pty_write_all(&mut master, &response);
+
+            // ReadDTC (0x18).
+            let frame = pty_read_frame(&mut master);
+            let (_, _, payload) = decode_kwp_frame(&frame).expect("decode ReadDTC request");
+            assert_eq!(payload, vec![0x18]);
+            let response = encode_kwp_frame(
+                TESTER_ADDRESS,
+                DEFAULT_ECU_ADDRESS,
+                &[0x58, 0x01, 0x01, 0x23, 0x2F],
+            )
+            .unwrap();
+            pty_write_all(&mut master, &response);
+
+            // ReadDataByLocalIdentifier (0x21 0x2001).
+            let frame = pty_read_frame(&mut master);
+            let (_, _, payload) = decode_kwp_frame(&frame).expect("decode ReadData request");
+            assert_eq!(payload, vec![0x21, 0x20, 0x01]);
+            let response = encode_kwp_frame(
+                TESTER_ADDRESS,
+                DEFAULT_ECU_ADDRESS,
+                &[0x61, 0x20, 0x01, 0x0C, 0x30],
+            )
+            .unwrap();
+            pty_write_all(&mut master, &response);
+            // Keep the PTY master open until the client has drained the final
+            // response; dropping it early makes slave reads fail with EIO/EPIPE.
+            let _ = done_rx.recv();
+        });
+
+        let mut link =
+            SerialKwpLink::open_with_clock(&path, Duration::from_millis(800), SimClock::new())
+                .expect("open serial KWP PTY link");
+        {
+            let mut client = KwpClient::new(&mut link, SafetyMode::RealReadOnly);
+            let session = client
+                .start_communication()
+                .expect("StartCommunication over PTY");
+            assert_eq!(
+                session,
+                KwpSession {
+                    kb1: 0x04,
+                    kb2: 0x86
+                }
+            );
+            let dtcs = client.read_dtcs().expect("ReadDTC over PTY");
+            assert_eq!(dtcs.len(), 1);
+            assert_eq!(dtcs[0].code, dtc::decode_sae(0x01, 0x23));
+            assert_eq!(dtcs[0].status, 0x2F);
+            let data = client.read_data(0x2001).expect("ReadData over PTY");
+            assert_eq!(data, vec![0x0C, 0x30]);
+            // RealReadOnly gate stays enforced over the serial link.
+            assert!(matches!(client.clear_dtcs(), Err(Error::Blocked(_))));
+        }
+        assert!(link.is_pulsed());
+        done_tx.send(()).unwrap();
+        server.join().expect("KWP PTY server thread");
     }
 
     #[test]
