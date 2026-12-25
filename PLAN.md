@@ -1978,3 +1978,13 @@ Dört ek lane (`goal/psa-diag`, `goal/subaru-dit`, `goal/tp20`, `goal/j2534-win`
   - CI'da bulunan iki kırılma düzeltildi: (1) `Verify openlaunch-can-sim is Linux-only (Windows)` PowerShell adımı niyetli stderr + exit 2'yi `ProcessStartInfo` ile yakalayacak şekilde; (2) `openlaunch-can-sim` readiness JSON'u artık SocketCAN bind'tan **sonra** `serve_socketcan_ecu_with_ready` callback'iyle basılıyor (Linux vcan smoke yarışı giderildi).
 - **Push:** round 2 + round 3 commit'leri `origin/main`'e push edildi (`c08493b`, `6e8d7f2`, `becc482`; son commit `becc482` CI yeşil). Bu turda doküman güncellemesi ayrıca commit/push edilir.
 - **Kalan dürüst sınırlar:** Gerçek araç/ECU/adaptör/bench ve TP2.0 gerçek VW ECU wall-clock/CAN I/O doğrulaması yok (`vehicle_verified:false`); TP2.0 yalnız deterministik simülasyon + referans vektörleriyle doğrulandı. `mod-files.com` ve lisanssız kaynaklar RED. Windows runner'da J2534 mock DLL doğrulandı ama gerçek J2534 donanım DLL'i/araç yok.
+
+### 12.18 WP18 — Windows SLCAN, S3 Keepalive, Türkçe Web UI, P1 BYO Köprüleri & Kişisel/Lokal Kaynaklar (Planlandı, 2026-12-25)
+
+Kullanıcı kararıyla kişisel/ticari-dışı lokal kullanım kapsamı netleştirilerek 5 şeritli paralel plan [`docs/WP18_PARALLEL_PLAN.md`](docs/WP18_PARALLEL_PLAN.md) oluşturuldu (mevcut GPL-3.0 repo temizliği ve salt-okunur kilit korunarak):
+
+- **`wp18-slcan-s3`:** `slcan.rs` (Windows/macOS/Linux USB COM Lawicel `CANable 2.0` desteği) + `keepalive.rs` (otomatik `S3` `0x3E 0x80` keepalive).
+- **`wp18-byo-importers`:** `byo_oem.rs` + `tools/byo_extract.py` — P1 BYO salt-okunur köprüler: Mercedes `.cbf` (`OpenVehicleDiag` `CBFParser` şeması), Toyota Techstream `*.ddb` (`gon7187/techstream` + `brlumen/ddb2cat`), VAG ODIS MCD JSON (`bri3d/mcd-diag-rs`) ve BMW `.prg`/`.grp` harici `ediabasx` CLI JSON köprüsü (PolyForm kodu kopyalanmaz).
+- **`wp18-personal-local-data`:** Gitignored `data/` altında kişisel/ticari-dışı lokal entegrasyonlar: `TUMFTM/electric-vehicle-uds-dataset` (yalnız hafif CSV/JSON metadata, LFS `.parquet` hariç, `CC-BY-NC-4.0`) + `suzuki-passthru-pro` (mevcut lokal `suzuki_{models,identity,live,dtc,computed}.generated.h` salt-okunur JSON çıkarımı; C++ kodu ve yazma/IMA/active_tests hariç, `proprietary-local-only`).
+- **`wp18-web-i18n-tr`:** `web_i18n.rs` — Web GUI tam Türkçe (varsayılan) / İngilizce arayüz sözlüğü ve anahtar paritesi testleri.
+- **`wp18-cross-slcan-tests`:** `tools/cross_suites/slcan_suite.py` — `Ircama/ELM327-emulator -c` SLCAN çapraz testi.

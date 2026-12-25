@@ -459,3 +459,14 @@ Bu bölüm, açık lisanslı/doğrudan erişilebilir kaynakların dışında kal
 5. **Entegrasyon maliyeti:** **Yüksek.** Cloudflare 403 challenge, login/registration + ücretli kredi (€ paketleri), belirsiz veri lisansı, API/parser yokluğu ve kapsam dışı firmware alanı.
 
 - **Karar:** `RED` — **P2 (entegre edilmez; yalnız manuel referans notu)**. Otomatik kazıma/indirme/hasat yapılmaz; Cloudflare/login/paywall bypass denenmedi; hiçbir dosya indirilmedi. Yalnız lisanslı hesapla ve hukuki inceleme sonrası manuel metadata referansı olarak kullanılabilir; repo'ya/`data/` altına alınmaz, `vehicle_verified: false` kalır.
+
+---
+
+## 7. Kullanıcı Onaylı Kişisel / Ticari-Dışı Lokal Kullanım Geçersiz Kılma Notu (WP18, 2026-12-25)
+
+Yukarıdaki GPL-3.0 dağıtım uyumluluğu kararları (`RED` / `ŞARTLI KABUL`) **aynen korunur**; ancak kullanıcı kişisel/ticari-dışı kullanım için aşağıdaki 3 kaynağın **yalnız gitignored `data/` altında lokal runtime verisi veya harici CLI köprüsü** olarak (upstream kod/veri asla git'e commit edilmeden, salt-okunur ve `vehicle_verified: false` etiketiyle) WP18'de bağlanmasını onaylamıştır ([`docs/WP18_PARALLEL_PLAN.md`](WP18_PARALLEL_PLAN.md)):
+
+- **#5 `TUMFTM/electric-vehicle-uds-dataset` (`CC BY-NC 4.0`):** Yalnız hafif `value_overview.csv` + `data/json/charging_*.json` metadata'sı gitignored `data/ev/tumftm-ev-uds-dataset/` altına seçmeli indirilir (Git LFS `.parquet` hariç); `license:"CC-BY-NC-4.0"`.
+- **#9 `emdzej/ediabasx` (`PolyForm Noncommercial 1.0.0`):** Kod kopyalanmaz; yalnızca kullanıcının lokal `ediabasx job <file.prg> <JOB> --json` çıktısını salt-okunur tüketen harici köprü eklenir.
+- **#34 `AyemKaan/suzuki-passthru-pro` (`Proprietary`):** Zaten yerelde bulunan `data/stellantis/fiat_tr/suzuki-passthru-pro/` içindeki `suzuki_{models,identity,live,dtc,computed}.generated.h` dosyalarından yalnız salt-okunur katalog JSON'u gitignored `data/stellantis/suzuki-local-parsed/` altına çıkarılır (C++ kodu ve yazma/IMA/active_tests/immobilizer hariç); `license:"proprietary-local-only"`.
+- **`mod-files.com` (§6.1):** `RED` olarak kalır (Cloudflare 403 / paywall / ECU flash dump'ı — bypass veya kazıma yapılmaz).
