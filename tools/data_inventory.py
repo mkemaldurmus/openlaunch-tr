@@ -198,6 +198,7 @@ MANUALS_KB_FILES = {
     "staged/manuals_pipeline/parsed/fiat_ducato_edc16c39_manual.json",
     "staged/manuals_pipeline/parsed/vag_pq25_vcds_coding.json",
     "staged/manuals_pipeline/parsed/archive_diag_reports_dtcs.json",
+    "staged/manuals_pipeline/parsed/turkey_public_manuals.json",
     "staged/manuals_pipeline/volkspage_ssp_catalog.json",
 }
 MQB_KW1281_EXTRA_FILES = {
