@@ -1,16 +1,24 @@
 #!/usr/bin/env python3
-"""Convert the local prototux/PSA-RE diag/**/dtcs.yml corpus to local JSON.
+"""Convert the local prototux/PSA-RE diag/**/{dtcs,ecu}.yml corpus to JSON.
 
 The upstream repository (Apache-2.0) keeps diagnostic trouble-code tables as
-small YAML files under ``data/stellantis/psa-re/diag/<platform>/.../dtcs.yml``.
-This stdlib-only converter reads the restricted YAML subset used there
-(top-level quoted DTC code, nested ``display_name`` map with a handful of
-language scalars) and writes normalized ``{CODE: description}`` JSON files
-under ``data/stellantis/psa-re-parsed/dtc/`` for the runtime Automotive-9
-local-DTC loader.
+small YAML files under ``data/stellantis/psa-re/diag/<platform>/.../dtcs.yml``
+and ECU metadata as ``.../ecu.yml``. This stdlib-only converter reads the
+restricted YAML subset used there and writes normalized JSON files under
+``data/stellantis/psa-re-parsed/``:
+
+* ``dtc/{peugeot,citroen,ds,opel,fiat,mitsubishi,toyota}.json`` — per-brand
+  ``{CODE: description}`` tables for the Automotive-9 local-DTC loader.
+* ``ecu/<platform>.json`` — per-platform compact deterministic ECU metadata
+  (node/model/display_name/protocols/cars/addressing/services/variants/
+  identification/sessions/security_access/tester_present/resets/comment),
+  schema ``openlaunch.psa_re_ecu_import.v1``.
+* ``summary.json`` — DTC summary keys preserved plus an ``ecu`` section with
+  counts, provenance, malformed-line report and output paths.
 
 Output stays under gitignored ``data/``; no upstream file is modified and no
-data is copied into git. All records remain ``vehicle_verified: false``.
+data is copied into git. All records remain ``vehicle_verified: false`` and
+the source license is Apache-2.0.
 
 Usage:
   python3 tools/import_psa_re.py
@@ -25,9 +33,11 @@ import json
 import re
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 SCHEMA = "openlaunch.psa_re_import.v1"
+ECU_SCHEMA = "openlaunch.psa_re_ecu_import.v1"
 DEFAULT_ROOT = "data/stellantis/psa-re"
 DEFAULT_OUT = "data/stellantis/psa-re-parsed"
 LICENSE = "Apache-2.0"
@@ -154,8 +164,8 @@ def parse_dtcs_yaml(text: str):
     return codes, malformed
 
 
-def convert(root: Path, out: Path):
-    """Convert all dtcs.yml files under ``root``; return summary dict."""
+def _convert_dtc(root: Path, out: Path):
+    """Convert all dtcs.yml files under ``root``; return DTC summary dict."""
     diag = root / "diag"
     if not diag.is_dir():
         raise SystemExit(f"PSA-RE diag directory not found: {diag}")
@@ -208,7 +218,7 @@ def convert(root: Path, out: Path):
             encoding="utf-8",
         )
 
-    summary = {
+    return {
         "schema": SCHEMA,
         "source": "prototux/PSA-RE",
         "source_root": str(root),
@@ -234,6 +244,786 @@ def convert(root: Path, out: Path):
             code for codes in merged.values() for code in codes
         }),
     }
+
+
+# ---------------------------------------------------------------------------
+# Restricted YAML reader for diag/**/ecu.yml
+# ---------------------------------------------------------------------------
+
+ECU_TOP_KEYS = (
+    "node", "model", "display_name", "protocols", "cars", "addressing",
+    "services", "variants", "identification", "sessions", "security_access",
+    "tester_present", "resets", "comment",
+)
+
+
+class _YamlError(ValueError):
+    def __init__(self, line, message):
+        super().__init__(f"line {line}: {message}")
+        self.line = line
+
+
+def _strip_yaml_comment(raw_line: str) -> str:
+    """Strip a YAML comment outside quoted scalars; validate quote closure."""
+    out = []
+    quote = None
+    i = 0
+    n = len(raw_line)
+    while i < n:
+        ch = raw_line[i]
+        if quote is not None:
+            out.append(ch)
+            if quote == "'":
+                if ch == "'":
+                    if i + 1 < n and raw_line[i + 1] == "'":
+                        out.append("'")
+                        i += 2
+                        continue
+                    quote = None
+            else:
+                if ch == "\\" and i + 1 < n:
+                    out.append(raw_line[i + 1])
+                    i += 2
+                    continue
+                if ch == '"':
+                    quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "#" and (i == 0 or raw_line[i - 1].isspace()):
+            break
+        out.append(ch)
+        i += 1
+    if quote is not None:
+        raise ValueError("unterminated quoted scalar")
+    return "".join(out).rstrip()
+
+
+def _parse_yaml_scalar(raw: str, line: int) -> str:
+    value = raw.strip()
+    if not value:
+        return ""
+    if value.startswith("'"):
+        if len(value) < 2 or not value.endswith("'"):
+            raise _YamlError(line, "unterminated single-quoted scalar")
+        body = value[1:-1]
+        out = []
+        i = 0
+        while i < len(body):
+            ch = body[i]
+            if ch == "'":
+                if i + 1 < len(body) and body[i + 1] == "'":
+                    out.append("'")
+                    i += 2
+                    continue
+                raise _YamlError(line, "unescaped single quote in scalar")
+            out.append(ch)
+            i += 1
+        return "".join(out)
+    if value.startswith('"'):
+        if len(value) < 2 or not value.endswith('"'):
+            raise _YamlError(line, "unterminated double-quoted scalar")
+        try:
+            parsed = json.loads(value)
+        except (ValueError, json.JSONDecodeError) as exc:
+            raise _YamlError(line, f"invalid double-quoted scalar: {exc}")
+        if not isinstance(parsed, str):
+            raise _YamlError(line, "double-quoted scalar is not a string")
+        return parsed
+    if value.startswith("{") or value.startswith("}") or value.endswith("}"):
+        raise _YamlError(line, "inline maps are not supported")
+    if value.startswith("["):
+        raise _YamlError(line, "unexpected inline list")
+    return value
+
+
+def _split_inline_list(raw: str, line: int) -> list[str]:
+    if not (raw.startswith("[") and raw.endswith("]")):
+        raise _YamlError(line, "unterminated inline list")
+    body = raw[1:-1].strip()
+    if not body:
+        return []
+    items = []
+    start = 0
+    quote = None
+    i = 0
+    n = len(body)
+    while i < n:
+        ch = body[i]
+        if quote is not None:
+            if quote == "'":
+                if ch == "'":
+                    if i + 1 < n and body[i + 1] == "'":
+                        i += 2
+                        continue
+                    quote = None
+            else:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == '"':
+                    quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch == ",":
+            items.append(body[start:i])
+            start = i + 1
+            i += 1
+            continue
+        i += 1
+    if quote is not None:
+        raise _YamlError(line, "unterminated quote in inline list")
+    items.append(body[start:])
+    out = []
+    for item in items:
+        item = item.strip()
+        if not item:
+            raise _YamlError(line, "empty item in inline list")
+        if item.startswith("[") or item.startswith("{"):
+            raise _YamlError(line, "nested inline collections are not supported")
+        out.append(_parse_yaml_scalar(item, line))
+    return out
+
+
+def _find_mapping_colon(content: str, line: int):
+    quote = None
+    depth = 0
+    i = 0
+    n = len(content)
+    while i < n:
+        ch = content[i]
+        if quote is not None:
+            if quote == "'":
+                if ch == "'":
+                    if i + 1 < n and content[i + 1] == "'":
+                        i += 2
+                        continue
+                    quote = None
+            else:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == '"':
+                    quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch == "[":
+            depth += 1
+            i += 1
+            continue
+        if ch == "]":
+            depth -= 1
+            i += 1
+            continue
+        if ch == ":" and depth == 0:
+            if i + 1 == n or content[i + 1].isspace():
+                return content[:i].strip(), content[i + 1:].strip()
+        i += 1
+    raise _YamlError(line, "expected 'key: value' mapping entry")
+
+
+def _tokenize_ecu_yaml(text: str):
+    tokens = []
+    errors = []
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    for line_no, raw in enumerate(text.splitlines(), 1):
+        raw = raw.rstrip("\r\n")
+        leading = raw[:len(raw) - len(raw.lstrip(" \t"))]
+        if "\t" in leading:
+            errors.append({"line": line_no, "error": "tab indentation", "text": raw[:120]})
+            continue
+        try:
+            stripped = _strip_yaml_comment(raw)
+        except ValueError as exc:
+            errors.append({"line": line_no, "error": str(exc), "text": raw[:120]})
+            continue
+        if not stripped.strip():
+            continue
+        indent = len(stripped) - len(stripped.lstrip(" "))
+        content = stripped[indent:].rstrip()
+        tokens.append({"line": line_no, "indent": indent, "content": content})
+    return tokens, errors
+
+
+class _EcuYamlParser:
+    def __init__(self, tokens):
+        self.tokens = tokens
+        self.pos = 0
+
+    def _peek(self):
+        if self.pos < len(self.tokens):
+            return self.tokens[self.pos]
+        return None
+
+    def parse_value_inline(self, raw: str, line: int):
+        value = raw.strip()
+        if value == "":
+            return None
+        if value.startswith("["):
+            return _split_inline_list(value, line)
+        return _parse_yaml_scalar(value, line)
+
+    def parse_key_value(self, content: str, line: int):
+        key_raw, value_raw = _find_mapping_colon(content, line)
+        key = _parse_yaml_scalar(key_raw, line)
+        if not key:
+            raise _YamlError(line, "empty mapping key")
+        return key, value_raw
+
+    def parse_block(self, indent: int):
+        tok = self._peek()
+        if tok is None or tok["indent"] < indent:
+            return None
+        if tok["indent"] > indent:
+            raise _YamlError(tok["line"], "unexpected indentation")
+        if tok["content"].startswith("-"):
+            return self.parse_list(indent)
+        return self.parse_map(indent)
+
+    def parse_map(self, indent: int):
+        out = {}
+        while True:
+            tok = self._peek()
+            if tok is None or tok["indent"] < indent:
+                break
+            if tok["indent"] > indent:
+                raise _YamlError(tok["line"], "unexpected indentation")
+            if tok["content"].startswith("-"):
+                break
+            self.pos += 1
+            key, value_raw = self.parse_key_value(tok["content"], tok["line"])
+            if key in out:
+                raise _YamlError(tok["line"], f"duplicate key {key!r}")
+            if value_raw == "":
+                nxt = self._peek()
+                if nxt is not None and nxt["indent"] > indent:
+                    out[key] = self.parse_block(nxt["indent"])
+                else:
+                    out[key] = None
+            else:
+                out[key] = self.parse_value_inline(value_raw, tok["line"])
+                nxt = self._peek()
+                if nxt is not None and nxt["indent"] > indent:
+                    raise _YamlError(nxt["line"], "unexpected indentation after value")
+        nxt = self._peek()
+        if nxt is not None and nxt["indent"] > indent:
+            raise _YamlError(nxt["line"], "unexpected indentation")
+        return out
+
+    def parse_list(self, indent: int):
+        out = []
+        while True:
+            tok = self._peek()
+            if tok is None or tok["indent"] != indent or not tok["content"].startswith("-"):
+                break
+            self.pos += 1
+            rest = tok["content"][1:]
+            if rest and not rest.startswith(" "):
+                raise _YamlError(tok["line"], "expected space after '-'")
+            stripped_rest = rest.lstrip(" ")
+            item_indent = indent + 1 + (len(rest) - len(stripped_rest))
+            if not stripped_rest:
+                nxt = self._peek()
+                if nxt is not None and nxt["indent"] > indent:
+                    out.append(self.parse_block(nxt["indent"]))
+                else:
+                    out.append(None)
+                continue
+            try:
+                key, value_raw = self.parse_key_value(stripped_rest, tok["line"])
+                is_mapping = True
+            except _YamlError:
+                is_mapping = False
+            if is_mapping:
+                item = {}
+                if value_raw == "":
+                    nxt = self._peek()
+                    if nxt is not None and nxt["indent"] > item_indent:
+                        item[key] = self.parse_block(nxt["indent"])
+                    else:
+                        item[key] = None
+                else:
+                    item[key] = self.parse_value_inline(value_raw, tok["line"])
+                nxt = self._peek()
+                if nxt is not None and nxt["indent"] == item_indent and not nxt["content"].startswith("-"):
+                    more = self.parse_map(item_indent)
+                    for k2, v2 in more.items():
+                        if k2 in item:
+                            raise _YamlError(tok["line"], f"duplicate key {k2!r} in list item")
+                        item[k2] = v2
+                out.append(item)
+            else:
+                out.append(self.parse_value_inline(stripped_rest, tok["line"]))
+                nxt = self._peek()
+                if nxt is not None and nxt["indent"] > indent:
+                    raise _YamlError(nxt["line"], "unexpected indentation after list scalar")
+        return out
+
+    def parse_root(self):
+        tok = self._peek()
+        if tok is None:
+            raise _YamlError(1, "empty document")
+        if tok["indent"] != 0:
+            raise _YamlError(tok["line"], "top-level mapping must start at column 0")
+        value = self.parse_map(0)
+        nxt = self._peek()
+        if nxt is not None:
+            raise _YamlError(nxt["line"], "unparsed trailing content")
+        if not isinstance(value, dict):
+            raise _YamlError(tok["line"], "root must be a mapping")
+        return value
+
+
+def parse_ecu_yaml(text: str):
+    """Parse one restricted YAML ecu.yml document.
+
+    Returns ``(data_or_none, errors)`` where each error is a dict with
+    ``line``/``error``. The parser supports indentation mappings, block
+    lists (scalar and mapping items), inline lists, single/double-quoted
+    scalars, comments and a UTF-8 BOM; it rejects tabs, duplicate keys,
+    unclosed quotes and unsupported constructs.
+    """
+    tokens, errors = _tokenize_ecu_yaml(text)
+    if errors:
+        return None, errors
+    parser = _EcuYamlParser(tokens)
+    try:
+        data = parser.parse_root()
+    except _YamlError as exc:
+        return None, [{"line": exc.line, "error": str(exc)}]
+    return data, []
+
+
+def _localized_map(value, field: str, errors: list[str]):
+    if not isinstance(value, dict):
+        errors.append(f"{field}: expected a language->text mapping")
+        return None
+    if not value:
+        errors.append(f"{field}: empty language mapping")
+        return None
+    out = {}
+    for lang, text in value.items():
+        if not isinstance(lang, str) or not lang.strip():
+            errors.append(f"{field}: invalid language key {lang!r}")
+            continue
+        if not isinstance(text, str) or not text.strip():
+            errors.append(f"{field}.{lang}: expected non-empty text")
+            continue
+        out[lang] = text
+    if not out:
+        errors.append(f"{field}: no valid localized text")
+        return None
+    return {key: out[key] for key in sorted(out)}
+
+
+def _string_list(value, field: str, errors: list[str], allow_empty: bool = True):
+    if not isinstance(value, list):
+        errors.append(f"{field}: expected a list")
+        return None
+    out = []
+    for idx, item in enumerate(value):
+        if not isinstance(item, str) or not item.strip():
+            errors.append(f"{field}[{idx}]: expected non-empty string")
+            continue
+        out.append(item.strip())
+    if not out and not allow_empty:
+        errors.append(f"{field}: expected at least one item")
+        return None
+    return out
+
+
+def _nonempty_str(value, field: str, errors: list[str]):
+    if not isinstance(value, str) or not value.strip():
+        errors.append(f"{field}: expected non-empty string")
+        return None
+    return value.strip()
+
+
+def _hex_sort_key(key: str):
+    try:
+        return (0, int(key, 16), key)
+    except (TypeError, ValueError):
+        return (1, 0, key)
+
+
+def _named_localized_entries(value, field: str, errors: list[str]):
+    if not isinstance(value, dict):
+        errors.append(f"{field}: expected a mapping")
+        return None
+    entries = []
+    for key, inner in value.items():
+        if not isinstance(key, str) or not key.strip():
+            errors.append(f"{field}: invalid entry key {key!r}")
+            continue
+        name = _localized_map(inner, f"{field}.{key}", errors)
+        if name is not None:
+            entries.append({"id": key.strip(), "name": name})
+    entries.sort(key=lambda item: _hex_sort_key(item["id"]))
+    return entries
+
+
+def _normalize_ecu(raw, rel_path: str, platform: str):
+    """Validate/normalize one parsed ecu.yml mapping into output schema."""
+    errors: list[str] = []
+    if not isinstance(raw, dict):
+        return None, ["root must be a mapping"]
+    unknown = sorted(str(k) for k in raw if k not in ECU_TOP_KEYS)
+    if unknown:
+        errors.append(f"unknown top-level key(s): {', '.join(unknown)}")
+    for key in ("node", "model", "display_name", "protocols"):
+        if key not in raw:
+            errors.append(f"missing required top-level key '{key}'")
+    if errors:
+        return None, errors
+
+    node = _nonempty_str(raw.get("node"), "node", errors)
+    model = _nonempty_str(raw.get("model"), "model", errors)
+    display_name = _localized_map(raw.get("display_name"), "display_name", errors)
+    protocols = _string_list(raw.get("protocols"), "protocols", errors, allow_empty=False)
+
+    cars = []
+    if "cars" in raw:
+        cars = _string_list(raw["cars"], "cars", errors) or []
+
+    addressing = []
+    if "addressing" in raw:
+        raw_addressing = raw["addressing"]
+        if not isinstance(raw_addressing, list):
+            errors.append("addressing: expected a list")
+        else:
+            for idx, item in enumerate(raw_addressing):
+                prefix = f"addressing[{idx}]"
+                if not isinstance(item, dict):
+                    errors.append(f"{prefix}: expected a mapping")
+                    continue
+                unknown = sorted(
+                    str(k) for k in item
+                    if k not in {"transport", "bus", "protocol", "request_id", "response_id", "comment"}
+                )
+                if unknown:
+                    errors.append(f"{prefix}: unknown key(s): {', '.join(unknown)}")
+                entry = {}
+                for key in ("transport", "protocol", "request_id", "response_id"):
+                    entry[key] = _nonempty_str(item.get(key), f"{prefix}.{key}", errors)
+                if "bus" in item:
+                    entry["bus"] = _nonempty_str(item["bus"], f"{prefix}.bus", errors)
+                if "comment" in item:
+                    comment = _localized_map(item["comment"], f"{prefix}.comment", errors)
+                    if comment is not None:
+                        entry["comment"] = comment
+                addressing.append(entry)
+
+    services = []
+    if "services" in raw:
+        services = _string_list(raw["services"], "services", errors) or []
+
+    variants = {}
+    if "variants" in raw:
+        raw_variants = raw["variants"]
+        if not isinstance(raw_variants, dict):
+            errors.append("variants: expected a mapping")
+        else:
+            for name, item in raw_variants.items():
+                if not isinstance(name, str) or not name.strip():
+                    errors.append(f"variants: invalid variant name {name!r}")
+                    continue
+                prefix = f"variants.{name}"
+                if not isinstance(item, dict):
+                    errors.append(f"{prefix}: expected a mapping")
+                    continue
+                unknown = sorted(
+                    str(k) for k in item if k not in {"parts", "cars", "comment"}
+                )
+                if unknown:
+                    errors.append(f"{prefix}: unknown key(s): {', '.join(unknown)}")
+                entry = {}
+                if "parts" in item:
+                    parts = _string_list(item["parts"], f"{prefix}.parts", errors)
+                    if parts is not None:
+                        entry["parts"] = parts
+                if "cars" in item:
+                    vcars = _string_list(item["cars"], f"{prefix}.cars", errors)
+                    if vcars is not None:
+                        entry["cars"] = vcars
+                if "comment" in item:
+                    comment = _localized_map(item["comment"], f"{prefix}.comment", errors)
+                    if comment is not None:
+                        entry["comment"] = comment
+                variants[name.strip()] = entry
+            variants = {key: variants[key] for key in sorted(variants)}
+
+    identification = None
+    if "identification" in raw:
+        item = raw["identification"]
+        if not isinstance(item, dict):
+            errors.append("identification: expected a mapping")
+        else:
+            unknown = sorted(
+                str(k) for k in item if k not in {"request", "part_number", "comment"}
+            )
+            if unknown:
+                errors.append(f"identification: unknown key(s): {', '.join(unknown)}")
+            identification = {}
+            if "request" in item:
+                identification["request"] = _nonempty_str(
+                    item["request"], "identification.request", errors
+                )
+            if "part_number" in item:
+                identification["part_number"] = _nonempty_str(
+                    item["part_number"], "identification.part_number", errors
+                )
+            if "comment" in item:
+                comment = _localized_map(item["comment"], "identification.comment", errors)
+                if comment is not None:
+                    identification["comment"] = comment
+
+    sessions = None
+    if "sessions" in raw:
+        sessions = _named_localized_entries(raw["sessions"], "sessions", errors)
+
+    security_access = None
+    if "security_access" in raw:
+        raw_sa = raw["security_access"]
+        if not isinstance(raw_sa, list):
+            errors.append("security_access: expected a list")
+        else:
+            security_access = []
+            for idx, item in enumerate(raw_sa):
+                prefix = f"security_access[{idx}]"
+                if not isinstance(item, dict):
+                    errors.append(f"{prefix}: expected a mapping")
+                    continue
+                unknown = sorted(
+                    str(k) for k in item
+                    if k not in {"level", "algorithm", "key", "comment"}
+                )
+                if unknown:
+                    errors.append(f"{prefix}: unknown key(s): {', '.join(unknown)}")
+                entry = {"level": _nonempty_str(item.get("level"), f"{prefix}.level", errors)}
+                if "algorithm" in item:
+                    entry["algorithm"] = _nonempty_str(
+                        item["algorithm"], f"{prefix}.algorithm", errors
+                    )
+                if "key" in item:
+                    entry["key"] = _nonempty_str(item["key"], f"{prefix}.key", errors)
+                if "comment" in item:
+                    comment = _localized_map(item["comment"], f"{prefix}.comment", errors)
+                    if comment is not None:
+                        entry["comment"] = comment
+                security_access.append(entry)
+
+    tester_present = None
+    if "tester_present" in raw:
+        item = raw["tester_present"]
+        if not isinstance(item, dict):
+            errors.append("tester_present: expected a mapping")
+        else:
+            unknown = sorted(
+                str(k) for k in item if k not in {"request", "period_ms"}
+            )
+            if unknown:
+                errors.append(f"tester_present: unknown key(s): {', '.join(unknown)}")
+            request = _nonempty_str(
+                item.get("request"), "tester_present.request", errors
+            )
+            period_raw = item.get("period_ms")
+            period = None
+            if isinstance(period_raw, str) and re.fullmatch(r"\d+", period_raw.strip()):
+                period = int(period_raw.strip())
+            elif isinstance(period_raw, int) and period_raw >= 0:
+                period = period_raw
+            else:
+                errors.append("tester_present.period_ms: expected non-negative integer")
+            tester_present = {"request": request, "period_ms": period}
+
+    resets = None
+    if "resets" in raw:
+        resets = _named_localized_entries(raw["resets"], "resets", errors)
+
+    comment = None
+    if "comment" in raw:
+        comment = _localized_map(raw["comment"], "comment", errors)
+
+    if errors:
+        return None, errors
+
+    record = {
+        "platform": platform,
+        "path": rel_path.rsplit("/", 1)[0] if "/" in rel_path else "",
+        "source_file": rel_path,
+        "node": node,
+        "model": model,
+        "display_name": display_name,
+        "protocols": protocols,
+        "cars": cars,
+        "addressing": addressing,
+        "services": services,
+        "variants": variants,
+        "license": LICENSE,
+        "vehicle_verified": False,
+    }
+    if identification is not None:
+        record["identification"] = identification
+    if sessions is not None:
+        record["sessions"] = sessions
+    if security_access is not None:
+        record["security_access"] = security_access
+    if tester_present is not None:
+        record["tester_present"] = tester_present
+    if resets is not None:
+        record["resets"] = resets
+    if comment is not None:
+        record["comment"] = comment
+    return record, []
+
+
+def convert_ecus(root: Path, out: Path):
+    """Convert all diag/**/ecu.yml metadata to per-platform JSON files."""
+    diag = root / "diag"
+    if not diag.is_dir():
+        raise SystemExit(f"PSA-RE diag directory not found: {diag}")
+    files = sorted(diag.rglob("ecu.yml"))
+    per_platform: dict[str, list[dict]] = {}
+    files_converted = 0
+    files_failed = 0
+    files_skipped_malformed = 0
+    malformed_lines = 0
+    malformed_samples: list[dict] = []
+    platform_stats: dict[str, dict] = {}
+
+    def add_error(path: str, line, error: str):
+        nonlocal malformed_lines
+        malformed_lines += 1
+        if len(malformed_samples) < 40:
+            malformed_samples.append({"path": path, "line": line, "error": error})
+
+    for path in files:
+        rel = path.relative_to(diag).as_posix()
+        platform = rel.split("/", 1)[0] if "/" in rel else ""
+        try:
+            text = _read_text(path)
+        except OSError as exc:
+            files_failed += 1
+            if len(malformed_samples) < 40:
+                malformed_samples.append({
+                    "path": f"ecu/{rel}", "line": None, "error": str(exc),
+                })
+            continue
+        raw, parse_errors = parse_ecu_yaml(text)
+        if parse_errors:
+            files_skipped_malformed += 1
+            for err in parse_errors:
+                add_error(f"ecu/{rel}", err.get("line"), err.get("error", "parse error"))
+            continue
+        record, schema_errors = _normalize_ecu(raw, rel, platform)
+        if schema_errors:
+            files_skipped_malformed += 1
+            for err in schema_errors:
+                add_error(f"ecu/{rel}", None, err)
+            continue
+        files_converted += 1
+        per_platform.setdefault(platform, []).append(record)
+
+    ecu_out = out / "ecu"
+    ecu_out.mkdir(parents=True, exist_ok=True)
+    for stale in sorted(ecu_out.glob("*.json")):
+        if stale.is_file():
+            stale.unlink()
+
+    outputs = []
+    all_variants = 0
+    all_parts = set()
+    all_nodes = set()
+    all_models = set()
+    all_protocols = Counter()
+    platform_ecus = {}
+    for platform in sorted(per_platform):
+        records = sorted(
+            per_platform[platform],
+            key=lambda r: (r["node"], r["model"], r["source_file"]),
+        )
+        payload = {
+            "schema": ECU_SCHEMA,
+            "source": "prototux/PSA-RE",
+            "platform": platform,
+            "license": LICENSE,
+            "read_only": True,
+            "vehicle_verified": False,
+            "ecus": records,
+        }
+        out_path = ecu_out / f"{platform}.json"
+        out_path.write_text(
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        outputs.append(f"ecu/{platform}.json")
+
+        variants_count = 0
+        parts_for_platform = set()
+        protocol_counts = Counter()
+        for record in records:
+            variants_count += len(record["variants"])
+            for variant in record["variants"].values():
+                parts_for_platform.update(variant.get("parts", []))
+            for protocol in record["protocols"]:
+                protocol_counts[protocol] += 1
+        platform_ecus[platform] = len(records)
+        platform_stats[platform] = {
+            "ecus": len(records),
+            "variants": variants_count,
+            "unique_parts": len(parts_for_platform),
+            "protocols": dict(sorted(protocol_counts.items())),
+        }
+        all_variants += variants_count
+        all_parts.update(parts_for_platform)
+        for record in records:
+            all_nodes.add(record["node"])
+            all_models.add(record["model"])
+            for protocol in record["protocols"]:
+                all_protocols[protocol] += 1
+
+    return {
+        "schema": ECU_SCHEMA,
+        "source": "prototux/PSA-RE",
+        "source_root": str(root),
+        "license": LICENSE,
+        "vehicle_verified": False,
+        "read_only": True,
+        "files_found": len(files),
+        "files_converted": files_converted,
+        "files_failed": files_failed,
+        "files_skipped_malformed": files_skipped_malformed,
+        "malformed_lines": malformed_lines,
+        "malformed_samples": malformed_samples,
+        "ecus": sum(platform_ecus.values()),
+        "platform_ecus": dict(sorted(platform_ecus.items())),
+        "platforms": platform_stats,
+        "total_variants": all_variants,
+        "unique_parts": len(all_parts),
+        "unique_nodes": len(all_nodes),
+        "unique_models": len(all_models),
+        "protocols": dict(sorted(all_protocols.items())),
+        "outputs": sorted(outputs),
+    }
+
+
+def convert(root: Path, out: Path):
+    """Convert both dtcs.yml and ecu.yml corpora; write merged summary.json."""
+    summary = _convert_dtc(root, out)
+    summary["ecu"] = convert_ecus(root, out)
     (out / "summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
@@ -264,6 +1054,94 @@ SELFTEST_YAML = """'P0100':
 """
 
 
+SELFTEST_ECU_YAML = """# fixture ECU metadata
+node: 'BSI'
+model: 'BSI_KILO'
+display_name:
+  en: 'Body system interface (BSI)'
+  fr: 'Boîtier de servitude intelligent (BSI)'
+protocols: ['KWP-PSA2000', 'UDS']
+
+addressing:
+  - transport: 'can-tp'
+    protocol: 'KWP-PSA2000'
+    request_id: 0x752
+    response_id: 0x652
+    comment:
+      en: 'Through the gateway'
+  - transport: 'can-tp'
+    bus: 'HS.IS'
+    protocol: 'KWP-PSA2000'
+    request_id: 0x6BC
+    response_id: 0x69C
+
+sessions:
+  0x81:
+    en: 'Default session / end of diagnostic'
+  0xC0:
+    en: 'PSA diagnostic session'
+
+services: [0x10, 0x21, 0x27, 0x3E]
+
+security_access:
+  - level: 0x83
+    algorithm: 'PSA_SEED_KEY'
+    key: '0A2D'
+
+tester_present:
+  request: '3E'
+  period_ms: 1000
+
+identification:
+  request: '21 80'
+  part_number: '8.7-12.0'
+  comment:
+    en: 'Part number in bytes with ''quoted'' text'
+    fr: 'Référence dans les octets 8 à 12'
+
+resets:
+  0xB0:
+    en: 'Reset 0xB0'
+
+cars:
+  - 'T3'
+  - 'D2'
+
+variants:
+  T3_V1:
+    parts: ['9639587680']
+    cars: ['T3']
+  T3_V2:
+    parts: ['9641390180']
+    cars: ['T3']
+    comment:
+      en: 'Second hardware variant'
+
+comment:
+  en: 'Fixture ECU note'
+"""
+
+SELFTEST_ECU_MINIMAL_YAML = """node: 'ABS'
+model: 'ABS80'
+display_name:
+  en: 'ABS control unit'
+protocols: ['UDS']
+services: [0x10, 0x22]
+cars: ['X250']
+variants:
+  BASE_V1:
+    parts: ['1234567890']
+    cars: ['X250']
+"""
+
+SELFTEST_ECU_MALFORMED_YAML = """node: 'BAD'
+model: 'BROKEN'
+display_name:
+  en: 'unterminated quote
+protocols: ['UDS']
+"""
+
+
 def run_selftest() -> int:
     with tempfile.TemporaryDirectory(prefix="openlaunch-psa-re-selftest-") as tmp:
         root = Path(tmp) / "psa-re"
@@ -276,6 +1154,18 @@ def run_selftest() -> int:
         (root / "diag" / "FIAT.full" / "ABS" / "dtcs.yml").write_text(
             "'C1035':\n  display_name:\n    en: 'ABS relay fault'\n",
             encoding="utf-8",
+        )
+        (root / "diag" / "AEE2004.full" / "BSI" / "BSI_KILO").mkdir(parents=True)
+        (root / "diag" / "AEE2004.full" / "BSI" / "BSI_KILO" / "ecu.yml").write_text(
+            SELFTEST_ECU_YAML, encoding="utf-8"
+        )
+        (root / "diag" / "FIAT.full" / "ABS" / "ABS80").mkdir(parents=True)
+        (root / "diag" / "FIAT.full" / "ABS" / "ABS80" / "ecu.yml").write_text(
+            SELFTEST_ECU_MINIMAL_YAML, encoding="utf-8"
+        )
+        (root / "diag" / "TOYOTA.full" / "BAD" / "BROKEN").mkdir(parents=True)
+        (root / "diag" / "TOYOTA.full" / "BAD" / "BROKEN" / "ecu.yml").write_text(
+            SELFTEST_ECU_MALFORMED_YAML, encoding="utf-8"
         )
         summary = convert(root, out)
         assert summary["files_scanned"] == 2, summary
@@ -291,6 +1181,118 @@ def run_selftest() -> int:
         f = json.loads((out / "dtc" / "fiat.json").read_text(encoding="utf-8"))
         assert f == {"C1035": "ABS relay fault"}, f
         assert summary["vehicle_verified"] is False
+
+        ecu = summary["ecu"]
+        assert ecu["schema"] == ECU_SCHEMA, ecu
+        assert ecu["license"] == "Apache-2.0", ecu
+        assert ecu["vehicle_verified"] is False, ecu
+        assert ecu["read_only"] is True, ecu
+        assert ecu["files_found"] == 3, ecu
+        assert ecu["files_converted"] == 2, ecu
+        assert ecu["files_skipped_malformed"] == 1, ecu
+        assert ecu["malformed_lines"] >= 1, ecu
+        assert any(
+            s["path"] == "ecu/TOYOTA.full/BAD/BROKEN/ecu.yml"
+            for s in ecu["malformed_samples"]
+        ), ecu["malformed_samples"]
+        assert ecu["ecus"] == 2, ecu
+        assert ecu["total_variants"] == 3, ecu
+        assert ecu["unique_parts"] == 3, ecu
+        assert ecu["platform_ecus"] == {"AEE2004.full": 1, "FIAT.full": 1}, ecu
+        assert ecu["platforms"]["AEE2004.full"]["variants"] == 2, ecu
+        assert ecu["protocols"] == {"KWP-PSA2000": 1, "UDS": 2}, ecu
+        assert ecu["outputs"] == [
+            "ecu/AEE2004.full.json",
+            "ecu/FIAT.full.json",
+        ], ecu["outputs"]
+        assert not (out / "ecu" / "TOYOTA.full.json").exists()
+
+        bsi_payload = json.loads(
+            (out / "ecu" / "AEE2004.full.json").read_text(encoding="utf-8")
+        )
+        assert bsi_payload["schema"] == ECU_SCHEMA
+        assert bsi_payload["license"] == "Apache-2.0"
+        assert bsi_payload["vehicle_verified"] is False
+        assert len(bsi_payload["ecus"]) == 1
+        bsi = bsi_payload["ecus"][0]
+        assert bsi["platform"] == "AEE2004.full", bsi
+        assert bsi["source_file"] == "AEE2004.full/BSI/BSI_KILO/ecu.yml", bsi
+        assert bsi["node"] == "BSI" and bsi["model"] == "BSI_KILO", bsi
+        assert bsi["vehicle_verified"] is False and bsi["license"] == "Apache-2.0"
+        assert bsi["display_name"]["en"] == "Body system interface (BSI)", bsi
+        assert bsi["protocols"] == ["KWP-PSA2000", "UDS"], bsi
+        assert bsi["cars"] == ["T3", "D2"], bsi
+        assert len(bsi["addressing"]) == 2, bsi["addressing"]
+        assert bsi["addressing"][1]["bus"] == "HS.IS", bsi["addressing"]
+        assert bsi["addressing"][0]["comment"]["en"] == "Through the gateway"
+        assert bsi["services"] == ["0x10", "0x21", "0x27", "0x3E"], bsi
+        assert bsi["security_access"][0]["level"] == "0x83"
+        assert bsi["security_access"][0]["algorithm"] == "PSA_SEED_KEY"
+        assert bsi["security_access"][0]["key"] == "0A2D"
+        assert bsi["tester_present"] == {"request": "3E", "period_ms": 1000}, bsi
+        assert bsi["identification"]["request"] == "21 80"
+        assert bsi["identification"]["part_number"] == "8.7-12.0"
+        assert bsi["identification"]["comment"]["en"] == (
+            "Part number in bytes with 'quoted' text"
+        )
+        assert bsi["sessions"] == [
+            {"id": "0x81", "name": {"en": "Default session / end of diagnostic"}},
+            {"id": "0xC0", "name": {"en": "PSA diagnostic session"}},
+        ], bsi["sessions"]
+        assert bsi["resets"] == [
+            {"id": "0xB0", "name": {"en": "Reset 0xB0"}},
+        ], bsi["resets"]
+        assert bsi["variants"]["T3_V1"] == {
+            "parts": ["9639587680"], "cars": ["T3"],
+        }, bsi["variants"]
+        assert bsi["variants"]["T3_V2"]["comment"]["en"] == "Second hardware variant"
+        assert bsi["comment"]["en"] == "Fixture ECU note"
+
+        # Compact deterministic output: one line per platform file, no spaces
+        # around separators, and byte-identical on a second run.
+        raw_payload = (out / "ecu" / "AEE2004.full.json").read_bytes()
+        assert raw_payload.endswith(b"\n") and raw_payload.count(b"\n") == 1
+        assert b'": ' not in raw_payload and b", " not in raw_payload
+        convert(root, out)
+        assert (out / "ecu" / "AEE2004.full.json").read_bytes() == raw_payload
+
+        # Direct parser robustness: BOM, CRLF, double quotes and inline list.
+        parsed, errs = parse_ecu_yaml(
+            "\ufeffnode: \"N\"\r\nmodel: 'M'\r\ndisplay_name:\r\n"
+            "  en: \"Line\\nwith comma, and \\\"quote\\\"\"\r\n"
+            "protocols: [\"UDS\", 'KWP-PSA2000']\r\n"
+        )
+        assert errs == [], errs
+        assert parsed["node"] == "N"
+        assert parsed["display_name"]["en"] == 'Line\nwith comma, and "quote"'
+        assert parsed["protocols"] == ["UDS", "KWP-PSA2000"]
+
+        # Parser/malformed reports: tabs, duplicate keys, bad list items.
+        bad_docs = [
+            "node:\n\t'model': 'X'\n",
+            "a: 1\na: 2\n",
+            "a: [1, ]\n",
+            "a: {'x': 1}\n",
+            "a: 'unterminated\n",
+            "a:\n  - b: 1\n    c\n",
+        ]
+        for bad in bad_docs:
+            parsed_bad, errors = parse_ecu_yaml(bad)
+            assert parsed_bad is None and errors, bad
+        assert parse_ecu_yaml("").__getitem__(1)
+        # Schema validation rejects unknown keys/missing required fields.
+        bad_record, schema_errors = _normalize_ecu(
+            {"node": "N", "model": "M", "display_name": {"en": "x"},
+             "protocols": ["UDS"], "bogus": 1},
+            "p/N/M/ecu.yml", "p",
+        )
+        assert bad_record is None and any("unknown top-level" in e for e in schema_errors)
+        bad_record, schema_errors = _normalize_ecu(
+            {"node": "N", "model": "M", "display_name": {"en": "x"},
+             "protocols": []},
+            "p/N/M/ecu.yml", "p",
+        )
+        assert bad_record is None and schema_errors
         print("import_psa_re selftest: OK")
     return 0
 
@@ -300,6 +1302,11 @@ def main(argv=None) -> int:
     parser.add_argument("--root", default=DEFAULT_ROOT, help="PSA-RE repo root")
     parser.add_argument("--out", default=DEFAULT_OUT, help="parsed output root")
     parser.add_argument("--selftest", action="store_true", help="run fixture self-test")
+    parser.add_argument(
+        "--ecus",
+        action="store_true",
+        help="convert ecu.yml metadata too (default; flag kept for explicitness)",
+    )
     parser.add_argument("--quiet", action="store_true", help="only errors")
     args = parser.parse_args(argv)
     if args.selftest:
@@ -310,14 +1317,21 @@ def main(argv=None) -> int:
             f"{brand}={info['codes']}"
             for brand, info in summary["manufacturers"].items()
         )
+        ecu = summary["ecu"]
         print(
             f"PSA-RE -> {args.out}: files={summary['files_scanned']} "
             f"failed={summary['files_failed']} raw={summary['raw_codes_seen']} "
             f"unique_union={summary['unique_codes_union']} ({mans})"
         )
-        if summary["files_failed"]:
+        print(
+            f"PSA-RE ECU -> {args.out}: files={ecu['files_converted']} "
+            f"ecus={ecu['ecus']} platforms={len(ecu['platforms'])} "
+            f"variants={ecu['total_variants']} unique_parts={ecu['unique_parts']} "
+            f"malformed_lines={ecu['malformed_lines']}"
+        )
+        if summary["files_failed"] or ecu["files_failed"]:
             print("warning: some files failed to read", file=sys.stderr)
-    return 0 if summary["files_failed"] == 0 else 1
+    return 0 if summary["files_failed"] == 0 and summary["ecu"]["files_failed"] == 0 else 1
 
 
 if __name__ == "__main__":

@@ -19,6 +19,16 @@
 //! * Alfa Romeo Giulia/Stelvio CarScanner PIDs
 //!   (`stellantis/alfa-giulia-stelvio-pids/`): `custompids.csv`,
 //!   `custompids.csp` (UTF-8-BOM JSON) and `dashboardv2.json`.
+//! * PyPSADiag metadata JSON (`stellantis/pypsadiag/data/`):
+//!   `DTCFailureType.json` (102 UDS failure-type byte names),
+//!   `ECU_FAMILIES.json` (55 ECU family code → mnemonic) and
+//!   `ECU_SUPPLIERS.json` (195 supplier code → name). The `_comment`
+//!   provenance fields are preserved separately and never counted as entries.
+//!   [`PypsadiagMetadata::dtc_failure_overlap`] compares the 102 names with
+//!   the static [`crate::dtc::failure_type_name`] table (which covers 10
+//!   common SAE J2012 bytes); the metadata supplements the remaining 92 bytes
+//!   without changing the existing helper, and
+//!   [`failure_type_display_name`] prefers the metadata name when present.
 //!
 //! No data is embedded in the crate and no `.sqlite`/`.db` binary is read.
 
@@ -458,6 +468,493 @@ pub fn lookup_dtc<'a>(catalog: &'a DtcCatalog, code: &str) -> Option<&'a DtcEntr
 /// Substring search over a [`DtcCatalog`] (code/description/module).
 pub fn search_dtc<'a>(catalog: &'a DtcCatalog, query: &str) -> Vec<&'a DtcEntry> {
     catalog.search(query)
+}
+
+// ---------------------------------------------------------------------------
+// PyPSADiag metadata JSON (`data/{DTCFailureType,ECU_FAMILIES,ECU_SUPPLIERS}.json`)
+// ---------------------------------------------------------------------------
+
+/// One UDS failure-type byte name from `DTCFailureType.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DtcFailureType {
+    /// Two-digit uppercase hex code (`00`, `11`, `9A`).
+    pub code: String,
+    /// Parsed failure-type byte value.
+    pub byte: u8,
+    /// English failure-type name as stored upstream.
+    pub name: String,
+}
+
+impl DtcFailureType {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("code".into(), jstr(self.code.clone())),
+            ("byte".into(), jnum(self.byte as usize)),
+            ("name".into(), jstr(self.name.clone())),
+            ("vehicle_verified".into(), Json::Bool(false)),
+        ])
+    }
+}
+
+/// One `code -> name` metadata entry (ECU family or supplier).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PypsadiagCodeEntry {
+    /// Two-digit uppercase hex code.
+    pub code: String,
+    /// Primary name/mnemonic. When the source JSON repeats a code key (the
+    /// real `ECU_FAMILIES.json` reuses 8 codes for two mnemonics), this
+    /// follows standard JSON object semantics: the last value wins, matching
+    /// Python's `json.load`.
+    pub name: String,
+    /// Earlier values for repeated source keys, preserved in source order
+    /// (distinct, excluding the primary `name`). Empty for suppliers and
+    /// non-repeated codes.
+    pub aliases: Vec<String>,
+}
+
+impl PypsadiagCodeEntry {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("code".into(), jstr(self.code.clone())),
+            ("name".into(), jstr(self.name.clone())),
+            (
+                "aliases".into(),
+                Json::Array(self.aliases.iter().map(|a| jstr(a.clone())).collect()),
+            ),
+            ("vehicle_verified".into(), Json::Bool(false)),
+        ])
+    }
+}
+
+/// Overlap of the metadata failure types with the existing static
+/// [`crate::dtc::failure_type_name`] table.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DtcFailureOverlap {
+    /// Bytes the existing static helper gives a specific name.
+    pub dtc_known: Vec<u8>,
+    /// Of those, bytes also present in the metadata table.
+    pub covered: Vec<u8>,
+    /// Of those, bytes the metadata table does not cover.
+    pub missing: Vec<u8>,
+    /// Metadata names not covered by the small static helper.
+    pub metadata_only: Vec<u8>,
+}
+
+impl DtcFailureOverlap {
+    pub fn to_json(&self) -> Json {
+        let hex = |bytes: &[u8]| {
+            Json::Array(
+                bytes
+                    .iter()
+                    .map(|b| Json::String(format!("0x{b:02X}")))
+                    .collect(),
+            )
+        };
+        Json::Object(vec![
+            ("dtc_known_count".into(), jnum(self.dtc_known.len())),
+            ("covered_count".into(), jnum(self.covered.len())),
+            ("missing_count".into(), jnum(self.missing.len())),
+            ("metadata_only_count".into(), jnum(self.metadata_only.len())),
+            ("dtc_known".into(), hex(&self.dtc_known)),
+            ("covered".into(), hex(&self.covered)),
+            ("missing".into(), hex(&self.missing)),
+        ])
+    }
+}
+
+/// Parsed PyPSADiag metadata JSON trio.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PypsadiagMetadata {
+    /// 102 failure types, sorted by code.
+    pub failure_types: Vec<DtcFailureType>,
+    /// 55 ECU family codes, sorted by code.
+    pub ecu_families: Vec<PypsadiagCodeEntry>,
+    /// 195 ECU supplier codes, sorted by code.
+    pub ecu_suppliers: Vec<PypsadiagCodeEntry>,
+    /// `_comment` provenance from `DTCFailureType.json`, if present.
+    pub failure_types_comment: Option<String>,
+    /// `_comment` provenance from `ECU_FAMILIES.json` (preserved verbatim).
+    pub ecu_families_comment: Option<String>,
+    /// `_comment` provenance from `ECU_SUPPLIERS.json` (preserved verbatim).
+    pub ecu_suppliers_comment: Option<String>,
+}
+
+fn normalize_metadata_code(raw: &str) -> Option<String> {
+    let text = raw.trim();
+    let text = text
+        .strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))
+        .unwrap_or(text);
+    if text.len() != 2 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(text.to_ascii_uppercase())
+}
+
+fn metadata_comment_text(value: &Json) -> String {
+    match value {
+        Json::String(s) => s.clone(),
+        other => json::stringify(other),
+    }
+}
+
+fn parse_named_code_metadata(
+    input: &str,
+    label: &str,
+) -> Result<(Option<String>, Vec<PypsadiagCodeEntry>)> {
+    let root = json::parse(strip_bom(input))
+        .map_err(|e| wrap_context(e, label))?;
+    let object = root
+        .as_object()
+        .ok_or_else(|| Error::Protocol(format!("{label}: root must be an object")))?;
+    let mut comment = None;
+    let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (key, value) in object {
+        if key == "_comment" {
+            comment = Some(metadata_comment_text(value));
+            continue;
+        }
+        if key.starts_with('_') {
+            continue;
+        }
+        let code = normalize_metadata_code(key).ok_or_else(|| {
+            Error::Protocol(format!("{label}: invalid metadata code key '{key}'"))
+        })?;
+        let name = value.as_str().ok_or_else(|| {
+            Error::Protocol(format!("{label}: '{key}' must map to a string name"))
+        })?;
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::Protocol(format!(
+                "{label}: '{key}' has an empty name"
+            )));
+        }
+        map.entry(code)
+            .or_default()
+            .push(name.to_string());
+    }
+    let entries = map
+        .into_iter()
+        .map(|(code, values)| {
+            // JSON object semantics: the last repeated key wins, earlier
+            // distinct values are kept as aliases instead of being dropped.
+            let name = values.last().cloned().unwrap_or_default();
+            let mut aliases = Vec::new();
+            for value in &values[..values.len().saturating_sub(1)] {
+                if value != &name && !aliases.contains(value) {
+                    aliases.push(value.clone());
+                }
+            }
+            PypsadiagCodeEntry {
+                code,
+                name,
+                aliases,
+            }
+        })
+        .collect();
+    Ok((comment, entries))
+}
+
+/// Parse `ECU_FAMILIES.json` (`code -> mnemonic` plus optional `_comment`).
+pub fn parse_pypsadiag_ecu_families_json(input: &str) -> Result<Vec<PypsadiagCodeEntry>> {
+    Ok(parse_named_code_metadata(input, "pypsadiag ECU_FAMILIES.json")?.1)
+}
+
+/// Parse `ECU_SUPPLIERS.json` (`code -> supplier name` plus `_comment`).
+pub fn parse_pypsadiag_ecu_suppliers_json(input: &str) -> Result<Vec<PypsadiagCodeEntry>> {
+    Ok(parse_named_code_metadata(input, "pypsadiag ECU_SUPPLIERS.json")?.1)
+}
+
+fn parse_failure_types_with_comment(
+    input: &str,
+) -> Result<(Option<String>, Vec<DtcFailureType>)> {
+    let label = "pypsadiag DTCFailureType.json";
+    let root = json::parse(strip_bom(input)).map_err(|e| wrap_context(e, label))?;
+    let object = root
+        .as_object()
+        .ok_or_else(|| Error::Protocol(format!("{label}: root must be an object")))?;
+    let mut comment = None;
+    let mut map: BTreeMap<String, DtcFailureType> = BTreeMap::new();
+    for (key, value) in object {
+        if key == "_comment" {
+            comment = Some(metadata_comment_text(value));
+            continue;
+        }
+        if key.starts_with('_') {
+            continue;
+        }
+        let code = normalize_metadata_code(key).ok_or_else(|| {
+            Error::Protocol(format!("{label}: invalid failure type code key '{key}'"))
+        })?;
+        let entry = value.as_object().ok_or_else(|| {
+            Error::Protocol(format!("{label}: '{key}' must map to an object"))
+        })?;
+        let name = entry
+            .iter()
+            .find(|(k, _)| k == "name")
+            .and_then(|(_, v)| v.as_str())
+            .ok_or_else(|| {
+                Error::Protocol(format!("{label}: '{key}' is missing string 'name'"))
+            })?;
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::Protocol(format!(
+                "{label}: '{key}' has an empty name"
+            )));
+        }
+        let byte = u8::from_str_radix(&code, 16).map_err(|_| {
+            Error::Protocol(format!("{label}: invalid byte code '{key}'"))
+        })?;
+        let item = DtcFailureType {
+            code: code.clone(),
+            byte,
+            name: name.to_string(),
+        };
+        if map.insert(code.clone(), item).is_some() {
+            return Err(Error::Protocol(format!(
+                "{label}: duplicate failure type code '{code}'"
+            )));
+        }
+    }
+    Ok((comment, map.into_values().collect()))
+}
+
+/// Parse `DTCFailureType.json` into sorted failure-type entries.
+pub fn parse_pypsadiag_failure_types_json(input: &str) -> Result<Vec<DtcFailureType>> {
+    Ok(parse_failure_types_with_comment(input)?.1)
+}
+
+/// Load the three PyPSADiag metadata JSON files from `dir` (a `data`
+/// directory or a `pypsadiag` directory containing `data/`). Missing files
+/// return [`Error::Io`].
+pub fn load_pypsadiag_metadata(dir: impl AsRef<Path>) -> Result<PypsadiagMetadata> {
+    let root = dir.as_ref();
+    let data_dir = if root.join("DTCFailureType.json").is_file() {
+        root.to_path_buf()
+    } else if root.join("data").join("DTCFailureType.json").is_file() {
+        root.join("data")
+    } else {
+        return Err(Error::Io(format!(
+            "pypsadiag metadata JSON files not found under {}",
+            root.display()
+        )));
+    };
+    let failure_text = read_text(&data_dir.join("DTCFailureType.json"))?;
+    let (failure_types_comment, failure_types) =
+        parse_failure_types_with_comment(&failure_text).map_err(|e| {
+            wrap_context(e, "DTCFailureType.json")
+        })?;
+    let families_text = read_text(&data_dir.join("ECU_FAMILIES.json"))?;
+    let (ecu_families_comment, ecu_families) =
+        parse_named_code_metadata(&families_text, "pypsadiag ECU_FAMILIES.json")
+            .map_err(|e| wrap_context(e, "ECU_FAMILIES.json"))?;
+    let suppliers_text = read_text(&data_dir.join("ECU_SUPPLIERS.json"))?;
+    let (ecu_suppliers_comment, ecu_suppliers) =
+        parse_named_code_metadata(&suppliers_text, "pypsadiag ECU_SUPPLIERS.json")
+            .map_err(|e| wrap_context(e, "ECU_SUPPLIERS.json"))?;
+    Ok(PypsadiagMetadata {
+        failure_types,
+        ecu_families,
+        ecu_suppliers,
+        failure_types_comment,
+        ecu_families_comment,
+        ecu_suppliers_comment,
+    })
+}
+
+impl PypsadiagMetadata {
+    /// Lookup a failure-type byte (`0x00..=0xFF`).
+    pub fn lookup_failure_type(&self, byte: u8) -> Option<&DtcFailureType> {
+        let code = format!("{byte:02X}");
+        self.failure_types.iter().find(|entry| entry.code == code)
+    }
+
+    /// Lookup a failure-type code (`"11"`, `"0x11"`, case-insensitive).
+    pub fn lookup_failure_type_code(&self, code: &str) -> Option<&DtcFailureType> {
+        let code = normalize_metadata_code(code)?;
+        self.failure_types.iter().find(|entry| entry.code == code)
+    }
+
+    /// Lookup an ECU family code (`"1D"`, `"0x1D"`) -> primary mnemonic
+    /// (last repeated source key wins, matching `json.load`).
+    pub fn lookup_ecu_family(&self, code: &str) -> Option<&str> {
+        let code = normalize_metadata_code(code)?;
+        self.ecu_families
+            .iter()
+            .find(|entry| entry.code == code)
+            .map(|entry| entry.name.as_str())
+    }
+
+    /// All names recorded for an ECU family code: primary first, then
+    /// preserved aliases from repeated JSON keys (e.g. `0F` -> `AVP`, `AVE`).
+    pub fn lookup_ecu_family_all(&self, code: &str) -> Vec<&str> {
+        let Some(code) = normalize_metadata_code(code) else {
+            return Vec::new();
+        };
+        let Some(entry) = self.ecu_families.iter().find(|entry| entry.code == code) else {
+            return Vec::new();
+        };
+        let mut out = vec![entry.name.as_str()];
+        out.extend(entry.aliases.iter().map(String::as_str));
+        out
+    }
+
+    /// Lookup an ECU supplier code (`"03"`, `"0x03"`) -> name.
+    pub fn lookup_ecu_supplier(&self, code: &str) -> Option<&str> {
+        let code = normalize_metadata_code(code)?;
+        self.ecu_suppliers
+            .iter()
+            .find(|entry| entry.code == code)
+            .map(|entry| entry.name.as_str())
+    }
+
+    /// Free-text search over failure-type codes and names.
+    pub fn search_failure_types(&self, query: &str, limit: usize) -> Vec<&DtcFailureType> {
+        let tokens: Vec<String> = query
+            .split_whitespace()
+            .map(|t| t.to_lowercase())
+            .collect();
+        if tokens.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        self.failure_types
+            .iter()
+            .filter(|entry| {
+                let haystack = format!("{} {}", entry.code, entry.name).to_lowercase();
+                tokens.iter().all(|token| haystack.contains(token))
+            })
+            .take(limit)
+            .collect()
+    }
+
+    fn search_named_codes<'a>(
+        entries: &'a [PypsadiagCodeEntry],
+        query: &str,
+        limit: usize,
+    ) -> Vec<&'a PypsadiagCodeEntry> {
+        let tokens: Vec<String> = query
+            .split_whitespace()
+            .map(|t| t.to_lowercase())
+            .collect();
+        if tokens.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        entries
+            .iter()
+            .filter(|entry| {
+                let haystack = format!(
+                    "{} {} {}",
+                    entry.code,
+                    entry.name,
+                    entry.aliases.join(" ")
+                )
+                .to_lowercase();
+                tokens.iter().all(|token| haystack.contains(token))
+            })
+            .take(limit)
+            .collect()
+    }
+
+    /// Free-text search over ECU family codes and names.
+    pub fn search_ecu_families(&self, query: &str, limit: usize) -> Vec<&PypsadiagCodeEntry> {
+        Self::search_named_codes(&self.ecu_families, query, limit)
+    }
+
+    /// Free-text search over ECU supplier codes and names.
+    pub fn search_ecu_suppliers(&self, query: &str, limit: usize) -> Vec<&PypsadiagCodeEntry> {
+        Self::search_named_codes(&self.ecu_suppliers, query, limit)
+    }
+
+    /// Compare coverage against the static [`crate::dtc::failure_type_name`]
+    /// helper. The helper handles ten common SAE J2012 bytes; every one of
+    /// them is present in the metadata, which additionally names the other
+    /// 92 metadata bytes.
+    pub fn dtc_failure_overlap(&self) -> DtcFailureOverlap {
+        let mut dtc_known = Vec::new();
+        for byte in 0u8..=u8::MAX {
+            if crate::dtc::failure_type_name(byte) != "Failure type" {
+                dtc_known.push(byte);
+            }
+        }
+        let mut covered = Vec::new();
+        let mut missing = Vec::new();
+        for &byte in &dtc_known {
+            if self.lookup_failure_type(byte).is_some() {
+                covered.push(byte);
+            } else {
+                missing.push(byte);
+            }
+        }
+        let metadata_only: Vec<u8> = self
+            .failure_types
+            .iter()
+            .map(|entry| entry.byte)
+            .filter(|byte| !dtc_known.contains(byte))
+            .collect();
+        DtcFailureOverlap {
+            dtc_known,
+            covered,
+            missing,
+            metadata_only,
+        }
+    }
+
+    /// Deterministic metadata summary JSON including provenance comments and
+    /// the overlap report with the existing static failure-type names.
+    pub fn summary_json(&self) -> Json {
+        let overlap = self.dtc_failure_overlap();
+        let family_aliases: usize = self.ecu_families.iter().map(|e| e.aliases.len()).sum();
+        let supplier_aliases: usize = self.ecu_suppliers.iter().map(|e| e.aliases.len()).sum();
+        Json::Object(vec![
+            ("failure_types".into(), jnum(self.failure_types.len())),
+            ("ecu_families".into(), jnum(self.ecu_families.len())),
+            ("ecu_suppliers".into(), jnum(self.ecu_suppliers.len())),
+            (
+                "ecu_family_aliases".into(),
+                jnum(family_aliases),
+            ),
+            (
+                "ecu_supplier_aliases".into(),
+                jnum(supplier_aliases),
+            ),
+            (
+                "failure_types_comment".into(),
+                jopt(&self.failure_types_comment),
+            ),
+            (
+                "ecu_families_comment".into(),
+                jopt(&self.ecu_families_comment),
+            ),
+            (
+                "ecu_suppliers_comment".into(),
+                jopt(&self.ecu_suppliers_comment),
+            ),
+            (
+                "source_files".into(),
+                Json::Array(vec![
+                    jstr("DTCFailureType.json"),
+                    jstr("ECU_FAMILIES.json"),
+                    jstr("ECU_SUPPLIERS.json"),
+                ]),
+            ),
+            (
+                "dtc_failure_type_overlap".into(),
+                overlap.to_json(),
+            ),
+            ("vehicle_verified".into(), Json::Bool(false)),
+        ])
+    }
+}
+
+/// Display name for a failure-type byte: prefers the full PyPSADiag metadata
+/// name when present, otherwise falls back to the existing static
+/// [`crate::dtc::failure_type_name`] helper (so callers can opt into the
+/// supplement without changing existing behaviour).
+pub fn failure_type_display_name(meta: Option<&PypsadiagMetadata>, byte: u8) -> String {
+    if let Some(entry) = meta.and_then(|m| m.lookup_failure_type(byte)) {
+        return entry.name.clone();
+    }
+    crate::dtc::failure_type_name(byte).to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -2708,5 +3205,293 @@ mod tests {
         assert_eq!(decoded.len(), 1);
         assert_eq!(decoded[0].raw_value, Some(256));
         assert_eq!(decoded[0].text, "2 km/h");
+    }
+
+    #[test]
+    fn pypsadiag_metadata_parses_lookups_overlap_and_rejects_malformed() {
+        let failure_json = r#"{
+            "_comment": "hand fixture",
+            "0b": {"name": " Low signal "},
+            "00": {"name": "No Sub Type Information"},
+            "11": {"name": "Circuit Short To Ground"}
+        }"#;
+        let failure_types = parse_pypsadiag_failure_types_json(failure_json).unwrap();
+        assert_eq!(failure_types.len(), 3);
+        assert_eq!(failure_types[0].code, "00");
+        assert_eq!(failure_types[0].byte, 0x00);
+        assert_eq!(failure_types[1].code, "0B");
+        assert_eq!(failure_types[1].name, "Low signal");
+        assert_eq!(failure_types[2].code, "11");
+        assert!(json::stringify(&failure_types[0].to_json()).contains("\"vehicle_verified\":false"));
+
+        let families = parse_pypsadiag_ecu_families_json(
+            r#"{"_comment":"fam source","1d":"AAS","00":"ZERO"}"#,
+        )
+        .unwrap();
+        assert_eq!(families.len(), 2);
+        assert_eq!(families[0].code, "00");
+        assert_eq!(families[1].code, "1D");
+        assert_eq!(families[1].name, "AAS");
+        assert!(families.iter().all(|e| e.aliases.is_empty()));
+        let suppliers =
+            parse_pypsadiag_ecu_suppliers_json(r#"{"_comment":"sup source","03":"Bosch"}"#)
+                .unwrap();
+        assert_eq!(suppliers.len(), 1);
+        assert_eq!(suppliers[0].name, "Bosch");
+
+        let meta = PypsadiagMetadata {
+            failure_types,
+            ecu_families: families,
+            ecu_suppliers: suppliers,
+            failure_types_comment: Some("hand fixture".into()),
+            ecu_families_comment: Some("fam source".into()),
+            ecu_suppliers_comment: Some("sup source".into()),
+        };
+        assert_eq!(meta.lookup_failure_type(0x00).unwrap().name, "No Sub Type Information");
+        assert_eq!(meta.lookup_failure_type(0x0B).unwrap().name, "Low signal");
+        assert!(meta.lookup_failure_type(0x10).is_none());
+        assert_eq!(
+            meta.lookup_failure_type_code("0x11").unwrap().name,
+            "Circuit Short To Ground"
+        );
+        assert_eq!(meta.lookup_ecu_family("1d"), Some("AAS"));
+        assert_eq!(meta.lookup_ecu_family("0x00"), Some("ZERO"));
+        assert_eq!(meta.lookup_ecu_family("ZZ"), None);
+        assert_eq!(meta.lookup_ecu_supplier("03"), Some("Bosch"));
+        assert_eq!(meta.lookup_ecu_supplier("04"), None);
+        assert_eq!(meta.search_failure_types("circuit ground", 10).len(), 1);
+        assert_eq!(meta.search_failure_types("", 10).len(), 0);
+        assert_eq!(meta.search_failure_types("low", 0).len(), 0);
+        assert_eq!(meta.search_ecu_families("aas", 10).len(), 1);
+        assert_eq!(meta.search_ecu_suppliers("bosch", 10).len(), 1);
+
+        let overlap = meta.dtc_failure_overlap();
+        assert_eq!(
+            overlap.dtc_known,
+            vec![
+                0x00, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x1F, 0x2F
+            ]
+        );
+        assert_eq!(overlap.covered, vec![0x00, 0x11]);
+        assert_eq!(overlap.missing.len(), 8);
+        assert_eq!(overlap.metadata_only, vec![0x0B]);
+        assert!(json::stringify(&overlap.to_json()).contains("\"missing_count\":8"));
+
+        assert_eq!(
+            failure_type_display_name(Some(&meta), 0x11),
+            "Circuit Short To Ground"
+        );
+        assert_eq!(
+            failure_type_display_name(Some(&meta), 0x9A),
+            crate::dtc::failure_type_name(0x9A)
+        );
+        assert_eq!(
+            failure_type_display_name(None, 0x11),
+            "Circuit short to ground"
+        );
+
+        let summary = meta.summary_json();
+        assert_eq!(summary.get("failure_types").and_then(Json::as_u32), Some(3));
+        assert_eq!(summary.get("ecu_families").and_then(Json::as_u32), Some(2));
+        assert_eq!(summary.get("ecu_suppliers").and_then(Json::as_u32), Some(1));
+        assert_eq!(
+            summary.get("ecu_families_comment").and_then(Json::as_str),
+            Some("fam source")
+        );
+        assert_eq!(summary.get("vehicle_verified"), Some(&Json::Bool(false)));
+        let overlap_json = summary.get("dtc_failure_type_overlap").unwrap();
+        assert_eq!(
+            overlap_json.get("covered_count").and_then(Json::as_u32),
+            Some(2)
+        );
+        assert_eq!(
+            overlap_json.get("metadata_only_count").and_then(Json::as_u32),
+            Some(1)
+        );
+
+        assert!(parse_pypsadiag_failure_types_json("[]").is_err());
+        assert!(parse_pypsadiag_failure_types_json("not json").is_err());
+        assert!(parse_pypsadiag_failure_types_json(r#"{"XYZ":{"name":"x"}}"#).is_err());
+        assert!(parse_pypsadiag_failure_types_json(r#"{"01":"x"}"#).is_err());
+        assert!(parse_pypsadiag_failure_types_json(r#"{"01":{}}"#).is_err());
+        assert!(parse_pypsadiag_failure_types_json(r#"{"01":{"name":"  "}}"#).is_err());
+        assert!(parse_pypsadiag_failure_types_json(
+            r#"{"01":{"name":"a"},"01":{"name":"b"}}"#
+        )
+        .is_err());
+        assert!(parse_pypsadiag_failure_types_json(
+            r#"{"0a":{"name":"a"},"0A":{"name":"b"}}"#
+        )
+        .is_err());
+        assert!(parse_pypsadiag_ecu_families_json("[]").is_err());
+        assert!(parse_pypsadiag_ecu_families_json(r#"{"1D":5}"#).is_err());
+        assert!(parse_pypsadiag_ecu_families_json(r#"{"ZZ":"x"}"#).is_err());
+        assert!(parse_pypsadiag_ecu_families_json(r#"{"1D":"  "}"#).is_err());
+        let dup_family =
+            parse_pypsadiag_ecu_families_json(r#"{"1d":"A","1D":"B","1d":"C"}"#).unwrap();
+        assert_eq!(dup_family.len(), 1);
+        assert_eq!(dup_family[0].code, "1D");
+        assert_eq!(dup_family[0].name, "C", "last repeated key wins like json.load");
+        assert_eq!(dup_family[0].aliases, vec!["A", "B"]);
+        let dup_supplier =
+            parse_pypsadiag_ecu_suppliers_json(r#"{"03":"Bosch","03":"Bosch2"}"#).unwrap();
+        assert_eq!(dup_supplier.len(), 1);
+        assert_eq!(dup_supplier[0].name, "Bosch2");
+        assert_eq!(dup_supplier[0].aliases, vec!["Bosch"]);
+
+        // Loader on a temp fixture tree (`dir/pypsadiag/data/*.json`).
+        let root = std::env::temp_dir().join(format!(
+            "openlaunch-pypsadiag-meta-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let data = root.join("pypsadiag").join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("DTCFailureType.json"), failure_json).unwrap();
+        std::fs::write(
+            data.join("ECU_FAMILIES.json"),
+            r#"{"_comment":"fam source","1d":"AAS"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("ECU_SUPPLIERS.json"),
+            r#"{"_comment":"sup source","03":"Bosch"}"#,
+        )
+        .unwrap();
+        let loaded = load_pypsadiag_metadata(root.join("pypsadiag")).unwrap();
+        assert_eq!(loaded.failure_types.len(), 3);
+        assert_eq!(loaded.ecu_families.len(), 1);
+        assert_eq!(loaded.ecu_suppliers.len(), 1);
+        assert_eq!(loaded.ecu_families_comment.as_deref(), Some("fam source"));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(matches!(
+            load_pypsadiag_metadata("/no-such-pypsadiag-metadata-dir"),
+            Err(Error::Io(_))
+        ));
+    }
+
+    #[test]
+    fn pypsadiag_metadata_real_data_counts_lookup_and_overlap() {
+        let root = stellantis_root().join("pypsadiag");
+        let meta = load_pypsadiag_metadata(&root).expect("load real PyPSADiag metadata");
+        assert_eq!(meta.failure_types.len(), 102);
+        assert_eq!(meta.ecu_families.len(), 55);
+        assert_eq!(meta.ecu_suppliers.len(), 195);
+        let family_alias_count: usize = meta.ecu_families.iter().map(|e| e.aliases.len()).sum();
+        assert_eq!(family_alias_count, 8, "8 repeated ECU_FAMILIES JSON keys preserved");
+        assert!(meta.ecu_suppliers.iter().all(|e| e.aliases.is_empty()));
+        assert_eq!(
+            meta.ecu_families_comment.as_deref(),
+            Some("ECU_FAMILIES.md grabbed from ludwig-v github")
+        );
+        assert_eq!(
+            meta.ecu_suppliers_comment.as_deref(),
+            Some("ECU_SUPPLIERS.md grabbed from ludwig-v github")
+        );
+        assert_eq!(meta.failure_types_comment, None);
+        assert!(meta
+            .failure_types
+            .windows(2)
+            .all(|pair| pair[0].code < pair[1].code));
+        assert!(meta.ecu_families.iter().all(|e| e.code != "_COMMENT"));
+        assert!(meta.ecu_suppliers.iter().all(|e| e.code != "_COMMENT"));
+
+        let ft0 = meta.lookup_failure_type(0x00).unwrap();
+        assert_eq!(ft0.code, "00");
+        assert_eq!(ft0.name, "No Sub Type Information");
+        let ft11 = meta.lookup_failure_type_code("11").unwrap();
+        assert_eq!(ft11.name, "Circuit Short To Ground");
+        let ft9a = meta.lookup_failure_type_code("0x9A").unwrap();
+        assert_eq!(ft9a.byte, 0x9A);
+        assert_eq!(ft9a.name, "Component or System Operating Conditions");
+        assert!(meta.lookup_failure_type(0x10).is_none());
+        assert_eq!(meta.ecu_families.first().unwrap().code, "01");
+        assert_eq!(meta.lookup_ecu_family("1D"), Some("AAS"));
+        assert_eq!(meta.lookup_ecu_family("0x1d"), Some("AAS"));
+        assert_eq!(meta.lookup_ecu_family("0F"), Some("AVP"));
+        assert_eq!(meta.lookup_ecu_family_all("0F"), vec!["AVP", "AVE"]);
+        assert_eq!(
+            meta.lookup_ecu_family_all("01"),
+            vec!["SDCM", "BML"],
+            "repeated key order follows source: last wins, earlier is alias"
+        );
+        assert!(meta.lookup_ecu_family_all("ZZ").is_empty());
+        assert_eq!(meta.lookup_ecu_supplier("03"), Some("Bosch"));
+        assert_eq!(meta.lookup_ecu_supplier("00"), Some("Aneo"));
+        assert_eq!(meta.lookup_ecu_supplier("FF"), None);
+        assert!(!meta.search_failure_types("circuit short ground", 10).is_empty());
+        assert_eq!(meta.search_failure_types("failure", 3).len(), 3);
+        assert_eq!(meta.search_ecu_families("aas", 10)[0].code, "1D");
+        assert!(meta
+            .search_ecu_families("ave", 10)
+            .iter()
+            .any(|e| e.code == "0F" && e.name == "AVP"));
+        assert_eq!(meta.search_ecu_suppliers("bosch", 10)[0].code, "03");
+        assert_eq!(meta.search_ecu_suppliers("", 10).len(), 0);
+
+        let overlap = meta.dtc_failure_overlap();
+        assert_eq!(
+            overlap.dtc_known,
+            vec![
+                0x00, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x1F, 0x2F
+            ]
+        );
+        assert_eq!(overlap.covered, overlap.dtc_known);
+        assert!(overlap.missing.is_empty());
+        assert_eq!(overlap.metadata_only.len(), 92);
+        assert!(overlap
+            .metadata_only
+            .iter()
+            .all(|&b| crate::dtc::failure_type_name(b) == "Failure type"));
+        // Existing helper wording/behaviour is unchanged; metadata supplements it.
+        assert_eq!(crate::dtc::failure_type_name(0x13), "Circuit open");
+        assert_eq!(
+            failure_type_display_name(Some(&meta), 0x13),
+            "Circuit Open"
+        );
+        assert_eq!(
+            failure_type_display_name(Some(&meta), 0x9A),
+            "Component or System Operating Conditions"
+        );
+        assert_eq!(
+            failure_type_display_name(Some(&meta), 0x10),
+            "Failure type"
+        );
+
+        let summary = meta.summary_json();
+        assert_eq!(summary.get("failure_types").and_then(Json::as_u32), Some(102));
+        assert_eq!(summary.get("ecu_families").and_then(Json::as_u32), Some(55));
+        assert_eq!(summary.get("ecu_suppliers").and_then(Json::as_u32), Some(195));
+        assert_eq!(summary.get("ecu_family_aliases").and_then(Json::as_u32), Some(8));
+        assert_eq!(summary.get("ecu_supplier_aliases").and_then(Json::as_u32), Some(0));
+        assert_eq!(summary.get("vehicle_verified"), Some(&Json::Bool(false)));
+        let overlap_json = summary.get("dtc_failure_type_overlap").unwrap();
+        assert_eq!(
+            overlap_json.get("dtc_known_count").and_then(Json::as_u32),
+            Some(10)
+        );
+        assert_eq!(
+            overlap_json.get("covered_count").and_then(Json::as_u32),
+            Some(10)
+        );
+        assert_eq!(
+            overlap_json.get("missing_count").and_then(Json::as_u32),
+            Some(0)
+        );
+        assert_eq!(
+            overlap_json.get("metadata_only_count").and_then(Json::as_u32),
+            Some(92)
+        );
+        eprintln!(
+            "pypsadiag metadata smoke: failure_types={} families={} suppliers={} overlap_covered={} metadata_only={}",
+            meta.failure_types.len(),
+            meta.ecu_families.len(),
+            meta.ecu_suppliers.len(),
+            overlap.covered.len(),
+            overlap.metadata_only.len()
+        );
     }
 }

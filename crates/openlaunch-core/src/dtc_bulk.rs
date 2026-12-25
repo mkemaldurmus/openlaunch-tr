@@ -14,6 +14,11 @@
 //!   lines; the filename stem selects the brand (`honda_codes.txt` → `honda`,
 //!   `p_codes.txt`/`b_codes.txt`/`c_codes.txt`/`u_codes.txt`/`other_codes.txt`
 //!   are generic/unbranded).
+//! * `data/global/sensei-caruspex/tools/dtc/bmw_numbers.csv` — six-hex BMW
+//!   fault numbers (`;`-separated, 11 columns). These live in a separate
+//!   six-hex namespace and are parsed by [`parse_bmw_numbers_csv`] /
+//!   [`BmwNumberCatalog`] / [`load_bmw_numbers`] without changing the
+//!   P/C/B/U bulk index; source references and raw phrase fields are kept.
 //!
 //! # Normalization
 //!
@@ -78,7 +83,7 @@
 
 use crate::json::{self, Json};
 use crate::transport::{Error, Result};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Canonical `by_brand` key for unbranded/generic entries.
@@ -1099,6 +1104,631 @@ pub fn load_dtc_bulk_dir(dir: &str) -> Result<DtcBulkIndex> {
     Ok(index)
 }
 
+// ---------------------------------------------------------------------------
+// BMW six-hex fault numbers (`sensei-caruspex/tools/dtc/bmw_numbers.csv`)
+// ---------------------------------------------------------------------------
+
+/// Source id for `sensei-caruspex/tools/dtc/bmw_numbers.csv`.
+pub const SOURCE_CARUSPEX_BMW_NUMBERS: &str = "caruspex/bmw_numbers";
+
+/// Human-readable provenance for the BMW six-hex number table.
+pub const BMW_NUMBERS_PROVENANCE: &str =
+    "BMW service bulletins in NHTSA's public data set (public domain); wording from Caruspex phrases";
+
+const BMW_SEVERITIES: &[&str] = &["info", "low", "medium", "high", "critical"];
+const BMW_SYSTEMS: &[&str] = &[
+    "unknown",
+    "fuel",
+    "intake",
+    "throttle",
+    "ignition",
+    "timing",
+    "injection",
+    "turbo",
+    "cooling",
+    "lubrication",
+    "exhaust",
+    "egr",
+    "evap",
+    "diesel",
+    "charging",
+    "engine",
+    "transmission",
+    "hybrid",
+    "network",
+    "brakes",
+    "steering",
+    "chassis",
+    "airbag",
+    "body",
+    "security",
+    "climate",
+];
+
+/// One row of `bmw_numbers.csv`: a six-hex-digit fault number reported by
+/// newer BMW/Mini/Rolls-Royce control units, composed from phrase keys.
+///
+/// The raw `part`, `args`, `fault`, `form`, `severity`, `system`, `detail`,
+/// `tier` and `source` fields are preserved so callers can render or audit the
+/// row without losing provenance. `source` holds the original comma-separated
+/// NHTSA bulletin ids; `sources` is the validated list. An empty `fault`
+/// means the part phrase is the whole description (never append a dash or a
+/// made-up placeholder), and a missing number lookup returns `None` rather
+/// than a fabricated description.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BmwNumberEntry {
+    /// Six uppercase hex digits, e.g. `01D89A`.
+    pub number: String,
+    /// Control unit named in the bulletin (`APM`, `DME`, ...), if any.
+    pub unit: Option<String>,
+    /// English part phrase key from Caruspex `phrases.py`.
+    pub part: String,
+    /// Arguments for `%1`..`%9` in `part` (split from `args` by `|`).
+    pub args: Vec<String>,
+    /// English fault phrase key, or `None` when the part says it all.
+    pub fault: Option<String>,
+    /// `-` = `part - fault`, `:` = `fault: part` (`lead`).
+    pub form: char,
+    /// `info`, `low`, `medium`, `high` or `critical`.
+    pub severity: String,
+    /// Caruspex system key (`network`, `engine`, ...).
+    pub system: String,
+    /// Caruspex detail-block key, if any.
+    pub detail: Option<String>,
+    /// `single` or `confirmed`.
+    pub tier: String,
+    /// Original comma-separated source references, preserved verbatim.
+    pub source: String,
+    /// Validated source references (NHTSA bulletin ids).
+    pub sources: Vec<String>,
+}
+
+impl BmwNumberEntry {
+    /// True when two independent sources confirm the meaning.
+    pub fn is_confirmed(&self) -> bool {
+        self.tier == "confirmed"
+    }
+
+    /// True for the rare `fault: part` form.
+    pub fn is_lead_form(&self) -> bool {
+        self.form == ':'
+    }
+
+    /// Fill `%1`..`%9` placeholders in `part` with `args` exactly like the
+    /// upstream Caruspex table renderer.
+    pub fn filled_part(&self) -> String {
+        fill_bmw_placeholders(&self.part, &self.args)
+    }
+
+    /// Render the English description without inventing any placeholder for
+    /// rows whose `fault` column is empty.
+    pub fn description(&self) -> String {
+        let part = self.filled_part();
+        let Some(fault) = self.fault.as_deref() else {
+            return part;
+        };
+        if self.form == ':' {
+            format!("{fault}: {part}")
+        } else {
+            format!("{part} - {fault}")
+        }
+    }
+
+    /// Deterministic JSON representation including raw fields and rendered
+    /// description.
+    pub fn to_json(&self) -> Json {
+        let opt = |value: &Option<String>| {
+            value
+                .as_ref()
+                .map_or(Json::Null, |v| Json::String(v.clone()))
+        };
+        Json::Object(vec![
+            ("number".into(), Json::String(self.number.clone())),
+            ("unit".into(), opt(&self.unit)),
+            ("part".into(), Json::String(self.part.clone())),
+            ("args".into(), Json::String(self.args.join("|"))),
+            ("fault".into(), opt(&self.fault)),
+            ("form".into(), Json::String(self.form.to_string())),
+            ("severity".into(), Json::String(self.severity.clone())),
+            ("system".into(), Json::String(self.system.clone())),
+            ("detail".into(), opt(&self.detail)),
+            ("tier".into(), Json::String(self.tier.clone())),
+            ("source".into(), Json::String(self.source.clone())),
+            (
+                "sources".into(),
+                Json::Array(
+                    self.sources
+                        .iter()
+                        .map(|s| Json::String(s.clone()))
+                        .collect(),
+                ),
+            ),
+            ("description".into(), Json::String(self.description())),
+            ("vehicle_verified".into(), Json::Bool(false)),
+        ])
+    }
+}
+
+fn fill_bmw_placeholders(phrase: &str, args: &[String]) -> String {
+    if args.is_empty() {
+        return phrase.to_string();
+    }
+    let mut out = String::with_capacity(phrase.len() + 8);
+    let mut chars = phrase.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '%' {
+            if let Some(digit) = chars.peek().and_then(|d| d.to_digit(10)) {
+                let index = digit as usize;
+                if (1..=args.len()).contains(&index) {
+                    chars.next();
+                    out.push_str(&args[index - 1]);
+                    continue;
+                }
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn bmw_placeholders(part: &str) -> BTreeSet<usize> {
+    let chars: Vec<char> = part.chars().collect();
+    let mut out = BTreeSet::new();
+    for pair in chars.windows(2) {
+        if pair[0] == '%' {
+            if let Some(digit) = pair[1].to_digit(10) {
+                if (1..=9).contains(&digit) {
+                    out.insert(digit as usize);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn bmw_line_error(line: usize, msg: impl AsRef<str>) -> Error {
+    Error::Protocol(format!("bmw_numbers.csv line {line}: {}", msg.as_ref()))
+}
+
+fn split_bmw_semicolon_record(line: &str, line_no: usize) -> Result<Vec<String>> {
+    let mut fields = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut quoted = false;
+    let mut field_started = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field.push(ch);
+            }
+            continue;
+        }
+        match ch {
+            '"' if !field_started => {
+                in_quotes = true;
+                quoted = true;
+                field_started = true;
+            }
+            '"' => {
+                return Err(bmw_line_error(line_no, "unexpected quote in field"));
+            }
+            ';' => {
+                fields.push(std::mem::take(&mut field).trim().to_string());
+                quoted = false;
+                field_started = false;
+            }
+            other => {
+                if quoted {
+                    return Err(bmw_line_error(
+                        line_no,
+                        "unexpected character after closing quote",
+                    ));
+                }
+                field.push(other);
+                field_started = true;
+            }
+        }
+    }
+    if in_quotes {
+        return Err(bmw_line_error(line_no, "unterminated quoted field"));
+    }
+    fields.push(field.trim().to_string());
+    Ok(fields)
+}
+
+fn validate_bmw_source_ref(ref_id: &str, line_no: usize) -> Result<()> {
+    if ref_id.len() != 8 || !ref_id.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bmw_line_error(
+            line_no,
+            format!("source reference '{ref_id}' must be 8 digits"),
+        ));
+    }
+    Ok(())
+}
+
+/// Parse `bmw_numbers.csv` (semicolon-separated, `#` comment lines) into
+/// deterministic sorted entries. Enforces the upstream schema rules:
+/// 11 fields, six uppercase hex digits, unique sorted numbers, valid
+/// form/fault pairing, severity/system keys, tier/source multiplicity,
+/// placeholder/arg match and `[A-Z0-9]{1,3}` args.
+pub fn parse_bmw_numbers_csv(input: &str) -> Result<Vec<BmwNumberEntry>> {
+    let text = input.strip_prefix('\u{feff}').unwrap_or(input);
+    let mut entries: Vec<BmwNumberEntry> = Vec::new();
+    let mut previous_number: Option<String> = None;
+    for (index, raw_line) in text.lines().enumerate() {
+        let line_no = index + 1;
+        let line = raw_line.trim_end_matches('\r');
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        let fields = split_bmw_semicolon_record(line, line_no)?;
+        if fields.len() != 11 {
+            return Err(bmw_line_error(
+                line_no,
+                format!("expected 11 fields, got {}", fields.len()),
+            ));
+        }
+        let number = fields[0].clone();
+        if number.len() != 6
+            || !number
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
+        {
+            return Err(bmw_line_error(
+                line_no,
+                format!("number '{number}' is not six uppercase hex digits"),
+            ));
+        }
+        if let Some(prev) = &previous_number {
+            if number == *prev {
+                return Err(bmw_line_error(
+                    line_no,
+                    format!("number {number} listed twice"),
+                ));
+            }
+            if number < *prev {
+                return Err(bmw_line_error(
+                    line_no,
+                    format!("number {number} is not sorted after {prev}"),
+                ));
+            }
+        }
+        previous_number = Some(number.clone());
+
+        let unit = if fields[1].is_empty() {
+            None
+        } else {
+            Some(fields[1].clone())
+        };
+        let part = fields[2].clone();
+        if part.trim().is_empty() {
+            return Err(bmw_line_error(line_no, "empty part phrase"));
+        }
+        let args_raw = &fields[3];
+        let args: Vec<String> = if args_raw.is_empty() {
+            Vec::new()
+        } else {
+            args_raw
+                .split('|')
+                .map(|a| a.trim().to_string())
+                .collect()
+        };
+        if args.iter().any(|arg| {
+            arg.is_empty()
+                || arg.len() > 3
+                || !arg
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+        }) {
+            return Err(bmw_line_error(
+                line_no,
+                format!("bad args '{args_raw}'"),
+            ));
+        }
+        let placeholders = bmw_placeholders(&part);
+        let expected: BTreeSet<usize> = (1..=args.len()).collect();
+        if placeholders != expected {
+            return Err(bmw_line_error(
+                line_no,
+                format!(
+                    "part placeholders {placeholders:?} do not match {} args",
+                    args.len()
+                ),
+            ));
+        }
+        let fault = if fields[4].is_empty() {
+            None
+        } else {
+            Some(fields[4].clone())
+        };
+        let form = match fields[5].as_str() {
+            "-" => '-',
+            ":" => ':',
+            other => {
+                return Err(bmw_line_error(
+                    line_no,
+                    format!("form must be '-' or ':', got '{other}'"),
+                ))
+            }
+        };
+        if form == ':' && fault.is_none() {
+            return Err(bmw_line_error(line_no, "':' form requires a fault"));
+        }
+        let severity = fields[6].clone();
+        if !BMW_SEVERITIES.contains(&severity.as_str()) {
+            return Err(bmw_line_error(
+                line_no,
+                format!("unknown severity '{severity}'"),
+            ));
+        }
+        let system = fields[7].clone();
+        if !BMW_SYSTEMS.contains(&system.as_str()) {
+            return Err(bmw_line_error(line_no, format!("unknown system '{system}'")));
+        }
+        let detail = if fields[8].is_empty() {
+            None
+        } else {
+            Some(fields[8].clone())
+        };
+        let tier = fields[9].clone();
+        if !matches!(tier.as_str(), "single" | "confirmed") {
+            return Err(bmw_line_error(line_no, format!("unknown tier '{tier}'")));
+        }
+        let source = fields[10].clone();
+        if source.is_empty() {
+            return Err(bmw_line_error(line_no, "empty source"));
+        }
+        let mut sources = Vec::new();
+        for ref_id in source.split(',') {
+            validate_bmw_source_ref(ref_id, line_no)?;
+            if sources.iter().any(|existing| existing == ref_id) {
+                return Err(bmw_line_error(
+                    line_no,
+                    format!("duplicate source reference '{ref_id}'"),
+                ));
+            }
+            sources.push(ref_id.to_string());
+        }
+        if tier == "confirmed" && sources.len() < 2 {
+            return Err(bmw_line_error(
+                line_no,
+                "confirmed tier needs at least two source references",
+            ));
+        }
+        entries.push(BmwNumberEntry {
+            number,
+            unit,
+            part,
+            args,
+            fault,
+            form,
+            severity,
+            system,
+            detail,
+            tier,
+            source,
+            sources,
+        });
+    }
+    Ok(entries)
+}
+
+/// Catalog over BMW six-hex fault numbers, sorted by number for binary
+/// lookup.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BmwNumberCatalog {
+    entries: Vec<BmwNumberEntry>,
+}
+
+impl BmwNumberCatalog {
+    /// Build a catalog from entries (sorted by number).
+    pub fn from_entries(mut entries: Vec<BmwNumberEntry>) -> Self {
+        entries.sort_by(|a, b| a.number.cmp(&b.number));
+        Self { entries }
+    }
+
+    /// All entries sorted by number.
+    pub fn entries(&self) -> &[BmwNumberEntry] {
+        &self.entries
+    }
+
+    /// Number of catalogued fault numbers.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// True when empty.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Lookup one six-hex number (case-insensitive whitespace-trimmed).
+    /// Unknown numbers return `None`; no placeholder description is invented.
+    pub fn lookup(&self, number: &str) -> Option<&BmwNumberEntry> {
+        let key = number.trim().to_ascii_uppercase();
+        self.entries
+            .binary_search_by(|entry| entry.number.as_str().cmp(key.as_str()))
+            .ok()
+            .map(|idx| &self.entries[idx])
+    }
+
+    /// Entries attributed to one control unit label (case-insensitive).
+    pub fn lookup_by_unit(&self, unit: &str) -> Vec<&BmwNumberEntry> {
+        let wanted = unit.trim();
+        if wanted.is_empty() {
+            return Vec::new();
+        }
+        self.entries
+            .iter()
+            .filter(|entry| {
+                entry
+                    .unit
+                    .as_deref()
+                    .is_some_and(|u| u.eq_ignore_ascii_case(wanted))
+            })
+            .collect()
+    }
+
+    /// Free-text search over number, unit, phrases, args, severity, system,
+    /// detail, tier, source and rendered description. All whitespace-separated
+    /// tokens must match; `limit == 0` or empty query returns no rows.
+    pub fn search(&self, query: &str, limit: usize) -> Vec<&BmwNumberEntry> {
+        let tokens: Vec<String> = query
+            .split_whitespace()
+            .map(|t| t.to_ascii_lowercase())
+            .collect();
+        if tokens.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        let mut out: Vec<&BmwNumberEntry> = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                let haystack = format!(
+                    "{} {} {} {} {} {} {} {} {} {} {}",
+                    entry.number,
+                    entry.unit.as_deref().unwrap_or(""),
+                    entry.part,
+                    entry.args.join("|"),
+                    entry.fault.as_deref().unwrap_or(""),
+                    entry.severity,
+                    entry.system,
+                    entry.detail.as_deref().unwrap_or(""),
+                    entry.tier,
+                    entry.source,
+                    entry.description(),
+                )
+                .to_ascii_lowercase();
+                tokens.iter().all(|token| haystack.contains(token))
+            })
+            .collect();
+        let query_lower = query.trim().to_ascii_lowercase();
+        out.sort_by(|a, b| {
+            let rank = |entry: &BmwNumberEntry| {
+                let num = entry.number.to_ascii_lowercase();
+                if num == query_lower {
+                    0
+                } else if num.starts_with(&query_lower) {
+                    1
+                } else if num.contains(&query_lower) {
+                    2
+                } else {
+                    3
+                }
+            };
+            rank(a)
+                .cmp(&rank(b))
+                .then_with(|| a.number.cmp(&b.number))
+        });
+        out.truncate(limit);
+        out
+    }
+
+    /// Deterministic summary JSON with counts and provenance.
+    pub fn summary_json(&self) -> Json {
+        let mut severities: BTreeMap<String, usize> = BTreeMap::new();
+        let mut systems: BTreeMap<String, usize> = BTreeMap::new();
+        let mut tiers: BTreeMap<String, usize> = BTreeMap::new();
+        let mut source_refs: BTreeSet<String> = BTreeSet::new();
+        let mut with_unit = 0usize;
+        let mut with_fault = 0usize;
+        let mut part_only = 0usize;
+        let mut with_args = 0usize;
+        let mut lead_form = 0usize;
+        for entry in &self.entries {
+            *severities.entry(entry.severity.clone()).or_insert(0) += 1;
+            *systems.entry(entry.system.clone()).or_insert(0) += 1;
+            *tiers.entry(entry.tier.clone()).or_insert(0) += 1;
+            source_refs.extend(entry.sources.iter().cloned());
+            if entry.unit.is_some() {
+                with_unit += 1;
+            }
+            if entry.fault.is_some() {
+                with_fault += 1;
+            } else {
+                part_only += 1;
+            }
+            if !entry.args.is_empty() {
+                with_args += 1;
+            }
+            if entry.form == ':' {
+                lead_form += 1;
+            }
+        }
+        let map_json = |map: BTreeMap<String, usize>| {
+            Json::Object(
+                map.into_iter()
+                    .map(|(k, v)| (k, Json::Number(v as f64)))
+                    .collect(),
+            )
+        };
+        Json::Object(vec![
+            ("source".into(), Json::String(SOURCE_CARUSPEX_BMW_NUMBERS.into())),
+            ("provenance".into(), Json::String(BMW_NUMBERS_PROVENANCE.into())),
+            ("entries".into(), Json::Number(self.entries.len() as f64)),
+            ("tiers".into(), map_json(tiers)),
+            ("severities".into(), map_json(severities)),
+            ("systems".into(), map_json(systems)),
+            ("with_unit".into(), Json::Number(with_unit as f64)),
+            ("with_fault".into(), Json::Number(with_fault as f64)),
+            ("part_only".into(), Json::Number(part_only as f64)),
+            ("with_args".into(), Json::Number(with_args as f64)),
+            ("lead_form".into(), Json::Number(lead_form as f64)),
+            (
+                "unique_source_refs".into(),
+                Json::Number(source_refs.len() as f64),
+            ),
+            ("vehicle_verified".into(), Json::Bool(false)),
+        ])
+    }
+
+    /// Serialize all entries as a JSON array.
+    pub fn to_json(&self) -> Json {
+        Json::Array(self.entries.iter().map(BmwNumberEntry::to_json).collect())
+    }
+}
+
+/// Parse `bmw_numbers.csv` text into a catalog.
+pub fn parse_bmw_numbers_catalog(input: &str) -> Result<BmwNumberCatalog> {
+    Ok(BmwNumberCatalog::from_entries(parse_bmw_numbers_csv(input)?))
+}
+
+/// Load the BMW six-hex number table from `dir`. `dir` may be the CSV file
+/// itself, the `tools/dtc` directory, `sensei-caruspex`, `global`, or a parent
+/// `data` directory containing `global/sensei-caruspex/...`.
+pub fn load_bmw_numbers(dir: &str) -> Result<BmwNumberCatalog> {
+    let root = Path::new(dir);
+    let candidates: Vec<PathBuf> = if root.is_file() {
+        vec![root.to_path_buf()]
+    } else {
+        vec![
+            root.join("bmw_numbers.csv"),
+            root.join("tools/dtc/bmw_numbers.csv"),
+            root.join("sensei-caruspex/tools/dtc/bmw_numbers.csv"),
+            root.join("global/sensei-caruspex/tools/dtc/bmw_numbers.csv"),
+        ]
+    };
+    let path = candidates
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+        .ok_or_else(|| Error::Io(format!("bmw_numbers.csv not found under {dir}")))?;
+    let bytes = std::fs::read(&path)
+        .map_err(|e| Error::Io(format!("read {}: {e}", path.display())))?;
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+    };
+    parse_bmw_numbers_catalog(&text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1633,5 +2263,189 @@ P0301 - Misfire cylinder 1
         let c1234 = index.lookup_code("C1234", Some(brand.id)).unwrap();
         assert_eq!(c1234.brand, None);
         assert!(!c1234.description.is_empty());
+    }
+
+    #[test]
+    fn bmw_numbers_parse_compose_lookup_search_and_reject_malformed() {
+        let input = "\
+# comment line
+01D89A;APM;Message from the hybrid master control module;;message missing;-;medium;network;lost_comm;single;10147975
+023000;EPS;Energy saving mode active;;;-;low;steering;;single;10164001
+140110;DME;Misfire in cylinder %1;1;;-;high;ignition;misfire;confirmed;10148055,10212786
+B7F6E3;;Head up display;;Lost communication;:;low;network;lost_comm;confirmed;10135041,10148373
+";
+        let catalog = parse_bmw_numbers_catalog(input).unwrap();
+        assert_eq!(catalog.len(), 4);
+        assert!(!catalog.is_empty());
+        let first = catalog.lookup("01d89a").expect("lowercase lookup");
+        assert_eq!(first.number, "01D89A");
+        assert_eq!(first.unit.as_deref(), Some("APM"));
+        assert_eq!(first.part, "Message from the hybrid master control module");
+        assert!(first.args.is_empty());
+        assert_eq!(first.fault.as_deref(), Some("message missing"));
+        assert_eq!(first.form, '-');
+        assert_eq!(
+            first.description(),
+            "Message from the hybrid master control module - message missing"
+        );
+        assert_eq!(first.source, "10147975");
+        assert_eq!(first.sources, vec!["10147975"]);
+        assert!(!first.is_confirmed());
+        assert!(!first.is_lead_form());
+
+        let part_only = catalog.lookup("023000").unwrap();
+        assert_eq!(part_only.fault, None);
+        assert_eq!(part_only.description(), "Energy saving mode active");
+        let lead = catalog.lookup("B7F6E3").unwrap();
+        assert_eq!(lead.unit, None);
+        assert_eq!(lead.form, ':');
+        assert!(lead.is_confirmed());
+        assert!(lead.is_lead_form());
+        assert_eq!(lead.description(), "Lost communication: Head up display");
+        assert_eq!(lead.sources, vec!["10135041", "10148373"]);
+        let filled = catalog.lookup("140110").unwrap();
+        assert_eq!(filled.args, vec!["1"]);
+        assert_eq!(filled.filled_part(), "Misfire in cylinder 1");
+        assert_eq!(filled.description(), "Misfire in cylinder 1");
+
+        assert_eq!(catalog.lookup_by_unit("dme").len(), 1);
+        assert_eq!(catalog.lookup("FFFFFF"), None, "unknown number is not fabricated");
+        assert_eq!(catalog.search("hybrid master", 10).len(), 1);
+        assert_eq!(catalog.search("01D8", 10)[0].number, "01D89A");
+        assert_eq!(catalog.search("", 10).len(), 0);
+        assert_eq!(catalog.search("bmw", 0).len(), 0);
+
+        let summary = catalog.summary_json();
+        assert_eq!(summary.get("entries").and_then(Json::as_u32), Some(4));
+        assert_eq!(summary.get("part_only").and_then(Json::as_u32), Some(2));
+        assert_eq!(summary.get("with_fault").and_then(Json::as_u32), Some(2));
+        assert_eq!(summary.get("with_args").and_then(Json::as_u32), Some(1));
+        assert_eq!(summary.get("lead_form").and_then(Json::as_u32), Some(1));
+        assert_eq!(summary.get("unique_source_refs").and_then(Json::as_u32), Some(6));
+        assert_eq!(summary.get("vehicle_verified"), Some(&Json::Bool(false)));
+        let entry_json = json::stringify(&first.to_json());
+        assert!(entry_json.contains("\"description\":\"Message from the hybrid master control module - message missing\""));
+        assert!(entry_json.contains("\"source\":\"10147975\""));
+        assert_eq!(catalog.to_json().as_array().unwrap().len(), 4);
+
+        let prefix = "01D89A;APM;Message from the hybrid master control module;;message missing;-;medium;network;lost_comm;single;10147975\n";
+        assert!(parse_bmw_numbers_csv("").unwrap().is_empty());
+        assert!(parse_bmw_numbers_csv("01D89A;too;few\n").is_err());
+        assert!(parse_bmw_numbers_csv(&prefix.replace("01D89A", "01d89a")).is_err());
+        assert!(parse_bmw_numbers_csv(&prefix.replace("01D89A", "01D89")).is_err());
+        assert!(parse_bmw_numbers_csv(&format!("{prefix}{prefix}")).is_err());
+        assert!(parse_bmw_numbers_csv(&format!(
+            "{prefix}000001;DME;A;;;-;low;engine;;single;10147975\n"
+        ))
+        .is_err());
+        assert!(parse_bmw_numbers_csv(&prefix.replace(";single;", ";bogus;")).is_err());
+        assert!(parse_bmw_numbers_csv(&prefix.replace(";single;", ";confirmed;")).is_err());
+        assert!(parse_bmw_numbers_csv(&prefix.replace(";medium;", ";fatal;")).is_err());
+        assert!(parse_bmw_numbers_csv(&prefix.replace(";network;", ";warp;")).is_err());
+        assert!(parse_bmw_numbers_csv(
+            "01D89A;APM;;;message missing;-;medium;network;lost_comm;single;10147975\n"
+        )
+        .is_err());
+        assert!(parse_bmw_numbers_csv(
+            "000001;DME;Part;;;:;low;engine;;single;10147975\n"
+        )
+        .is_err());
+        assert!(parse_bmw_numbers_csv(
+            "01D89A;APM;Part;;fault;x;medium;network;;single;10147975\n"
+        )
+        .is_err());
+        assert!(parse_bmw_numbers_csv(&prefix.replace("10147975", "1014797")).is_err());
+        assert!(parse_bmw_numbers_csv(&prefix.replace("10147975", "1014797a")).is_err());
+        assert!(parse_bmw_numbers_csv(&prefix.replace("10147975", "10147975,10147975")).is_err());
+        assert!(parse_bmw_numbers_csv(
+            "000001;DME;Misfire %1;;;-;low;engine;;single;10147975\n"
+        )
+        .is_err());
+        assert!(parse_bmw_numbers_csv(
+            "000001;DME;No placeholder;1;;-;low;engine;;single;10147975\n"
+        )
+        .is_err());
+        assert!(parse_bmw_numbers_csv(
+            "000001;DME;Bad arg %1;toolong;;-;low;engine;;single;10147975\n"
+        )
+        .is_err());
+        assert!(parse_bmw_numbers_csv(
+            "01D89A;APM;Message from the hybrid master control module;;message missing;-;medium;network;lost_comm;single;10147975\n\
+01D89A;APM;Message from the hybrid master control module;;message missing;-;medium;network;lost_comm;single;10147975\n"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn bmw_numbers_real_smoke_1144_rows_and_samples() {
+        for base in [
+            "../../data/global/sensei-caruspex/tools/dtc",
+            "data/global/sensei-caruspex/tools/dtc",
+            "../../data",
+            "data",
+        ] {
+            let path = Path::new(base);
+            if !path.exists() {
+                continue;
+            }
+            let catalog = load_bmw_numbers(base).expect("load real bmw numbers");
+            assert_eq!(catalog.len(), 1144);
+            let first = catalog.lookup("01D89A").unwrap();
+            assert_eq!(first.unit.as_deref(), Some("APM"));
+            assert_eq!(
+                first.description(),
+                "Message from the hybrid master control module - message missing"
+            );
+            assert_eq!(first.source, "10147975");
+            assert_eq!(first.system, "network");
+            let part_only = catalog.lookup("023000").unwrap();
+            assert_eq!(part_only.fault, None);
+            assert_eq!(part_only.description(), "Energy saving mode active");
+            assert_eq!(part_only.unit.as_deref(), Some("EPS"));
+            let lead = catalog.lookup("B7F6E3").unwrap();
+            assert_eq!(lead.description(), "Lost communication: Head up display");
+            assert_eq!(lead.source, "10135041,10148373");
+            assert!(lead.is_confirmed());
+            let args = catalog.lookup("140110").unwrap();
+            assert_eq!(args.args, vec!["1"]);
+            assert_eq!(args.description(), "Misfire in cylinder 1");
+            assert_eq!(args.source, "10148055,10212786");
+            let no_unit = catalog.lookup("030E10").unwrap();
+            assert_eq!(no_unit.unit, None);
+            assert_eq!(no_unit.tier, "single");
+            assert_eq!(
+                no_unit.description(),
+                "Remote software upgrade temporarily not available"
+            );
+            assert_eq!(catalog.lookup("FFFFFF"), None);
+            assert!(catalog.lookup_by_unit("DME").len() > 1);
+
+            let summary = catalog.summary_json();
+            assert_eq!(summary.get("entries").and_then(Json::as_u32), Some(1144));
+            assert_eq!(summary.get("part_only").and_then(Json::as_u32), Some(95));
+            assert_eq!(summary.get("with_fault").and_then(Json::as_u32), Some(1049));
+            assert_eq!(summary.get("with_unit").and_then(Json::as_u32), Some(900));
+            assert_eq!(summary.get("with_args").and_then(Json::as_u32), Some(196));
+            assert_eq!(summary.get("lead_form").and_then(Json::as_u32), Some(9));
+            assert_eq!(
+                summary.get("unique_source_refs").and_then(Json::as_u32),
+                Some(542)
+            );
+            let tiers = summary.get("tiers").unwrap();
+            assert_eq!(tiers.get("confirmed").and_then(Json::as_u32), Some(170));
+            assert_eq!(tiers.get("single").and_then(Json::as_u32), Some(974));
+            let systems = summary.get("systems").unwrap().as_object().unwrap();
+            assert_eq!(systems.len(), 25);
+            let severities = summary.get("severities").unwrap();
+            assert_eq!(severities.get("medium").and_then(Json::as_u32), Some(582));
+            assert_eq!(summary.get("vehicle_verified"), Some(&Json::Bool(false)));
+            let text = json::stringify(&summary);
+            assert!(text.contains("\"entries\":1144"));
+
+            let again = load_bmw_numbers(base).expect("reload real bmw numbers");
+            assert_eq!(catalog, again);
+            return;
+        }
+        eprintln!("bmw numbers real-data smoke skipped: data/ symlink missing");
     }
 }
