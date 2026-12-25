@@ -132,6 +132,9 @@ pub struct J2534Client<T: RawJ2534> {
 
 /// Standard CAN baud rates accepted by Pass-Thru drivers.
 pub const CAN_STANDARD_BAUDS: [u32; 4] = [125_000, 250_000, 500_000, 1_000_000];
+/// Timeout passed to `PassThruWriteMsgs` (SAE J2534-1 04.04 signature has a
+/// trailing `Timeout` argument, in milliseconds).
+pub const WRITE_TIMEOUT_MS: u32 = 1_000;
 
 impl<T: RawJ2534> J2534Client<T> {
     /// Open the device named `name` (empty string: driver default).
@@ -339,10 +342,10 @@ pub struct WinJ2534 {
 struct WinFns {
     open: unsafe extern "system" fn(*const u8, *mut u32) -> i32,
     close: unsafe extern "system" fn(u32) -> i32,
-    connect: unsafe extern "system" fn(u32, u32, u32, u32, ResourceStruct, *mut u32) -> i32,
+    connect: unsafe extern "system" fn(u32, u32, u32, u32, *mut u32) -> i32,
     disconnect: unsafe extern "system" fn(u32) -> i32,
     read_msgs: unsafe extern "system" fn(u32, *mut PassthruMsg, *mut u32, u32) -> i32,
-    write_msgs: unsafe extern "system" fn(u32, *const PassthruMsg, *mut u32) -> i32,
+    write_msgs: unsafe extern "system" fn(u32, *const PassthruMsg, *mut u32, u32) -> i32,
     start_filter: Option<
         unsafe extern "system" fn(
             u32,
@@ -354,15 +357,6 @@ struct WinFns {
         ) -> i32,
     >,
     get_last_error: Option<unsafe extern "system" fn(*mut u8) -> i32>,
-}
-
-#[cfg(windows)]
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct ResourceStruct {
-    connector: u32,
-    num_resources: u32,
-    resources: *mut u32,
 }
 
 #[cfg(windows)]
@@ -449,7 +443,7 @@ impl WinJ2534 {
                 close: sym!("PassThruClose", unsafe extern "system" fn(u32) -> i32),
                 connect: sym!(
                     "PassThruConnect",
-                    unsafe extern "system" fn(u32, u32, u32, u32, ResourceStruct, *mut u32) -> i32
+                    unsafe extern "system" fn(u32, u32, u32, u32, *mut u32) -> i32
                 ),
                 disconnect: sym!("PassThruDisconnect", unsafe extern "system" fn(u32) -> i32),
                 read_msgs: sym!(
@@ -458,7 +452,7 @@ impl WinJ2534 {
                 ),
                 write_msgs: sym!(
                     "PassThruWriteMsgs",
-                    unsafe extern "system" fn(u32, *const PassthruMsg, *mut u32) -> i32
+                    unsafe extern "system" fn(u32, *const PassthruMsg, *mut u32, u32) -> i32
                 ),
                 start_filter,
                 get_last_error,
@@ -491,20 +485,8 @@ impl RawJ2534 for WinJ2534 {
 
     fn connect(&mut self, device: u32, protocol: u32, flags: u32, baud: u32) -> Result<u32> {
         let mut channel_id: u32 = 0;
-        let resources = ResourceStruct {
-            connector: 1, // J1962_CONNECTOR
-            num_resources: 0,
-            resources: core::ptr::null_mut(),
-        };
         let status = unsafe {
-            (self.fns.connect)(
-                device,
-                protocol,
-                flags,
-                baud,
-                resources,
-                &mut channel_id,
-            )
+            (self.fns.connect)(device, protocol, flags, baud, &mut channel_id)
         };
         self.check(status as u32)?;
         Ok(channel_id)
@@ -550,7 +532,7 @@ impl RawJ2534 for WinJ2534 {
     fn write_msgs(&mut self, channel: u32, msgs: &[PassthruMsg]) -> Result<()> {
         let mut count = msgs.len() as u32;
         let status = unsafe {
-            (self.fns.write_msgs)(channel, msgs.as_ptr(), &mut count)
+            (self.fns.write_msgs)(channel, msgs.as_ptr(), &mut count, WRITE_TIMEOUT_MS)
         };
         self.check(status as u32)?;
         if count as usize != msgs.len() {

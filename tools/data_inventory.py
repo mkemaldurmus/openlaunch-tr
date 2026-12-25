@@ -435,8 +435,14 @@ def consumer_for(rel: str):
         return "automotive9"
     if low.startswith("stellantis/psa-re-parsed/ecu/") and ext == "json":
         return "psa_re"
+    if low.startswith("stellantis/psa-re-parsed/diag/") and ext == "json":
+        return "psa_re_diag"
     if low.startswith("stellantis/psa-re/") and low.endswith(("/dtcs.yml", "/ecu.yml")):
         return "psa_re_importer"
+    if low.startswith("stellantis/psa-re/diag/") and ext == "yml":
+        parts = low.split("/")
+        if len(parts) >= 2 and parts[-2] in {"dids", "lids", "routines", "ioctls"}:
+            return "psa_re_importer"
     # Caruspex ECU CSV corpus loaded by caruspex::load_caruspex_ecus.
     if (
         low.startswith("global/sensei-caruspex/data/ecus/")
@@ -444,8 +450,16 @@ def consumer_for(rel: str):
         or ("/caruspex/" in low and "/ecus/" in low)
     ) and ext == "csv":
         return "caruspex"
-    if low == "global/sensei-caruspex/tools/dtc/bmw_numbers.csv":
+    if low in {
+        "global/sensei-caruspex/tools/dtc/bmw_numbers.csv",
+    }:
         return "dtc_bulk"
+    if low in {
+        "global/sensei-caruspex/tools/dtc/scopes.csv",
+        "global/sensei-caruspex/tools/dtc/unconfirmed.csv",
+        "global/sensei-caruspex/tools/dtc/variants.csv",
+    }:
+        return "caruspex_tools"
     # ODX VEHICLE-INFO-SPEC parser (odx.rs OdxVehicleInfo / `odx-vehicle` CLI).
     if low.startswith("vag/odx/") and ext == "odx":
         return "odx_vehicle"
@@ -2464,6 +2478,14 @@ def run_selftest() -> int:
         assert consumer_for("global/subaru-dit-defs/LICENSE") == "subaru_dit"
         assert consumer_for("global/subaru-dit-defs/docs/guide/C01.md") is None
         assert consumer_for("stellantis/psa-re-parsed/ecu/AEE2004.full.json") == "psa_re"
+        assert consumer_for("stellantis/psa-re-parsed/diag/dids.json") == "psa_re_diag"
+        assert consumer_for("stellantis/psa-re/diag/AEE2004.full/ABS/x/dids/0021.yml") == "psa_re_importer"
+        assert consumer_for("stellantis/psa-re/diag/AEE2004.full/ABS/x/lids/80.yml") == "psa_re_importer"
+        assert consumer_for("stellantis/psa-re/diag/AEE2004.full/ABS/x/routines/0200.yml") == "psa_re_importer"
+        assert consumer_for("stellantis/psa-re/diag/AEE2004.full/ABS/x/ioctls/10_LID.yml") == "psa_re_importer"
+        assert consumer_for("global/sensei-caruspex/tools/dtc/scopes.csv") == "caruspex_tools"
+        assert consumer_for("global/sensei-caruspex/tools/dtc/unconfirmed.csv") == "caruspex_tools"
+        assert consumer_for("global/sensei-caruspex/tools/dtc/variants.csv") == "caruspex_tools"
         assert consumer_for("global/sensei-caruspex/data/ecus/bmw.csv") == "caruspex"
         assert consumer_for("ev/caruspex/nissan-ecus.csv") == "caruspex"
         assert consumer_for("global/sensei-caruspex/tools/dtc/bmw_numbers.csv") == "dtc_bulk"

@@ -15,11 +15,10 @@
  *    the layout identical on Linux.
  *  - Raw CAN frames are carried as 4-byte big-endian CAN id + payload bytes,
  *    with the payload itself holding an ISO-TP frame (PCI + data).
- *  - PassThruConnect takes ResourceStruct by value, matching the Rust FFI.
- *  - PassThruWriteMsgs takes (channel, msgs, num_msgs) exactly like the
- *    WinFns declaration in j2534.rs (classic J2534 04.04 also has a trailing
- *    Timeout argument; on x64 the extra argument is simply ignored, so the
- *    3-argument form is safe for this repo's host).
+ *  - ABI follows classic J2534-1 04.04: PassThruConnect takes
+ *    (DeviceID, ProtocolID, Flags, BaudRate, pChannelID) and
+ *    PassThruWriteMsgs / PassThruReadMsgs take a trailing Timeout argument,
+ *    matching the WinFns declarations in j2534.rs.
  *  - On Windows exports use __declspec(dllexport) with the x64 C calling
  *    convention (Rust's extern "system" equals the x64 C convention). On
  *    Linux the same functions are plain symbols for a direct host harness.
@@ -138,12 +137,6 @@ _Static_assert(sizeof(PassthruMsg) == 4152u,
                "PASSTHRU_MSG must be 24 header bytes + 4128 data bytes");
 #endif
 typedef char mock_passthru_msg_size_check[(sizeof(PassthruMsg) == 4152u) ? 1 : -1];
-
-typedef struct {
-    uint32_t connector;
-    uint32_t num_resources;
-    uint32_t *resources;
-} ResourceStruct;
 
 /* ------------------------------------------------------------------------- */
 /* Internal mock state                                                       */
@@ -820,7 +813,7 @@ static int32_t mock_close(uint32_t device_id) {
 
 static int32_t mock_connect(uint32_t device_id, uint32_t protocol_id,
                             uint32_t flags, uint32_t baud,
-                            ResourceStruct resources, uint32_t *channel_id) {
+                            uint32_t *channel_id) {
     MockDevice *dev;
     uint32_t i;
     if (channel_id == NULL) {
@@ -850,12 +843,6 @@ static int32_t mock_connect(uint32_t device_id, uint32_t protocol_id,
         mock_err_u32(baud);
         mock_err_str(" (supported: 125000, 250000, 500000, 1000000)");
         return J2534_ERR_INVALID_BAUDRATE;
-    }
-    if (resources.num_resources > 0u && resources.resources == NULL) {
-        mock_err_begin("PassThruConnect: ResourceStruct num_resources=");
-        mock_err_u32(resources.num_resources);
-        mock_err_str(" but resources pointer is NULL");
-        return J2534_ERR_NULL_PARAMETER;
     }
     for (i = 0; i < MOCK_MAX_CHANNELS; i++) {
         if (!g_channels[i].in_use) {
@@ -1221,12 +1208,10 @@ MOCK_EXPORT int32_t PassThruClose(uint32_t device_id) {
 
 MOCK_EXPORT int32_t PassThruConnect(uint32_t device_id, uint32_t protocol_id,
                                     uint32_t flags, uint32_t baud,
-                                    ResourceStruct resources,
                                     uint32_t *channel_id) {
     int32_t status;
     mock_lock();
-    status = mock_connect(device_id, protocol_id, flags, baud, resources,
-                          channel_id);
+    status = mock_connect(device_id, protocol_id, flags, baud, channel_id);
     mock_unlock();
     return status;
 }
@@ -1256,8 +1241,10 @@ MOCK_EXPORT int32_t PassThruReadMsgs(uint32_t channel_id, PassthruMsg *msgs,
 
 MOCK_EXPORT int32_t PassThruWriteMsgs(uint32_t channel_id,
                                       const PassthruMsg *msgs,
-                                      uint32_t *num_msgs) {
+                                      uint32_t *num_msgs,
+                                      uint32_t timeout_ms) {
     int32_t status;
+    (void)timeout_ms;
     mock_lock();
     status = mock_write_msgs(channel_id, msgs, num_msgs);
     mock_unlock();

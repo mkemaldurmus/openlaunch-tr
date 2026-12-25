@@ -172,7 +172,9 @@ flags:\n\
   delphi <catalog_dir> summary | brand <key> | dtc <key> | wmi <code> | search-did <q> [limit]  Delphi-OBD catalogs/VIN-WMI/provenance (verified:false preserved)\n\
   dtc-bulk <data_global_dir> summary | lookup <code> [brand] | search <q> [limit] | bmw-numbers [code]  bulk DTC index (lucasveneno/caruspex/wal33d) + BMW six-hex catalog\n\
   caruspex <data_root> summary | search <q> [limit] | family <family> | addr <req> <resp>  Caruspex ECU CSV catalog (family/kind/CAN ids, read-only)\n\
+  caruspex-tools <data_root> summary | lookup <family> <code> | search <q> [limit]  Caruspex scopes/unconfirmed/variants CSV tables\n\
   psa-re <root> summary | platform <name> | node <name> | model <name> | part <part>  PSA-RE generated ECU metadata catalog (Apache-2.0)\n\
+  psa-re-diag <root> summary | lookup <category> <code> | search <q> [limit]  PSA-RE DID/LID/routine/ioctl catalog (Apache-2.0)\n\
   subaru-dit <root> summary | profile <q> | param <q> [limit] | pid <hex> | dtc <code> | dbc <q> [limit] | signal <q> [limit]  Subaru DIT logger/DBC corpus (GPL-3.0, read-only)\n\
   wican <profiles_json> summary | search <q> [limit] | eval <profile> <expr> <hex_bytes>  WiCAN vehicle profiles + expression evaluator\n\
   pypsadiag <dir> summary | dtc [filter] [limit] | ecus [filter] [limit] | tr-search <q> [limit] | metadata [filter] [limit]  PyPSADiag DTC/ECU JSON + TR translations + metadata failure/family/supplier\n\
@@ -3277,6 +3279,120 @@ fn run(parsed: &Parsed) -> Result<String> {
             };
             Ok(json::stringify(&Json::Object(vec![
                 ("command".into(), Json::String("psa-re".into())),
+                ("mode".into(), Json::String(action.to_string())),
+                ("root".into(), Json::String(root.to_string())),
+                ("result".into(), body),
+                ("vehicle_verified".into(), Json::Bool(false)),
+            ])))
+        }
+        "caruspex-tools" => {
+            let root = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing data root dir\n{USAGE}")))?;
+            let action = args.get(2).map(String::as_str).unwrap_or("summary");
+            let catalog = openlaunch_core::caruspex::load_caruspex_tools_if_present(root)?
+                .ok_or_else(|| {
+                    Error::Io(format!(
+                        "caruspex tools CSV directory not found under {root}"
+                    ))
+                })?;
+            let body = if action.eq_ignore_ascii_case("summary") {
+                catalog.summary_json()
+            } else if action.eq_ignore_ascii_case("lookup") {
+                let family = args.get(3).map(String::as_str).unwrap_or("");
+                let code = args.get(4).map(String::as_str).unwrap_or("");
+                let lookup = catalog.lookup(family, code);
+                Json::Object(vec![
+                    ("family".into(), Json::String(family.to_string())),
+                    ("code".into(), Json::String(code.to_string())),
+                    (
+                        "scopes".into(),
+                        Json::Array(lookup.scopes.iter().map(|s| s.to_json()).collect()),
+                    ),
+                    (
+                        "unconfirmed".into(),
+                        lookup.unconfirmed.map_or(Json::Null, |u| u.to_json()),
+                    ),
+                    (
+                        "variant".into(),
+                        lookup.variant.map_or(Json::Null, |v| v.to_json()),
+                    ),
+                ])
+            } else if action.eq_ignore_ascii_case("search") {
+                let query = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n: &usize| *n > 0)
+                    .unwrap_or(20);
+                let hits = catalog.search(query, limit);
+                Json::Object(vec![
+                    ("query".into(), Json::String(query.to_string())),
+                    ("count".into(), Json::Number(hits.len() as f64)),
+                    (
+                        "matches".into(),
+                        Json::Array(hits.iter().map(|h| h.to_json()).collect()),
+                    ),
+                ])
+            } else {
+                return Err(Error::Protocol(format!(
+                    "unknown caruspex-tools action '{action}' (try summary|lookup|search)\n{USAGE}"
+                )));
+            };
+            Ok(json::stringify(&Json::Object(vec![
+                ("command".into(), Json::String("caruspex-tools".into())),
+                ("mode".into(), Json::String(action.to_string())),
+                ("result".into(), body),
+                ("vehicle_verified".into(), Json::Bool(false)),
+            ])))
+        }
+        "psa-re-diag" => {
+            let root = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| Error::Protocol(format!("missing psa-re-parsed root dir\n{USAGE}")))?;
+            let action = args.get(2).map(String::as_str).unwrap_or("summary");
+            let catalog = openlaunch_core::psa_re_diag::load_psa_re_diag_if_present(root)?
+                .ok_or_else(|| Error::Io(format!("PSA-RE diag JSON not found under {root}")))?;
+            let body = if action.eq_ignore_ascii_case("summary") {
+                catalog.summary_json()
+            } else if action.eq_ignore_ascii_case("lookup") {
+                let category = args.get(3).map(String::as_str).unwrap_or("");
+                let code = args.get(4).map(String::as_str).unwrap_or("");
+                let rows = catalog.lookup(Some(category), None, None, None, Some(code), None);
+                Json::Object(vec![
+                    ("category".into(), Json::String(category.to_string())),
+                    ("code".into(), Json::String(code.to_string())),
+                    ("count".into(), Json::Number(rows.len() as f64)),
+                    (
+                        "matches".into(),
+                        Json::Array(rows.iter().map(|r| r.to_json()).collect()),
+                    ),
+                ])
+            } else if action.eq_ignore_ascii_case("search") {
+                let query = args.get(3).map(String::as_str).unwrap_or("");
+                let limit: usize = args
+                    .get(4)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n: &usize| *n > 0)
+                    .unwrap_or(20);
+                let rows = catalog.search(query, limit);
+                Json::Object(vec![
+                    ("query".into(), Json::String(query.to_string())),
+                    ("count".into(), Json::Number(rows.len() as f64)),
+                    (
+                        "matches".into(),
+                        Json::Array(rows.iter().map(|r| r.to_json()).collect()),
+                    ),
+                ])
+            } else {
+                return Err(Error::Protocol(format!(
+                    "unknown psa-re-diag action '{action}' (try summary|lookup|search)\n{USAGE}"
+                )));
+            };
+            Ok(json::stringify(&Json::Object(vec![
+                ("command".into(), Json::String("psa-re-diag".into())),
                 ("mode".into(), Json::String(action.to_string())),
                 ("root".into(), Json::String(root.to_string())),
                 ("result".into(), body),

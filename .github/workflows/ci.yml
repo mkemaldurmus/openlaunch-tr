@@ -25,6 +25,9 @@ jobs:
       - name: Test
         run: cargo test --workspace --offline --locked
 
+      - name: Compile J2534 mock DLL source (Linux syntax gate)
+        run: gcc -std=c11 -Wall -Wextra -Werror -pedantic -c tools/mock_j2534.c -o /tmp/mock_j2534.o
+
       - name: Build release (Linux)
         run: cargo build --workspace --release --offline --locked
 
