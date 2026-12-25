@@ -516,8 +516,21 @@ impl crate::auto_detect::AutoTransport for SocketCanTransport {
 ///
 /// The simulator socket does not enable `CAN_RAW_RECV_OWN_MSGS`, so responses
 /// written back to the bus are not echoed into its own receive path.
-pub fn serve_socketcan_ecu<T: Transport>(iface: &str, mut transport: T) -> Result<()> {
+pub fn serve_socketcan_ecu<T: Transport>(iface: &str, transport: T) -> Result<()> {
+    serve_socketcan_ecu_with_ready(iface, transport, || {})
+}
+
+/// Like [`serve_socketcan_ecu`], but invokes `on_ready` only after the raw
+/// SocketCAN socket is bound, so callers can safely log readiness before the
+/// receive loop starts (frames sent after the callback are queued by the
+/// kernel and not lost).
+pub fn serve_socketcan_ecu_with_ready<T: Transport, F: FnOnce()>(
+    iface: &str,
+    mut transport: T,
+    on_ready: F,
+) -> Result<()> {
     let mut bus = SocketCanTransport::open(iface)?;
+    on_ready();
     loop {
         match bus.recv()? {
             Some(frame) => {

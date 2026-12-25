@@ -2,7 +2,7 @@
 mod imp {
     use openlaunch_core::brands::by_id;
     use openlaunch_core::sim::MockTransport;
-    use openlaunch_core::socketcan::serve_socketcan_ecu;
+    use openlaunch_core::socketcan::serve_socketcan_ecu_with_ready;
 
     pub const USAGE: &str = "usage: openlaunch-can-sim [brand] [iface]\n\
   defaults: renault vcan0\n\
@@ -24,11 +24,13 @@ mod imp {
             }
         };
         let iface = args.next().unwrap_or_else(|| "vcan0".to_string());
-        println!(
-            "{{\"command\":\"serve\",\"protocol\":\"socketcan\",\"brand\":\"{}\",\"iface\":\"{}\"}}",
-            brand.id, iface
-        );
-        if let Err(e) = serve_socketcan_ecu(&iface, MockTransport::new(brand)) {
+        let brand_id = brand.id.to_string();
+        let iface_log = iface.clone();
+        if let Err(e) = serve_socketcan_ecu_with_ready(&iface, MockTransport::new(brand), || {
+            println!(
+                "{{\"command\":\"serve\",\"protocol\":\"socketcan\",\"brand\":\"{brand_id}\",\"iface\":\"{iface_log}\"}}"
+            );
+        }) {
             eprintln!("openlaunch-can-sim: {e}");
             std::process::exit(1);
         }

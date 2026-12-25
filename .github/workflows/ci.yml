@@ -714,11 +714,22 @@ jobs:
       - name: Verify openlaunch-can-sim is Linux-only (Windows)
         shell: pwsh
         run: |
-          # cmd.exe captures the intentional stderr diagnostic without tripping
-          # PowerShell's native-stderr error handling on the expected exit code 2.
-          $canOut = & cmd.exe /d /c ".\target\release\openlaunch-can-sim.exe renault vcan0 2>&1"
-          $canRc = $LASTEXITCODE
-          $canText = ($canOut | Out-String)
+          # Capture stdout/stderr/exit code via ProcessStartInfo so the
+          # intentional non-zero exit + stderr diagnostic never trips
+          # PowerShell native-command error handling.
+          $psi = [System.Diagnostics.ProcessStartInfo]::new()
+          $psi.FileName = (Resolve-Path ".\target\release\openlaunch-can-sim.exe").Path
+          $psi.Arguments = "renault vcan0"
+          $psi.UseShellExecute = $false
+          $psi.RedirectStandardOutput = $true
+          $psi.RedirectStandardError = $true
+          $psi.CreateNoWindow = $true
+          $proc = [System.Diagnostics.Process]::Start($psi)
+          $canErr = $proc.StandardError.ReadToEnd()
+          $canOut = $proc.StandardOutput.ReadToEnd()
+          $proc.WaitForExit()
+          $canRc = $proc.ExitCode
+          $canText = $canOut + $canErr
           Write-Host $canText
           if ($canRc -ne 2) { throw "openlaunch-can-sim.exe should exit 2 on Windows, got $canRc" }
           if ($canText -notmatch "SocketCAN is only available on Linux") { throw "missing Linux-only diagnostic" }
