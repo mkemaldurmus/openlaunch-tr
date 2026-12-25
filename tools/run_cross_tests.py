@@ -8,6 +8,9 @@ CAN logs. No vehicle, no network downloads, no hardware.
 
 Usage (from any directory):
   data/test_tools/.venv/bin/python tools/run_cross_tests.py
+  python3 tools/run_cross_tests.py --suite multibrand-elm
+  python3 tools/run_cross_tests.py --suite elm327-emulator-tcp,doip-cli-simulator
+  python3 tools/run_cross_tests.py --list-suites
 
 Coverage:
   * 10 brands via openlaunch-sim (read-vin + obd-status, no dacia alias)
@@ -28,12 +31,14 @@ Coverage:
     explicit SKIP lines with reasons when unavailable
 
 The script writes a JSON report to data/test_tools/last_cross_test_report.json
-(gitignored data/; override with OPENLAUNCH_CROSS_REPORT) and exits nonzero
-if any check FAILs. Temporary artifacts live under /tmp/opencode and are
-removed on exit.
+(gitignored data/; override with OPENLAUNCH_CROSS_REPORT or --report) and
+exits nonzero if any check FAILs. With no --suite argument all suites run in
+the default order; --suite is repeatable and accepts comma-separated names.
+Temporary artifacts live under /tmp/opencode and are removed on exit.
 """
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
 import logging
@@ -238,9 +243,13 @@ def parse_json_output(out: str) -> tuple[dict[str, Any] | None, str]:
 # ---------------------------------------------------------------------------
 # Build stage (offline, current worktree, own target dir)
 # ---------------------------------------------------------------------------
-def ensure_binaries() -> bool:
+def ensure_binaries(required: list[Path] | None = None) -> bool:
     suite = "Build"
-    required = [CLI, SIM, DOIP_SIM, CAN_SIM]
+    if required is None:
+        required = [CLI, SIM, DOIP_SIM, CAN_SIM]
+    if not required:
+        record(suite, "binaries-ready", True, "no release binaries required for selected suite(s)")
+        return True
     sources: list[Path] = []
     for base in (ROOT / "Cargo.toml", ROOT / "Cargo.lock"):
         if base.exists():
@@ -276,7 +285,16 @@ def ensure_binaries() -> bool:
         env["CARGO_NET_OFFLINE"] = "true"
         cargo_dir = str(Path(cargo).parent)
         env["PATH"] = cargo_dir + os.pathsep + env.get("PATH", "")
+        bin_names: list[str] = []
+        for path in required:
+            name = path.name
+            if EXE and name.endswith(EXE):
+                name = name[: -len(EXE)]
+            if name not in bin_names:
+                bin_names.append(name)
         cmd = [cargo, "build", "--release", "--offline", "--locked", "-p", "openlaunch-cli"]
+        for name in bin_names:
+            cmd.extend(["--bin", name])
         print(f"[build] {' '.join(cmd)} (CARGO_TARGET_DIR={env['CARGO_TARGET_DIR']})")
         t0 = time.monotonic()
         try:
@@ -1772,17 +1790,150 @@ exit 0
             record(suite, "can-utils-canplayer", False, "timeout (30s)")
 
 # ---------------------------------------------------------------------------
-# Main
+# Suite selection, report paths and CLI
 # ---------------------------------------------------------------------------
-def default_report_path() -> Path:
+BINARIES: dict[str, Path] = {
+    "cli": CLI,
+    "sim": SIM,
+    "doip-sim": DOIP_SIM,
+    "can-sim": CAN_SIM,
+}
+
+SUITES: dict[str, dict[str, Any]] = {
+    "multibrand-elm": {
+        "description": "10 built-in brands via openlaunch-sim + openlaunch-cli ELM TCP (no data/ or venv)",
+        "binaries": ("cli", "sim"),
+        "run": lambda td, _launcher: suite_multibrand_elm_tcp(td),
+    },
+    "elm327-emulator-tcp": {
+        "description": "Ircama/ELM327-emulator TCP scenarios (needs Python elm package/venv)",
+        "binaries": ("cli",),
+        "run": suite_elm327_emulator_tcp,
+    },
+    "elm327-emulator-pty": {
+        "description": "Ircama/ELM327-emulator PTY scenarios (Unix; needs Python elm package/venv)",
+        "binaries": ("cli",),
+        "run": suite_elm327_emulator_pty,
+    },
+    "doip-cross-client": {
+        "description": "doipclient 1.3.0 -> openlaunch-doip-sim loopback (needs Python doipclient)",
+        "binaries": ("doip-sim",),
+        "run": lambda td, _launcher: suite_doip_cross_client(td),
+    },
+    "doip-cli-simulator": {
+        "description": "openlaunch-cli --doip -> data/test_tools doip-simulator libraries",
+        "binaries": ("cli",),
+        "run": lambda td, _launcher: suite_doip_cli_to_simulator(td),
+    },
+    "realtrace-replay": {
+        "description": "tools/replay_ecu.py on recorded logs in data/ (needs data/ traces)",
+        "binaries": (),
+        "run": lambda td, _launcher: suite_replay(td),
+    },
+    "optional-tools": {
+        "description": "Optional external tools (needs data/ and/or PATH; missing tools SKIP)",
+        "binaries": ("cli", "doip-sim", "can-sim"),
+        "run": lambda td, _launcher: suite_optional_tools(td),
+    },
+}
+
+SUITE_ORDER = [
+    "multibrand-elm",
+    "elm327-emulator-tcp",
+    "elm327-emulator-pty",
+    "doip-cross-client",
+    "doip-cli-simulator",
+    "realtrace-replay",
+    "optional-tools",
+]
+
+
+def required_binaries(selected: list[str]) -> list[Path]:
+    needed = {name for suite in selected for name in SUITES[suite]["binaries"]}
+    return [BINARIES[name] for name in BINARIES if name in needed]
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="OpenLaunch TR independent cross-test pipeline (WP11).",
+        epilog=(
+            "Available suites: "
+            + ", ".join(SUITE_ORDER)
+            + ". With no --suite argument all suites run in the default order."
+        ),
+    )
+    parser.add_argument(
+        "--suite",
+        action="append",
+        default=[],
+        metavar="NAME[,NAME...]",
+        help="run only the named suite(s); repeatable and/or comma-separated (e.g. --suite multibrand-elm)",
+    )
+    parser.add_argument(
+        "--report",
+        metavar="PATH",
+        default=None,
+        help=(
+            "write the JSON report to PATH (default: data/test_tools/last_cross_test_report.json; "
+            "OPENLAUNCH_CROSS_REPORT env overrides)"
+        ),
+    )
+    parser.add_argument(
+        "--list-suites",
+        action="store_true",
+        help="list available suite names and exit",
+    )
+    return parser
+
+
+def select_suites(
+    raw_values: list[str], parser: argparse.ArgumentParser | None = None
+) -> list[str]:
+    if not raw_values:
+        return list(SUITE_ORDER)
+    requested: set[str] = set()
+    for raw in raw_values:
+        for part in raw.split(","):
+            name = part.strip()
+            if not name:
+                message = "empty suite name in --suite"
+                if parser is not None:
+                    parser.error(message)
+                raise ValueError(message)
+            if name == "all":
+                requested.update(SUITE_ORDER)
+                continue
+            if name not in SUITES:
+                message = f"unknown suite '{name}' (available: {', '.join(SUITE_ORDER)})"
+                if parser is not None:
+                    parser.error(message)
+                raise ValueError(message)
+            requested.add(name)
+    return [name for name in SUITE_ORDER if name in requested]
+
+
+def print_suites() -> None:
+    for name in SUITE_ORDER:
+        spec = SUITES[name]
+        bins = ", ".join(spec["binaries"]) or "none"
+        print(f"{name:<22} binaries={bins:<22} {spec['description']}")
+
+
+def resolve_report_path(cli_report: str | None = None) -> Path:
     override = os.environ.get("OPENLAUNCH_CROSS_REPORT")
     if override:
         return Path(override)
+    if cli_report:
+        return Path(cli_report)
     candidate = DATA / "test_tools" / "last_cross_test_report.json"
     if candidate.parent.exists():
         return candidate
     base = Path("/tmp/opencode") if Path("/tmp/opencode").is_dir() else Path(tempfile.gettempdir())
     return base / "last_cross_test_report.json"
+
+
+def default_report_path() -> Path:
+    return resolve_report_path(None)
 
 
 def print_summary(passed: int, failed: int, skipped: int, report_path: Path) -> None:
@@ -1803,52 +1954,11 @@ def print_summary(passed: int, failed: int, skipped: int, report_path: Path) -> 
             print(f"  - {r['suite']} :: {r['name']} — {r['detail']}")
 
 
-def main() -> int:
-    print("=== OpenLaunch TR Independent Cross-Test Pipeline (WP11) ===")
-    print(f"repo={ROOT} python={PYTHON}")
-    if not ensure_binaries():
-        report_path = default_report_path()
-        report_path.parent.mkdir(parents=True, exist_ok=True)
-        passed = sum(1 for r in RESULTS if r["status"] == "PASS")
-        failed = sum(1 for r in RESULTS if r["status"] == "FAIL")
-        skipped = sum(1 for r in RESULTS if r["status"] == "SKIP")
-        report_path.write_text(
-            json.dumps(
-                {
-                    "passed": passed,
-                    "failed": failed,
-                    "skipped": skipped,
-                    "total": passed + failed + skipped,
-                    "results": RESULTS,
-                },
-                indent=2,
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-        print_summary(passed, failed, skipped, report_path)
-        return 1
-
-    with tempfile.TemporaryDirectory(prefix="openlaunch_cross_", dir=TMP_BASE) as td_raw:
-        td = Path(td_raw)
-        launcher = td / "elm_launcher.py"
-        launcher.write_text(ELM_LAUNCHER, encoding="utf-8")
-        try:
-            suite_multibrand_elm_tcp(td)
-            suite_elm327_emulator_tcp(td, launcher)
-            suite_elm327_emulator_pty(td, launcher)
-            suite_doip_cross_client(td)
-            suite_doip_cli_to_simulator(td)
-            suite_replay(td)
-            suite_optional_tools(td)
-        finally:
-            pass
-
+def write_report(report_path: Path) -> tuple[int, int, int]:
+    report_path.parent.mkdir(parents=True, exist_ok=True)
     passed = sum(1 for r in RESULTS if r["status"] == "PASS")
     failed = sum(1 for r in RESULTS if r["status"] == "FAIL")
     skipped = sum(1 for r in RESULTS if r["status"] == "SKIP")
-    report_path = default_report_path()
-    report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(
         json.dumps(
             {
@@ -1864,6 +1974,32 @@ def main() -> int:
         encoding="utf-8",
     )
     print_summary(passed, failed, skipped, report_path)
+    return passed, failed, skipped
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.list_suites:
+        print_suites()
+        return 0
+    selected = select_suites(args.suite, parser)
+    report_path = resolve_report_path(args.report)
+
+    print("=== OpenLaunch TR Independent Cross-Test Pipeline (WP11) ===")
+    print(f"repo={ROOT} python={PYTHON}")
+    if not ensure_binaries(required_binaries(selected)):
+        _, failed, _ = write_report(report_path)
+        return 0 if failed == 0 else 1
+
+    with tempfile.TemporaryDirectory(prefix="openlaunch_cross_", dir=TMP_BASE) as td_raw:
+        td = Path(td_raw)
+        launcher = td / "elm_launcher.py"
+        launcher.write_text(ELM_LAUNCHER, encoding="utf-8")
+        for suite_name in selected:
+            SUITES[suite_name]["run"](td, launcher)
+
+    _, failed, _ = write_report(report_path)
     return 0 if failed == 0 else 1
 
 

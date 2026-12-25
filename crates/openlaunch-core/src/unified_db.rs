@@ -1942,5 +1942,91 @@ mod tests {
             .expect_err("directory path must fail");
         assert!(matches!(dir_err, Error::Io(_) | Error::Protocol(_)));
     }
+
+    #[test]
+    fn unified_mini_fixture_opens_without_data_dir() {
+        let fixture = std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/unified_mini.sqlite"
+        ));
+        assert!(fixture.is_file(), "missing fixture {}", fixture.display());
+        let db = UnifiedDb::open_read_only(fixture).expect("open mini fixture");
+
+        let stats = db.stats().expect("mini fixture stats");
+        assert!(stats.total_rows > 0);
+        assert_eq!(stats.vehicle_verified_nonzero, 0);
+        assert!(stats.all_vehicle_verified_false);
+        assert_eq!(stats.tables.len(), BASE_TABLES.len());
+        for stat in &stats.tables {
+            assert_eq!(stat.vehicle_verified_nonzero, 0, "table {}", stat.table);
+        }
+        let raw = json::parse(&db.stats_json()).expect("stats_json valid");
+        assert_eq!(
+            raw.get("total_rows").and_then(Json::as_f64),
+            Some(stats.total_rows as f64)
+        );
+
+        let hits = db.search_fts("P0100", 10).expect("mini fixture FTS P0100");
+        assert!(hits
+            .iter()
+            .any(|hit| hit.kind == "dtcs" && hit.identifier == "P0100"));
+        assert!(hits.iter().all(|hit| !hit.vehicle_verified));
+        let airflow = db
+            .search_fts("air flow", 10)
+            .expect("mini fixture FTS air flow");
+        assert!(!airflow.is_empty());
+        assert!(airflow.iter().all(|hit| !hit.vehicle_verified));
+
+        let dtcs = db
+            .lookup_dtc("P0100", Some("renault"))
+            .expect("mini fixture lookup_dtc");
+        assert_eq!(dtcs.len(), 1);
+        let dtc = &dtcs[0];
+        assert_eq!(dtc.brand, "renault");
+        assert_eq!(
+            dtc.title.as_deref(),
+            Some("Mass or Volume Air Flow Sensor A Circuit")
+        );
+        assert!(dtc
+            .description
+            .as_deref()
+            .is_some_and(|text| text.to_ascii_lowercase().contains("air flow")));
+        assert_eq!(dtc.confidence, "imported_unverified");
+        assert!(!dtc.vehicle_verified);
+        assert!(!dtc.source.is_empty());
+
+        let wmi = db
+            .wmi_lookup("VF112345678901234")
+            .expect("mini fixture wmi_lookup")
+            .expect("VF1 WMI row");
+        assert_eq!(wmi.code, "VF1");
+        assert_eq!(wmi.name.as_deref(), Some("Renault"));
+        assert!(!wmi.vehicle_verified);
+
+        let summary = db.vehicle_summary("renault").expect("mini fixture summary");
+        assert_eq!(summary.brand, "renault");
+        assert_eq!(summary.ecu_count, 1);
+        assert_eq!(summary.dtc_count, 1);
+        assert_eq!(summary.did_count, 1);
+        assert_eq!(summary.proxi_count, 0);
+        assert_eq!(summary.routine_count, 0);
+        assert_eq!(summary.top_ecus.len(), 1);
+        assert_eq!(summary.top_ecus[0].name, "EMS_VF1");
+        assert_eq!(summary.sample_ecus.len(), 1);
+        assert_eq!(summary.sample_dtcs.len(), 1);
+        assert_eq!(summary.sample_dids.len(), 1);
+        assert!(summary.sample_proxi.is_empty());
+        assert!(!summary.vehicle_verified);
+        for hit in summary
+            .sample_ecus
+            .iter()
+            .chain(&summary.sample_dtcs)
+            .chain(&summary.sample_dids)
+        {
+            assert_eq!(hit.brand, "renault");
+            assert!(!hit.vehicle_verified);
+            assert!(!hit.source.is_empty());
+        }
+    }
 }
 
