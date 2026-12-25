@@ -1790,6 +1790,257 @@ exit 0
             record(suite, "can-utils-canplayer", False, "timeout (30s)")
 
 # ---------------------------------------------------------------------------
+# Suite G: Wire-level RealReadOnly/RealClearDtc/RealWrite safety gate
+# ---------------------------------------------------------------------------
+def _capture_payloads(capture: Path) -> list[bytes]:
+    """Extract ISO-TP first-frame payloads from `candump -L` output."""
+    payloads: list[bytes] = []
+    if not capture.is_file():
+        return payloads
+    for line in capture.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line or "#" not in line:
+            continue
+        try:
+            frame = line.split()[-1]
+            _, data_hex = frame.split("#", 1)
+            if data_hex.startswith("#"):
+                data_hex = data_hex[1:]
+            data_hex = "".join(c for c in data_hex if c in "0123456789abcdefABCDEF")
+            if len(data_hex) < 2 or len(data_hex) % 2:
+                continue
+            data = bytes.fromhex(data_hex)
+        except ValueError:
+            continue
+        if not data:
+            continue
+        b0 = data[0]
+        if b0 & 0xF0 == 0:
+            n = b0 & 0x0F
+            if 0 < n <= 7 and len(data) >= 1 + n:
+                payloads.append(data[1:1 + n])
+        elif b0 & 0xF0 == 0x10 and len(data) >= 3:
+            payloads.append(data[2:])
+    return payloads
+
+
+def _forbidden_payload(payload: bytes) -> bool:
+    if not payload:
+        return False
+    svc = payload[0]
+    if svc in {0x2E, 0x14, 0x31, 0x27, 0x2F, 0x11, 0x28, 0x85}:
+        return True
+    if svc == 0x10 and len(payload) >= 2 and payload[1] == 0x02:
+        return True
+    return False
+
+
+def suite_real_write_gate(td: Path) -> None:
+    suite = "RealWrite-Gate"
+    if not _unshare_vcan_available():
+        skip(suite, "real-write-gate", "unshare -Urn/vcan unavailable")
+        return
+    candump = _find_optional_tool("candump", DATA / "test_tools" / "can-utils" / "candump")
+    if not candump:
+        skip(suite, "real-write-gate", "candump not available (PATH or data/test_tools/can-utils)")
+        return
+    cli = shlex.quote(str(CLI))
+    can_sim = shlex.quote(str(CAN_SIM))
+    candump_q = shlex.quote(str(candump))
+    td_q = shlex.quote(str(td))
+
+    def run_phase(stem: str, body: str) -> tuple[int, str, str, float]:
+        return _run_in_vcan(td, stem, body, timeout=45.0)
+
+    # Phase 1: allowed read commands succeed; forbidden commands blocked with
+    # zero forbidden service frames on the captured CAN bus.
+    cap1 = td / "gate_cap.log"
+    rc1_file = td / "gate_rc.txt"
+    body1 = f"""
+TD={td_q}
+{can_sim} renault vcan0 >"$TD/gate_sim.log" 2>&1 &
+SIM=$!
+sleep 0.4
+{candump_q} -L vcan0 >"$TD/gate_cap.log" 2>"$TD/gate_dump.err" &
+DUMP=$!
+sleep 0.25
+run_cli() {{
+  name="$1"; shift
+  {cli} "$@" >"$TD/$name.out" 2>"$TD/$name.err"
+  echo "$name=$?" >>"$TD/gate_rc.txt"
+}}
+run_cli read_vin --mode real read-vin renault 0 --can vcan0
+run_cli read_did --mode real read-did renault 0 F190 --can vcan0
+run_cli obd_status --mode real obd-status renault --can vcan0
+run_cli read_dtc --mode real read-dtc renault 0 --can vcan0
+run_cli raw_tp --mode real raw renault 0 3E00 --can vcan0
+run_cli session03 --mode real session renault 0 03 --can vcan0
+run_cli blk_write --mode real write-did renault 0 F199 00112233445566778899AABBCCDDEEFF --can vcan0
+run_cli blk_clear --mode real clear-dtc renault 0 --can vcan0
+run_cli blk_obdclear --mode real obd-clear-dtc renault --can vcan0
+run_cli blk_raw2e --mode real raw renault 0 2EF1990011 --can vcan0
+run_cli blk_raw31 --mode real raw renault 0 3101FF00 --can vcan0
+run_cli blk_session02 --mode real session renault 0 02 --can vcan0
+run_cli blk_control --mode real control-dtc renault 0 on --can vcan0
+run_cli blk_reset --mode real ecu-reset renault 0 --can vcan0
+run_cli blk_raw27 --mode real raw renault 0 2701 --can vcan0
+sleep 0.3
+kill $DUMP $SIM 2>/dev/null || true
+wait $DUMP 2>/dev/null || true
+wait $SIM 2>/dev/null || true
+exit 0
+"""
+    try:
+        rc, out, err, ms = run_phase("gate_phase1", body1)
+    except subprocess.TimeoutExpired:
+        record(suite, "readonly-gate", False, "timeout (45s)")
+        return
+    rcs: dict[str, int] = {}
+    if rc1_file.is_file():
+        for line in rc1_file.read_text(encoding="utf-8", errors="replace").splitlines():
+            if "=" in line:
+                name, val = line.split("=", 1)
+                try:
+                    rcs[name] = int(val.strip())
+                except ValueError:
+                    pass
+    allowed = ["read_vin", "read_did", "obd_status", "read_dtc", "raw_tp", "session03"]
+    blocked = [
+        "blk_write", "blk_clear", "blk_obdclear", "blk_raw2e", "blk_raw31",
+        "blk_session02", "blk_control", "blk_reset", "blk_raw27",
+    ]
+    allowed_ok = all(rcs.get(name) == 0 for name in allowed)
+    blocked_ok = all(name in rcs and rcs[name] != 0 for name in blocked)
+    payloads = _capture_payloads(cap1)
+    forbidden = [p.hex() for p in payloads if _forbidden_payload(p)]
+    has_22 = any(p and p[0] == 0x22 for p in payloads)
+    has_10_03 = any(len(p) >= 2 and p[0] == 0x10 and p[1] == 0x03 for p in payloads)
+    has_3e = any(p and p[0] == 0x3E for p in payloads)
+    allowed_detail = "allowed rcs: " + ", ".join(
+        f"{n}={rcs.get(n)}" for n in allowed
+    )
+    record(
+        suite,
+        "readonly-allowed-commands",
+        allowed_ok,
+        allowed_detail if allowed_ok else err_detail(rc, out, err) + f" rcs={rcs}",
+        ms,
+    )
+    record(
+        suite,
+        "readonly-forbidden-blocked",
+        blocked_ok,
+        f"blocked {len(blocked)}/{len(blocked)} write/control/clear commands" if blocked_ok else f"rcs={rcs}",
+        ms,
+    )
+    record(
+        suite,
+        "readonly-wire-zero-forbidden-tx",
+        not forbidden,
+        "zero forbidden service frames in capture" if not forbidden else f"leaked frames: {forbidden[:5]}",
+        0.0,
+    )
+    record(
+        suite,
+        "readonly-wire-allowed-tx-present",
+        has_22 and has_10_03 and has_3e,
+        f"captured allowed frames: 0x22={has_22} 0x10/03={has_10_03} 0x3E={has_3e}",
+        0.0,
+    )
+
+    # Phase 2: RealClearDtc positive control (0x14 + pre-clear JSON backup).
+    bk_clear = td / "gate_clear_backup"
+    cap2 = td / "gate_cap_clear.log"
+    body2 = f"""
+TD={td_q}
+{can_sim} renault vcan0 >"$TD/gate_sim2.log" 2>&1 &
+SIM=$!
+sleep 0.4
+{candump_q} -L vcan0 >"$TD/gate_cap_clear.log" 2>"$TD/gate_dump2.err" &
+DUMP=$!
+sleep 0.25
+{cli} --mode real --allow-clear-dtc --backup-dir {shlex.quote(str(bk_clear))} clear-dtc renault 0 --can vcan0 >"$TD/clear_allow.out" 2>"$TD/clear_allow.err"
+echo "clear_allow=$?" >"$TD/clear_rc.txt"
+sleep 0.3
+kill $DUMP $SIM 2>/dev/null || true
+wait $DUMP 2>/dev/null || true
+wait $SIM 2>/dev/null || true
+exit 0
+"""
+    try:
+        rc, out, err, ms = run_phase("gate_phase2", body2)
+    except subprocess.TimeoutExpired:
+        record(suite, "clear-positive-backup-and-0x14", False, "timeout (45s)")
+    else:
+        clear_rc = -1
+        if (td / "clear_rc.txt").is_file():
+            try:
+                clear_rc = int((td / "clear_rc.txt").read_text().strip().split("=", 1)[1])
+            except Exception:
+                pass
+        backups = sorted(bk_clear.glob("*.json")) if bk_clear.is_dir() else []
+        out2 = (td / "clear_allow.out").read_text(encoding="utf-8", errors="replace") if (td / "clear_allow.out").is_file() else ""
+        cap2_payloads = _capture_payloads(cap2)
+        has_14 = any(p and p[0] == 0x14 for p in cap2_payloads)
+        other_forbidden = [p.hex() for p in cap2_payloads if _forbidden_payload(p) and not (p and p[0] == 0x14)]
+        ok = (
+            clear_rc == 0
+            and "cleared" in out2
+            and len(backups) >= 1
+            and has_14
+            and not other_forbidden
+        )
+        detail = f"rc={clear_rc} backups={len(backups)} has_0x14={has_14} other_forbidden={len(other_forbidden)}" if ok else err_detail(rc, out, err) + f" clear_rc={clear_rc} backups={len(backups)} payloads={[p.hex() for p in cap2_payloads[:12]]}"
+        record(suite, "clear-positive-backup-and-0x14", ok, detail, ms)
+
+    # Phase 3: RealWrite preflight blocks before any 0x2E write/backup.
+    bk_write = td / "gate_write_backup"
+    cap3 = td / "gate_cap_write.log"
+    body3 = f"""
+TD={td_q}
+{can_sim} renault vcan0 >"$TD/gate_sim3.log" 2>&1 &
+SIM=$!
+sleep 0.4
+{candump_q} -L vcan0 >"$TD/gate_cap_write.log" 2>"$TD/gate_dump3.err" &
+DUMP=$!
+sleep 0.25
+{cli} --mode real --allow-write --backup-dir {shlex.quote(str(bk_write))} write-did renault 0 F199 00112233445566778899AABBCCDDEEFF --can vcan0 >"$TD/write_allow.out" 2>"$TD/write_allow.err"
+echo "write_allow=$?" >"$TD/write_rc.txt"
+sleep 0.3
+kill $DUMP $SIM 2>/dev/null || true
+wait $DUMP 2>/dev/null || true
+wait $SIM 2>/dev/null || true
+exit 0
+"""
+    try:
+        rc, out, err, ms = run_phase("gate_phase3", body3)
+    except subprocess.TimeoutExpired:
+        record(suite, "write-preflight-blocked-no-0x2e", False, "timeout (45s)")
+    else:
+        write_rc = -1
+        if (td / "write_rc.txt").is_file():
+            try:
+                write_rc = int((td / "write_rc.txt").read_text().strip().split("=", 1)[1])
+            except Exception:
+                pass
+        out3 = (td / "write_allow.out").read_text(encoding="utf-8", errors="replace") if (td / "write_allow.out").is_file() else ""
+        err3 = (td / "write_allow.err").read_text(encoding="utf-8", errors="replace") if (td / "write_allow.err").is_file() else ""
+        cap3_payloads = _capture_payloads(cap3)
+        leaked_2e = [p.hex() for p in cap3_payloads if p and p[0] == 0x2E]
+        backups_w = list(bk_write.glob("*.json")) if bk_write.is_dir() else []
+        msg = out3 + err3
+        blocked_preflight = "preflight refused" in msg or "blocked" in msg.lower()
+        ok = write_rc != 0 and blocked_preflight and not leaked_2e and not backups_w
+        record(
+            suite,
+            "write-preflight-blocked-no-0x2e",
+            ok,
+            f"rc={write_rc} backups={len(backups_w)} 0x2E_frames={len(leaked_2e)} msg={msg[:180]}",
+            ms,
+        )
+
+
+# ---------------------------------------------------------------------------
 # Suite selection, report paths and CLI
 # ---------------------------------------------------------------------------
 BINARIES: dict[str, Path] = {
@@ -1835,6 +2086,11 @@ SUITES: dict[str, dict[str, Any]] = {
         "binaries": ("cli", "doip-sim", "can-sim"),
         "run": lambda td, _launcher: suite_optional_tools(td),
     },
+    "real-write-gate": {
+        "description": "Wire-level RealReadOnly/RealClearDtc/RealWrite safety gate over vcan0",
+        "binaries": ("cli", "can-sim"),
+        "run": lambda td, _launcher: suite_real_write_gate(td),
+    },
 }
 
 SUITE_ORDER = [
@@ -1845,6 +2101,7 @@ SUITE_ORDER = [
     "doip-cli-simulator",
     "realtrace-replay",
     "optional-tools",
+    "real-write-gate",
 ]
 
 

@@ -1255,6 +1255,237 @@ pub fn load_archive_text_index(pipeline_dir: &str) -> Result<ArchiveTextIndex> {
     ArchiveTextIndex::load_dir(&archive_dir)
 }
 
+/// One public OEM owner's manual entry (`turkey_public_manuals.json`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurkeyManualEntry {
+    pub id: String,
+    pub brand: String,
+    pub model: String,
+    pub language: String,
+    pub title: String,
+    pub url: String,
+    pub landing: String,
+    pub sha256: String,
+    pub bytes: usize,
+    pub pages: Option<u32>,
+    pub chars: usize,
+    pub ocr_used: bool,
+    pub ocr_pages: usize,
+    pub provenance: Provenance,
+}
+
+impl TurkeyManualEntry {
+    fn matches(&self, filter: &str) -> bool {
+        token_search(
+            filter,
+            &format!(
+                "{} {} {} {} {} {}",
+                self.id, self.brand, self.model, self.language, self.title, self.url
+            ),
+        )
+    }
+
+    pub fn to_json(&self) -> Json {
+        json_with_provenance(
+            &self.provenance,
+            vec![
+                ("id", jstr(&self.id)),
+                ("brand", jstr(&self.brand)),
+                ("model", jstr(&self.model)),
+                ("language", jstr(&self.language)),
+                ("title", jstr(&self.title)),
+                ("url", jstr(&self.url)),
+                ("landing", jstr(&self.landing)),
+                ("sha256", jstr(&self.sha256)),
+                ("bytes", jnum(self.bytes)),
+                (
+                    "pages",
+                    match self.pages {
+                        Some(p) => jnum(p as usize),
+                        None => Json::Null,
+                    },
+                ),
+                ("chars", jnum(self.chars)),
+                ("ocr_used", Json::Bool(self.ocr_used)),
+                ("ocr_pages", jnum(self.ocr_pages)),
+            ],
+        )
+    }
+}
+
+/// Local index of public Turkey-market OEM owner's manuals downloaded by
+/// `tools/manuals_fetch.py` (PDFs/text stay gitignored under `data/`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurkeyPublicManuals {
+    pub manuals: Vec<TurkeyManualEntry>,
+    pub blocked_sources: Vec<String>,
+    pub errors: Vec<String>,
+    pub provenance: Provenance,
+}
+
+impl TurkeyPublicManuals {
+    pub fn parse_json(input: &str, source: &str) -> Result<Self> {
+        if source.trim().is_empty() {
+            return Err(Error::Protocol("turkey_public: source path must not be empty".into()));
+        }
+        let root = json::parse(input).map_err(|e| path_context(e, "turkey_public"))?;
+        let _ = root.as_object().ok_or_else(|| {
+            Error::Protocol("turkey_public: expected JSON object".into())
+        })?;
+        let items = root
+            .get("manuals")
+            .and_then(Json::as_array)
+            .ok_or_else(|| Error::Protocol("turkey_public: expected 'manuals' array".into()))?;
+        let mut manuals = Vec::with_capacity(items.len());
+        for (index, item) in items.iter().enumerate() {
+            let ctx = format!("turkey_public.manuals[{index}]");
+            let id = require_str_field(item, "id", &ctx)?.to_string();
+            if id.trim().is_empty() {
+                return Err(Error::Protocol(format!("{ctx}: empty id")));
+            }
+            let brand = require_str_field(item, "brand", &ctx)?.to_string();
+            let model = require_str_field(item, "model", &ctx)?.to_string();
+            let language = require_str_field(item, "language", &ctx)?.to_string();
+            let title = require_str_field(item, "title", &ctx)?.to_string();
+            let url = require_str_field(item, "url", &ctx)?.to_string();
+            if !url.starts_with("http://") && !url.starts_with("https://") {
+                return Err(Error::Protocol(format!("{ctx}: invalid url `{url}`")));
+            }
+            let landing = item
+                .get("landing")
+                .and_then(Json::as_str)
+                .unwrap_or("")
+                .to_string();
+            let sha256 = item
+                .get("sha256")
+                .and_then(Json::as_str)
+                .unwrap_or("")
+                .to_string();
+            let bytes = item.get("bytes").and_then(Json::as_u32).unwrap_or(0) as usize;
+            let pages = item.get("pages").and_then(Json::as_u32);
+            let chars = item.get("chars").and_then(Json::as_u32).unwrap_or(0) as usize;
+            let ocr_used = matches!(item.get("ocr_used"), Some(Json::Bool(true)));
+            let ocr_pages = item.get("ocr_pages").and_then(Json::as_u32).unwrap_or(0) as usize;
+            let license = item
+                .get("license")
+                .and_then(Json::as_str)
+                .unwrap_or(LICENSE_UNSPECIFIED);
+            let mut provenance = Provenance::new(
+                format!("{source}#{id}"),
+                Confidence::OemManual,
+            );
+            if !license.trim().is_empty() {
+                provenance = provenance.with_license(license);
+            }
+            manuals.push(TurkeyManualEntry {
+                id,
+                brand,
+                model,
+                language,
+                title,
+                url,
+                landing,
+                sha256,
+                bytes,
+                pages,
+                chars,
+                ocr_used,
+                ocr_pages,
+                provenance,
+            });
+        }
+        let mut blocked_sources = Vec::new();
+        if let Some(items) = root.get("blocked_sources").and_then(Json::as_array) {
+            for item in items {
+                if let Some(text) = item.as_str() {
+                    blocked_sources.push(text.to_string());
+                } else if let Some(obj) = item.as_object() {
+                    let brand = obj
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case("brand"))
+                        .and_then(|(_, v)| v.as_str())
+                        .unwrap_or("");
+                    let reason = obj
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case("reason"))
+                        .and_then(|(_, v)| v.as_str())
+                        .unwrap_or("");
+                    blocked_sources.push(format!("{brand}: {reason}"));
+                }
+            }
+        }
+        let errors = root
+            .get("errors")
+            .and_then(Json::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Json::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(TurkeyPublicManuals {
+            manuals,
+            blocked_sources,
+            errors,
+            provenance: Provenance::new(source, Confidence::OemManual),
+        })
+    }
+
+    pub fn load(path: &str) -> Result<Self> {
+        let text = read_text(Path::new(path))?;
+        Self::parse_json(&text, path).map_err(|e| path_context(e, path))
+    }
+
+    pub fn search(&self, filter: &str) -> Vec<&TurkeyManualEntry> {
+        self.manuals
+            .iter()
+            .filter(|entry| entry.matches(filter))
+            .collect()
+    }
+
+    pub fn lookup(&self, id: &str) -> Option<&TurkeyManualEntry> {
+        self.manuals
+            .iter()
+            .find(|entry| entry.id.eq_ignore_ascii_case(id.trim()))
+    }
+
+    pub fn filter_json(&self, filter: Option<&str>) -> Json {
+        let filter_text = filter.map(str::trim).unwrap_or("");
+        let matched = self.search(filter_text);
+        let entries = Json::Array(matched.iter().map(|entry| entry.to_json()).collect());
+        json_with_provenance(
+            &self.provenance,
+            vec![
+                (
+                    "filter",
+                    if filter_text.is_empty() {
+                        Json::Null
+                    } else {
+                        jstr(filter_text)
+                    },
+                ),
+                ("manual_count", jnum(self.manuals.len())),
+                ("matched_count", jnum(matched.len())),
+                (
+                    "blocked_sources",
+                    Json::Array(self.blocked_sources.iter().map(|s| jstr(s)).collect()),
+                ),
+                (
+                    "errors",
+                    Json::Array(self.errors.iter().map(|s| jstr(s)).collect()),
+                ),
+                ("manuals", entries),
+            ],
+        )
+    }
+
+    pub fn to_json(&self) -> Json {
+        self.filter_json(None)
+    }
+}
+
 /// Complete manuals knowledge base for `<pipeline_dir>` (normally
 /// `data/staged/manuals_pipeline`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1265,6 +1496,9 @@ pub struct ManualsKb {
     pub reports: DiagReportsIndex,
     pub ssp: SspCatalog,
     pub archive_texts: ArchiveTextIndex,
+    /// Optional public Turkey-market OEM manuals manifest; absent in minimal
+    /// synthetic fixtures and clean checkouts without local `data/`.
+    pub turkey_public: Option<TurkeyPublicManuals>,
     pub provenance: Provenance,
 }
 
@@ -1282,6 +1516,12 @@ pub fn load_manuals_kb(pipeline_dir: &str) -> Result<ManualsKb> {
     let reports = DiagReportsIndex::load(&reports_path.to_string_lossy())?;
     let ssp = SspCatalog::load(&ssp_path.to_string_lossy())?;
     let archive_texts = load_archive_text_index(pipeline_dir)?;
+    let turkey_path = parsed_dir.join("turkey_public_manuals.json");
+    let turkey_public = if turkey_path.is_file() {
+        Some(TurkeyPublicManuals::load(&turkey_path.to_string_lossy())?)
+    } else {
+        None
+    };
     let root_string = root.to_string_lossy().into_owned();
     let provenance = Provenance::new(root_string.clone(), Confidence::ImportedUnverified);
 
@@ -1292,6 +1532,7 @@ pub fn load_manuals_kb(pipeline_dir: &str) -> Result<ManualsKb> {
         reports,
         ssp,
         archive_texts,
+        turkey_public,
         provenance,
     })
 }
@@ -1381,6 +1622,13 @@ impl ManualsKb {
                 ("diag_reports", reports_summary),
                 ("ssp_catalog", ssp_summary),
                 ("archive_text", self.archive_texts.to_json()),
+                (
+                    "turkey_public",
+                    match &self.turkey_public {
+                        Some(turkey) => turkey.to_json(),
+                        None => Json::Null,
+                    },
+                ),
             ],
         )
     }
@@ -1406,6 +1654,20 @@ impl ManualsKb {
 
     pub fn archive_texts_json(&self) -> Json {
         self.archive_texts.to_json()
+    }
+
+    pub fn turkey_public_json(&self, filter: Option<&str>) -> Json {
+        match &self.turkey_public {
+            Some(turkey) => turkey.filter_json(filter),
+            None => json_with_provenance(
+                &self.provenance,
+                vec![
+                    ("manual_count", jnum(0)),
+                    ("matched_count", jnum(0)),
+                    ("manuals", Json::Array(Vec::new())),
+                ],
+            ),
+        }
     }
 }
 
@@ -1478,6 +1740,66 @@ mod tests {
             Json::Array(items) => items.iter().map(count_vehicle_verified_true).sum(),
             _ => 0,
         }
+    }
+
+    #[test]
+    fn real_turkey_public_manuals_lookup_and_summary() {
+        let Some(kb) = real_kb() else { return; };
+        let Some(turkey) = &kb.turkey_public else { return; };
+        assert_eq!(turkey.manuals.len(), 9);
+        assert_eq!(turkey.blocked_sources.len(), 2);
+        assert!(turkey.errors.is_empty());
+        assert!(turkey.manuals.iter().all(|entry| {
+            !entry.provenance.vehicle_verified
+                && entry.provenance.confidence == Confidence::OemManual
+                && entry.bytes > 1_000_000
+                && entry.pages.is_some_and(|pages| pages > 100)
+                && entry.chars > 100_000
+                && entry.sha256.len() == 64
+                && entry.url.starts_with("http")
+        }));
+        let togg = turkey.lookup("togg_t10x_tr").expect("Togg T10X TR manual");
+        assert!(togg.title.contains("T10X"));
+        assert!(togg.url.contains("togg.cloud"));
+        assert_eq!(togg.language, "tr");
+        let clio = turkey.lookup("renault_clio_tr").expect("Clio TR manual");
+        assert!(clio.brand == "Renault" && clio.model.contains("Clio"));
+        assert_eq!(turkey.search("Duster").len(), 1);
+        assert_eq!(turkey.search("Togg").len(), 2);
+        assert_eq!(turkey.search("fiat tipo").len(), 2);
+        assert!(turkey.search("no-such-manual").is_empty());
+
+        let filtered = parse_json_str(&kb.turkey_public_json(Some("Clio")));
+        assert_eq!(filtered.get("matched_count").and_then(Json::as_u32), Some(1));
+        assert_eq!(filtered.get("manual_count").and_then(Json::as_u32), Some(9));
+        assert_provenance_fields(&filtered, "oem_manual");
+        let items = filtered.get("manuals").and_then(Json::as_array).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].get("id").and_then(Json::as_str), Some("renault_clio_tr"));
+        assert_eq!(items[0].get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(count_vehicle_verified_true(&filtered), 0);
+        let summary = parse_json_str(&kb.summary_json());
+        assert_eq!(
+            summary
+                .get("turkey_public")
+                .and_then(|v| v.get("manual_count"))
+                .and_then(Json::as_u32),
+            Some(9)
+        );
+    }
+
+    #[test]
+    fn turkey_public_missing_file_is_optional_and_parse_errors_are_clear() {
+        let err = TurkeyPublicManuals::parse_json("[]", "x.json").unwrap_err();
+        assert!(err.to_string().contains("expected JSON object"), "{err}");
+        let err = TurkeyPublicManuals::parse_json("{}", "x.json").unwrap_err();
+        assert!(err.to_string().contains("manuals"), "{err}");
+        let err = TurkeyPublicManuals::parse_json(
+            r#"{"manuals":[{"id":"x","brand":"B","model":"M","language":"tr","title":"T","url":"ftp://bad"}]}"#,
+            "x.json",
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("invalid url"), "{err}");
     }
 
     // ---- Real Fiat EDC16C39 data -----------------------------------------

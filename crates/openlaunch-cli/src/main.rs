@@ -178,7 +178,7 @@ flags:\n\
   community-sheets <data_dir> gmlan [filter] | fiesta [filter] | nissan [filter] | pids <brand> [filter]  GMLAN/Ford/Nissan sheets + Elantra/GR Yaris/VW PID loaders\n\
   fiat-tr <dir> summary | pids [filter] | proxi [byte] | ducato | marelli [filter]  Fiat TR 29-bit UDS PIDs/PROXI bytes/Ducato CAN/Marelli catalog (vehicle_verified:false)\n\
   seedkey-db <dir> summary | lookup <ecu> | psa-keys [filter] | beemuu [filter]  UnlockECU db + PSA keys + Beemuu BMW signal/DTC reference index\n\
-  manuals-kb <dir> summary | edc16 [code] | pq25 [filter] | reports [filter] | ssp [filter]  Fiat EDC16C39 / VAG PQ25 coding / diag reports / SSP manuals KB\n\
+  manuals-kb <dir> summary | edc16 [code] | pq25 [filter] | reports [filter] | ssp [filter] | turkey-public [filter]  Fiat EDC16C39 / VAG PQ25 coding / diag reports / SSP / public TR manuals KB\n\
   mqb-extra <dir> summary | mdf [filter] [limit] | j533 [code]  VAG MQB MDF_VW XML + J533 DTC catalog + KW1281 reference inventory\n\
   unified <sqlite_path> stats | search <q> [limit] | dtc <code> [brand] | vehicle <brand> | proxi [byte] | routines [brand] | seedkey <ecu> | wmi <vin>  read-only unified SQLite/FTS5 queries\n\
   ports                                              list detected serial/USB diagnostic ports with VID/PID\n\
@@ -3763,9 +3763,10 @@ fn run(parsed: &Parsed) -> Result<String> {
                 "pq25" => kb.pq25_json(arg),
                 "reports" => kb.reports_json(arg),
                 "ssp" => kb.ssp_json(arg),
+                "turkey-public" | "turkey" => kb.turkey_public_json(arg),
                 other => {
                     return Err(Error::Protocol(format!(
-                        "unknown manuals-kb mode '{other}' (try summary|edc16|pq25|reports|ssp)\n{USAGE}"
+                        "unknown manuals-kb mode '{other}' (try summary|edc16|pq25|reports|ssp|turkey-public)\n{USAGE}"
                     )))
                 }
             };
