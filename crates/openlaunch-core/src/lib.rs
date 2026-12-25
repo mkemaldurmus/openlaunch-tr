@@ -75,6 +75,7 @@ pub mod sim;
 #[cfg(target_os = "linux")]
 pub mod socketcan;
 pub mod subaru_dit;
+pub mod tp20;
 pub mod transport;
 pub mod uds;
 pub mod unified_db;
