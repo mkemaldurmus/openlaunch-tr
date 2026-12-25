@@ -36,6 +36,7 @@ pub mod kline_hal;
 pub mod lbl;
 pub mod macro_runner;
 pub mod manuals_kb;
+pub mod model_slice;
 pub mod mqb_kw1281_extra;
 pub mod seedkey;
 pub mod seedkey_db;
