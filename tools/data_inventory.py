@@ -18,8 +18,8 @@ Definitions (also emitted in the JSON output):
   counted as skipped.
 * ok: successfully read files minus files with a remaining parse error.
 * repaired: files whose strict parse failed but a safe, documented repair
-  (JSON comments/trailing commas, XML declaration/control-byte cleanup) made
-  the parse succeed.
+  (JSON comments/trailing commas, XML declaration/control-byte cleanup or
+  missing-whitespace between adjacent XML attributes) made the parse succeed.
 * fallback: text files decoded through cp1252 or latin-1 after strict UTF-8
   failed (encoding fallback, not a failure).
 * parse_errors: files still failing the format parse after repair attempts.
@@ -80,6 +80,7 @@ DTC_RE = re.compile(
 )
 XML_DECL_RE = re.compile(r"^\s*<\?xml[^>]*\?>", re.DOTALL)
 XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+XML_ATTR_GAP_RE = re.compile(r'"(?=[A-Za-z_][A-Za-z0-9_.:-]*\s*=)')
 
 ASSET_EXTS = {
     "png", "jpg", "jpeg", "gif", "bmp", "webp", "ico", "tif", "tiff", "svg",
@@ -218,8 +219,10 @@ LEDGER_DEFINITIONS = {
                 "of scope for this pass; exact path groups are listed below.",
     "quarantined": "Parse error remaining after repair, malformed archive, or "
                    "unreadable/skipped file. Listed with reason below.",
-    "reference": "Documentation, license/notice files, Markdown, and vendored "
-                 "reference source code (read as text only, not runtime data).",
+    "reference": "Documentation, license/notice files, Markdown, vendored "
+                 "reference source, and non-runtime duplicates/UI/i18n/mock/"
+                 "template artifacts that are read as text only (not runtime "
+                 "diagnostic dictionaries).",
     "parsed": "Structured file decoded and structurally parsed/formatted "
               "(JSON/JSONL/CSV/TSV/XML/YAML/DBC/LBL/SQLite read-only) and not "
               "linked or deferred.",
@@ -230,7 +233,8 @@ LEDGER_DEFINITIONS = {
 }
 LEDGER_LABEL_RULES = (
     "precedence: quarantined (parse/archive error or unreadable) > binary "
-    "(repo_metadata/venv/asset/archive/log/binary) > linked (consumer_for "
+    "(repo_metadata/venv/asset/archive/log/binary) > reference (known "
+    "non-runtime duplicates/UI/i18n/mock/templates) > linked (consumer_for "
     "match) > deferred (unlinked DTC/ECU candidate, structured/text/source, "
     "not doc/Markdown, not fixture) > reference (doc name, Markdown, or "
     "source category) > parsed (structured category) > read (remaining "
@@ -326,8 +330,53 @@ def path_category_format_mode(rel: str):
     return "sniff", fmt, "sniff"
 
 
+def is_non_runtime_reference(rel: str) -> bool:
+    """Duplicates, i18n/mock fixtures, UI resources and logs misdetected as
+    diagnostic candidate data.
+
+    These are deliberately *not* wired into runtime loaders (duplicate data,
+    UI XML, templates or non-dictionary logs); the ledger labels them
+    ``reference``/``binary`` instead of ``deferred``/unlinked candidates.
+    """
+    low = rel.lower()
+    if low == "global/wal33d-dtc-database/data/dtc_codes.db":
+        return True
+    if low.startswith((
+        "global/automotive9-dtc-codes/",
+        "global/lucasveneno-dtc/data/raw/",
+        "global/wal33d-dtc-database/android/",
+        "global/mytrile-obd-dtc/",
+        "global/pyobd/",
+        "global/todrobbins-dtcdb/",
+        "global/sensei-caruspex/translations/",
+        "global/sensei-caruspex/app/src/api/mock/",
+        "ford/caruspex/translations/",
+        "gm/caruspex/translations/",
+        "staged/seedkey_and_routines/beemuu/templates/",
+        "ev/dalathegreat-ev-canlogs/fisker/cleardtc-001.txt",
+        "global/provrb-obdium/backend/dtc_log.json",
+        "stellantis/fiat_tr/blackflag-ecu/data/",
+        "bmw/ediabaslib/bmwdeepobd/resources/layout/",
+        "bmw/ediabaslib/bmwdeepobd/resources/menu/",
+        "bmw/bmw-advanced-tools/app/ediabas/",
+        "bmw/bmw-unified-db/external/generic-dtc/",
+    )):
+        return True
+    # Non-Spring CanZE+ assets are byte-duplicates of data/renault/canze;
+    # only Spring is loaded by renault_wp9.
+    if low.startswith("renault/canze-plus/") and not low.startswith(
+        "renault/canze-plus/app/src/main/assets/spring/"
+    ):
+        return True
+    # ZoeWeb _Ecus.csv copies are not counted by oem_ev::scan_zoeweb_assets
+    # (duplicates of the CanZE _Ecus.csv data).
+    if low.startswith("ev/zoeweb/assets/") and basename_of(low) == "_ecus.csv":
+        return True
+    return False
+
+
 def is_dtc_candidate(rel: str) -> bool:
-    if is_doc_name(rel):
+    if is_non_runtime_reference(rel) or is_doc_name(rel):
         return False
     ext = ext_of(rel)
     if ext and ext not in DIAGNOSTIC_DATA_EXTS:
@@ -341,7 +390,7 @@ def is_dtc_candidate(rel: str) -> bool:
 
 
 def is_ecu_candidate(rel: str) -> bool:
-    if is_doc_name(rel):
+    if is_non_runtime_reference(rel) or is_doc_name(rel):
         return False
     ext = ext_of(rel)
     if ext in ECU_BINARY_EXTS:
@@ -475,6 +524,55 @@ def consumer_for(rel: str):
         return "mqb_kw1281_extra"
     if low.startswith("staged/seedkey_and_routines/vag-kw1281test/"):
         return "mqb_kw1281_extra"
+    # Stellantis Arduino markdown parsers + Messer config bundle.
+    if (
+        low.startswith("stellantis/arduino-psa-diag/dtc/")
+        or low.startswith("stellantis/arduino-psa-diag/actuators/")
+    ) and ext == "md":
+        return "oem_stellantis/arduino-psa-diag"
+    if low.startswith("stellantis/stellantis-config-messer/") and ext == "json":
+        return "oem_stellantis/messer"
+    # Iternio EV profiles and ZoeWeb asset tables loaded by oem_ev.
+    if low.startswith("ev/iternio-ev-obd-pids/") and ext == "json":
+        return "oem_ev/iternio"
+    if (
+        low.startswith("ev/zoeweb/assets/")
+        and ext == "csv"
+        and basename_of(low).endswith(("_dtcs.csv", "_fields.csv", "_tests.csv"))
+    ):
+        return "oem_ev/zoeweb"
+    # UnlockECU db.json + Security/*.cs provider index + beemuu loader.
+    if low in {
+        "staged/seedkey_and_routines/unlock-ecu/unlockecu/db.json",
+        "staged/seedkey_and_routines/beemuu/src/js/signal_index.json",
+        "staged/seedkey_and_routines/beemuu/research/bmw_diag_dim01_dtcs.md",
+    }:
+        return "seedkey_db"
+    if low.startswith("staged/seedkey_and_routines/unlock-ecu/unlockecu/unlockecu/security/"):
+        return "seedkey_db"
+    # VW-Flash CSV corpus loaded by oem_vag::load_vag_flash.
+    if low.startswith("vag/vw-flash/") and basename_of(low) in {
+        "box_codes.csv",
+        "dtcs.csv",
+        "parameters_22.csv",
+    }:
+        return "oem_vag/vw-flash"
+    # Renault WP9: Spring CanZE+ assets, R5 files, K9K PIDs and DF/P map.
+    if low.startswith("renault/canze-plus/app/src/main/assets/spring/") and ext == "csv":
+        return "renault_wp9"
+    if low == "renault/renault_df_dtc_pcode_leverandco.json":
+        return "renault_wp9"
+    if low.startswith("renault/renault-5-e-tech-obd/data/") and ext in {"csv", "json"}:
+        return "renault_wp9"
+    if low.startswith("renault/k9k-pids/") and ext == "csv":
+        return "renault_wp9"
+    # Legacy CanZE vehicle CSVs loaded by oem_renault::parse_canze_dir/canze_dtc_lookup.
+    if (
+        low.startswith("renault/canze/")
+        and ext == "csv"
+        and basename_of(low).endswith(("_dtcs.csv", "_ecus.csv", "_fields.csv", "_frames.csv"))
+    ):
+        return "oem_renault/canze"
     return None
 
 
@@ -660,8 +758,24 @@ def parse_xml_text(text: str):
             try:
                 ET.fromstring(repaired)
                 return "xml_control_chars", None
-            except (ET.ParseError, ValueError) as second:
-                return None, f"xml: {_short_err(second)}"
+            except (ET.ParseError, ValueError):
+                pass
+        # Recover adjacent attributes missing whitespace (e.g.
+        # `<Request Name="x"RequestID="21"/>` → `<Request Name="x" RequestID="21"/>`).
+        repaired_gap = XML_ATTR_GAP_RE.sub('" ', base)
+        if repaired_gap != base:
+            try:
+                ET.fromstring(repaired_gap)
+                return "xml_attr_whitespace", None
+            except (ET.ParseError, ValueError):
+                pass
+        if repaired_gap != base and repaired != base:
+            combined = XML_ATTR_GAP_RE.sub('" ', repaired)
+            try:
+                ET.fromstring(combined)
+                return "xml_attr_whitespace_control_chars", None
+            except (ET.ParseError, ValueError):
+                pass
         return None, f"xml: {_short_err(first)}"
 
 
@@ -728,6 +842,8 @@ def assign_ledger_label(rel, cat, ext, parse_error, archive_error, consumer, is_
         return "quarantined"
     if cat in {"repo_metadata", "venv", "asset", "archive", "log", "binary"}:
         return "binary"
+    if is_non_runtime_reference(rel):
+        return "reference"
     if consumer:
         return "linked"
     rel_parts = rel.split("/")
@@ -1831,7 +1947,8 @@ def render_report(inv: dict) -> str:
     lines.append("")
     lines.append("Repair policy: JSON/JSONL files are retried after stripping BOM, `//` / `/* */` "
                  "comments and trailing commas outside strings; XML is retried after removing the "
-                 "XML declaration for string parsing and stripping illegal control bytes. "
+                 "XML declaration for string parsing, stripping illegal control bytes, and inserting "
+                 "whitespace between adjacent attributes missing a separator. "
                  "Remaining failures are reported below; fixture-flagged entries stay in the error "
                  "list. Malformed archives are listed separately.")
     lines.append("")
@@ -2279,6 +2396,25 @@ def run_selftest() -> int:
             assert inv3["ledger"]["labels"]["quarantined"]["files"] >= 1
         finally:
             os.chmod(unreadable, 0o600)
+
+        # XML attribute-whitespace repair (e.g. missing space between `Name="x"` and `ID="1"`).
+        gap_kind, gap_err = parse_xml_text(
+            '<root><Request Name="Fuel"RequestID="0D" Scale1="1.0" /></root>'
+        )
+        assert gap_err is None and gap_kind == "xml_attr_whitespace", (gap_kind, gap_err)
+
+        # Consumer mapping + non-runtime reference classification smoke.
+        assert consumer_for("stellantis/arduino-psa-diag/dtc/AAS.md") == "oem_stellantis/arduino-psa-diag"
+        assert consumer_for("ev/iternio-ev-obd-pids/ford.json") == "oem_ev/iternio"
+        assert consumer_for("staged/seedkey_and_routines/unlock-ecu/UnlockECU/db.json") == "seedkey_db"
+        assert consumer_for("vag/vw-flash/data/dtcs.csv") == "oem_vag/vw-flash"
+        assert consumer_for("renault/canze/ZOE/LBC_Dtcs.csv") == "oem_renault/canze"
+        assert consumer_for("ev/zoeweb/assets/ZOE/LBC_Dtcs.csv") == "oem_ev/zoeweb"
+        assert consumer_for("renault/canze-plus/app/src/main/assets/Spring/LBC_Dtcs.csv") == "renault_wp9"
+        assert consumer_for("renault/renault-5-e-tech-obd/data/ecus.csv") == "renault_wp9"
+        assert is_non_runtime_reference("global/automotive9-dtc-codes/BMW.json")
+        assert not is_dtc_candidate("global/automotive9-dtc-codes/BMW.json")
+        assert is_non_runtime_reference("global/lucasveneno-dtc/data/raw/batches/x.json")
 
         # Report renderer smoke.
         report = render_report(inv)
