@@ -6,7 +6,6 @@ use openlaunch_core::adapter_doctor::{
 use openlaunch_core::auto_detect::{auto_detect_vin, AutoPhase, AutoTransport};
 use openlaunch_core::backup_guard::{self, BackupMeta, BackupRecord};
 use openlaunch_core::clear_backup::{write_clear_backup, DtcClearEntry};
-use openlaunch_core::session_log::{LoggingTransport, SessionLogPaths};
 use openlaunch_core::brands::{by_id, BrandProfile, EcuProfile, BRANDS};
 use openlaunch_core::ddt4all::{Ddt4allDb, Ddt4allProject};
 use openlaunch_core::doip::DoipTransport;
@@ -16,7 +15,8 @@ use openlaunch_core::dtc::{
 };
 use openlaunch_core::elm327::{CanBus, Elm327Stream, Elm327Transport};
 use openlaunch_core::functions::{self as functions, FunctionAction};
-use openlaunch_core::health::{build_health_report_full, render_html_report};
+use openlaunch_core::health::{build_health_report_full_with_selection, render_html_report};
+use openlaunch_core::imported_ids::{self, IdOverrides, ResolvedIds};
 use openlaunch_core::json::{self, Json};
 use openlaunch_core::macro_runner::{run_macro, Macro, MacroRun};
 use openlaunch_core::obd::{
@@ -24,7 +24,12 @@ use openlaunch_core::obd::{
 };
 use openlaunch_core::oem::{OemCatalog, OemGroup, OemProject, OemSearchKind};
 use openlaunch_core::serial;
+use openlaunch_core::session_log::{
+    default_session_dir, list_sessions, read_session_frames, LoggingTransport,
+    SessionFrame, SessionLogPaths,
+};
 use openlaunch_core::signals::{self as signals, BitSignalDef, SignalDef};
+use std::path::{Path, PathBuf};
 use openlaunch_core::unified_db::UnifiedDb;
 use openlaunch_core::sim::{
     routine_name, routine_status_name, sim_key_for_seed, MockTransport, SESSION_EXTENDED,
@@ -35,9 +40,16 @@ use openlaunch_core::transport::{Error, Frame, Result, SafetyMode, Transport};
 use openlaunch_core::vin::{brand_for_manufacturer, decode_vin, identify_vehicle};
 use openlaunch_core::uds::{autoscan, scan_dids, sweep, UdsClient, STANDARD_SWEEP_RANGES};
 
-const USAGE: &str = "usage: openlaunch-cli <command> [args] [--mode sim|real] [--allow-clear-dtc] [--allow-write] [--elm addr | --can iface]\n\
+/// Version banner printed by `--version` / `-V`.
+fn version_string() -> String {
+    format!("openlaunch-cli {}", env!("CARGO_PKG_VERSION"))
+}
+
+const USAGE: &str = "usage: openlaunch-cli <command> [args] [--mode sim|real] [--allow-clear-dtc] [--allow-write] [--elm addr | --can iface | --kline port]\n\
 commands:\n\
   brands\n\
+  status                                             read-only env/data/db/ports self-check JSON (alias: selfcheck)\n\
+  sessions [list|show <stem|file>|replay <stem|file> [limit]]  inspect recorded session logs (read-only)\n\
   repl                                               interactive terminal (stdin lines as commands; exit/quit to leave)\n\
   web [host:port]                                    HTTP GUI server + read-only MCP at POST /mcp (default 127.0.0.1:8080)\n\
   decode-vin <vin>                                   decode a VIN and match its brand pack (WMI)\n\
@@ -109,11 +121,16 @@ flags:\n\
   --mode sim|real        sim = full write tests, real = RealReadOnly (0x10 01/03 sessions allowed, 0x10 02 blocked)\n\
   --allow-clear-dtc      RealClearDtc: only DTC clear allowed (0x14/04/KWP1281 05) + mandatory pre-clear JSON backup\n\
   --allow-write          RealWrite: explicit writes + backup guard + >=11.8 V and 0 RPM (KOEO) preflight\n\
-  --session-dir <dir>    real-session black box dir for <date>_<vin>.jsonl/.candump (default sessions)\n\
+  --session-dir <dir>    real-session black box dir for <date>_<vin>.jsonl/.candump (default: $OPENLAUNCH_SESSION_DIR or per-user data dir; legacy ./sessions read fallback)\n\
   --no-session-log       disable automatic real-session logging (tests/diagnostics only)\n\
   --elm host:port        ELM327/STN ASCII over TCP (e.g. openlaunch-sim)\n\
   --elm /dev/ttyUSB0     ELM327/STN serial port (Unix; append @baud to override 115200)\n\
+  --kline <port>         K-Line serial port for kwp-* / kwp1281-* commands (10400 baud real adapter)\n\
   --baud <n>             default serial baud rate (115200)\n\
+  --request-id <hex>     override CAN request id for imported definitions/live (<= 0x1FFFFFFF)\n\
+  --response-id <hex>    override CAN response id (pair with --request-id; a different request id never reuses the definition response id; without --response-id the standard +8 heuristic applies, so pass both for nonstandard pairs)\n\
+  --ecu <name>           select brand-pack ECU by name for imported/live/health reads\n\
+  --ecu-index <n>        select brand-pack ECU by decimal index (wins over --ecu and positional)\n\
   --bus hs|ms|auto       select HS-CAN (default), Ford MS-CAN, or auto dual-bus health scan (ELM only)\n\
   --can <iface>          Linux SocketCAN raw transport (e.g. can0 or virtual vcan0)\n\
   --doip host:port       ISO 13400 DoIP over TCP (e.g. openlaunch-doip-sim)\n\
@@ -179,7 +196,8 @@ flags:\n\
   --watch-pending        poll pending DTCs (Mode 07) during obd-live/obd-log samples\n\
   --interval-ms <n>      delay between obd-live samples (default 200)\n\
   --backup-dir <dir>     read-before-write JSON backup dir for write-did/rollback (default backups)\n\
-  --unified-db <path>    override the unified SQLite DB path (default data/openlaunch_unified.sqlite)";
+  --unified-db <path>    override the unified SQLite DB path (default data/openlaunch_unified.sqlite)\n\
+  --version, -V          print the CLI version and exit 0";
 
 #[derive(Clone)]
 struct Parsed {
@@ -214,7 +232,35 @@ struct Parsed {
     no_session_log: bool,
     web_token: Option<String>,
     report_dir: String,
+    request_id: Option<u32>,
+    response_id: Option<u32>,
+    ecu_name: Option<String>,
+    ecu_index_flag: Option<usize>,
+    kline: Option<String>,
     args: Vec<String>,
+}
+
+/// Parse a CAN id override flag (`--request-id` / `--response-id`): hex with
+/// optional `0x`, within the 29-bit CAN id range.
+fn parse_hex_can_id(flag: &str, raw: &str) -> Result<u32> {
+    let trimmed = raw.trim();
+    let digits = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed);
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(Error::Protocol(format!(
+            "bad {flag} '{raw}' (expected hex CAN id, e.g. 0x7E0)"
+        )));
+    }
+    let id = u32::from_str_radix(digits, 16)
+        .map_err(|_| Error::Protocol(format!("bad {flag} '{raw}' (expected hex CAN id, e.g. 0x7E0)")))?;
+    if id > 0x1FFF_FFFF {
+        return Err(Error::Protocol(format!(
+            "bad {flag} '{raw}': CAN id must be <= 0x1FFFFFFF"
+        )));
+    }
+    Ok(id)
 }
 
 fn parse_args() -> Result<Parsed> {
@@ -248,9 +294,16 @@ fn parse_args() -> Result<Parsed> {
     let mut watch_pending = false;
     let mut backup_dir = "backups".to_string();
     let mut unified_db: Option<String> = None;
-    let mut session_dir =
-        std::env::var("OPENLAUNCH_SESSION_DIR").unwrap_or_else(|_| "sessions".to_string());
+    let mut session_dir = std::env::var("OPENLAUNCH_SESSION_DIR")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| default_session_dir().to_string_lossy().into_owned());
     let mut no_session_log = false;
+    let mut request_id: Option<u32> = None;
+    let mut response_id: Option<u32> = None;
+    let mut ecu_name: Option<String> = None;
+    let mut ecu_index_flag: Option<usize> = None;
+    let mut kline: Option<String> = None;
     let mut args = Vec::new();
     let mut it = std::env::args().skip(1).peekable();
     while let Some(a) = it.next() {
@@ -258,6 +311,39 @@ fn parse_args() -> Result<Parsed> {
             "--mode" => {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --mode".into()))?;
                 mode_arg = Some(v);
+            }
+            "--request-id" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --request-id".into()))?;
+                request_id = Some(parse_hex_can_id("--request-id", &v)?);
+            }
+            "--response-id" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --response-id".into()))?;
+                response_id = Some(parse_hex_can_id("--response-id", &v)?);
+            }
+            "--ecu" => {
+                let v = it.next().ok_or_else(|| Error::Protocol("missing value for --ecu".into()))?;
+                if v.trim().is_empty() {
+                    return Err(Error::Protocol("missing value for --ecu".into()));
+                }
+                ecu_name = Some(v);
+            }
+            "--ecu-index" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --ecu-index".into()))?;
+                let index = v.parse::<usize>().map_err(|_| {
+                    Error::Protocol(format!("bad --ecu-index '{v}' (expected decimal index)"))
+                })?;
+                ecu_index_flag = Some(index);
+            }
+            "--kline" => {
+                let v =
+                    it.next().ok_or_else(|| Error::Protocol("missing value for --kline".into()))?;
+                kline = Some(v);
             }
             "--real" => real_flag = true,
             "--allow-clear-dtc" => allow_clear_dtc = true,
@@ -429,13 +515,19 @@ fn parse_args() -> Result<Parsed> {
         can.is_some(),
         doip.is_some(),
         j2534.is_some(),
+        kline.is_some(),
     ]
     .iter()
     .filter(|b| **b)
     .count();
     if transports > 1 {
         return Err(Error::Protocol(
-            "use only one transport: --elm, --can, --doip or --j2534".into(),
+            "use only one transport: --elm, --can, --doip, --j2534 or --kline".into(),
+        ));
+    }
+    if kline.is_some() && iso9141 {
+        return Err(Error::Protocol(
+            "--kline cannot be combined with --iso9141".into(),
         ));
     }
     let explicit_sim = mode_arg.as_deref() == Some("sim");
@@ -456,11 +548,119 @@ fn parse_args() -> Result<Parsed> {
     } else {
         SafetyMode::Simulation
     };
-    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, backup_dir, unified_db, session_dir, no_session_log, web_token: None, report_dir: "reports".to_string(), args })
+    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, backup_dir, unified_db, session_dir, no_session_log, web_token: None, report_dir: "reports".to_string(), request_id, response_id, ecu_name, ecu_index_flag, kline, args })
 }
+
+/// Brand simulator bridged onto foreign CAN request/response ids.
+///
+/// Used in Simulation when an imported definition or explicit override asks
+/// for ids the brand-pack `MockTransport` does not expose (e.g. Leaf `0x79B`
+/// / `0x7BB` or `0x700` / `0x729`). Frames are remapped onto the primary
+/// pack ECU so the deterministic brand simulator still answers.
+struct MappedSimTransport {
+    inner: MockTransport,
+    request_id: u32,
+    response_id: u32,
+    inner_request_id: u32,
+    inner_response_id: u32,
+}
+
+fn expected_response_id_for(request_id: u32) -> u32 {
+    if request_id == 0x7DF {
+        0x7E8
+    } else if request_id <= 0x7F7 {
+        request_id.wrapping_add(8)
+    } else if request_id & 0xFFFF_0000 == 0x18DA_0000 {
+        let target = (request_id >> 8) & 0xFF;
+        let tester = request_id & 0xFF;
+        0x18DA_0000 | (tester << 8) | target
+    } else {
+        0x7E8
+    }
+}
+
+impl MappedSimTransport {
+    fn new(
+        brand: &'static BrandProfile,
+        request_id: u32,
+        response_id: Option<u32>,
+    ) -> Self {
+        let inner_request_id = brand
+            .ecus
+            .first()
+            .map(|ecu| ecu.request_id)
+            .unwrap_or(0x7E0);
+        let inner_response_id = brand
+            .ecus
+            .first()
+            .map(|ecu| ecu.response_id)
+            .unwrap_or(0x7E8);
+        let response_id =
+            response_id.unwrap_or_else(|| expected_response_id_for(request_id));
+        MappedSimTransport {
+            inner: MockTransport::new(brand),
+            request_id,
+            response_id,
+            inner_request_id,
+            inner_response_id,
+        }
+    }
+}
+
+impl Transport for MappedSimTransport {
+    fn send(&mut self, frame: &Frame) -> Result<()> {
+        let mut mapped = frame.clone();
+        if mapped.id == self.request_id {
+            mapped.id = self.inner_request_id;
+        }
+        self.inner.send(&mapped)
+    }
+
+    fn recv(&mut self) -> Result<Option<Frame>> {
+        Ok(self.inner.recv()?.map(|mut frame| {
+            if frame.id == self.inner_response_id {
+                frame.id = self.response_id;
+            }
+            frame
+        }))
+    }
+}
+
+/// KWP1281 line abstraction so CLI commands can use either the in-memory
+/// simulator or a real serial KKL adapter (`--kline`).
+enum Kwp1281CliLine {
+    Sim(openlaunch_core::kwp1281::Kwp1281Sim),
+    Serial(openlaunch_core::kwp1281::SerialKklLine),
+}
+
+impl openlaunch_core::kwp1281::Kwp1281Line for Kwp1281CliLine {
+    fn wake_up(&mut self, address: u8) -> Result<()> {
+        match self {
+            Kwp1281CliLine::Sim(line) => line.wake_up(address),
+            Kwp1281CliLine::Serial(line) => line.wake_up(address),
+        }
+    }
+
+    fn write_byte(&mut self, byte: u8) -> Result<()> {
+        match self {
+            Kwp1281CliLine::Sim(line) => line.write_byte(byte),
+            Kwp1281CliLine::Serial(line) => line.write_byte(byte),
+        }
+    }
+
+    fn read_byte(&mut self) -> Result<u8> {
+        match self {
+            Kwp1281CliLine::Sim(line) => line.read_byte(),
+            Kwp1281CliLine::Serial(line) => line.read_byte(),
+        }
+    }
+}
+
+const KLINE_SERIAL_TIMEOUT_MS: u64 = 800;
 
 enum CliTransport {
     Sim(MockTransport),
+    SimMapped(Box<MappedSimTransport>),
     Elm(Elm327Transport<Elm327Stream>),
     #[cfg(target_os = "linux")]
     Can(SocketCanTransport),
@@ -475,6 +675,7 @@ impl Transport for CliTransport {
     fn send(&mut self, frame: &Frame) -> Result<()> {
         match self {
             CliTransport::Sim(t) => t.send(frame),
+            CliTransport::SimMapped(t) => t.send(frame),
             CliTransport::Elm(t) => t.send(frame),
             #[cfg(target_os = "linux")]
             CliTransport::Can(t) => t.send(frame),
@@ -489,6 +690,7 @@ impl Transport for CliTransport {
     fn recv(&mut self) -> Result<Option<Frame>> {
         match self {
             CliTransport::Sim(t) => t.recv(),
+            CliTransport::SimMapped(t) => t.recv(),
             CliTransport::Elm(t) => t.recv(),
             #[cfg(target_os = "linux")]
             CliTransport::Can(t) => t.recv(),
@@ -526,7 +728,8 @@ impl AutoTransport for CliTransport {
         match self {
             CliTransport::Elm(t) => t.prepare_auto_phase(phase),
             CliTransport::Logged(t) => t.prepare_auto_phase(phase),
-            // Sim/SocketCAN/DoIP/J2534/Imported: fixed link; the probes try
+            CliTransport::Sim(_) | CliTransport::SimMapped(_) => Ok(()),
+            // SocketCAN/DoIP/J2534/Imported: fixed link; the probes try
             // the phase ids directly.
             _ => Ok(()),
         }
@@ -741,6 +944,95 @@ fn reject_imported_exec_in_real_write(parsed: &Parsed, command: &str) -> Result<
     Ok(())
 }
 
+/// Choose the brand-pack ECU for an imported command with `--ecu`,
+/// `--ecu-index` and positional fallback precedence.
+fn select_imported_ecu(
+    brand: &'static BrandProfile,
+    positional: Option<&str>,
+    parsed: &Parsed,
+) -> Result<(usize, &'static EcuProfile)> {
+    let index_override = parsed.ecu_index_flag.map(|index| index.to_string());
+    imported_ids::select_ecu(
+        brand,
+        positional,
+        parsed.ecu_name.as_deref(),
+        index_override.as_deref(),
+    )
+}
+
+/// Apply a resolved response id to the UDS client so nonstandard CAN id
+/// pairs are accepted.
+fn apply_resolved_ids<T: Transport>(client: &mut UdsClient<T>, ids: ResolvedIds) {
+    if let Some(response_id) = ids.response_id {
+        client.set_response_id(ids.request_id, response_id);
+    }
+}
+
+/// Resolve effective CAN ids for a built-in brand-pack ECU, honouring
+/// `--request-id` / `--response-id` without pairing a new request id with the
+/// old pack response id.
+fn resolve_pack_ids(ecu: &EcuProfile, parsed: &Parsed) -> ResolvedIds {
+    let overrides = IdOverrides {
+        request_id: parsed.request_id,
+        response_id: parsed.response_id,
+    };
+    let request_id = overrides.request_id.unwrap_or(ecu.request_id);
+    let response_id = if let Some(response_id) = overrides.response_id {
+        Some(response_id)
+    } else if overrides.request_id.is_none() || overrides.request_id == Some(ecu.request_id) {
+        Some(ecu.response_id)
+    } else {
+        None
+    };
+    ResolvedIds {
+        request_id,
+        response_id,
+    }
+}
+
+fn imported_overrides(parsed: &Parsed) -> IdOverrides {
+    IdOverrides {
+        request_id: parsed.request_id,
+        response_id: parsed.response_id,
+    }
+}
+
+fn has_explicit_transport(parsed: &Parsed) -> bool {
+    parsed.elm.is_some()
+        || parsed.can.is_some()
+        || parsed.doip.is_some()
+        || parsed.j2534.is_some()
+        || parsed.kline.is_some()
+}
+
+/// Open the transport and, in Simulation only, bridge the deterministic
+/// brand simulator onto foreign ids when no explicit transport or imported
+/// transport covers them.
+fn open_transport_with_ids(
+    parsed: &Parsed,
+    brand: &'static BrandProfile,
+    ids: ResolvedIds,
+) -> Result<CliTransport> {
+    let transport = open_transport(parsed, brand)?;
+    if parsed.mode == SafetyMode::Simulation
+        && !has_explicit_transport(parsed)
+        && matches!(&transport, CliTransport::Sim(_))
+    {
+        let matching = brand.ecus.iter().find(|ecu| ecu.request_id == ids.request_id);
+        let covered = matching.is_some_and(|ecu| {
+            ids.response_id.is_none_or(|response| response == ecu.response_id)
+        });
+        if !covered {
+            return Ok(CliTransport::SimMapped(Box::new(MappedSimTransport::new(
+                brand,
+                ids.request_id,
+                ids.response_id,
+            ))));
+        }
+    }
+    Ok(transport)
+}
+
 fn open_raw_transport(parsed: &Parsed, brand: &'static BrandProfile) -> Result<CliTransport> {
     if let Some(dll) = &parsed.j2534 {
         #[cfg(windows)]
@@ -781,32 +1073,54 @@ fn open_raw_transport(parsed: &Parsed, brand: &'static BrandProfile) -> Result<C
             ));
         }
     }
+    if parsed.kline.is_some() {
+        return Err(Error::Protocol(
+            "--kline is only supported with kwp-* and kwp1281-* commands".into(),
+        ));
+    }
+    // Explicit ELM wins over the Simulation `--ecu-file` shortcut.
+    if let Some(raw) = &parsed.elm {
+        let (addr, baud) = split_elm_addr(raw, parsed.baud)?;
+        let mut elm = Elm327Transport::connect(&addr, baud)?;
+        if parsed.bus == CanBus::MsCan {
+            elm.set_can_bus(CanBus::MsCan)?;
+        }
+        return Ok(CliTransport::Elm(elm));
+    }
     // Imported-simulator: --ecu-file in sim mode without a real
     // transport answers from the imported ddt4all definitions.
     if parsed.mode == SafetyMode::Simulation {
         if let Some(path) = &parsed.ecu_file {
             let input = std::fs::read_to_string(path)
                 .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
-            if let LoadedImported::Ddt4all(db) = load_imported(&input)? {
+            if let LoadedImported::Ddt4all(mut db) = load_imported(&input)? {
+                let fallback = select_imported_ecu(brand, None, parsed)
+                    .map(|(_, ecu)| ecu.request_id)
+                    .unwrap_or(0x7E0);
+                let ids =
+                    imported_ids::resolve_ddt4all(&db.meta, fallback, &imported_overrides(parsed));
+                if ids.response_id.is_none()
+                    && db.meta.recv_id.is_some()
+                    && Some(ids.request_id) != db.meta.send_id
+                {
+                    // A request-id override with no response override must
+                    // not reuse the definition's old response id; let the
+                    // transport answer on the standard +8 heuristic instead.
+                    db.meta.recv_id = None;
+                }
                 return Ok(CliTransport::Imported(Box::new(
-                    openlaunch_core::ddt4all_ecu::ImportedTransport::new(db),
+                    openlaunch_core::ddt4all_ecu::ImportedTransport::with_ids(
+                        db,
+                        Some(ids.request_id),
+                        ids.response_id,
+                    ),
                 )));
             }
-            // OBDb files keep the built-in simulator transport; their
-            // signals are read through it via live-obdb/health.
+            // OBDb/ODX files keep the built-in simulator transport; their
+            // signals are read through it via live-obdb/live-odx/health.
         }
     }
-    match &parsed.elm {
-        Some(raw) => {
-            let (addr, baud) = split_elm_addr(raw, parsed.baud)?;
-            let mut elm = Elm327Transport::connect(&addr, baud)?;
-            if parsed.bus == CanBus::MsCan {
-                elm.set_can_bus(CanBus::MsCan)?;
-            }
-            Ok(CliTransport::Elm(elm))
-        }
-        None => Ok(CliTransport::Sim(MockTransport::new(brand))),
-    }
+    Ok(CliTransport::Sim(MockTransport::new(brand)))
 }
 
 fn session_iface_label(parsed: &Parsed) -> String {
@@ -2019,12 +2333,521 @@ fn run_doctor_cmd(parsed: &Parsed, args: &[String]) -> Result<String> {
     ])))
 }
 
+fn path_json(path: Option<&Path>) -> Json {
+    match path {
+        Some(path) => Json::String(path.to_string_lossy().into_owned()),
+        None => Json::Null,
+    }
+}
+
+fn status_command(parsed: &Parsed) -> Result<String> {
+    let cwd = std::env::current_dir()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let data_dir = Path::new("data");
+    let db_path = unified_db_path(parsed).unwrap_or_else(|| {
+        std::env::var_os("OPENLAUNCH_UNIFIED_DB")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("data/openlaunch_unified.sqlite"))
+    });
+    let db_exists = db_path.is_file();
+    let mut db_size = 0u64;
+    let mut db_rows: Option<u64> = None;
+    let mut db_error: Option<String> = None;
+    if db_exists {
+        match std::fs::metadata(&db_path) {
+            Ok(meta) => db_size = meta.len(),
+            Err(err) => db_error = Some(format!("stat {}: {err}", db_path.display())),
+        }
+        if db_error.is_none() {
+            match UnifiedDb::open_read_only(&db_path) {
+                Ok(db) => match db.stats() {
+                    Ok(stats) => db_rows = Some(stats.total_rows),
+                    Err(err) => db_error = Some(err.to_string()),
+                },
+                Err(err) => db_error = Some(err.to_string()),
+            }
+        }
+    }
+    let sessions_path = Path::new(&parsed.session_dir);
+    let backups_path = Path::new(&parsed.backup_dir);
+    let reports_path = Path::new(&parsed.report_dir);
+    let backups_count = backup_guard::list_backups(backups_path)
+        .map(|backups| backups.len())
+        .unwrap_or(0);
+    let (ports_count, likely_diagnostic, ports_error) =
+        match serial::list_diagnostic_ports() {
+            Ok(ports) => {
+                let likely = ports
+                    .iter()
+                    .filter(|port| port.is_likely_diagnostic())
+                    .count();
+                (ports.len(), likely, None)
+            }
+            Err(err) => (0, 0, Some(err.to_string())),
+        };
+    Ok(json::stringify(&Json::Object(vec![
+        ("command".into(), Json::String("status".into())),
+        (
+            "version".into(),
+            Json::String(env!("CARGO_PKG_VERSION").into()),
+        ),
+        ("vehicle_verified".into(), Json::Bool(false)),
+        ("cwd".into(), Json::String(cwd)),
+        (
+            "data".into(),
+            Json::Object(vec![
+                ("dir".into(), Json::String("data".into())),
+                ("exists".into(), Json::Bool(data_dir.exists())),
+            ]),
+        ),
+        (
+            "unified_db".into(),
+            Json::Object(vec![
+                (
+                    "path".into(),
+                    Json::String(db_path.to_string_lossy().into_owned()),
+                ),
+                ("exists".into(), Json::Bool(db_exists)),
+                ("size_bytes".into(), Json::Number(db_size as f64)),
+                (
+                    "total_rows".into(),
+                    db_rows.map(|n| Json::Number(n as f64)).unwrap_or(Json::Null),
+                ),
+                (
+                    "error".into(),
+                    db_error.map(Json::String).unwrap_or(Json::Null),
+                ),
+            ]),
+        ),
+        (
+            "dirs".into(),
+            Json::Object(vec![
+                (
+                    "sessions".into(),
+                    Json::Object(vec![
+                        (
+                            "path".into(),
+                            Json::String(parsed.session_dir.clone()),
+                        ),
+                        ("exists".into(), Json::Bool(sessions_path.exists())),
+                        (
+                            "legacy_exists".into(),
+                            Json::Bool(
+                                Path::new(openlaunch_core::session_log::DEFAULT_SESSION_DIR)
+                                    .exists(),
+                            ),
+                        ),
+                    ]),
+                ),
+                (
+                    "backups".into(),
+                    Json::Object(vec![
+                        (
+                            "path".into(),
+                            Json::String(parsed.backup_dir.clone()),
+                        ),
+                        ("exists".into(), Json::Bool(backups_path.exists())),
+                        (
+                            "count".into(),
+                            Json::Number(backups_count as f64),
+                        ),
+                    ]),
+                ),
+                (
+                    "reports".into(),
+                    Json::Object(vec![
+                        (
+                            "path".into(),
+                            Json::String(parsed.report_dir.clone()),
+                        ),
+                        ("exists".into(), Json::Bool(reports_path.exists())),
+                    ]),
+                ),
+            ]),
+        ),
+        (
+            "ports".into(),
+            Json::Object(vec![
+                ("count".into(), Json::Number(ports_count as f64)),
+                (
+                    "likely_diagnostic".into(),
+                    Json::Number(likely_diagnostic as f64),
+                ),
+                (
+                    "error".into(),
+                    ports_error.map(Json::String).unwrap_or(Json::Null),
+                ),
+            ]),
+        ),
+    ])))
+}
+
+/// Resolve a session directory for read-only `sessions` commands with a
+/// legacy `./sessions` fallback only when the resolved default is absent.
+fn resolve_session_cmd_dir_parts(primary: &Path, default_dir: &Path, legacy: &Path) -> PathBuf {
+    if primary.exists() {
+        return primary.to_path_buf();
+    }
+    if primary == default_dir && legacy.exists() {
+        return legacy.to_path_buf();
+    }
+    primary.to_path_buf()
+}
+
+fn resolve_session_cmd_dir(parsed: &Parsed) -> PathBuf {
+    let primary = PathBuf::from(&parsed.session_dir);
+    let default = default_session_dir();
+    resolve_session_cmd_dir_parts(
+        &primary,
+        &default,
+        Path::new(openlaunch_core::session_log::DEFAULT_SESSION_DIR),
+    )
+}
+
+fn session_stem_parts(path: &Path) -> (String, String, String) {
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("")
+        .to_string();
+    let (date, vin) = stem
+        .split_once('_')
+        .map(|(date, vin)| (date.to_string(), vin.to_string()))
+        .unwrap_or_else(|| (stem.clone(), String::new()));
+    (stem, date, vin)
+}
+
+fn locate_session_files(dir: &Path, query: &str) -> Result<(Option<PathBuf>, Option<PathBuf>)> {
+    let qpath = Path::new(query);
+    let direct = if qpath.is_file() {
+        Some(qpath.to_path_buf())
+    } else {
+        let candidate = dir.join(query);
+        if candidate.is_file() {
+            Some(candidate)
+        } else {
+            None
+        }
+    };
+    if let Some(path) = direct {
+        let ext = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        return match ext.as_str() {
+            "jsonl" => {
+                let sibling = path.with_extension("candump");
+                let candump = sibling.is_file().then_some(sibling);
+                Ok((Some(path), candump))
+            }
+            "candump" => {
+                let sibling = path.with_extension("jsonl");
+                let jsonl = sibling.is_file().then_some(sibling);
+                Ok((jsonl, Some(path)))
+            }
+            _ => Err(Error::Protocol(format!(
+                "unsupported session file '{query}' (expected .jsonl or .candump)"
+            ))),
+        };
+    }
+    if qpath.extension().is_some() || query.contains('/') || query.contains('\\') {
+        return Err(Error::Protocol(format!(
+            "session file '{query}' not found in {}",
+            dir.display()
+        )));
+    }
+    let jsonl_candidate = dir.join(format!("{query}.jsonl"));
+    let candump_candidate = dir.join(format!("{query}.candump"));
+    let jsonl = jsonl_candidate.is_file().then_some(jsonl_candidate);
+    let candump = candump_candidate.is_file().then_some(candump_candidate);
+    if jsonl.is_none() && candump.is_none() {
+        return Err(Error::Protocol(format!(
+            "session '{query}' not found in {} (try: sessions list)",
+            dir.display()
+        )));
+    }
+    Ok((jsonl, candump))
+}
+
+fn session_frame_json(frame: &SessionFrame) -> Json {
+    Json::Object(vec![
+        ("ts_ms".into(), Json::Number(frame.ts_ms as f64)),
+        ("dir".into(), Json::String(frame.dir.clone())),
+        ("id".into(), Json::String(frame.id.clone())),
+        ("extended".into(), Json::Bool(frame.extended)),
+        ("data".into(), Json::String(frame.data.clone())),
+    ])
+}
+
+/// Predict the imported CAN-id resolution for `health --ecu-file` so a
+/// foreign-id Simulation run can use the mapped brand simulator.
+fn health_imported_ids(
+    parsed: &Parsed,
+    brand: &'static BrandProfile,
+    loaded: &LoadedImported,
+) -> Option<ResolvedIds> {
+    let overrides = imported_overrides(parsed);
+    match loaded {
+        LoadedImported::Ddt4all(db) => {
+            let (_, ecu) = select_imported_ecu(brand, None, parsed).ok()?;
+            Some(imported_ids::resolve_ddt4all(
+                &db.meta,
+                ecu.request_id,
+                &overrides,
+            ))
+        }
+        LoadedImported::Odx(db) => {
+            let (_, ecu) = select_imported_ecu(brand, None, parsed).ok()?;
+            Some(imported_ids::resolve_odx(db, ecu.request_id, &overrides))
+        }
+        LoadedImported::Obdb(file) => {
+            let (_, selected_ecu) = select_imported_ecu(brand, None, parsed).ok()?;
+            let explicit = parsed.ecu_name.is_some() || parsed.ecu_index_flag.is_some();
+            let mut chosen: Option<(&openlaunch_core::obdb::ObdbCommand, u32)> = None;
+            if explicit {
+                if let Some(command) = file
+                    .first_live_command(Some(selected_ecu.request_id))
+                    .or_else(|| {
+                        file.live_command_matching(Some(selected_ecu.request_id), &[])
+                    })
+                {
+                    chosen = Some((command, selected_ecu.request_id));
+                }
+            }
+            if chosen.is_none() {
+                for ecu in brand.ecus {
+                    if let Some(command) = file
+                        .first_live_command(Some(ecu.request_id))
+                        .or_else(|| {
+                            file.live_command_matching(Some(ecu.request_id), &[])
+                        })
+                    {
+                        chosen = Some((command, ecu.request_id));
+                        break;
+                    }
+                }
+            }
+            if chosen.is_none() {
+                chosen = file
+                    .live_command_matching(None, &[])
+                    .map(|command| (command, selected_ecu.request_id));
+            }
+            match chosen {
+                Some((command, fallback)) => {
+                    Some(imported_ids::resolve_obdb(command, fallback, &overrides))
+                }
+                None => Some(ResolvedIds {
+                    request_id: overrides
+                        .request_id
+                        .unwrap_or(selected_ecu.request_id),
+                    response_id: overrides.response_id,
+                }),
+            }
+        }
+    }
+}
+
+fn sessions_command(parsed: &Parsed, args: &[String]) -> Result<String> {
+    let action = args
+        .get(1)
+        .map(|value| value.to_ascii_lowercase())
+        .unwrap_or_else(|| "list".to_string());
+    let dir = resolve_session_cmd_dir(parsed);
+    match action.as_str() {
+        "list" => {
+            let sessions = list_sessions(&dir)?;
+            let entries: Vec<Json> = sessions
+                .iter()
+                .map(|summary| {
+                    Json::Object(vec![
+                        ("stem".into(), Json::String(summary.stem.clone())),
+                        ("date".into(), Json::String(summary.date.clone())),
+                        ("vin".into(), Json::String(summary.vin.clone())),
+                        ("jsonl".into(), path_json(summary.jsonl.as_deref())),
+                        (
+                            "candump".into(),
+                            path_json(summary.candump.as_deref()),
+                        ),
+                        (
+                            "jsonl_bytes".into(),
+                            Json::Number(summary.jsonl_bytes as f64),
+                        ),
+                        (
+                            "candump_bytes".into(),
+                            Json::Number(summary.candump_bytes as f64),
+                        ),
+                        (
+                            "frames".into(),
+                            summary
+                                .frames
+                                .map(|n| Json::Number(n as f64))
+                                .unwrap_or(Json::Null),
+                        ),
+                        (
+                            "malformed".into(),
+                            Json::Number(summary.malformed as f64),
+                        ),
+                    ])
+                })
+                .collect();
+            Ok(json::stringify(&Json::Object(vec![
+                ("command".into(), Json::String("sessions".into())),
+                ("action".into(), Json::String("list".into())),
+                (
+                    "dir".into(),
+                    Json::String(dir.to_string_lossy().into_owned()),
+                ),
+                ("count".into(), Json::Number(entries.len() as f64)),
+                ("vehicle_verified".into(), Json::Bool(false)),
+                ("sessions".into(), Json::Array(entries)),
+            ])))
+        }
+        "show" => {
+            let query = args.get(2).ok_or_else(|| {
+                Error::Protocol(format!("missing session stem or file\n{USAGE}"))
+            })?;
+            let (jsonl, candump) = locate_session_files(&dir, query)?;
+            let mut frames_count = 0usize;
+            let mut tx = 0usize;
+            let mut rx = 0usize;
+            let mut malformed = 0usize;
+            let mut events = 0usize;
+            let mut jsonl_bytes = 0u64;
+            let mut candump_bytes = 0u64;
+            let mut distinct_ids: Vec<String> = Vec::new();
+            if let Some(path) = &jsonl {
+                jsonl_bytes = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+                let (frames, total, malformed_count, event_count) =
+                    read_session_frames(path, None)?;
+                frames_count = total;
+                malformed = malformed_count;
+                events = event_count;
+                for frame in &frames {
+                    match frame.dir.as_str() {
+                        "tx" => tx += 1,
+                        "rx" => rx += 1,
+                        _ => {}
+                    }
+                    if !distinct_ids.contains(&frame.id) {
+                        distinct_ids.push(frame.id.clone());
+                    }
+                }
+                distinct_ids.sort();
+            }
+            if let Some(path) = &candump {
+                candump_bytes = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+            }
+            let summary_path = jsonl
+                .as_ref()
+                .or(candump.as_ref())
+                .expect("locate_session_files guarantees one path");
+            let (stem, date, vin) = session_stem_parts(summary_path);
+            Ok(json::stringify(&Json::Object(vec![
+                ("command".into(), Json::String("sessions".into())),
+                ("action".into(), Json::String("show".into())),
+                (
+                    "dir".into(),
+                    Json::String(dir.to_string_lossy().into_owned()),
+                ),
+                ("stem".into(), Json::String(stem)),
+                ("date".into(), Json::String(date)),
+                ("vin".into(), Json::String(vin)),
+                ("jsonl_path".into(), path_json(jsonl.as_deref())),
+                ("candump_path".into(), path_json(candump.as_deref())),
+                ("jsonl_bytes".into(), Json::Number(jsonl_bytes as f64)),
+                (
+                    "candump_bytes".into(),
+                    Json::Number(candump_bytes as f64),
+                ),
+                ("frames".into(), Json::Number(frames_count as f64)),
+                ("tx".into(), Json::Number(tx as f64)),
+                ("rx".into(), Json::Number(rx as f64)),
+                ("tx_count".into(), Json::Number(tx as f64)),
+                ("rx_count".into(), Json::Number(rx as f64)),
+                (
+                    "distinct_ids".into(),
+                    Json::Array(
+                        distinct_ids
+                            .iter()
+                            .cloned()
+                            .map(Json::String)
+                            .collect(),
+                    ),
+                ),
+                (
+                    "distinct_id_count".into(),
+                    Json::Number(distinct_ids.len() as f64),
+                ),
+                ("malformed".into(), Json::Number(malformed as f64)),
+                ("events".into(), Json::Number(events as f64)),
+                ("event_count".into(), Json::Number(events as f64)),
+                ("vehicle_verified".into(), Json::Bool(false)),
+            ])))
+        }
+        "replay" => {
+            let query = args.get(2).ok_or_else(|| {
+                Error::Protocol(format!("missing session stem or file\n{USAGE}"))
+            })?;
+            let limit = match args.get(3) {
+                Some(raw) => Some(raw.parse::<usize>().map_err(|_| {
+                    Error::Protocol(format!(
+                        "bad replay limit '{raw}' (expected non-negative integer)"
+                    ))
+                })?),
+                None => None,
+            };
+            let (jsonl, _candump) = locate_session_files(&dir, query)?;
+            let jsonl = jsonl.ok_or_else(|| {
+                Error::Protocol(format!(
+                    "no .jsonl log for session '{query}' (candump-only sessions cannot be replayed)"
+                ))
+            })?;
+            let (frames, total, malformed, events) =
+                read_session_frames(&jsonl, limit)?;
+            let entries: Vec<Json> = frames.iter().map(session_frame_json).collect();
+            Ok(json::stringify(&Json::Object(vec![
+                ("command".into(), Json::String("sessions".into())),
+                ("action".into(), Json::String("replay".into())),
+                (
+                    "path".into(),
+                    Json::String(jsonl.to_string_lossy().into_owned()),
+                ),
+                ("count".into(), Json::Number(entries.len() as f64)),
+                ("total".into(), Json::Number(total as f64)),
+                ("malformed".into(), Json::Number(malformed as f64)),
+                ("events".into(), Json::Number(events as f64)),
+                ("vehicle_verified".into(), Json::Bool(false)),
+                ("frames".into(), Json::Array(entries)),
+            ])))
+        }
+        other => Err(Error::Protocol(format!(
+            "unknown sessions action '{other}' (try list|show|replay)"
+        ))),
+    }
+}
+
+fn kline_command_allowed(cmd: &str) -> bool {
+    cmd.starts_with("kwp-") || cmd.starts_with("kwp1281-")
+}
+
 fn run(parsed: &Parsed) -> Result<String> {
     let args = &parsed.args;
     let cmd = args
         .first()
         .ok_or_else(|| Error::Protocol(USAGE.into()))?
         .as_str();
+    if parsed.kline.is_some() && !kline_command_allowed(cmd) {
+        return Err(Error::Protocol(format!(
+            "--kline is only supported with kwp-* and kwp1281-* commands (not '{cmd}')"
+        )));
+    }
+    if parsed.kline.is_some() && parsed.iso9141 {
+        return Err(Error::Protocol(
+            "--kline cannot be combined with --iso9141".into(),
+        ));
+    }
     match cmd {
         "brands" => {
             let ids: Vec<Json> = BRANDS
@@ -2038,6 +2861,8 @@ fn run(parsed: &Parsed) -> Result<String> {
             }
             Ok(json::stringify(&Json::Object(entries)))
         }
+        "status" | "selfcheck" => status_command(parsed),
+        "sessions" => sessions_command(parsed, args),
         "unified" => run_unified_cmd(args),
         "auto" => run_auto_cmd(parsed),
         "ports" => run_ports_cmd(),
@@ -5197,11 +6022,23 @@ fn run(parsed: &Parsed) -> Result<String> {
                     parsed.mode.as_str()
                 )));
             }
-            let mut sim = openlaunch_core::kwp1281::Kwp1281Sim::new();
+            let mut line = match &parsed.kline {
+                Some(path) => Kwp1281CliLine::Serial(
+                    openlaunch_core::kwp1281::SerialKklLine::open(
+                        path,
+                        std::time::Duration::from_millis(KLINE_SERIAL_TIMEOUT_MS),
+                    )?,
+                ),
+                None => Kwp1281CliLine::Sim(openlaunch_core::kwp1281::Kwp1281Sim::new()),
+            };
             let mut client =
-                openlaunch_core::kwp1281::Kwp1281Client::new(&mut sim, parsed.mode);
+                openlaunch_core::kwp1281::Kwp1281Client::new(&mut line, parsed.mode);
             let session = client.connect(openlaunch_core::kwp1281::ADDR_ENGINE)?;
-            let transport_label = "kwp1281-sim";
+            let transport_label = if parsed.kline.is_some() {
+                "kwp1281-kline"
+            } else {
+                "kwp1281-sim"
+            };
             match cmd {
                 "kwp1281-ident" => Ok(format!(
                     "{{\"command\":\"kwp1281-ident\",\"brand\":\"{}\",\"transport\":\"{}\",\"mode\":\"{}\",\"address\":\"0x{:02X}\",\"protocol_version\":{},\"unconfirmed\":true,\"ident\":\"{}\"}}",
@@ -5337,46 +6174,55 @@ fn run(parsed: &Parsed) -> Result<String> {
             let (mut link, transport_label): (
                 Box<dyn openlaunch_core::kwp::KwpLink>,
                 &str,
-            ) = match &parsed.elm {
-                Some(raw) => {
-                    let (addr, baud) = split_elm_addr(raw, parsed.baud)?;
-                    let stream = Elm327Stream::connect(&addr, baud)?;
-                    let protocol = if parsed.iso9141 {
-                        openlaunch_core::kwp::ElmKwpProtocol::Iso9141
-                    } else {
-                        openlaunch_core::kwp::ElmKwpProtocol::KwpFastInit
-                    };
-                    let mut elm = openlaunch_core::kwp::ElmKwpLink::with_protocol(
-                        stream,
-                        openlaunch_core::kwp::TESTER_ADDRESS,
-                        openlaunch_core::kwp::DEFAULT_ECU_ADDRESS,
-                        protocol,
-                    );
-                    elm.init()?;
-                    (
-                        Box::new(elm),
-                        if parsed.iso9141 {
-                            "kwp-elm-iso9141"
+            ) = match &parsed.kline {
+                Some(path) => (
+                    Box::new(openlaunch_core::kwp::SerialKwpLink::open(
+                        path,
+                        std::time::Duration::from_millis(KLINE_SERIAL_TIMEOUT_MS),
+                    )?),
+                    "kwp-kline",
+                ),
+                None => match &parsed.elm {
+                    Some(raw) => {
+                        let (addr, baud) = split_elm_addr(raw, parsed.baud)?;
+                        let stream = Elm327Stream::connect(&addr, baud)?;
+                        let protocol = if parsed.iso9141 {
+                            openlaunch_core::kwp::ElmKwpProtocol::Iso9141
                         } else {
-                            "kwp-elm"
-                        },
-                    )
-                }
-                None => {
-                    if parsed.iso9141 {
+                            openlaunch_core::kwp::ElmKwpProtocol::KwpFastInit
+                        };
+                        let mut elm = openlaunch_core::kwp::ElmKwpLink::with_protocol(
+                            stream,
+                            openlaunch_core::kwp::TESTER_ADDRESS,
+                            openlaunch_core::kwp::DEFAULT_ECU_ADDRESS,
+                            protocol,
+                        );
+                        elm.init()?;
                         (
-                            Box::new(openlaunch_core::kwp::KwpSimLink::iso9141(brand))
-                                as Box<dyn openlaunch_core::kwp::KwpLink>,
-                            "kwp-sim-iso9141",
-                        )
-                    } else {
-                        (
-                            Box::new(openlaunch_core::kwp::KwpSimLink::new(brand))
-                                as Box<dyn openlaunch_core::kwp::KwpLink>,
-                            "kwp-sim",
+                            Box::new(elm),
+                            if parsed.iso9141 {
+                                "kwp-elm-iso9141"
+                            } else {
+                                "kwp-elm"
+                            },
                         )
                     }
-                }
+                    None => {
+                        if parsed.iso9141 {
+                            (
+                                Box::new(openlaunch_core::kwp::KwpSimLink::iso9141(brand))
+                                    as Box<dyn openlaunch_core::kwp::KwpLink>,
+                                "kwp-sim-iso9141",
+                            )
+                        } else {
+                            (
+                                Box::new(openlaunch_core::kwp::KwpSimLink::new(brand))
+                                    as Box<dyn openlaunch_core::kwp::KwpLink>,
+                                "kwp-sim",
+                            )
+                        }
+                    }
+                },
             };
             let mut client = if parsed.iso9141 {
                 openlaunch_core::kwp::KwpClient::iso9141(&mut link, parsed.mode)
@@ -5739,13 +6585,29 @@ fn run(parsed: &Parsed) -> Result<String> {
                 Some(p) => Some(load_obdex(p)?),
                 None => None,
             };
-            let mut transport = open_transport(parsed, brand)?;
-            let mut report = match &parsed.ecu_file {
+            let selection = openlaunch_core::health::ImportedSelection {
+                overrides: imported_overrides(parsed),
+                ecu_name: parsed.ecu_name.as_deref(),
+                ecu_index: parsed.ecu_index_flag,
+            };
+            let loaded_imported = match &parsed.ecu_file {
                 Some(path) => {
                     let input = std::fs::read_to_string(path)
                         .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
-                    let loaded = load_imported(&input)?;
-                    let source = match &loaded {
+                    Some(load_imported(&input)?)
+                }
+                None => None,
+            };
+            let mut transport = match &loaded_imported {
+                Some(loaded) => match health_imported_ids(parsed, brand, loaded) {
+                    Some(ids) => open_transport_with_ids(parsed, brand, ids)?,
+                    None => open_transport(parsed, brand)?,
+                },
+                None => open_transport(parsed, brand)?,
+            };
+            let mut report = match &loaded_imported {
+                Some(loaded) => {
+                    let source = match loaded {
                         LoadedImported::Ddt4all(db) => {
                             openlaunch_core::health::ImportedSource::Ddt4all(db)
                         }
@@ -5756,20 +6618,22 @@ fn run(parsed: &Parsed) -> Result<String> {
                             openlaunch_core::health::ImportedSource::Odx(db)
                         }
                     };
-                    build_health_report_full(
+                    build_health_report_full_with_selection(
                         &mut transport,
                         brand,
                         parsed.mode,
                         Some(source),
                         obdex_db.as_ref(),
+                        selection,
                     )
                 }
-                None => build_health_report_full(
+                None => build_health_report_full_with_selection(
                     &mut transport,
                     brand,
                     parsed.mode,
                     None,
                     obdex_db.as_ref(),
+                    selection,
                 ),
             };
             if parsed.bus_auto {
@@ -6015,16 +6879,8 @@ fn run(parsed: &Parsed) -> Result<String> {
                             })?,
                             None => FunctionAction::Run,
                         };
-                        let ecu_override = match args.get(4) {
-                            Some(raw) => Some(raw.parse::<usize>().map_err(|_| {
-                                Error::Protocol(format!("bad ecu_index '{raw}'"))
-                            })?),
-                            None => None,
-                        };
-                        let ecu_idx = ecu_override.unwrap_or(0);
-                        let ecu = brand.ecus.get(ecu_idx).ok_or_else(|| {
-                            Error::Protocol(format!("ecu_index {ecu_idx} out of range"))
-                        })?;
+                        let (_ecu_index, ecu) =
+                            select_imported_ecu(brand, args.get(4).map(String::as_str), parsed)?;
                         let service_action =
                             openlaunch_core::ddt4all_ecu::ServiceAction::from(action);
                         let category = if service.semantic.is_empty() {
@@ -6032,12 +6888,18 @@ fn run(parsed: &Parsed) -> Result<String> {
                         } else {
                             service.semantic.to_ascii_lowercase()
                         };
-                        let mut transport = open_transport(parsed, brand)?;
+                        let ids = imported_ids::resolve_odx(
+                            &db,
+                            ecu.request_id,
+                            &imported_overrides(parsed),
+                        );
+                        let mut transport = open_transport_with_ids(parsed, brand, ids)?;
                         let mut client = make_client(&mut transport, parsed);
+                        apply_resolved_ids(&mut client, ids);
                         let run = db.run_service(
                             &mut client,
                             service,
-                            ecu.request_id,
+                            ids.request_id,
                             service_action,
                         )?;
                         let items_json: Vec<String> = run
@@ -6053,7 +6915,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                             })
                             .collect();
                         return Ok(format!(
-                            "{{\"command\":\"function\",\"source\":\"odx\",\"brand\":\"{}\",\"mode\":\"{}\",\"id\":\"{}\",\"name\":\"{}\",\"category\":\"{}\",\"routine_id\":{},\"ecu_index\":{},\"ecu_name\":\"{}\",\"action\":\"{}\",\"status\":{},\"response\":\"{}\",\"items\":[{}]}}",
+                            "{{\"command\":\"function\",\"source\":\"odx\",\"brand\":\"{}\",\"mode\":\"{}\",\"id\":\"{}\",\"name\":\"{}\",\"category\":\"{}\",\"routine_id\":{},\"ecu_index\":{},\"ecu_name\":\"{}\",\"request_id\":\"0x{:03X}\",\"response_id\":{},\"action\":\"{}\",\"status\":{},\"response\":\"{}\",\"items\":[{}]}}",
                             esc(brand.id),
                             parsed.mode.as_str(),
                             esc(&run.service_name),
@@ -6063,8 +6925,10 @@ fn run(parsed: &Parsed) -> Result<String> {
                                 Some(rid) => format!("\"0x{rid:04X}\""),
                                 None => "null".to_string(),
                             },
-                            ecu_idx,
+                            _ecu_index,
                             esc(ecu.name),
+                            ids.request_id,
+                            opt_hex_json(ids.response_id),
                             service_action.as_str(),
                             run.status,
                             hex_spaced(&run.response),
@@ -6081,16 +6945,8 @@ fn run(parsed: &Parsed) -> Result<String> {
                             })?,
                             None => FunctionAction::Run,
                         };
-                        let ecu_override = match args.get(4) {
-                            Some(raw) => Some(raw.parse::<usize>().map_err(|_| {
-                                Error::Protocol(format!("bad ecu_index '{raw}'"))
-                            })?),
-                            None => None,
-                        };
-                        let ecu_idx = ecu_override.unwrap_or(0);
-                        let ecu = brand.ecus.get(ecu_idx).ok_or_else(|| {
-                            Error::Protocol(format!("ecu_index {ecu_idx} out of range"))
-                        })?;
+                        let (_ecu_index, ecu) =
+                            select_imported_ecu(brand, args.get(4).map(String::as_str), parsed)?;
                         let service_action =
                             openlaunch_core::ddt4all_ecu::ServiceAction::from(action);
                         let category = db
@@ -6099,13 +6955,19 @@ fn run(parsed: &Parsed) -> Result<String> {
                             .find(|s| s.request.name == request.name)
                             .map(|s| s.category)
                             .unwrap_or("request");
-                        let mut transport = open_transport(parsed, brand)?;
+                        let ids = imported_ids::resolve_ddt4all(
+                            &db.meta,
+                            ecu.request_id,
+                            &imported_overrides(parsed),
+                        );
+                        let mut transport = open_transport_with_ids(parsed, brand, ids)?;
                         let mut client = make_client(&mut transport, parsed);
+                        apply_resolved_ids(&mut client, ids);
                         let run = openlaunch_core::ddt4all_ecu::run_service_request(
                             &mut client,
                             &db,
                             request,
-                            ecu.request_id,
+                            ids.request_id,
                             service_action,
                         )?;
                         let items_json: Vec<String> = run
@@ -6124,7 +6986,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                             })
                             .collect();
                         return Ok(format!(
-                            "{{\"command\":\"function\",\"source\":\"ddt4all\",\"brand\":\"{}\",\"mode\":\"{}\",\"id\":\"{}\",\"name\":\"{}\",\"category\":\"{}\",\"routine_id\":{},\"ecu_index\":{},\"ecu_name\":\"{}\",\"action\":\"{}\",\"status\":{},\"response\":\"{}\",\"items\":[{}]}}",
+                            "{{\"command\":\"function\",\"source\":\"ddt4all\",\"brand\":\"{}\",\"mode\":\"{}\",\"id\":\"{}\",\"name\":\"{}\",\"category\":\"{}\",\"routine_id\":{},\"ecu_index\":{},\"ecu_name\":\"{}\",\"request_id\":\"0x{:03X}\",\"response_id\":{},\"action\":\"{}\",\"status\":{},\"response\":\"{}\",\"items\":[{}]}}",
                             esc(brand.id),
                             parsed.mode.as_str(),
                             esc(&run.request_name),
@@ -6134,8 +6996,10 @@ fn run(parsed: &Parsed) -> Result<String> {
                                 Some(rid) => format!("\"0x{rid:04X}\""),
                                 None => "null".to_string(),
                             },
-                            ecu_idx,
+                            _ecu_index,
                             esc(ecu.name),
+                            ids.request_id,
+                            opt_hex_json(ids.response_id),
                             service_action.as_str(),
                             run.status,
                             hex_spaced(&run.response),
@@ -6991,7 +7855,8 @@ fn run(parsed: &Parsed) -> Result<String> {
         }
         "live" => {
             let brand = brand(args.get(1))?;
-            let ecu = ecu_at(brand, args)?;
+            let (_ecu_index, ecu) =
+                select_imported_ecu(brand, args.get(2).map(String::as_str), parsed)?;
             // Optional args: [did_csv|all] [samples]. A lone decimal token
             // is treated as the sample count. With --ecu-file and no
             // explicit signal list, signals come from the imported
@@ -7015,6 +7880,8 @@ fn run(parsed: &Parsed) -> Result<String> {
             let mut imported_defs: Vec<SignalDef> = Vec::new();
             #[allow(unused_assignments)]
             let mut imported_bit_defs: Vec<BitSignalDef> = Vec::new();
+            let mut imported_resolved: Option<ResolvedIds> = None;
+            let overrides = imported_overrides(parsed);
             let (defs, samples_raw) = if parsed.ecu_file.is_some() && !explicit_signals {
                 let path = parsed.ecu_file.as_deref().unwrap();
                 let input = std::fs::read_to_string(path)
@@ -7029,6 +7896,11 @@ fn run(parsed: &Parsed) -> Result<String> {
                         })?;
                         imported_defs = db.request_signals(req);
                         imported_bit_defs = db.request_bit_signals(req);
+                        imported_resolved = Some(imported_ids::resolve_ddt4all(
+                            &db.meta,
+                            ecu.request_id,
+                            &overrides,
+                        ));
                     }
                     LoadedImported::Obdb(file) => {
                         let command =
@@ -7041,6 +7913,8 @@ fn run(parsed: &Parsed) -> Result<String> {
                                 })?;
                         imported_defs = command.to_signal_defs();
                         imported_bit_defs = command.to_bit_signal_defs();
+                        imported_resolved =
+                            Some(imported_ids::resolve_obdb(command, ecu.request_id, &overrides));
                     }
                     LoadedImported::Odx(db) => {
                         let service = db
@@ -7058,6 +7932,8 @@ fn run(parsed: &Parsed) -> Result<String> {
                         let (defs, bit_defs) = db.service_signals(service);
                         imported_defs = defs;
                         imported_bit_defs = bit_defs;
+                        imported_resolved =
+                            Some(imported_ids::resolve_odx(db, ecu.request_id, &overrides));
                     }
                 }
                 if imported_defs.is_empty() && imported_bit_defs.is_empty() {
@@ -7097,15 +7973,17 @@ fn run(parsed: &Parsed) -> Result<String> {
             };
             let samples = parse_samples(samples_raw)?;
             let bit_refs: Vec<&BitSignalDef> = imported_bit_defs.iter().collect();
-            let mut transport = open_transport(parsed, brand)?;
+            let ids = imported_resolved.unwrap_or_else(|| resolve_pack_ids(ecu, parsed));
+            let mut transport = open_transport_with_ids(parsed, brand, ids)?;
             let mut client = make_client(&mut transport, parsed);
+            apply_resolved_ids(&mut client, ids);
             let mut rows: Vec<String> = Vec::new();
             for i in 0..samples {
                 sample_delay(parsed, i)?;
                 let readings = if defs.is_empty() {
                     Vec::new()
                 } else {
-                    signals::read_live_signals(&mut client, ecu.request_id, &defs)?
+                    signals::read_live_signals(&mut client, ids.request_id, &defs)?
                 };
                 let mut items: Vec<String> = readings
                     .iter()
@@ -7129,7 +8007,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 if !bit_refs.is_empty() {
                     if let Ok(bit_readings) = signals::read_live_bit_signals(
                         &mut client,
-                        ecu.request_id,
+                        ids.request_id,
                         &bit_refs,
                     ) {
                         items.extend(bit_readings.iter().map(|r| {
@@ -7161,10 +8039,12 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .map(|d| format!("\"0x{:04X}\"", d.did))
                 .collect();
             Ok(format!(
-                "{{\"command\":\"live\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"signals\":[{}],\"samples\":[{}]}}",
+                "{{\"command\":\"live\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"request_id\":\"0x{:03X}\",\"response_id\":{},\"signals\":[{}],\"samples\":[{}]}}",
                 esc(brand.id),
                 parsed.mode.as_str(),
                 esc(ecu.name),
+                ids.request_id,
+                opt_hex_json(ids.response_id),
                 did_labels.join(","),
                 rows.join(",")
             ))
@@ -7955,16 +8835,8 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
             let db = load_ecu_db(&input)?;
             let brand = brand(args.get(2))?;
-            let ecu_idx_raw = args
-                .get(3)
-                .ok_or_else(|| Error::Protocol(format!("missing ecu_index\n{USAGE}")))?;
-            let ecu_idx = ecu_idx_raw
-                .parse::<usize>()
-                .map_err(|_| Error::Protocol(format!("bad ecu_index '{ecu_idx_raw}'")))?;
-            let ecu = brand
-                .ecus
-                .get(ecu_idx)
-                .ok_or_else(|| Error::Protocol(format!("ecu_index {ecu_idx} out of range")))?;
+            let (_ecu_index, ecu) =
+                select_imported_ecu(brand, args.get(3).map(String::as_str), parsed)?;
             let (request, samples_raw) = match args.get(4) {
                 Some(raw) if db.request_by_name(raw).is_some() => {
                     (db.request_by_name(raw).unwrap(), args.get(5))
@@ -7995,13 +8867,19 @@ fn run(parsed: &Parsed) -> Result<String> {
             let samples = parse_samples(samples_raw)?;
             let def_refs: Vec<&SignalDef> = defs.iter().collect();
             let bit_refs: Vec<&BitSignalDef> = bit_defs.iter().collect();
-            let mut transport = open_transport(parsed, brand)?;
+            let ids = imported_ids::resolve_ddt4all(
+                &db.meta,
+                ecu.request_id,
+                &imported_overrides(parsed),
+            );
+            let mut transport = open_transport_with_ids(parsed, brand, ids)?;
             let mut client = make_client(&mut transport, parsed);
+            apply_resolved_ids(&mut client, ids);
             let mut rows: Vec<String> = Vec::new();
             for i in 0..samples {
                 sample_delay(parsed, i)?;
                 let readings =
-                    signals::read_live_signals(&mut client, ecu.request_id, &def_refs)?;
+                    signals::read_live_signals(&mut client, ids.request_id, &def_refs)?;
                 let mut items: Vec<String> = readings
                     .iter()
                     .map(|r| {
@@ -8024,7 +8902,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 if !bit_refs.is_empty() {
                     if let Ok(bit_readings) = signals::read_live_bit_signals(
                         &mut client,
-                        ecu.request_id,
+                        ids.request_id,
                         &bit_refs,
                     ) {
                         items.extend(bit_readings.iter().map(|r| {
@@ -8056,7 +8934,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .map(|d| format!("\"{}\"", esc(d.name)))
                 .collect();
             Ok(format!(
-                "{{\"command\":\"live-file\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"protocol\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"provenance\":\"imported\",\"unconfirmed\":true,\"ecu\":\"{}\",\"request\":\"{}\",\"did\":{},\"signals\":[{}],\"samples\":[{}]}}",
+                "{{\"command\":\"live-file\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"protocol\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"provenance\":\"imported\",\"unconfirmed\":true,\"ecu\":\"{}\",\"request\":\"{}\",\"request_id\":\"0x{:03X}\",\"response_id\":{},\"did\":{},\"signals\":[{}],\"samples\":[{}]}}",
                 esc(path),
                 esc(&db.meta.name),
                 esc(&db.meta.protocol),
@@ -8064,6 +8942,8 @@ fn run(parsed: &Parsed) -> Result<String> {
                 parsed.mode.as_str(),
                 esc(ecu.name),
                 esc(&request.name),
+                ids.request_id,
+                opt_hex_json(ids.response_id),
                 match request.read_did() {
                     Some(did) => format!("\"0x{did:04X}\""),
                     None => "null".to_string(),
@@ -8081,16 +8961,8 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
             let db = load_ecu_db(&input)?;
             let brand = brand(args.get(2))?;
-            let ecu_idx_raw = args
-                .get(3)
-                .ok_or_else(|| Error::Protocol(format!("missing ecu_index\n{USAGE}")))?;
-            let ecu_idx = ecu_idx_raw
-                .parse::<usize>()
-                .map_err(|_| Error::Protocol(format!("bad ecu_index '{ecu_idx_raw}'")))?;
-            let ecu = brand
-                .ecus
-                .get(ecu_idx)
-                .ok_or_else(|| Error::Protocol(format!("ecu_index {ecu_idx} out of range")))?;
+            let (_ecu_index, ecu) =
+                select_imported_ecu(brand, args.get(3).map(String::as_str), parsed)?;
             let request_name = args
                 .get(4)
                 .ok_or_else(|| Error::Protocol(format!("missing request name\n{USAGE}")))?;
@@ -8106,13 +8978,19 @@ fn run(parsed: &Parsed) -> Result<String> {
                     request.name
                 )));
             }
-            let mut transport = open_transport(parsed, brand)?;
+            let ids = imported_ids::resolve_ddt4all(
+                &db.meta,
+                ecu.request_id,
+                &imported_overrides(parsed),
+            );
+            let mut transport = open_transport_with_ids(parsed, brand, ids)?;
             let mut client = make_client(&mut transport, parsed);
+            apply_resolved_ids(&mut client, ids);
             if matches!(parsed.mode, SafetyMode::Simulation | SafetyMode::RealWrite) {
-                client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
-                client.security_access_auto(ecu.request_id, 0x01)?;
+                client.diagnostic_session_control(ids.request_id, SESSION_EXTENDED)?;
+                client.security_access_auto(ids.request_id, 0x01)?;
             }
-            let (response_id, data) = client.request_with_id(ecu.request_id, &payload)?;
+            let (response_frame_id, data) = client.request_with_id(ids.request_id, &payload)?;
             let items = db.decode_received(request, &data);
             let items_json: Vec<String> = items
                 .iter()
@@ -8129,7 +9007,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 })
                 .collect();
             Ok(format!(
-                "{{\"command\":\"run-file\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"protocol\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"provenance\":\"imported\",\"unconfirmed\":true,\"ecu\":\"{}\",\"request\":\"{}\",\"tx\":\"{}\",\"response_id\":\"0x{:03X}\",\"response\":\"{}\",\"items\":[{}]}}",
+                "{{\"command\":\"run-file\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"protocol\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"provenance\":\"imported\",\"unconfirmed\":true,\"ecu\":\"{}\",\"request\":\"{}\",\"request_id\":\"0x{:03X}\",\"response_id\":{},\"tx\":\"{}\",\"response_frame_id\":\"0x{:03X}\",\"response\":\"{}\",\"items\":[{}]}}",
                 esc(path),
                 esc(&db.meta.name),
                 esc(&db.meta.protocol),
@@ -8137,8 +9015,10 @@ fn run(parsed: &Parsed) -> Result<String> {
                 parsed.mode.as_str(),
                 esc(ecu.name),
                 esc(&request.name),
+                ids.request_id,
+                opt_hex_json(ids.response_id),
                 hex_spaced(&payload),
-                response_id,
+                response_frame_id,
                 hex_spaced(&data),
                 items_json.join(",")
             ))
@@ -8152,16 +9032,8 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
             let db = load_ecu_db(&input)?;
             let brand = brand(args.get(2))?;
-            let ecu_idx_raw = args
-                .get(3)
-                .ok_or_else(|| Error::Protocol(format!("missing ecu_index\n{USAGE}")))?;
-            let ecu_idx = ecu_idx_raw
-                .parse::<usize>()
-                .map_err(|_| Error::Protocol(format!("bad ecu_index '{ecu_idx_raw}'")))?;
-            let ecu = brand
-                .ecus
-                .get(ecu_idx)
-                .ok_or_else(|| Error::Protocol(format!("ecu_index {ecu_idx} out of range")))?;
+            let (_ecu_index, ecu) =
+                select_imported_ecu(brand, args.get(3).map(String::as_str), parsed)?;
             let request_name = args
                 .get(4)
                 .ok_or_else(|| Error::Protocol(format!("missing request name\n{USAGE}")))?;
@@ -8180,13 +9052,19 @@ fn run(parsed: &Parsed) -> Result<String> {
                 }
                 None => openlaunch_core::ddt4all_ecu::ServiceAction::Template,
             };
-            let mut transport = open_transport(parsed, brand)?;
+            let ids = imported_ids::resolve_ddt4all(
+                &db.meta,
+                ecu.request_id,
+                &imported_overrides(parsed),
+            );
+            let mut transport = open_transport_with_ids(parsed, brand, ids)?;
             let mut client = make_client(&mut transport, parsed);
+            apply_resolved_ids(&mut client, ids);
             let run = openlaunch_core::ddt4all_ecu::run_service_request(
                 &mut client,
                 &db,
                 request,
-                ecu.request_id,
+                ids.request_id,
                 action,
             )?;
             let items_json: Vec<String> = run
@@ -8205,7 +9083,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 })
                 .collect();
             Ok(format!(
-                "{{\"command\":\"function-file\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"protocol\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"provenance\":\"imported\",\"unconfirmed\":true,\"ecu\":\"{}\",\"request\":\"{}\",\"routine_id\":{},\"action\":\"{}\",\"status\":{},\"response\":\"{}\",\"items\":[{}]}}",
+                "{{\"command\":\"function-file\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"protocol\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"provenance\":\"imported\",\"unconfirmed\":true,\"ecu\":\"{}\",\"request\":\"{}\",\"request_id\":\"0x{:03X}\",\"response_id\":{},\"routine_id\":{},\"action\":\"{}\",\"status\":{},\"response\":\"{}\",\"items\":[{}]}}",
                 esc(path),
                 esc(&db.meta.name),
                 esc(&db.meta.protocol),
@@ -8213,6 +9091,8 @@ fn run(parsed: &Parsed) -> Result<String> {
                 parsed.mode.as_str(),
                 esc(ecu.name),
                 esc(&run.request_name),
+                ids.request_id,
+                opt_hex_json(ids.response_id),
                 match run.routine_id {
                     Some(rid) => format!("\"0x{rid:04X}\""),
                     None => "null".to_string(),
@@ -8298,16 +9178,8 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
             let file = openlaunch_core::obdb::ObdbFile::parse(&input)?;
             let brand = brand(args.get(2))?;
-            let ecu_idx_raw = args
-                .get(3)
-                .ok_or_else(|| Error::Protocol(format!("missing ecu_index\n{USAGE}")))?;
-            let ecu_idx = ecu_idx_raw
-                .parse::<usize>()
-                .map_err(|_| Error::Protocol(format!("bad ecu_index '{ecu_idx_raw}'")))?;
-            let ecu = brand
-                .ecus
-                .get(ecu_idx)
-                .ok_or_else(|| Error::Protocol(format!("ecu_index {ecu_idx} out of range")))?;
+            let (_ecu_index, ecu) =
+                select_imported_ecu(brand, args.get(3).map(String::as_str), parsed)?;
             // Optional signal filter (ids or names); a lone decimal token
             // is the sample count.
             let (wanted, samples_raw): (Vec<String>, Option<&String>) =
@@ -8338,6 +9210,14 @@ fn run(parsed: &Parsed) -> Result<String> {
                         file.live_command_matching(Some(ecu.request_id), &[])
                             .map(|c| (c, ecu.request_id))
                     })
+                    .or_else(|| {
+                        file.first_live_command(None)
+                            .map(|c| (c, c.hdr.unwrap_or(ecu.request_id)))
+                    })
+                    .or_else(|| {
+                        file.live_command_matching(None, &[])
+                            .map(|c| (c, c.hdr.unwrap_or(ecu.request_id)))
+                    })
             } else {
                 file.live_command_matching(Some(ecu.request_id), &wanted)
                     .map(|c| (c, ecu.request_id))
@@ -8346,7 +9226,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                             .map(|c| (c, c.hdr.unwrap_or(ecu.request_id)))
                     })
             };
-            let (command, request_id) = picked.ok_or_else(|| {
+            let (command, fallback_request_id) = picked.ok_or_else(|| {
                 Error::Protocol(format!(
                     "no live command for ECU 0x{:03X} in {path} (try: obdb {path})",
                     ecu.request_id
@@ -8357,9 +9237,15 @@ fn run(parsed: &Parsed) -> Result<String> {
                     "live-obdb 0x2E write is blocked in RealWrite mode; use write-did (mandatory read-before-write backup guard + voltage/RPM preflight)".into(),
                 ));
             }
+            let ids = imported_ids::resolve_obdb(
+                command,
+                fallback_request_id,
+                &imported_overrides(parsed),
+            );
             let samples = parse_samples(samples_raw)?;
-            let mut transport = open_transport(parsed, brand)?;
+            let mut transport = open_transport_with_ids(parsed, brand, ids)?;
             let mut client = make_client(&mut transport, parsed);
+            apply_resolved_ids(&mut client, ids);
             let mut rows: Vec<String> = Vec::new();
             let signal_names: Vec<String>;
 
@@ -8397,7 +9283,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 for i in 0..samples {
                     sample_delay(parsed, i)?;
                     let readings =
-                        signals::read_live_signals(&mut client, request_id, &def_refs)?;
+                        signals::read_live_signals(&mut client, ids.request_id, &def_refs)?;
                     let mut items: Vec<String> = readings
                         .iter()
                         .map(|r| {
@@ -8420,7 +9306,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                     if !bit_refs.is_empty() {
                         if let Ok(bit_readings) = signals::read_live_bit_signals(
                             &mut client,
-                            request_id,
+                            ids.request_id,
                             &bit_refs,
                         ) {
                             items.extend(bit_readings.iter().map(|r| {
@@ -8474,7 +9360,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                     sample_delay(parsed, i)?;
                     let readings = openlaunch_core::obdb::read_live_command(
                         &mut client,
-                        request_id,
+                        ids.request_id,
                         command,
                     )?;
                     let items: Vec<String> = readings
@@ -8508,12 +9394,13 @@ fn run(parsed: &Parsed) -> Result<String> {
                 }
             }
             Ok(format!(
-                "{{\"command\":\"live-obdb\",\"file\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"provenance\":\"imported\",\"unconfirmed\":true,\"ecu\":\"{}\",\"request_id\":\"0x{:03X}\",\"service\":\"0x{:02X}\",\"request\":\"{}\",\"did\":{},\"signals\":[{}],\"samples\":[{}]}}",
+                "{{\"command\":\"live-obdb\",\"file\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"provenance\":\"imported\",\"unconfirmed\":true,\"ecu\":\"{}\",\"request_id\":\"0x{:03X}\",\"response_id\":{},\"service\":\"0x{:02X}\",\"request\":\"{}\",\"did\":{},\"signals\":[{}],\"samples\":[{}]}}",
                 esc(path),
                 esc(brand.id),
                 parsed.mode.as_str(),
                 esc(ecu.name),
-                request_id,
+                ids.request_id,
+                opt_hex_json(ids.response_id),
                 command.mode,
                 hex_spaced(&command.request_payload()),
                 match command.did() {
@@ -8531,16 +9418,8 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .ok_or_else(|| Error::Protocol(format!("missing ODX file path\n{USAGE}")))?;
             let db = load_odx_path(path)?;
             let brand = brand(args.get(2))?;
-            let ecu_idx_raw = args
-                .get(3)
-                .ok_or_else(|| Error::Protocol(format!("missing ecu_index\n{USAGE}")))?;
-            let ecu_idx = ecu_idx_raw
-                .parse::<usize>()
-                .map_err(|_| Error::Protocol(format!("bad ecu_index '{ecu_idx_raw}'")))?;
-            let ecu = brand
-                .ecus
-                .get(ecu_idx)
-                .ok_or_else(|| Error::Protocol(format!("ecu_index {ecu_idx} out of range")))?;
+            let (_ecu_index, ecu) =
+                select_imported_ecu(brand, args.get(3).map(String::as_str), parsed)?;
             let service_name = args
                 .get(4)
                 .ok_or_else(|| Error::Protocol(format!("missing service name\n{USAGE}")))?;
@@ -8564,9 +9443,11 @@ fn run(parsed: &Parsed) -> Result<String> {
                     })?,
                 None => openlaunch_core::ddt4all_ecu::ServiceAction::Template,
             };
-            let mut transport = open_transport(parsed, brand)?;
+            let ids = imported_ids::resolve_odx(&db, ecu.request_id, &imported_overrides(parsed));
+            let mut transport = open_transport_with_ids(parsed, brand, ids)?;
             let mut client = make_client(&mut transport, parsed);
-            let run = db.run_service(&mut client, service, ecu.request_id, action)?;
+            apply_resolved_ids(&mut client, ids);
+            let run = db.run_service(&mut client, service, ids.request_id, action)?;
             let readings: Vec<String> = run
                 .readings
                 .iter()
@@ -8586,12 +9467,14 @@ fn run(parsed: &Parsed) -> Result<String> {
                 })
                 .collect();
             Ok(format!(
-                "{{\"command\":\"run-odx\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"provenance\":\"imported\",\"unconfirmed\":true,\"ecu\":\"{}\",\"service\":\"{}\",\"routine_id\":{},\"action\":\"{}\",\"status\":{},\"response\":\"{}\",\"readings\":[{}]}}",
+                "{{\"command\":\"run-odx\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"provenance\":\"imported\",\"unconfirmed\":true,\"ecu\":\"{}\",\"request_id\":\"0x{:03X}\",\"response_id\":{},\"service\":\"{}\",\"routine_id\":{},\"action\":\"{}\",\"status\":{},\"response\":\"{}\",\"readings\":[{}]}}",
                 esc(path),
                 esc(&db.ecu_name),
                 esc(brand.id),
                 parsed.mode.as_str(),
                 esc(ecu.name),
+                ids.request_id,
+                opt_hex_json(ids.response_id),
                 esc(&run.service_name),
                 match run.routine_id {
                     Some(rid) => format!("\"0x{rid:04X}\""),
@@ -8833,16 +9716,8 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .ok_or_else(|| Error::Protocol(format!("missing ODX file path\n{USAGE}")))?;
             let db = load_odx_path(path)?;
             let brand = brand(args.get(2))?;
-            let ecu_idx_raw = args
-                .get(3)
-                .ok_or_else(|| Error::Protocol(format!("missing ecu_index\n{USAGE}")))?;
-            let ecu_idx = ecu_idx_raw
-                .parse::<usize>()
-                .map_err(|_| Error::Protocol(format!("bad ecu_index '{ecu_idx_raw}'")))?;
-            let ecu = brand
-                .ecus
-                .get(ecu_idx)
-                .ok_or_else(|| Error::Protocol(format!("ecu_index {ecu_idx} out of range")))?;
+            let (_ecu_index, ecu) =
+                select_imported_ecu(brand, args.get(3).map(String::as_str), parsed)?;
             let service_by_name = |name: &str| {
                 db.services
                     .iter()
@@ -8905,9 +9780,11 @@ fn run(parsed: &Parsed) -> Result<String> {
                     "live-odx 0x2E write is blocked in RealWrite mode; use write-did (mandatory read-before-write backup guard + voltage/RPM preflight)".into(),
                 ));
             }
+            let ids = imported_ids::resolve_odx(&db, ecu.request_id, &imported_overrides(parsed));
             let samples = parse_samples(samples_raw)?;
-            let mut transport = open_transport(parsed, brand)?;
+            let mut transport = open_transport_with_ids(parsed, brand, ids)?;
             let mut client = make_client(&mut transport, parsed);
+            apply_resolved_ids(&mut client, ids);
             let mut rows: Vec<String> = Vec::new();
             let render_item = |did: u32, name: &str, value: f64, unit: &str, text: &str, raw: i64| {
                 format!(
@@ -8928,7 +9805,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 sample_delay(parsed, i)?;
                 // Send the service's own request payload and decode the
                 // response (TEXTTABLE compu-methods included).
-                let (_, response) = client.request_with_id(ecu.request_id, &payload)?;
+                let (_, response) = client.request_with_id(ids.request_id, &payload)?;
                 let readings = db.decode_service_response(service, &response);
                 let items: Vec<String> = readings
                     .iter()
@@ -8964,12 +9841,14 @@ fn run(parsed: &Parsed) -> Result<String> {
                 })
                 .unwrap_or_else(|| "null".to_string());
             Ok(format!(
-                "{{\"command\":\"live-odx\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"provenance\":\"imported\",\"unconfirmed\":true,\"ecu\":\"{}\",\"service\":\"{}\",\"did\":{},\"signals\":[{}],\"samples\":[{}]}}",
+                "{{\"command\":\"live-odx\",\"file\":\"{}\",\"ecu_name\":\"{}\",\"brand\":\"{}\",\"mode\":\"{}\",\"provenance\":\"imported\",\"unconfirmed\":true,\"ecu\":\"{}\",\"request_id\":\"0x{:03X}\",\"response_id\":{},\"service\":\"{}\",\"did\":{},\"signals\":[{}],\"samples\":[{}]}}",
                 esc(path),
                 esc(&db.ecu_name),
                 esc(brand.id),
                 parsed.mode.as_str(),
                 esc(ecu.name),
+                ids.request_id,
+                opt_hex_json(ids.response_id),
                 esc(&service.short_name),
                 did_hex,
                 signal_names.join(","),
@@ -10330,6 +11209,13 @@ fn web_server(base: &Parsed) -> Result<()> {
 }
 
 fn main() {
+    if matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("--version") | Some("-V")
+    ) {
+        println!("{}", version_string());
+        return;
+    }
     let parsed = match parse_args() {
         Ok(p) => p,
         Err(e) => {
@@ -10337,6 +11223,20 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if let Some(cmd) = parsed.args.first() {
+        if parsed.kline.is_some() && !kline_command_allowed(cmd) {
+            eprintln!(
+                "{{\"error\":\"{}\"}}",
+                esc(
+                    &Error::Protocol(format!(
+                        "--kline is only supported with kwp-* and kwp1281-* commands (not '{cmd}')"
+                    ))
+                    .to_string()
+                )
+            );
+            std::process::exit(2);
+        }
+    }
     if parsed.args.first().map(|s| s.as_str()) == Some("repl") {
         if let Err(e) = repl(&parsed) {
             eprintln!("{{\"error\":\"{}\"}}", esc(&e.to_string()));
@@ -10402,6 +11302,11 @@ mod tests {
             no_session_log: true,
             web_token: None,
             report_dir: "reports".to_string(),
+            request_id: None,
+            response_id: None,
+            ecu_name: None,
+            ecu_index_flag: None,
+            kline: None,
             args: Vec::new(),
         }
     }
@@ -15104,6 +16009,621 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
         assert!(candump_text.contains(" sim 7E8#"), "{candump_text}");
         assert!(candump_text.lines().all(|l| l.starts_with('(') && l.contains('#')));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn version_string_matches_package() {
+        let version = version_string();
+        assert_eq!(version, format!("openlaunch-cli {}", env!("CARGO_PKG_VERSION")));
+        assert!(version.starts_with("openlaunch-cli "));
+    }
+
+    #[test]
+    fn parse_hex_can_id_validates_bounds_and_hex() {
+        assert_eq!(parse_hex_can_id("--request-id", "0x7E0").unwrap(), 0x7E0);
+        assert_eq!(parse_hex_can_id("--request-id", "700").unwrap(), 0x700);
+        assert_eq!(
+            parse_hex_can_id("--response-id", "0x1FFFFFFF").unwrap(),
+            0x1FFF_FFFF
+        );
+        for bad in ["", "0x", "xyz", "0x20000000", "-1"] {
+            assert!(parse_hex_can_id("--request-id", bad).is_err(), "{bad}");
+        }
+        let err = parse_hex_can_id("--response-id", "0x20000000").unwrap_err();
+        assert!(err.to_string().contains("0x1FFFFFFF"), "{err}");
+    }
+
+    #[test]
+    fn status_and_selfcheck_are_read_only() {
+        let dir = unique_tmp_dir("status");
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing_sessions = dir.join("missing-sessions");
+        let backups = dir.join("backups");
+        std::fs::create_dir_all(&backups).unwrap();
+        std::fs::write(backups.join("b1.json"), "{}").unwrap();
+        std::fs::write(backups.join("ignore.txt"), "x").unwrap();
+        let missing_reports = dir.join("missing-reports");
+        let invalid_db = dir.join("invalid.sqlite");
+        std::fs::write(&invalid_db, b"not a sqlite database").unwrap();
+
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.session_dir = missing_sessions.to_string_lossy().to_string();
+        parsed.backup_dir = backups.to_string_lossy().to_string();
+        parsed.report_dir = missing_reports.to_string_lossy().to_string();
+        parsed.unified_db = Some(invalid_db.to_string_lossy().to_string());
+        parsed.args = vec!["status".into()];
+        let out = run(&parsed).unwrap();
+        let value = json::parse(&out).expect("status json");
+        assert_eq!(value.get("command").and_then(Json::as_str), Some("status"));
+        assert_eq!(
+            value.get("version").and_then(Json::as_str),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert!(!value
+            .get("cwd")
+            .and_then(Json::as_str)
+            .unwrap_or("")
+            .is_empty());
+        let data = value.get("data").expect("data");
+        assert_eq!(data.get("dir").and_then(Json::as_str), Some("data"));
+        assert_eq!(
+            data.get("exists"),
+            Some(&Json::Bool(Path::new("data").exists()))
+        );
+        let udb = value.get("unified_db").expect("unified_db");
+        assert_eq!(udb.get("exists"), Some(&Json::Bool(true)));
+        assert!(udb.get("size_bytes").and_then(Json::as_f64).unwrap() > 0.0);
+        assert_eq!(udb.get("total_rows"), Some(&Json::Null));
+        assert!(udb
+            .get("error")
+            .and_then(Json::as_str)
+            .is_some_and(|msg| !msg.is_empty()));
+        let dirs = value.get("dirs").expect("dirs");
+        let sessions = dirs.get("sessions").expect("sessions");
+        assert_eq!(
+            sessions.get("path").and_then(Json::as_str),
+            Some(parsed.session_dir.as_str())
+        );
+        assert_eq!(sessions.get("exists"), Some(&Json::Bool(false)));
+        assert_eq!(
+            sessions.get("legacy_exists"),
+            Some(&Json::Bool(Path::new("sessions").exists()))
+        );
+        let backups_json = dirs.get("backups").expect("backups");
+        assert_eq!(
+            backups_json.get("count").and_then(Json::as_u32),
+            Some(1)
+        );
+        assert_eq!(
+            backups_json.get("exists"),
+            Some(&Json::Bool(true))
+        );
+        let reports = dirs.get("reports").expect("reports");
+        assert_eq!(reports.get("exists"), Some(&Json::Bool(false)));
+        let ports = value.get("ports").expect("ports");
+        assert!(ports.get("count").and_then(Json::as_f64).is_some());
+        assert!(ports
+            .get("likely_diagnostic")
+            .and_then(Json::as_f64)
+            .is_some());
+        assert!(!missing_sessions.exists());
+        assert!(!missing_reports.exists());
+
+        // Alias maps to the same command name.
+        parsed.args = vec!["selfcheck".into()];
+        let alias = json::parse(&run(&parsed).unwrap()).unwrap();
+        assert_eq!(alias.get("command").and_then(Json::as_str), Some("status"));
+
+        // Missing unified DB is reported without opening/creating anything.
+        let missing_db = dir.join("missing.sqlite");
+        parsed.unified_db = Some(missing_db.to_string_lossy().to_string());
+        parsed.args = vec!["status".into()];
+        let missing = json::parse(&run(&parsed).unwrap()).unwrap();
+        let udb = missing.get("unified_db").expect("unified_db");
+        assert_eq!(udb.get("exists"), Some(&Json::Bool(false)));
+        assert_eq!(udb.get("size_bytes").and_then(Json::as_f64), Some(0.0));
+        assert_eq!(udb.get("total_rows"), Some(&Json::Null));
+        assert_eq!(udb.get("error"), Some(&Json::Null));
+        assert!(!missing_db.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sessions_list_show_and_replay_roundtrip() {
+        let dir = unique_tmp_dir("sessions-cmd");
+        let sessions_dir = dir.join("sessions");
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+        let stem = "2026-12-24_VF112345678901234";
+        let jsonl = sessions_dir.join(format!("{stem}.jsonl"));
+        let candump = sessions_dir.join(format!("{stem}.candump"));
+        let lines = concat!(
+            "{\"ts_ms\":1000,\"ts\":\"1.001000\",\"dir\":\"tx\",\"id\":\"0x7E0\",\"extended\":false,\"dlc\":3,\"data\":\"02 3E 00\",\"vehicle_verified\":false}\n",
+            "{\"ts_ms\":1100,\"ts\":\"1.101000\",\"dir\":\"rx\",\"id\":\"0x7E8\",\"extended\":false,\"dlc\":2,\"data\":\"7E 00\",\"vehicle_verified\":false}\n",
+            "{\"ts_ms\":1200,\"event\":\"error\",\"dir\":\"rx\",\"error\":\"timeout\"}\n",
+            "{oops\n",
+            "{\"ts_ms\":1300,\"ts\":\"1.301000\",\"dir\":\"tx\",\"id\":\"0x7E0\",\"extended\":false,\"dlc\":2,\"data\":\"22 F1\",\"vehicle_verified\":false}\n"
+        );
+        std::fs::write(&jsonl, lines).unwrap();
+        std::fs::write(
+            &candump,
+            "(1.001000) sim 7E0#023E00\n(1.101000) sim 7E8#027E00\n",
+        )
+        .unwrap();
+        let candump_only = sessions_dir.join("2026-12-23_VINONLY.candump");
+        std::fs::write(&candump_only, "(2.000000) sim 7E0#00\n").unwrap();
+
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.session_dir = sessions_dir.to_string_lossy().to_string();
+        parsed.args = vec!["sessions".into()];
+        let out = run(&parsed).unwrap();
+        let list = json::parse(&out).expect("sessions list json");
+        assert_eq!(list.get("command").and_then(Json::as_str), Some("sessions"));
+        assert_eq!(list.get("action").and_then(Json::as_str), Some("list"));
+        assert_eq!(list.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(list.get("count").and_then(Json::as_u32), Some(2));
+        let entries = list.get("sessions").and_then(Json::as_array).unwrap();
+        let summary = entries
+            .iter()
+            .find(|entry| entry.get("stem").and_then(Json::as_str) == Some(stem))
+            .expect("session summary");
+        assert_eq!(
+            summary.get("date").and_then(Json::as_str),
+            Some("2026-12-24")
+        );
+        assert_eq!(
+            summary.get("vin").and_then(Json::as_str),
+            Some("VF112345678901234")
+        );
+        assert_eq!(
+            summary.get("jsonl").and_then(Json::as_str),
+            Some(jsonl.to_string_lossy().as_ref())
+        );
+        assert_eq!(summary.get("frames").and_then(Json::as_u32), Some(3));
+        assert_eq!(summary.get("malformed").and_then(Json::as_u32), Some(1));
+        assert!(
+            summary.get("candump_bytes").and_then(Json::as_f64).unwrap() > 0.0
+        );
+
+        // show by stem.
+        parsed.args = vec!["sessions".into(), "show".into(), stem.into()];
+        let shown = json::parse(&run(&parsed).unwrap()).unwrap();
+        assert_eq!(shown.get("action").and_then(Json::as_str), Some("show"));
+        assert_eq!(shown.get("stem").and_then(Json::as_str), Some(stem));
+        assert_eq!(shown.get("frames").and_then(Json::as_u32), Some(3));
+        assert_eq!(shown.get("tx").and_then(Json::as_u32), Some(2));
+        assert_eq!(shown.get("rx").and_then(Json::as_u32), Some(1));
+        assert_eq!(shown.get("malformed").and_then(Json::as_u32), Some(1));
+        assert_eq!(shown.get("events").and_then(Json::as_u32), Some(1));
+        assert_eq!(
+            shown.get("jsonl_path").and_then(Json::as_str),
+            Some(jsonl.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            shown.get("candump_path").and_then(Json::as_str),
+            Some(candump.to_string_lossy().as_ref())
+        );
+        let ids: Vec<&str> = shown
+            .get("distinct_ids")
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(Json::as_str)
+            .collect();
+        assert_eq!(ids, vec!["0x7E0", "0x7E8"]);
+        assert_eq!(shown.get("vehicle_verified"), Some(&Json::Bool(false)));
+
+        // show by exact .jsonl path.
+        parsed.args = vec![
+            "sessions".into(),
+            "show".into(),
+            jsonl.to_string_lossy().to_string(),
+        ];
+        let by_path = json::parse(&run(&parsed).unwrap()).unwrap();
+        assert_eq!(by_path.get("stem").and_then(Json::as_str), Some(stem));
+
+        // replay with limit keeps total/malformed/events.
+        parsed.args = vec![
+            "sessions".into(),
+            "replay".into(),
+            stem.into(),
+            "1".into(),
+        ];
+        let replay = json::parse(&run(&parsed).unwrap()).unwrap();
+        assert_eq!(replay.get("action").and_then(Json::as_str), Some("replay"));
+        assert_eq!(
+            replay.get("path").and_then(Json::as_str),
+            Some(jsonl.to_string_lossy().as_ref())
+        );
+        assert_eq!(replay.get("count").and_then(Json::as_u32), Some(1));
+        assert_eq!(replay.get("total").and_then(Json::as_u32), Some(3));
+        assert_eq!(replay.get("malformed").and_then(Json::as_u32), Some(1));
+        assert_eq!(replay.get("events").and_then(Json::as_u32), Some(1));
+        assert_eq!(replay.get("vehicle_verified"), Some(&Json::Bool(false)));
+        let frames = replay.get("frames").and_then(Json::as_array).unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].get("ts_ms").and_then(Json::as_u32), Some(1000));
+        assert_eq!(frames[0].get("dir").and_then(Json::as_str), Some("tx"));
+        assert_eq!(frames[0].get("id").and_then(Json::as_str), Some("0x7E0"));
+        assert_eq!(frames[0].get("extended"), Some(&Json::Bool(false)));
+        assert_eq!(frames[0].get("data").and_then(Json::as_str), Some("02 3E 00"));
+
+        // replay by .candump derives the sibling .jsonl.
+        parsed.args = vec![
+            "sessions".into(),
+            "replay".into(),
+            candump.to_string_lossy().to_string(),
+        ];
+        let replay_can = json::parse(&run(&parsed).unwrap()).unwrap();
+        assert_eq!(
+            replay_can.get("path").and_then(Json::as_str),
+            Some(jsonl.to_string_lossy().as_ref())
+        );
+        assert_eq!(replay_can.get("count").and_then(Json::as_u32), Some(3));
+
+        // candump-only replay is a clear error; list/show still work.
+        parsed.args = vec![
+            "sessions".into(),
+            "show".into(),
+            "2026-12-23_VINONLY".into(),
+        ];
+        let show_only = json::parse(&run(&parsed).unwrap()).unwrap();
+        assert_eq!(show_only.get("jsonl_path"), Some(&Json::Null));
+        assert_eq!(
+            show_only.get("candump_path").and_then(Json::as_str),
+            Some(candump_only.to_string_lossy().as_ref())
+        );
+        parsed.args = vec![
+            "sessions".into(),
+            "replay".into(),
+            "2026-12-23_VINONLY".into(),
+        ];
+        let err = run(&parsed).unwrap_err();
+        assert!(err.to_string().contains(".jsonl"), "{err}");
+
+        // Missing stem errors; missing dir lists empty.
+        parsed.args = vec!["sessions".into(), "show".into(), "nope".into()];
+        assert!(run(&parsed).is_err());
+        let missing_dir = dir.join("missing");
+        parsed.session_dir = missing_dir.to_string_lossy().to_string();
+        parsed.args = vec!["sessions".into()];
+        let empty = json::parse(&run(&parsed).unwrap()).unwrap();
+        assert_eq!(empty.get("count").and_then(Json::as_u32), Some(0));
+        assert!(!missing_dir.exists());
+
+        // Default-path fallback semantics (pure helper, no cwd change).
+        let default_dir = dir.join("default-missing");
+        let legacy_dir = dir.join("legacy");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        assert_eq!(
+            resolve_session_cmd_dir_parts(&default_dir, &default_dir, &legacy_dir),
+            legacy_dir
+        );
+        let explicit = dir.join("explicit-missing");
+        assert_eq!(
+            resolve_session_cmd_dir_parts(&explicit, &default_dir, &legacy_dir),
+            explicit
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const DDT_FOREIGN_JSON: &str = r#"{"endian":"Big","ecuname":"EMS_FOREIGN","obd":{"protocol":"CAN","send_id":"700","recv_id":"729"},"devices":[],
+        "requests":[
+          {"name":"ReadEngineSpeed","sentbytes":"22 20 01","receivebyte_dataitems":{"EngineSpeed":{"firstbyte":4},"CoolantTemp":{"firstbyte":6}}},
+          {"name":"OilReset","sentbytes":"31 01 FF 00","receivebyte_dataitems":{"Status":{"firstbyte":5}}}
+        ],
+        "data":{
+          "EngineSpeed":{"bitscount":16,"bytescount":2,"scaled":true,"step":1,"offset":0,"divideby":4,"unit":"rpm"},
+          "CoolantTemp":{"bitscount":8,"bytescount":1,"scaled":true,"step":1,"offset":-40,"divideby":1,"unit":"C"},
+          "Status":{"bitscount":8,"bytescount":1}
+        }}"#;
+
+    const DDT_NO_IDS_JSON: &str = r#"{"endian":"Big","ecuname":"EMS_BARE","obd":{"protocol":"CAN"},"devices":[],
+        "requests":[
+          {"name":"ReadEngineSpeed","sentbytes":"22 20 01","receivebyte_dataitems":{"EngineSpeed":{"firstbyte":4}}}
+        ],
+        "data":{
+          "EngineSpeed":{"bitscount":16,"bytescount":2,"scaled":true,"step":1,"offset":0,"divideby":4,"unit":"rpm"}
+        }}"#;
+
+    const ODX_EMBEDDED_IDS: &str = r#"<ODX><DIAG-LAYER-CONTAINER><BASE-VARIANTS><BASE-VARIANT><SHORT-NAME>EMS_TEST</SHORT-NAME><COMPARAMS><COMPARAM xsi:type="COMPARAM-TYPE"><SHORT-NAME>CP_CanPhysReqId</SHORT-NAME><PHYSICAL-DEFAULT-VALUE>0x700</PHYSICAL-DEFAULT-VALUE></COMPARAM><COMPARAM xsi:type="COMPARAM-TYPE"><SHORT-NAME>CP_CanRespUSDTId</SHORT-NAME><PHYSICAL-DEFAULT-VALUE>0x729</PHYSICAL-DEFAULT-VALUE></COMPARAM></COMPARAMS><DIAG-DATA-DICTIONARY><DATA-OBJECT-PROPS><DATA-OBJECT-PROP ID="ems.DOP.rpm"><SHORT-NAME>rpm</SHORT-NAME><COMPU-METHOD><CATEGORY>LINEAR</CATEGORY><COMPU-INTERNAL-TO-PHYS><COMPU-SCALES><COMPU-SCALE><LOWER-LIMIT>0</LOWER-LIMIT><UPPER-LIMIT>65535</UPPER-LIMIT><FACTOR>1</FACTOR><DENOMINATOR>4</DENOMINATOR></COMPU-SCALE></COMPU-SCALES></COMPU-INTERNAL-TO-PHYS></COMPU-METHOD><DIAG-CODED-TYPE BASE-DATA-TYPE="A_UINT32"><BIT-LENGTH>16</BIT-LENGTH></DIAG-CODED-TYPE><PHYSICAL-TYPE BASE-DATA-TYPE="A_UINT32" /><UNIT-REF ID-REF="ems.unit.rpm" /></DATA-OBJECT-PROP></DATA-OBJECT-PROPS></DIAG-DATA-DICTIONARY><REQUESTS><REQUEST ID="ems.RQ.read_rpm"><SHORT-NAME>read_rpm</SHORT-NAME><PARAMS><PARAM xsi:type="CODED-CONST"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>34</CODED-VALUE></PARAM><PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_hi</SHORT-NAME><BYTE-POSITION>1</BYTE-POSITION><CODED-VALUE>32</CODED-VALUE></PARAM><PARAM xsi:type="CODED-CONST"><SHORT-NAME>did_lo</SHORT-NAME><BYTE-POSITION>2</BYTE-POSITION><CODED-VALUE>1</CODED-VALUE></PARAM></PARAMS></REQUEST></REQUESTS><POS-RESPONSES><POS-RESPONSE ID="ems.PR.read_rpm"><SHORT-NAME>read_rpm</SHORT-NAME><PARAMS><PARAM xsi:type="CODED-CONST"><SHORT-NAME>sid</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><CODED-VALUE>98</CODED-VALUE></PARAM><PARAM xsi:type="VALUE"><SHORT-NAME>rpm</SHORT-NAME><BYTE-POSITION>0</BYTE-POSITION><DOP-REF ID-REF="ems.DOP.rpm"/></PARAM></PARAMS></POS-RESPONSE></POS-RESPONSES><DIAG-SERVICES><DIAG-SERVICE ID="ems.service.read_rpm" SEMANTIC="READ"><SHORT-NAME>read_rpm</SHORT-NAME><REQUEST-REF ID-REF="ems.RQ.read_rpm"/><POS-RESPONSE-REFS><POS-RESPONSE-REF ID-REF="ems.PR.read_rpm"/></POS-RESPONSE-REFS></DIAG-SERVICE></DIAG-SERVICES></BASE-VARIANT></BASE-VARIANTS><UNITS><UNIT ID="ems.unit.rpm"><SHORT-NAME>rpm</SHORT-NAME></UNIT></UNITS></DIAG-LAYER-CONTAINER></ODX>"#;
+
+    #[test]
+    fn imported_ddt4all_ids_and_overrides_are_used() {
+        let dir = unique_tmp_dir("imported-ddt");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("foreign.json");
+        std::fs::write(&path, DDT_FOREIGN_JSON).unwrap();
+        let path_str = path.to_string_lossy().to_string();
+
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.ecu_file = Some(path_str.clone());
+        parsed.args = vec![
+            "run-file".into(),
+            path_str.clone(),
+            "renault".into(),
+            "0".into(),
+            "ReadEngineSpeed".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"request_id\":\"0x700\""), "{out}");
+        assert!(out.contains("\"response_id\":\"0x729\""), "{out}");
+        assert!(out.contains("\"response_frame_id\":\"0x729\""), "{out}");
+        assert!(out.contains("EngineSpeed"), "{out}");
+
+        parsed.args = vec![
+            "live-file".into(),
+            path_str.clone(),
+            "renault".into(),
+            "0".into(),
+            "ReadEngineSpeed".into(),
+            "1".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"request_id\":\"0x700\""), "{out}");
+        assert!(out.contains("\"response_id\":\"0x729\""), "{out}");
+        assert!(out.contains("EngineSpeed"), "{out}");
+
+        parsed.args = vec![
+            "function-file".into(),
+            path_str.clone(),
+            "renault".into(),
+            "0".into(),
+            "OilReset".into(),
+            "start".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"request_id\":\"0x700\""), "{out}");
+        assert!(out.contains("\"response_id\":\"0x729\""), "{out}");
+        assert!(out.contains("\"status\":1"), "{out}");
+
+        // Explicit request/response overrides replace the definition pair.
+        parsed.request_id = Some(0x701);
+        parsed.response_id = Some(0x730);
+        parsed.args = vec![
+            "run-file".into(),
+            path_str.clone(),
+            "renault".into(),
+            "0".into(),
+            "ReadEngineSpeed".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"request_id\":\"0x701\""), "{out}");
+        assert!(out.contains("\"response_id\":\"0x730\""), "{out}");
+        assert!(out.contains("\"response_frame_id\":\"0x730\""), "{out}");
+
+        parsed.args = vec![
+            "live-file".into(),
+            path_str.clone(),
+            "renault".into(),
+            "0".into(),
+            "ReadEngineSpeed".into(),
+            "1".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"request_id\":\"0x701\""), "{out}");
+        assert!(out.contains("\"response_id\":\"0x730\""), "{out}");
+
+        // Request-only override drops the old response id and lets the
+        // standard +8 UdsClient heuristic handle the reply.
+        parsed.request_id = Some(0x701);
+        parsed.response_id = None;
+        parsed.args = vec![
+            "run-file".into(),
+            path_str.clone(),
+            "renault".into(),
+            "0".into(),
+            "ReadEngineSpeed".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"request_id\":\"0x701\""), "{out}");
+        assert!(out.contains("\"response_id\":null"), "{out}");
+        assert!(out.contains("\"response_frame_id\":\"0x709\""), "{out}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn imported_selection_changes_bare_definition_fallback() {
+        let dir = unique_tmp_dir("imported-select");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bare.json");
+        std::fs::write(&path, DDT_NO_IDS_JSON).unwrap();
+        let path_str = path.to_string_lossy().to_string();
+
+        // With --ecu ABS and no --ecu-file, selection falls back to ABS 0x760.
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.ecu_name = Some("ABS".into());
+        parsed.args = vec![
+            "run-file".into(),
+            path_str.clone(),
+            "renault".into(),
+            "0".into(),
+            "ReadEngineSpeed".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"request_id\":\"0x760\""), "{out}");
+        assert!(out.contains("\"response_id\":null"), "{out}");
+
+        // Same selection with --ecu-file (sim imported transport).
+        parsed.ecu_file = Some(path_str.clone());
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"request_id\":\"0x760\""), "{out}");
+        assert!(out.contains("\"response_id\":null"), "{out}");
+
+        // --ecu-index wins over --ecu and positional.
+        parsed.ecu_index_flag = Some(2);
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"request_id\":\"0x720\""), "{out}");
+        assert!(out.contains("\"response_id\":null"), "{out}");
+
+        // live --ecu-file uses the resolved selected fallback id.
+        parsed.ecu_index_flag = None;
+        parsed.args = vec![
+            "live".into(),
+            "renault".into(),
+            "0".into(),
+            "1".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"request_id\":\"0x760\""), "{out}");
+        assert!(out.contains("\"response_id\":null"), "{out}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn imported_obdb_and_odx_embedded_ids_are_used() {
+        let dir = unique_tmp_dir("imported-obdb-odx");
+        std::fs::create_dir_all(&dir).unwrap();
+        let obdb_path = dir.join("leaf.json");
+        std::fs::write(
+            &obdb_path,
+            r#"{"commands":[{"hdr":"79B","rax":"7BB","cmd":{"22":"2001"},"signals":[{"id":"RPM","name":"Engine speed","fmt":{"len":16,"div":4,"unit":"rpm"}}]}]}"#,
+        )
+        .unwrap();
+        let obdb_str = obdb_path.to_string_lossy().to_string();
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec![
+            "live-obdb".into(),
+            obdb_str.clone(),
+            "renault".into(),
+            "0".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"request_id\":\"0x79B\""), "{out}");
+        assert!(out.contains("\"response_id\":\"0x7BB\""), "{out}");
+        assert!(out.contains("Engine speed"), "{out}");
+
+        // Override pair on the same OBDb command.
+        parsed.request_id = Some(0x79C);
+        parsed.response_id = Some(0x7BC);
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"request_id\":\"0x79C\""), "{out}");
+        assert!(out.contains("\"response_id\":\"0x7BC\""), "{out}");
+        parsed.request_id = None;
+        parsed.response_id = None;
+
+        let odx_path = dir.join("embedded.odx-d");
+        std::fs::write(&odx_path, ODX_EMBEDDED_IDS).unwrap();
+        let odx_str = odx_path.to_string_lossy().to_string();
+        parsed.args = vec![
+            "run-odx".into(),
+            odx_str.clone(),
+            "renault".into(),
+            "0".into(),
+            "read_rpm".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"request_id\":\"0x700\""), "{out}");
+        assert!(out.contains("\"response_id\":\"0x729\""), "{out}");
+
+        parsed.args = vec![
+            "live-odx".into(),
+            odx_str.clone(),
+            "renault".into(),
+            "0".into(),
+            "read_rpm".into(),
+            "1".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"request_id\":\"0x700\""), "{out}");
+        assert!(out.contains("\"response_id\":\"0x729\""), "{out}");
+
+        // Overrides replace the ODX embedded COMPARAM ids.
+        parsed.request_id = Some(0x701);
+        parsed.response_id = Some(0x730);
+        parsed.args = vec![
+            "run-odx".into(),
+            odx_str,
+            "renault".into(),
+            "0".into(),
+            "read_rpm".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"request_id\":\"0x701\""), "{out}");
+        assert!(out.contains("\"response_id\":\"0x730\""), "{out}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn imported_ids_flow_over_elm_loopback() {
+        let dir = unique_tmp_dir("elm-ids");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("foreign.json");
+        std::fs::write(&path, DDT_FOREIGN_JSON).unwrap();
+        let path_str = path.to_string_lossy().to_string();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let db = openlaunch_core::ddt4all_ecu::EcuDatabase::parse_json(DDT_FOREIGN_JSON).unwrap();
+        let _server = std::thread::spawn(move || {
+            let _ = openlaunch_core::elm327::serve_elm327(listener, move || {
+                openlaunch_core::ddt4all_ecu::ImportedTransport::with_ids(
+                    db.clone(),
+                    Some(0x700),
+                    Some(0x729),
+                )
+            });
+        });
+
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.elm = Some(addr.to_string());
+        parsed.ecu_file = Some(path_str.clone());
+        parsed.args = vec![
+            "run-file".into(),
+            path_str,
+            "renault".into(),
+            "0".into(),
+            "ReadEngineSpeed".into(),
+        ];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"request_id\":\"0x700\""), "{out}");
+        assert!(out.contains("\"response_id\":\"0x729\""), "{out}");
+        assert!(out.contains("\"response_frame_id\":\"0x729\""), "{out}");
+        assert!(out.contains("EngineSpeed"), "{out}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kline_gates_and_wiring_are_clean() {
+        // Clear is blocked in real read-only mode before opening the port.
+        let mut parsed = test_parsed(SafetyMode::RealReadOnly);
+        parsed.kline = Some("/nonexistent-openlaunch-kline".into());
+        parsed.args = vec!["kwp1281-clear".into(), "vag".into()];
+        let err = run(&parsed).unwrap_err();
+        assert!(matches!(err, Error::Blocked(_)), "{err:?}");
+        parsed.args = vec!["kwp-clear".into(), "renault".into()];
+        let err = run(&parsed).unwrap_err();
+        assert!(matches!(err, Error::Blocked(_)), "{err:?}");
+
+        // Reads reach the serial open and report the missing device cleanly.
+        parsed.args = vec!["kwp1281-dtc".into(), "vag".into()];
+        let err = run(&parsed).unwrap_err();
+        assert!(matches!(err, Error::Io(_)), "{err:?}");
+        assert!(err.to_string().contains("nonexistent-openlaunch-kline"), "{err}");
+        parsed.args = vec!["kwp-dtc".into(), "renault".into()];
+        let err = run(&parsed).unwrap_err();
+        assert!(matches!(err, Error::Io(_)), "{err:?}");
+
+        // --kline is rejected early for non-KWP commands (no side effects).
+        let mut other = test_parsed(SafetyMode::Simulation);
+        other.kline = Some("/nonexistent-openlaunch-kline".into());
+        other.args = vec!["brands".into()];
+        let err = run(&other).unwrap_err();
+        assert!(
+            matches!(err, Error::Protocol(ref msg) if msg.contains("--kline")),
+            "{err:?}"
+        );
+
+        // --kline + --iso9141 is rejected cleanly.
+        let mut conflict = test_parsed(SafetyMode::Simulation);
+        conflict.kline = Some("/dev/null".into());
+        conflict.iso9141 = true;
+        conflict.args = vec!["kwp-start".into(), "renault".into()];
+        let err = run(&conflict).unwrap_err();
+        assert!(
+            matches!(err, Error::Protocol(ref msg) if msg.contains("--kline") && msg.contains("--iso9141")),
+            "{err:?}"
+        );
     }
 
 }
