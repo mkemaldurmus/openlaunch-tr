@@ -661,6 +661,10 @@ impl<'a, T: Transport> UdsClient<'a, T> {
                 extended: None,
                 obdex_title: None,
                 obdex_causes: Vec::new(),
+                local_description: None,
+                local_description_tr: None,
+                dtc_source: None,
+                dtc_tier: None,
             });
         }
         Ok(out)
@@ -843,6 +847,10 @@ fn parse_dtc_list(data: &[u8], sub: u8) -> Result<Vec<DtcRecord>> {
             extended: None,
             obdex_title: None,
             obdex_causes: Vec::new(),
+            local_description: None,
+            local_description_tr: None,
+            dtc_source: None,
+            dtc_tier: None,
         });
     }
     Ok(out)
@@ -862,6 +870,16 @@ pub struct DtcRecord {
     pub obdex_title: Option<String>,
     /// OBDex likely-cause labels (English), when available.
     pub obdex_causes: Vec<String>,
+    /// Resolved local/OEM DTC description when `--auto9` / `--dtc-table`
+    /// sources are supplied to `health` (never guessed).
+    pub local_description: Option<String>,
+    /// Resolved Turkish description when available.
+    pub local_description_tr: Option<String>,
+    /// Resolver source label (`auto9:<Manufacturer>`, `family:<scope>`,
+    /// `brand:<scope>`, `obdex`, `builtin`, ...).
+    pub dtc_source: Option<String>,
+    /// Resolver tier (1 brand, 2 family, 3 OEM/generic).
+    pub dtc_tier: Option<u8>,
 }
 
 /// Result of ReadDTCInformation 0x19 0x01 (number of DTCs by status mask).

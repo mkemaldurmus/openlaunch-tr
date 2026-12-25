@@ -1551,6 +1551,7 @@ pub struct IndexEntry {
     pub file: String,
     pub ecu_name: String,
     pub send_id: Option<u32>,
+    pub recv_id: Option<u32>,
     /// Normalized lookup keys (auto-ident fields + ECU name).
     pub keys: Vec<String>,
 }
@@ -1576,25 +1577,166 @@ pub fn normalize_key(raw: &str) -> String {
         .to_string()
 }
 
-impl EcuIndex {
-    /// Scan `dir` for `*.json`/`*.xml` ECU definitions and index them.
-    pub fn build(dir: &str) -> Result<Self> {
-        let mut paths: Vec<std::path::PathBuf> = Vec::new();
-        for entry in
-            std::fs::read_dir(dir).map_err(|e| Error::Io(format!("read ecu dir {dir}: {e}")))?
-        {
-            let entry =
-                entry.map_err(|e| Error::Io(format!("read ecu dir {dir}: {e}")))?;
-            let path = entry.path();
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if path.is_file() && (ext == "json" || ext == "xml") {
-                paths.push(path);
+fn is_ecu_index_metadata(path: &std::path::Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "projects.json"
+            | "db.json"
+            | "manifest.json"
+            | "package.json"
+            | "package-lock.json"
+            | "tsconfig.json"
+    )
+}
+
+fn collect_ecu_index_files(
+    dir: &std::path::Path,
+    out: &mut Vec<std::path::PathBuf>,
+) -> Result<()> {
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| Error::Io(format!("read ecu dir {}: {e}", dir.display())))?;
+    let mut paths: Vec<std::path::PathBuf> = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| Error::Io(format!("read ecu dir {}: {e}", dir.display())))?;
+        paths.push(entry.path());
+    }
+    paths.sort();
+    for path in paths {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            let hidden = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with('.'));
+            if !hidden {
+                collect_ecu_index_files(&path, out)?;
+            }
+            continue;
+        }
+        if !meta.is_file() || is_ecu_index_metadata(&path) {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ext == "json" || ext == "xml" {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn push_index_key(keys: &mut Vec<String>, raw: &str) {
+    let key = normalize_key(raw);
+    if !key.is_empty() && !keys.contains(&key) {
+        keys.push(key);
+    }
+}
+
+fn parse_psa_ecu_index(path: &std::path::Path, input: &str) -> Option<IndexEntry> {
+    let root = json::parse(input).ok()?;
+    let _ = root.as_object()?;
+    let has_psa_shape = root.get("zones").is_some()
+        || root.get("tx_id").is_some()
+        || root.get("rx_id").is_some()
+        || root.get("dtc_lookup").is_some();
+    if !has_psa_shape {
+        return None;
+    }
+    let name = jstr(root.get("name"))
+        .or_else(|| jstr(root.get("ecuname")))
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    if name.is_empty() && stem.is_empty() && root.get("zones").is_none() {
+        return None;
+    }
+    let mut keys = Vec::new();
+    if !name.is_empty() {
+        push_index_key(&mut keys, &name);
+    }
+    if !stem.is_empty() {
+        push_index_key(&mut keys, stem);
+    }
+    let send_id = jhex_id(root.get("tx_id")).or_else(|| jhex_id(root.get("send_id")));
+    let recv_id = jhex_id(root.get("rx_id")).or_else(|| jhex_id(root.get("recv_id")));
+    Some(IndexEntry {
+        file: path.to_string_lossy().into_owned(),
+        ecu_name: if name.is_empty() { stem.to_string() } else { name },
+        send_id,
+        recv_id,
+        keys,
+    })
+}
+
+fn parse_ecu_index_entry(path: &std::path::Path, input: &str) -> Option<IndexEntry> {
+    let trimmed = input.trim_start();
+    if trimmed.starts_with('{') {
+        if let Ok(db) = EcuDatabase::parse_json(input) {
+            let meaningful = !db.meta.name.is_empty()
+                || !db.meta.autoidents.is_empty()
+                || !db.requests.is_empty()
+                || !db.data.is_empty()
+                || db.meta.send_id.is_some()
+                || db.meta.recv_id.is_some();
+            if meaningful {
+                let mut keys: Vec<String> = Vec::new();
+                for ai in &db.meta.autoidents {
+                    push_index_key(&mut keys, &ai.diag_version);
+                    push_index_key(&mut keys, &ai.supplier);
+                    push_index_key(&mut keys, &ai.soft);
+                    push_index_key(&mut keys, &ai.version);
+                }
+                push_index_key(&mut keys, &db.meta.name);
+                return Some(IndexEntry {
+                    file: path.to_string_lossy().into_owned(),
+                    ecu_name: db.meta.name.clone(),
+                    send_id: db.meta.send_id,
+                    recv_id: db.meta.recv_id,
+                    keys,
+                });
             }
         }
+        return parse_psa_ecu_index(path, input);
+    }
+    let db = EcuDatabase::parse(input).ok()?;
+    let mut keys: Vec<String> = Vec::new();
+    for ai in &db.meta.autoidents {
+        push_index_key(&mut keys, &ai.diag_version);
+        push_index_key(&mut keys, &ai.supplier);
+        push_index_key(&mut keys, &ai.soft);
+        push_index_key(&mut keys, &ai.version);
+    }
+    push_index_key(&mut keys, &db.meta.name);
+    Some(IndexEntry {
+        file: path.to_string_lossy().into_owned(),
+        ecu_name: db.meta.name.clone(),
+        send_id: db.meta.send_id,
+        recv_id: db.meta.recv_id,
+        keys,
+    })
+}
+
+impl EcuIndex {
+    /// Recursively scan `dir` for `*.json`/`*.xml` ECU definitions (ddt4all
+    /// JSON/XML plus PyPSADiag ECU JSON metadata) and index them. Metadata
+    /// manifests (`projects.json`, `db.json`, ...) and hidden directories
+    /// (e.g. `.git`) are not indexed; malformed ECU files count in
+    /// [`EcuIndex::skipped`].
+    pub fn build(dir: &str) -> Result<Self> {
+        let mut paths: Vec<std::path::PathBuf> = Vec::new();
+        collect_ecu_index_files(std::path::Path::new(dir), &mut paths)?;
         paths.sort();
         let mut entries = Vec::new();
         let mut skipped = 0usize;
@@ -1603,35 +1745,10 @@ impl EcuIndex {
                 skipped += 1;
                 continue;
             };
-            let parsed = if input.trim_start().starts_with('{') {
-                EcuDatabase::parse_json(&input)
-            } else {
-                EcuDatabase::parse(&input)
-            };
-            let Ok(db) = parsed else {
-                skipped += 1;
-                continue;
-            };
-            let mut keys: Vec<String> = Vec::new();
-            let push_key = |raw: &str, keys: &mut Vec<String>| {
-                let key = normalize_key(raw);
-                if !key.is_empty() && !keys.contains(&key) {
-                    keys.push(key);
-                }
-            };
-            for ai in &db.meta.autoidents {
-                push_key(&ai.diag_version, &mut keys);
-                push_key(&ai.supplier, &mut keys);
-                push_key(&ai.soft, &mut keys);
-                push_key(&ai.version, &mut keys);
+            match parse_ecu_index_entry(&path, &input) {
+                Some(entry) => entries.push(entry),
+                None => skipped += 1,
             }
-            push_key(&db.meta.name, &mut keys);
-            entries.push(IndexEntry {
-                file: path.to_string_lossy().into_owned(),
-                ecu_name: db.meta.name.clone(),
-                send_id: db.meta.send_id,
-                keys,
-            });
         }
         Ok(EcuIndex { entries, skipped })
     }
@@ -2286,7 +2403,44 @@ mod tests {
         let hit = index.find(&["ol-renault-pn000".to_string()]).unwrap();
         assert!(hit.file.ends_with("EMS_TEST.json"), "{}", hit.file);
         assert_eq!(hit.send_id, Some(0x7E0));
+        assert!(!index.entries.iter().any(|e| e.ecu_name == "broken"));
         assert!(index.find(&["NOPE".to_string()]).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ecu_index_recurses_and_loads_pypsadiag_json_metadata() {
+        let dir = std::env::temp_dir()
+            .join(format!("openlaunch-ecu-index-rec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("ecu-json")).unwrap();
+        std::fs::create_dir_all(dir.join("psa/AAS")).unwrap();
+        std::fs::write(
+            dir.join("projects.json"),
+            r#"{"X52": {"name": "unused project manifest"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("ecu-json/EMS_TEST.json"),
+            r#"{"endian":"Big","ecuname":"EMS_TEST","obd":{"protocol":"CAN","send_id":"7E0","recv_id":"7E8"},"autoidents":[{"soft":"PN-1234"}],"devices":[],"requests":[],"data":{}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("psa/AAS/AAS_UDS_G5.json"),
+            r#"{"name":"AAS UDS G5","tx_id":"75D","rx_id":"65D","protocol":"uds","zones":{"2102":{"name":"Gauging"}}}"#,
+        )
+        .unwrap();
+        let index = EcuIndex::build(dir.to_str().unwrap()).unwrap();
+        assert_eq!(index.skipped, 0);
+        assert_eq!(index.entries.len(), 2, "{:?}", index.entries);
+        assert!(index.find(&["PN-1234".to_string()]).is_some());
+        let psa = index.find(&["aas_uds_g5".to_string()]).unwrap();
+        assert_eq!(psa.ecu_name, "AAS UDS G5");
+        assert_eq!(psa.send_id, Some(0x75D));
+        assert_eq!(psa.recv_id, Some(0x65D));
+        assert!(index.find(&["EMS_TEST".to_string()]).is_some());
+        // Missing directory still errors cleanly.
+        assert!(EcuIndex::build("/no/such/ecu-dir").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

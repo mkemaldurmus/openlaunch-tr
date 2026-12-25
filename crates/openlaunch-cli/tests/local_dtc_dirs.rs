@@ -12,8 +12,10 @@ fn dtc_code_auto9_dir_merges_sibling_local_brand_dtcs() {
     let hyundai = root.join("hyundai").join("dtc");
     let toyota = root.join("toyota").join("dtc");
     let mercedes = root.join("mercedes").join("dtc");
-    let stellantis_fiat = root.join("stellantis").join("dtc").join("fiat");
+    let stellantis_fiat = root.join("stellantis").join("dtc").join("kierandrewett");
     let stellantis_psa = root.join("stellantis").join("dtc").join("pypsadiag");
+    let ford = root.join("ford").join("dtc");
+    let mazda = root.join("ford").join("dtc");
     for dir in [
         &official,
         &hyundai,
@@ -21,6 +23,8 @@ fn dtc_code_auto9_dir_merges_sibling_local_brand_dtcs() {
         &mercedes,
         &stellantis_fiat,
         &stellantis_psa,
+        &ford,
+        &mazda,
     ] {
         std::fs::create_dir_all(dir).unwrap();
     }
@@ -50,8 +54,23 @@ fn dtc_code_auto9_dir_merges_sibling_local_brand_dtcs() {
     )
     .unwrap();
     std::fs::write(
+        stellantis_fiat.join("chrysler.json"),
+        r#"{"B9102":"Chrysler local body fault"}"#,
+    )
+    .unwrap();
+    std::fs::write(
         stellantis_psa.join("BSI.json"),
         r#"{"_comment":{"name":"ignore"},"B9101":{"name":"PSA local parking ECU"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ford.join("ford.json"),
+        r#"{"B9103":"Ford local truck fault","B9104":"Ford local sync fault"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        mazda.join("mazda.json"),
+        r#"{"B9104":"Mazda local body fault"}"#,
     )
     .unwrap();
 
@@ -105,8 +124,26 @@ fn dtc_code_auto9_dir_merges_sibling_local_brand_dtcs() {
         "{out}"
     );
 
-    // B9101 lives in stellantis/dtc/pypsadiag, merged under Fiat through
-    // stellantis/dtc and under the Peugeot/Citroen/DS aliases.
+    let out = run("B9102", &auto9);
+    assert!(out.contains("\"dtc_source\":\"auto9:Chrysler\""), "{out}");
+    assert!(
+        out.contains("\"description\":\"Chrysler local body fault\""),
+        "{out}"
+    );
+
+    let out = run("B9103", &auto9);
+    assert!(out.contains("\"dtc_source\":\"auto9:Ford\""), "{out}");
+
+    // Local Mazda dictionaries are isolated under Mazda (not Ford) and
+    // Ford's same-code entry wins only inside the Ford dictionary.
+    let out = run("B9104", &auto9);
+    assert!(out.contains("\"dtc_source\":\"auto9:Ford\""), "{out}");
+    let mazda_row =
+        "{\"manufacturer\":\"Mazda\",\"description\":\"Mazda local body fault\"}";
+    assert!(out.contains(mazda_row), "{out}");
+
+    // B9101 lives in stellantis/dtc/pypsadiag, merged under the
+    // Peugeot/Citroen/DS aliases (not Fiat).
     let out = run("B9101", &auto9);
     assert!(out.contains("\"known\":true"), "{out}");
     assert!(out.contains("\"dtc_source\":\"auto9:Citroen\""), "{out}");
@@ -114,12 +151,16 @@ fn dtc_code_auto9_dir_merges_sibling_local_brand_dtcs() {
         out.contains("\"description\":\"PSA local parking ECU\""),
         "{out}"
     );
-    for manufacturer in ["Citroen", "DS", "Fiat", "Peugeot"] {
+    for manufacturer in ["Citroen", "DS", "Peugeot"] {
         let row = format!(
             "{{\"manufacturer\":\"{manufacturer}\",\"description\":\"PSA local parking ECU\"}}"
         );
         assert!(out.contains(&row), "missing {manufacturer} in {out}");
     }
+    assert!(
+        !out.contains("{\"manufacturer\":\"Fiat\",\"description\":\"PSA local parking ECU\"}"),
+        "{out}"
+    );
 
     // Official Fiat entry wins over the local duplicate.
     let out = run("P9100", &auto9);

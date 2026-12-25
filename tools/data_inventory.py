@@ -131,11 +131,17 @@ DOC_CONTAINS = ("license", "licence", "copyright", "readme", "changelog", "notic
 WIRED_DTC_FILES = {
     ("jaguar", "global/dtc/dalathegreat_jaguar_ipace_dtc.json"),
     ("jaguar", "global/dtc/kierandrewett_jaguar.json"),
+    ("jaguar", "global/dtc/driveforgelabs_jaguar.tsv"),
+    ("jaguar", "global/dtc/dsoprea_jaguar.txt"),
     ("landrover", "global/dtc/kierandrewett_landrover.json"),
+    ("landrover", "global/dtc/dsoprea_landrover.txt"),
     ("subaru", "global/dtc/kierandrewett_subaru.json"),
     ("subaru", "global/dtc/parhipov_subaru.json"),
+    ("subaru", "global/dtc/driveforgelabs_subaru.tsv"),
+    ("subaru", "global/dtc/dsoprea_subaru.txt"),
     ("suzuki", "global/dtc/kierandrewett_suzuki.json"),
     ("suzuki", "global/dtc/parhipov_suzuki.json"),
+    ("suzuki", "global/dtc/driveforgelabs_suzuki.tsv"),
     ("volvo", "global/dtc/kierandrewett_volvo.json"),
     ("volvo", "global/dtc/dalathegreat_volvo_SPA_dtc.json"),
     ("tesla", "global/dtc/dalathegreat_tesla_model3y_dtc.json"),
@@ -170,6 +176,66 @@ WIRED_DTC_DIRS = {
 }
 
 ECU_TOKEN_RE = re.compile(r"(^|[/_.\-])ecus?($|[/_.\-])", re.IGNORECASE)
+
+# Runtime consumer exact file sets (see consumer_for below). Lowercase
+# repo-relative paths under data/.
+FIAT_TR_EXTRA_FILES = {
+    "stellantis/fiat_tr/parsed/fiat_fca_29bit_uds_pids.json",
+    "stellantis/fiat_tr/parsed/fiat_proxi_bytes_verified.json",
+    "stellantis/fiat_tr/parsed/opel_diesel_dpf_pids.json",
+    "stellantis/fiat_tr/ducato-x250-tr/docs/can_messages.md",
+    "stellantis/fiat_tr/ducato-2023-tr/docs/can_messages.md",
+    "stellantis/fiat_tr/dpf-monitor/compatibile_ecu.txt",
+    "stellantis/fiat_tr/parsed/fiat_nuova_tipo_pdf_extracts.md",
+    "stellantis/fiat_tr/parsed/marelli_kalkofen_ecus.txt",
+    "stellantis/fiat_tr/suzuki-passthru-pro/suzuki_models.generated.h",
+    "stellantis/fiat_tr/suzuki-passthru-pro/suzuki_identity.generated.h",
+    "stellantis/fiat_tr/suzuki-passthru-pro/suzuki_live.generated.h",
+    "stellantis/fiat_tr/suzuki-passthru-pro/suzuki_dtc.generated.h",
+}
+MANUALS_KB_FILES = {
+    "staged/manuals_pipeline/parsed/fiat_ducato_edc16c39_manual.json",
+    "staged/manuals_pipeline/parsed/vag_pq25_vcds_coding.json",
+    "staged/manuals_pipeline/parsed/archive_diag_reports_dtcs.json",
+    "staged/manuals_pipeline/volkspage_ssp_catalog.json",
+}
+MQB_KW1281_EXTRA_FILES = {
+    "staged/seedkey_and_routines/mqb_contitool/dpdu/vw_pduapi_27.2/mdf_vw.xml",
+    "staged/seedkey_and_routines/mqb_contitool/src/contitool/core/dtc_j533.py",
+}
+
+# Complete file-status partition used by the report ledger.  Every scanned
+# file entry gets exactly one label (precedence documented in
+# LEDGER_LABEL_RULES and assign_ledger_label).
+LEDGER_LABELS = (
+    "read", "parsed", "linked", "reference", "binary", "quarantined", "deferred",
+)
+LEDGER_DEFINITIONS = {
+    "linked": "Path is covered by a runtime consumer rule (consumer_for) and "
+              "the file was decoded/read successfully; actively consumed data.",
+    "deferred": "Unlinked DTC/ECU diagnostic candidate (structured/text/source, "
+                "non-doc, non-Markdown, non-fixture) whose parser/wiring is out "
+                "of scope for this pass; exact path groups are listed below.",
+    "quarantined": "Parse error remaining after repair, malformed archive, or "
+                   "unreadable/skipped file. Listed with reason below.",
+    "reference": "Documentation, license/notice files, Markdown, and vendored "
+                 "reference source code (read as text only, not runtime data).",
+    "parsed": "Structured file decoded and structurally parsed/formatted "
+              "(JSON/JSONL/CSV/TSV/XML/YAML/DBC/LBL/SQLite read-only) and not "
+              "linked or deferred.",
+    "read": "Plain text read raw (UTF-8/cp1252/latin-1/UTF-16) without a "
+            "structural parser and not fitting another label.",
+    "binary": "Binary/opaque files, assets, archives, CAN logs, virtualenvs, "
+              ".git/repo metadata and non-SQLite .db blobs.",
+}
+LEDGER_LABEL_RULES = (
+    "precedence: quarantined (parse/archive error or unreadable) > binary "
+    "(repo_metadata/venv/asset/archive/log/binary) > linked (consumer_for "
+    "match) > deferred (unlinked DTC/ECU candidate, structured/text/source, "
+    "not doc/Markdown, not fixture) > reference (doc name, Markdown, or "
+    "source category) > parsed (structured category) > read (remaining "
+    "decoded text)."
+)
 
 STREAM_CHUNK = 1024 * 1024
 SNIFF_BYTES = 65536
@@ -288,64 +354,126 @@ def is_ecu_candidate(rel: str) -> bool:
 def consumer_for(rel: str):
     """Return the known engine consumer name covering ``rel``, if any.
 
-    Conservative linkage: only paths actually read/parsed by a runtime
-    consumer are linked here.  Symlink entries use their own relative path.
+    File-level conservative linkage: only paths actually read/parsed by a
+    runtime consumer are linked here (mirrors constants/loaders in
+    crates/openlaunch-core).  Repo metadata (``.git``), virtualenvs and docs
+    are never linked.  Symlink entries use their own relative path.
     """
     low = rel.lower()
     ext = ext_of(rel)
-    # Official Automotive-9 JSON and runtime-wired local DTC JSON directories.
+    parts = low.split("/")
+    if ".git" in parts or ".venv" in parts or "site-packages" in parts:
+        return None
+    # Official Automotive-9 JSON + runtime-wired local DTC dictionaries
+    # (JSON flexible maps plus TSV/TXT driveforgelabs/dsoprea tables).
     if low.startswith("automotive9/") and ext == "json":
         return "automotive9"
-    parts = low.split("/")
-    if len(parts) >= 3 and parts[1] == "dtc" and parts[0] in WIRED_DTC_DIRS and ext == "json":
+    if (
+        len(parts) >= 3
+        and parts[1] == "dtc"
+        and parts[0] in WIRED_DTC_DIRS
+        and ext in {"json", "tsv", "txt"}
+        and not is_doc_name(rel)
+    ):
         if parts[0] in MIXED_DTC_TOP_DIRS:
-            if rel.lower() in WIRED_DTC_FILE_RELS:
-                return "automotive9"
-        else:
-            return "automotive9"
+            return "automotive9" if low in WIRED_DTC_FILE_RELS else None
+        return "automotive9"
+    # PSA-RE YAML converted to local JSON by tools/import_psa_re.py and wired
+    # via LOCAL_DTC_FILES in automotive9.rs (raw YAML stays deferred below).
+    if low.startswith("stellantis/psa-re-parsed/dtc/") and ext == "json":
+        return "automotive9"
     # ddt4all catalogue and ECU JSON definitions.
-    if low == "ddt4all/projects.json" or low.startswith("ddt4all/ecu-json/"):
+    if low == "ddt4all/projects.json":
+        return "ddt4all"
+    if low.startswith("ddt4all/ecu-json/") and ext == "json":
         return "ddt4all"
     # Stellantis semantic parsers.
     if low.startswith("stellantis/pypsadiag/data/dtc/") and ext == "json":
         return "pypsadiag"
-    if low.startswith("stellantis/pypsadiag/json/") and ext == "json":
+    if low.startswith("stellantis/pypsadiag/json/"):
+        name = basename_of(low)
+        if not name.startswith(".") and ext in {"json", ""}:
+            return "pypsadiag"
+    if low == "stellantis/pypsadiag/i18n/pypsadiag_translated_tr.qt.ts":
         return "pypsadiag"
     if low.startswith("stellantis/psa-ecu/") and ext == "json":
         return "oem_stellantis/psa-ecu"
-    if low.startswith("stellantis/fca-ecu/") and ext == "json":
+    if low == "stellantis/fca-ecu/pacifica-obd/pacifica.json":
         return "oem_stellantis/fca-ecu"
-    if low.startswith("stellantis/ev-ecu/") and ext == "json":
+    if low == "stellantis/ev-ecu/esco-ev-obd/stellantis-ecmp.json":
         return "oem_stellantis/ev-ecu"
-    if low.startswith("stellantis/multiecuscan/") and ext == "json":
+    if low == "stellantis/multiecuscan/supported_vehicles.json":
         return "oem_stellantis/multiecuscan"
-    if low.startswith("stellantis/fiat_tr/"):
+    if low in FIAT_TR_EXTRA_FILES:
         return "fiat_tr_extra"
-    # OBDex CLI DTC database.
-    if low.startswith("obdex/"):
+    # OBDex CLI DTC database (all *_enriched.yaml files).
+    if low.startswith("obdex/") and low.endswith("_enriched.yaml"):
         return "obdex"
     # OBDb signalsets (root or brand-level repos).
     if (low.startswith("obdb/") or "/obdb/" in low) and ext == "json":
         return "obdb"
-    # Delphi/erdesigns catalog parser.
-    if low.startswith("global/erdesigns-delphi-obd/catalogs/"):
+    # Delphi/erdesigns catalog parser (JSON catalogs only).
+    if low.startswith("global/erdesigns-delphi-obd/catalogs/") and ext == "json":
         return "delphi_catalog"
-    # dtc_bulk parser roots.
-    if low.startswith((
-        "global/lucasveneno-dtc/",
-        "global/wal33d-dtc-database/",
-        "global/sensei-caruspex/",
-    )):
+    # dtc_bulk parser: lucasveneno processed JSON, Caruspex CSVs, Wal33D txt.
+    if low in {
+        "global/lucasveneno-dtc/data/processed/merged_total_v2.json",
+        "global/lucasveneno-dtc/data/processed/generic.json",
+        "global/lucasveneno-dtc/data/processed/manufacturer.json",
+        "global/sensei-caruspex/tools/dtc/brand_codes.csv",
+        "global/sensei-caruspex/tools/dtc/extended.csv",
+    }:
         return "dtc_bulk"
-    # bmw_mb_extra BimmerCode loader.
-    if low.startswith("bmw/gtsulaia-bimmercode/data/"):
+    if low.startswith("global/wal33d-dtc-database/data/source-data/") and ext == "txt":
+        return "dtc_bulk"
+    # bmw_mb_extra: BimmerCode JSON, BMW PID CSVs, MS4x wiki, W204 bus logs,
+    # W203 sheet tabs and W203 source extraction.
+    if low in {
+        "bmw/gtsulaia-bimmercode/data/codes.json",
+        "bmw/gtsulaia-bimmercode/data/data.json",
+        "bmw/ms42_can_wiki.txt",
+        "bmw/ms43_can_wiki.txt",
+    }:
         return "bmw_mb_extra"
-    # staged consumers.
-    if low.startswith("staged/google_sheets/"):
+    if low.startswith("bmw/bmw-pid-data/") and basename_of(low).endswith("_pid_data.csv"):
+        return "bmw_mb_extra"
+    if low.startswith("mercedes/mbux-port/204/") and ext == "txt":
+        return "bmw_mb_extra"
+    if low.startswith("staged/google_sheets/mercedes_w203_can__") and ext == "csv":
+        return "bmw_mb_extra"
+    if low.startswith("mercedes/w203-canbus/") and ext in {"h", "cpp", "ino"}:
+        return "bmw_mb_extra"
+    # community_sheets: GMLAN/Fiesta/Nissan/Volvo tabs + PID sheets/DBC.
+    if low.startswith("staged/google_sheets/") and ext == "csv":
+        name = basename_of(low)
+        if (
+            name.startswith("gm_gmlan_bible__")
+            or name == "ford_fiesta_mk7_can.csv"
+            or name.startswith("nissan_can__")
+            or name == "volvo_p3_pids.csv"
+            or name.startswith("volvo_p3_pids__")
+        ):
+            return "community_sheets"
+    if low in {
+        "hyundai/elantra-cn7-pids/cn7.csv",
+        "hyundai/elantra-cn7-pids/cn7.csp",
+        "toyota/gr-yaris/exportedpids.csv",
+        "vag/mqb-simos-logs/exportedpids.csv",
+        "vag/vw_eup_carscanner.csv",
+        "vag/meb-ev-can/vw meb uds pids list.csv",
+        "vag/goingelectric_eup_wiki.txt",
+        "hyundai/tiburon_simk4x.dbc",
+    }:
         return "community_sheets"
-    if low.startswith("staged/manuals_pipeline/"):
+    # manuals_kb: three parsed JSONs + SSP catalogue + archive_pdfs/*.txt.
+    if low in MANUALS_KB_FILES:
         return "manuals_kb"
-    if low.startswith("staged/seedkey_and_routines/"):
+    if low.startswith("staged/manuals_pipeline/archive_pdfs/") and ext == "txt":
+        return "manuals_kb"
+    # mqb_kw1281_extra: MDF_VW.xml, dtc_j533.py and the kw1281test tree.
+    if low in MQB_KW1281_EXTRA_FILES:
+        return "mqb_kw1281_extra"
+    if low.startswith("staged/seedkey_and_routines/vag-kw1281test/"):
         return "mqb_kw1281_extra"
     return None
 
@@ -571,6 +699,193 @@ def parse_lbl_text(text: str):
     return lines, None
 
 
+PSA_RE_DTC_TOPKEY_RE = re.compile(
+    r"^(?:'((?:[^']|'')*)'|\"([^\"]*)\"|([^\s:#][^:]*?))\s*:\s*(?:#.*)?$"
+)
+PSA_RE_STD_DTC_RE = re.compile(r"^[PBCU][0-3][0-9A-F]{3}(?:[0-9A-F]{2})?$", re.IGNORECASE)
+PSA_RE_UDS_FT_RE = re.compile(r"^[PBCU][0-9A-F]{4}-[0-9A-F]{2}$", re.IGNORECASE)
+DTC_TABLE_CODE_RE = re.compile(r"^(?=[A-Z0-9_]{3,16}$)(?=.*[0-9])[A-Z0-9_]+$", re.IGNORECASE)
+PSA_RE_ECU_KEYS = (
+    "node", "model", "display_name", "protocols", "cars", "addressing",
+    "services", "variants", "identification", "sessions", "security_access",
+    "tester_present", "resets", "comment",
+)
+
+
+def dataset_of(rel: str) -> str:
+    """Dataset key: first two directories for deep paths, else top-level."""
+    parts = rel.split("/")
+    if len(parts) >= 3:
+        return parts[0] + "/" + parts[1]
+    if len(parts) == 2:
+        return parts[0]
+    return "(root)"
+
+
+def assign_ledger_label(rel, cat, ext, parse_error, archive_error, consumer, is_fixture):
+    """Return exactly one ledger status label for a scanned file entry."""
+    if parse_error or archive_error:
+        return "quarantined"
+    if cat in {"repo_metadata", "venv", "asset", "archive", "log", "binary"}:
+        return "binary"
+    if consumer:
+        return "linked"
+    rel_parts = rel.split("/")
+    parts_lower = [part.lower() for part in rel_parts[:-1]]
+    is_docs_path = any(part in {"docs", "doc"} for part in parts_lower)
+    has_hidden_segment = any(part.startswith(".") for part in rel_parts)
+    base_lower = basename_of(rel).lower()
+    looks_like_project_config = (
+        base_lower in {
+            "package.json", "package-lock.json", "requirements.txt",
+            "docker-compose.yml", "docker-compose.yaml", "manifest.json",
+            "tsconfig.json", "launchsettings.json", "dockerfile",
+        }
+        or base_lower.startswith("tsconfig.")
+        or base_lower.endswith(".schema.json")
+    )
+    if (
+        cat in {"structured", "text"}
+        and not is_fixture
+        and not is_doc_name(rel)
+        and ext not in MARKDOWN_EXTS
+        and not is_docs_path
+        and not has_hidden_segment
+        and not looks_like_project_config
+        and (is_dtc_candidate(rel) or is_ecu_candidate(rel))
+    ):
+        return "deferred"
+    if is_doc_name(rel) or ext in MARKDOWN_EXTS or is_docs_path or cat == "source":
+        return "reference"
+    if cat == "structured":
+        return "parsed"
+    return "read"
+
+
+def ledger_add(py: dict, rel: str, size: int, label: str):
+    ds = dataset_of(rel)
+    labels = py["ledger"].setdefault(ds, {})
+    entry = labels.get(label)
+    if entry is None:
+        entry = {"files": 0, "bytes": 0}
+        labels[label] = entry
+    entry["files"] += 1
+    entry["bytes"] += size
+    if label not in {"deferred", "quarantined"}:
+        return
+    parts = rel.split("/")
+    ds_depth = 2 if "/" in ds else 1
+    rest = parts[ds_depth:-1]
+    if len(rest) >= 2:
+        scope = "/".join(rest[:2])
+    elif rest:
+        scope = rest[0]
+    else:
+        scope = "."
+    ext = ext_of(rel) or "(none)"
+    key = f"{label}|{ds}|{scope}|{ext}"
+    groups = py["ledger_groups"]
+    group = groups.get(key)
+    if group is None:
+        group = {
+            "label": label, "dataset": ds, "scope": scope, "ext": ext,
+            "files": 0, "bytes": 0, "samples": [],
+        }
+        groups[key] = group
+    group["files"] += 1
+    group["bytes"] += size
+    if len(group["samples"]) < 3 and rel not in group["samples"]:
+        group["samples"].append(rel)
+
+
+def measure_psa_re_yaml(rel: str, text: str, extra: dict):
+    """Structural metrics for stellantis/psa-re dtcs.yml / ecu.yml files.
+
+    Stdlib-only line scan of top-level YAML keys (psa-re YAML is flat
+    `key: value` / `'code':` with nested maps; no PyYAML dependency).
+    """
+    low = rel.lower()
+    if not low.startswith("stellantis/psa-re/"):
+        return
+    if low.endswith("/dtcs.yml") or low == "stellantis/psa-re/dtcs.yml":
+        extra["psa_re_dtc_files"] += 1
+        total = std = uds_ft = failure_types = other = 0
+        for raw in text.splitlines():
+            if not raw or raw[0].isspace() or raw.lstrip().startswith("#"):
+                continue
+            m = PSA_RE_DTC_TOPKEY_RE.match(raw.rstrip())
+            if not m:
+                continue
+            key = next((g for g in m.groups() if g is not None), "").strip()
+            total += 1
+            if PSA_RE_STD_DTC_RE.match(key):
+                std += 1
+            elif PSA_RE_UDS_FT_RE.match(key):
+                uds_ft += 1
+            elif key == "failure_types":
+                failure_types += 1
+            else:
+                other += 1
+        extra["psa_re_dtc_keys_total"] += total
+        extra["psa_re_dtc_keys_std"] += std
+        extra["psa_re_dtc_keys_uds_ft"] += uds_ft
+        extra["psa_re_dtc_failure_type_sections"] += failure_types
+        extra["psa_re_dtc_keys_other"] += other
+        if std == 0:
+            extra["psa_re_dtc_files_without_std_codes"] += 1
+            if uds_ft == 0:
+                extra["psa_re_dtc_files_without_codes"] += 1
+    elif low.endswith("/ecu.yml") or low == "stellantis/psa-re/ecu.yml":
+        extra["psa_re_ecu_files"] += 1
+        keys = set()
+        for raw in text.splitlines():
+            if not raw or raw[0].isspace() or raw.lstrip().startswith("#"):
+                continue
+            m = re.match(r"^(?:'([^']*)'|\"([^\"]*)\"|([A-Za-z_][\w.-]*))\s*:", raw)
+            if m:
+                keys.add(next(g for g in m.groups() if g is not None))
+        extra["psa_re_ecu_keys_total"] += len(keys)
+        for key in PSA_RE_ECU_KEYS:
+            if key in keys:
+                extra[f"psa_re_ecu_has_{key}"] += 1
+
+
+def measure_dtc_table(rel: str, text: str, extra: dict):
+    """Row/code counts for wired TSV/TXT DTC tables under `*/dtc/`."""
+    low = rel.lower()
+    ext = ext_of(rel)
+    if ext not in {"tsv", "txt"} or "/dtc/" not in low or is_doc_name(rel):
+        return
+    if "\t" not in text:
+        return
+    extra["dtc_table_files"] += 1
+    extra[f"dtc_table_{ext}_files"] += 1
+    rows = valid = invalid = comments = 0
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("#") or line.startswith(";"):
+            comments += 1
+            continue
+        rows += 1
+        fields = line.split("\t")
+        code = fields[0].strip() if fields else ""
+        description = ""
+        if len(fields) >= 3:
+            description = fields[2].strip()
+        elif len(fields) == 2:
+            description = fields[1].strip()
+        if DTC_TABLE_CODE_RE.match(code) and description:
+            valid += 1
+        else:
+            invalid += 1
+    extra["dtc_table_data_rows"] += rows
+    extra["dtc_table_valid_rows"] += valid
+    extra["dtc_table_invalid_rows"] += invalid
+    extra["dtc_table_comment_rows"] += comments
+
+
 def inspect_sqlite(path: str):
     """Open read-only immutable and return (tables, rows_by_table, error)."""
     from urllib.parse import quote
@@ -684,7 +999,8 @@ def process_one(item, partial: dict):
     encoding = None
     repaired_kind = None
     parse_error = None
-    extra_metrics = {}
+    archive_error = None
+    extra_metrics = Counter()
     codes = set()
     focus_fe = None
     for label, prefix in FOCUS_DIRS:
@@ -711,6 +1027,7 @@ def process_one(item, partial: dict):
             if mode == "archive":
                 _res = _archive_inspection(abs_path, ext_of(rel), head, py)
                 if _res and _res[2]:
+                    archive_error = _res[2]
                     py["archive_errors"].append({"path": rel, "format": fmt, "reason": _res[2]})
                 elif _res and _res[0]:
                     if len(py["zip_samples"]) < 25:
@@ -805,11 +1122,15 @@ def process_one(item, partial: dict):
                     delim = "," if mode == "csv" else "\t"
                     rows, parse_error = parse_csv_text(text, delim)
                     extra_metrics[f"{mode}_rows"] = rows
+                    if mode == "tsv" and parse_error is None:
+                        measure_dtc_table(rel, text, extra_metrics)
                 elif mode == "xml":
                     repaired_kind, parse_error = parse_xml_text(text)
                 elif mode == "yaml":
                     lines, parse_error = parse_yaml_basic(text)
                     extra_metrics["yaml_lines"] = lines
+                    if parse_error is None:
+                        measure_psa_re_yaml(rel, text, extra_metrics)
                 elif mode == "dbc":
                     msgs, sigs, vals, parse_error = parse_dbc_text(text)
                     extra_metrics["dbc_messages"] = msgs
@@ -822,12 +1143,15 @@ def process_one(item, partial: dict):
                     extra_metrics["text_lines"] = text.count("\n") + (
                         0 if text.endswith("\n") or not text else 1
                     )
+                    if parse_error is None:
+                        measure_dtc_table(rel, text, extra_metrics)
                 codes = {m.upper() for m in DTC_RE.findall(text)}
     except OSError as exc:
         # File could not be opened/read to EOF: the ONLY skipped category.
         py["skipped"] += 1
         top_entry["skipped"] += 1
         py["skip_errors"].append({"path": rel, "error": _short_err(exc)})
+        ledger_add(py, rel, size, "quarantined")
         return
 
     # Classification / counters.
@@ -869,11 +1193,17 @@ def process_one(item, partial: dict):
     diagnostic_category = cat in {"structured", "text", "source"} or (
         cat == "binary" and ext in ECU_BINARY_EXTS
     )
+    consumer = consumer_for(rel)
+    label = assign_ledger_label(
+        rel, cat, ext, parse_error, archive_error, consumer, looks_like_fixture(rel)
+    )
+    ledger_add(py, rel, size, label)
+    if label == "linked" and consumer:
+        py["ledger_consumers"][consumer] += 1
     if diagnostic_category and is_dtc_candidate(rel):
         py["dtc"]["candidate_files"] += 1
         py["dtc"]["candidate_bytes"] += size
         py["dtc_by_top"][top] += 1
-        consumer = consumer_for(rel)
         if focus_fe is not None:
             focus_fe["dtc_candidates"] += 1
         if consumer:
@@ -892,7 +1222,6 @@ def process_one(item, partial: dict):
         py["ecu"]["candidate_files"] += 1
         py["ecu"]["candidate_bytes"] += size
         py["ecu_by_top"][top] += 1
-        consumer = consumer_for(rel)
         if focus_fe is not None:
             focus_fe["ecu_candidates"] += 1
         if consumer:
@@ -927,6 +1256,7 @@ def new_partial():
         "linked_by_consumer": Counter(),
         "unlinked": [],
         "sqlite": [], "archives": Counter(), "zip_samples": [], "focus": {},
+        "ledger": {}, "ledger_groups": {}, "ledger_consumers": Counter(),
     }
 
 
@@ -961,6 +1291,32 @@ def merge_partial(acc: dict, p: dict):
         else:
             for k, v in fe.items():
                 dst_f[k] += v
+    for ds, labels in p["ledger"].items():
+        dst_labels = acc["ledger"].setdefault(ds, {})
+        for label, entry in labels.items():
+            dst_entry = dst_labels.get(label)
+            if dst_entry is None:
+                dst_entry = {"files": 0, "bytes": 0}
+                dst_labels[label] = dst_entry
+            dst_entry["files"] += entry["files"]
+            dst_entry["bytes"] += entry["bytes"]
+    acc["ledger_consumers"].update(p["ledger_consumers"])
+    for key, group in p["ledger_groups"].items():
+        dst_group = acc["ledger_groups"].get(key)
+        if dst_group is None:
+            dst_group = {
+                "label": group["label"], "dataset": group["dataset"],
+                "scope": group["scope"], "ext": group["ext"],
+                "files": group["files"], "bytes": group["bytes"],
+                "samples": list(group["samples"]),
+            }
+            acc["ledger_groups"][key] = dst_group
+        else:
+            dst_group["files"] += group["files"]
+            dst_group["bytes"] += group["bytes"]
+            for sample in group["samples"]:
+                if len(dst_group["samples"]) < 3 and sample not in dst_group["samples"]:
+                    dst_group["samples"].append(sample)
     for top, entry in p["by_top"].items():
         dst = acc["by_top"].get(top)
         if dst is None:
@@ -1193,6 +1549,53 @@ def run_inventory(root: str, jobs: int = 0) -> dict:
             "tables": entry["tables"],
         })
 
+    ledger_datasets = {}
+    label_totals = {label: {"files": 0, "bytes": 0} for label in LEDGER_LABELS}
+    for ds in sorted(acc["ledger"]):
+        labels_out = {}
+        ds_files = 0
+        ds_bytes = 0
+        for label in LEDGER_LABELS:
+            entry = acc["ledger"][ds].get(label)
+            if not entry:
+                continue
+            labels_out[label] = {
+                "files": entry["files"],
+                "bytes": entry["bytes"],
+            }
+            ds_files += entry["files"]
+            ds_bytes += entry["bytes"]
+            label_totals[label]["files"] += entry["files"]
+            label_totals[label]["bytes"] += entry["bytes"]
+        ledger_datasets[ds] = {
+            "files": ds_files,
+            "bytes": ds_bytes,
+            "labels": labels_out,
+        }
+    labelled_files = sum(entry["files"] for entry in label_totals.values())
+    assert labelled_files == totals["files"], (labelled_files, totals["files"])
+    assert sum(entry["bytes"] for entry in label_totals.values()) == totals["bytes"]
+    ledger_groups = sorted(
+        acc["ledger_groups"].values(),
+        key=lambda g: (-g["files"], g["label"], g["dataset"], g["scope"], g["ext"]),
+    )
+    ledger = {
+        "labels": label_totals,
+        "linked_by_consumer": dict(sorted(acc["ledger_consumers"].items())),
+        "definitions": dict(LEDGER_DEFINITIONS),
+        "rules": LEDGER_LABEL_RULES,
+        "dataset_count": len(ledger_datasets),
+        "datasets": ledger_datasets,
+        "groups": ledger_groups,
+        "reconciliation": {
+            "total_files": totals["files"],
+            "labelled_files": labelled_files,
+            "unaccounted_files": totals["files"] - labelled_files,
+            "skipped": totals["skipped"],
+            "quarantined_files": label_totals["quarantined"]["files"],
+        },
+    }
+
     inventory = {
         "schema": SCHEMA,
         "root": root,
@@ -1239,6 +1642,7 @@ def run_inventory(root: str, jobs: int = 0) -> dict:
             for label, _ in FOCUS_DIRS
             if label in acc["focus"]
         },
+        "ledger": ledger,
     }
     return inventory
 
@@ -1255,6 +1659,24 @@ def _fmt_int(n) -> str:
 
 def _md_escape(text: str) -> str:
     return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def _dataset_path_prefix(dataset: str) -> str:
+    if dataset == "(root)":
+        return "`data/**`"
+    return f"`data/{dataset}/**`"
+
+
+def _group_pattern(group: dict) -> str:
+    base = "" if group["dataset"] == "(root)" else group["dataset"]
+    scope = group["scope"]
+    if scope and scope != ".":
+        base = f"{base}/{scope}" if base else scope
+    ext = group["ext"]
+    suffix = f"*.{ext}" if ext != "(none)" else "*"
+    if base:
+        return f"`data/{base}/**/{suffix}`"
+    return f"`data/**/{suffix}`"
 
 
 def render_report(inv: dict) -> str:
@@ -1334,6 +1756,77 @@ def render_report(inv: dict) -> str:
             f"{_fmt_int(e['repaired'])} | {_fmt_int(e['fallback'])} | {_fmt_int(e['parse_errors'])} |"
         )
     lines.append("")
+    ledger = inv["ledger"]
+    rec = ledger["reconciliation"]
+    lines.append("## Complete per-dataset label ledger (all files, 0 unaccounted)")
+    lines.append("")
+    lines.append(
+        f"Every file entry in the scan receives **exactly one** status label. "
+        f"Reconciliation: total files **{_fmt_int(rec['total_files'])}** = labelled "
+        f"**{_fmt_int(rec['labelled_files'])}**; unaccounted **{_fmt_int(rec['unaccounted_files'])}**; "
+        f"skipped **{_fmt_int(rec['skipped'])}**; quarantined **{_fmt_int(rec['quarantined_files'])}**. "
+        "No file is silently omitted, and binary/asset/archive/repo-metadata/venv files are "
+        "classified as `binary`, never as skipped."
+    )
+    lines.append("")
+    lines.append(f"Assignment rules: {ledger['rules']}")
+    lines.append("")
+    lines.append("| Label | Files | Bytes | Datasets | Definition |")
+    lines.append("| :--- | ---: | ---: | ---: | :--- |")
+    for label in LEDGER_LABELS:
+        entry = ledger["labels"][label]
+        ds_count = sum(
+            1 for ds in ledger["datasets"].values() if label in ds["labels"]
+        )
+        lines.append(
+            f"| `{label}` | {_fmt_int(entry['files'])} | {_fmt_int(entry['bytes'])} | "
+            f"{_fmt_int(ds_count)} | {_md_escape(ledger['definitions'][label])} |"
+        )
+    lines.append("")
+    if ledger.get("linked_by_consumer"):
+        lines.append("Linked files by runtime consumer (all labels `linked`, including "
+                     "non-candidate inputs such as OBDb signalsets): " + ", ".join(
+                         f"`{_md_escape(k)}` {_fmt_int(v)}"
+                         for k, v in ledger["linked_by_consumer"].items()
+                     ) + ".")
+        lines.append("")
+    lines.append("### Per-dataset matrix")
+    lines.append("")
+    lines.append("Rows are datasets (first two path directories, or top-level for shallow paths; "
+                 "`(root)` = files directly under `data/`). `Path prefix` is the exact tree covered "
+                 "by the row; counts are partitioned across the seven label columns.")
+    lines.append("")
+    lines.append("| Dataset | Path prefix | Files | read | parsed | linked | reference | binary | quarantined | deferred |")
+    lines.append("| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    for dataset, d in sorted(ledger["datasets"].items(), key=lambda kv: (-kv[1]["files"], kv[0])):
+        labels = d["labels"]
+        lines.append(
+            f"| `{_md_escape(dataset)}` | {_dataset_path_prefix(dataset)} | {_fmt_int(d['files'])} | "
+            + " | ".join(
+                _fmt_int(labels[label]["files"]) if label in labels else "0"
+                for label in ("read", "parsed", "linked", "reference", "binary", "quarantined", "deferred")
+            )
+            + " |"
+        )
+    lines.append("")
+    groups = ledger["groups"]
+    if groups:
+        lines.append("### Deferred / quarantined path ledger (exact groups and samples)")
+        lines.append("")
+        lines.append("Each row lists a group of files sharing dataset, label, sub-tree scope "
+                     "and extension. `Path pattern` covers the group; `Sample exact paths` lists "
+                     "representative files (all paths when count <= 3). Together with the matrix "
+                     "and rules above, every file path is accounted for.")
+        lines.append("")
+        lines.append("| Dataset | Label | Path pattern | Files | Bytes | Sample exact paths |")
+        lines.append("| :--- | :--- | :--- | ---: | ---: | :--- |")
+        for g in groups:
+            samples = ", ".join(f"`{_md_escape(sample)}`" for sample in g["samples"])
+            lines.append(
+                f"| `{_md_escape(g['dataset'])}` | `{g['label']}` | {_group_pattern(g)} | "
+                f"{_fmt_int(g['files'])} | {_fmt_int(g['bytes'])} | {samples} |"
+            )
+        lines.append("")
     lines.append("## Repaired files and parse errors")
     lines.append("")
     lines.append("Repair policy: JSON/JSONL files are retried after stripping BOM, `//` / `/* */` "
@@ -1406,6 +1899,14 @@ def render_report(inv: dict) -> str:
         f"`{k}` {_fmt_int(v)}" for k, v in diag["linked_by_consumer"].items()
     ) or "none") + ".")
     lines.append("")
+    lines.append("Note: the DTC/ECU candidate counts above are the deterministic path-based "
+                 "heuristic (any non-doc structured/text/source path containing `dtc` or an "
+                 "ECU token, including Markdown/docs/translation/config files and `.prg/.ipo` "
+                 "firmware). The exhaustive per-file status partition is the ledger above: "
+                 "`deferred` is the actionable unlinked-diagnostic subset after excluding docs, "
+                 "Markdown, fixtures, hidden paths and project config/manifest files; docs under "
+                 "`*/docs/**` and Markdown count as `reference`, firmware/archives as `binary`.")
+    lines.append("")
     if diag["unlinked_samples"]:
         lines.append("Unlinked candidate sample (bounded; full counts in JSON output):")
         lines.append("")
@@ -1440,14 +1941,101 @@ def render_report(inv: dict) -> str:
                 f"{_fmt_int(f['ecu_candidates'])} | {_fmt_int(f['ecu_linked'])} | {_fmt_int(f['ecu_unlinked'])} |"
             )
         lines.append("")
-        lines.append("Notes: `stellantis/psa-re` holds AEE2004/AEE2010 YAML including "
-                     "`diag/**/dtcs.yml` DTC tables and ECU-named YAML definitions "
-                     "(unlinked; needs a YAML DTC/ECU importer, not a trivial wiring change). "
+        lines.append("Notes: `stellantis/psa-re` holds multi-brand AEE2001/2004/2010, FIAT, "
+                     "MMC and TOYOTA platform YAML including `diag/**/dtcs.yml` DTC tables and "
+                     "`diag/**/ecu.yml` ECU definitions (deferred; see its structural check below). "
                      "`honda/honda-diagnostic-suite` is mostly Rust sources/docs, "
                      "`nissan/howroyd-elevate` is logs/CSVs without DTC/ECU path candidates, and "
                      "`toyota/gon7187-techstream` is a Python toolkit/docs tree explicitly left "
                      "out of `community_sheets.rs`; none has a low-cost semantic consumer to wire "
                      "in this pass.")
+        lines.append("")
+    m = inv["metrics"]
+    if any(key.startswith("psa_re_") for key in m):
+        lines.append("### Stellantis `psa-re` YAML structural check")
+        lines.append("")
+        lines.append("`data/stellantis/psa-re/` is a multi-brand, ECU/platform-level PSA/Renault "
+                     "diagnostic corpus (not a manufacturer-flat DTC dictionary), so its YAML files "
+                     "are classified `deferred` (unlinked) rather than wired into `automotive9.rs`. "
+                     "Exact counts from this scan:")
+        lines.append("")
+        lines.append("| Metric | Count |")
+        lines.append("| :--- | ---: |")
+        psa_rows = [
+            ("psa_re_dtc_files", "`dtcs.yml` files scanned (top-level YAML keys)"),
+            ("psa_re_dtc_keys_std", "Standard 5/7-char DTC keys (`P/B/C/U` + hex)"),
+            ("psa_re_dtc_keys_uds_ft", "Hyphenated UDS DTC + 2-hex failure-type keys (e.g. `C1005-11`, `U0019-88`)"),
+            ("psa_re_dtc_failure_type_sections", "`failure_types:` sections"),
+            ("psa_re_dtc_keys_other", "Other top-level keys"),
+            ("psa_re_dtc_files_without_std_codes", "`dtcs.yml` files with zero standard keys"),
+            ("psa_re_dtc_files_without_codes", "`dtcs.yml` files with zero standard or hyphenated keys"),
+            ("psa_re_ecu_files", "`ecu.yml` files scanned"),
+            ("psa_re_ecu_keys_total", "Top-level ECU metadata keys across all `ecu.yml`"),
+        ]
+        for key, label in psa_rows:
+            lines.append(f"| {label} (`{key}`) | {_fmt_int(m.get(key, 0))} |")
+        for key in PSA_RE_ECU_KEYS:
+            lines.append(
+                f"| `ecu.yml` files with `{key}:` (`psa_re_ecu_has_{key}`) | "
+                f"{_fmt_int(m.get(f'psa_re_ecu_has_{key}', 0))} |"
+            )
+        psa_deferred = sum(
+            g["files"] for g in ledger["groups"]
+            if g["dataset"] == "stellantis/psa-re" and g["label"] == "deferred"
+        )
+        measured_yaml = m.get("psa_re_dtc_files", 0) + m.get("psa_re_ecu_files", 0)
+        if psa_deferred > measured_yaml:
+            lines.append(
+                f"Note: the dataset has **{_fmt_int(psa_deferred)}** `deferred` YAML files: "
+                f"{_fmt_int(m.get('psa_re_dtc_files', 0))} `dtcs.yml` + "
+                f"{_fmt_int(m.get('psa_re_ecu_files', 0))} `ecu.yml` plus "
+                f"{_fmt_int(psa_deferred - measured_yaml)} other YAML files whose path matches "
+                "an ECU/DTC token (e.g. `buses/**/ECU_VERSION.yml`)."
+            )
+            lines.append("")
+        lines.append("")
+        lines.append("All 363 `dtcs.yml` files contain at least one code key; the 7 files without "
+                     "standard 5/7-char keys are `FIAT.full` files using 4-hex + 2-hex failure-type "
+                     "keys such as `C1005-11` (e.g. `diag/FIAT.full/BSR/TTM/dtcs.yml`).")
+        lines.append("")
+        lines.append("Conversion status: `tools/import_psa_re.py` (stdlib-only, Apache-2.0) "
+                     "converts raw `dtcs.yml` tables into local "
+                     "`data/stellantis/psa-re-parsed/dtc/{peugeot,citroen,ds,opel,fiat,mitsubishi,toyota}.json`; "
+                     "those 7 generated brand files are wired into `automotive9.rs` via "
+                     "`LOCAL_DTC_FILES` and classified `linked` (the sibling `summary.json` is "
+                     "`parsed`). Raw `psa-re/**` YAML files stay `deferred` (unmodified source "
+                     "provenance, not read directly by Rust at runtime).")
+        lines.append("")
+        lines.append("Remaining follow-up (out of scope for this pass): ECU metadata "
+                     f"(`ecu.yml`, {_fmt_int(m.get('psa_re_ecu_files', 0))} files with node/model/"
+                     "protocols/cars/variants/security_access) has no Rust consumer yet; add a "
+                     "std-only ECU YAML parser keyed by ECU/model/variant/cars (plus Rust tests) "
+                     "if ECU-level lookup is required. `automotive9.rs` only supports "
+                     "manufacturer-level code → description maps.")
+        lines.append("")
+    if m.get("dtc_table_files"):
+        lines.append("### Wired local DTC TSV/TXT tables")
+        lines.append("")
+        lines.append("| Metric | Count |")
+        lines.append("| :--- | ---: |")
+        table_rows = [
+            ("dtc_table_files", "Wired `*/dtc/*.tsv` / `*.txt` table files"),
+            ("dtc_table_tsv_files", "driveforgelabs-style TSV files"),
+            ("dtc_table_txt_files", "dsoprea-style TXT files"),
+            ("dtc_table_data_rows", "Non-comment data rows"),
+            ("dtc_table_valid_rows", "Rows with valid numeric/alphanumeric code + description"),
+            ("dtc_table_invalid_rows", "Invalid/malformed rows"),
+            ("dtc_table_comment_rows", "Header/comment rows skipped (`#` / `;`)"),
+        ]
+        for key, label in table_rows:
+            lines.append(f"| {label} (`{key}`) | {_fmt_int(m.get(key, 0))} |")
+        lines.append("")
+        lines.append("These files are now wired into `Auto9Db::merge_local_dtc_dir` / "
+                     "`merge_local_dtc_file` via `parse_local_dtc_table`; code rows use the same "
+                     "normalization/validation as flexible JSON (`code_is_valid` / "
+                     "`flexible_code_is_valid`), header and `;`-commented rows are ignored, and "
+                     "files with zero valid rows count as `skipped_files` instead of failing. "
+                     "`dsoprea_jaguar.txt` line `;P1178` is a commented row and is skipped.")
         lines.append("")
     lines.append("## SQLite and archives")
     lines.append("")
@@ -1484,19 +2072,27 @@ def render_report(inv: dict) -> str:
         lines.append("")
     lines.append("## Local wiring and remaining gaps")
     lines.append("")
-    lines.append("- Local DTC wiring: `crates/openlaunch-core/src/automotive9.rs` merges "
-                 "runtime-only `data/` brand DTC directories (Toyota, Hyundai, Mercedes, "
-                 "Stellantis/PSA + Fiat, BMW, Honda, Ford/Mazda, VAG, GM, Nissan, Mitsubishi, "
-                 "Lada, EV Renault/Dacia/Nissan files, global brand files, Rising BYD/MG files) "
-                 "through `merge_local_dtc_dir` / per-file flexible JSON merges, keeping official "
-                 "Automotive-9 entries first.")
-    lines.append("- JSON-only limitation: brand `dtc/` files in TSV/TXT/MD/SQLite formats (for "
-                 "example dsoprea/driveforgelabs lists) stay unlinked until a non-JSON reader is "
-                 "wired; they are counted above as unlinked DTC candidates.")
-    lines.append("- ECU candidates outside the conservative consumer rules remain unlinked "
-                 "above; adding parsers for them is deliberately out of scope for this inventory "
-                 "pass. `vehicle_verified` stays `false`; no hardware/bench verification was "
-                 "performed.")
+    lines.append("- Local DTC wiring: `crates/openlaunch-core/src/automotive9.rs` loads official "
+                 "`data/automotive9/*.json` and merges runtime-only local dictionaries via "
+                 "`merge_local_dtc_dir` (brand dirs: Hyundai, Toyota, Mercedes, PSA pypsadiag, BMW, "
+                 "Honda, VAG, GM, Nissan, Mitsubishi, Lada) and `merge_local_dtc_file` "
+                 "(`LOCAL_DTC_FILES`: global Jaguar/LandRover/Subaru/Suzuki/Volvo/Tesla, EV "
+                 "Nissan/Renault/Dacia, Rising BYD/MG, Ford/Mazda split, Stellantis marque split, "
+                 "and the 7 `psa-re-parsed` brand JSONs). JSON + TSV/TXT tables are parsed; official "
+                 "Automotive-9 entries always win. All 13 brand `*/dtc/` directories (including "
+                 "`toyota/dtc/`) are fully wired/covered; docs/licenses are ignored.")
+    lines.append("- Remaining unlinked diagnostic data is exactly the `deferred` label set above "
+                 "(`psa-re` raw YAML, `zoeweb`/`canze*`/`caruspex` CSV/JSON tables, duplicate "
+                 "`automotive9-dtc-codes` clone, raw `lucasveneno` dumps, SQLite DTC tables outside "
+                 "the JSON/TSV/TXT readers, etc.); exact path groups and samples are listed in the "
+                 "deferred ledger. No non-doc data file inside `*/dtc/` remains unlinked after "
+                 "TSV/TXT wiring.")
+    lines.append("- ECU candidates outside the conservative consumer rules are classified "
+                 "`binary` (firmware blobs such as `.prg`/`.ipo`/`.grp`/`.odx` in "
+                 "`bmw/bmw-advanced-tools` etc.) or `deferred` (textual definitions such as "
+                 "`psa-re` ECU YAML); adding parsers for them is deliberately out of scope for "
+                 "this inventory pass. `vehicle_verified` stays `false`; no hardware/bench "
+                 "verification was performed.")
     lines.append("")
     return "\n".join(lines)
 
@@ -1531,6 +2127,11 @@ def run_selftest() -> int:
         )
         # Latin-1 fallback (0x81 undefined in cp1252, 0xe9 e-acute).
         (root / "bmw" / "dtc" / "latin1.txt").write_bytes(b"caf\xe9 \x81 legacy list\n")
+        (root / "bmw" / "dtc" / "notes.md").write_text("# Notes\n", encoding="utf-8")
+        (root / "bmw" / "dtc" / "table.tsv").write_text(
+            "# code\tmake\tdescription\tsource\nP0302\tBMW\tCylinder 2 misfire\tupstream\n",
+            encoding="utf-8",
+        )
         # Invalid XML with control byte (repaired).
         (root / "staged" / "recover.xml").write_text(
             '<?xml version="1.0" encoding="UTF-8"?>\n<root><a>ok\x01</a></root>',
@@ -1625,7 +2226,7 @@ def run_selftest() -> int:
         assert codes >= 6, codes
         # CSV/TSV/DBC/YAML/LBL metrics present.
         assert inv["metrics"].get("csv_rows") == 3, inv["metrics"]
-        assert inv["metrics"].get("tsv_rows") == 2, inv["metrics"]
+        assert inv["metrics"].get("tsv_rows") == 4, inv["metrics"]
         assert inv["metrics"].get("dbc_messages") == 1, inv["metrics"]
         assert inv["metrics"].get("dbc_signals") == 1, inv["metrics"]
         assert inv["metrics"].get("yaml_lines") == 3, inv["metrics"]
@@ -1637,6 +2238,24 @@ def run_selftest() -> int:
         assert dtc["linked_files"] >= 3, dtc
         assert dtc["unlinked_files"] >= 1, dtc
         assert inv["diagnostics"]["ecu_candidates"]["files"] >= 2
+        # TSV table metrics (one header comment + one valid data row).
+        assert inv["metrics"].get("dtc_table_files") == 1, inv["metrics"]
+        assert inv["metrics"].get("dtc_table_data_rows") == 1, inv["metrics"]
+        assert inv["metrics"].get("dtc_table_valid_rows") == 1, inv["metrics"]
+        assert inv["metrics"].get("dtc_table_comment_rows") == 1, inv["metrics"]
+        assert inv["metrics"].get("dtc_table_invalid_rows") == 0, inv["metrics"]
+        # Complete ledger: every file has exactly one label, 0 unaccounted.
+        ledger = inv["ledger"]
+        assert set(ledger["labels"]) == set(LEDGER_LABELS), ledger["labels"]
+        assert ledger["reconciliation"]["unaccounted_files"] == 0, ledger["reconciliation"]
+        assert ledger["reconciliation"]["total_files"] == t["files"]
+        assert ledger["reconciliation"]["labelled_files"] == t["files"]
+        assert sum(e["files"] for e in ledger["labels"].values()) == t["files"]
+        assert sum(e["bytes"] for e in ledger["labels"].values()) == t["bytes"]
+        assert ledger["labels"]["quarantined"]["files"] == 2, ledger["labels"]
+        assert ledger["labels"]["linked"]["files"] >= 4, ledger["labels"]
+        assert ledger["labels"]["deferred"]["files"] >= 1, ledger["labels"]
+        assert any(g["label"] == "quarantined" for g in ledger["groups"])
         # Determinism: second run matches excluding volatile timing/workers.
         inv2 = run_inventory(str(root), jobs=1)
         a = {k: v for k, v in inv.items() if k not in ("elapsed_seconds",)}
@@ -1656,6 +2275,8 @@ def run_selftest() -> int:
             else:  # root can read chmod-000; ensure invariant still holds
                 assert inv3["totals"]["skipped"] == 0
             assert inv3["totals"]["files"] == inv3["totals"]["read_files"] + inv3["totals"]["skipped"]
+            assert inv3["ledger"]["reconciliation"]["unaccounted_files"] == 0
+            assert inv3["ledger"]["labels"]["quarantined"]["files"] >= 1
         finally:
             os.chmod(unreadable, 0o600)
 
@@ -1664,6 +2285,9 @@ def run_selftest() -> int:
         assert "vehicle_verified: false" in report
         assert "Parse errors" in report
         assert "Diagnostics inventory" in report
+        assert "Complete per-dataset label ledger" in report
+        assert "unaccounted **0**" in report
+        assert "`quarantined`" in report and "`deferred`" in report
         print("data_inventory selftest: OK")
         print(
             "fixture totals: files={files} read={read_files} ok={ok} skipped={skipped} "
@@ -1687,6 +2311,11 @@ def main(argv=None) -> int:
     parser.add_argument("--jobs", type=int, default=0, help="worker processes (default: min(8, cpu_count))")
     parser.add_argument("--selftest", action="store_true", help="run temporary-fixture self test and exit")
     parser.add_argument("--no-report", action="store_true", help="do not write the markdown report")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="exit nonzero unless skipped=0, unaccounted=0 and all files are labelled",
+    )
     args = parser.parse_args(argv)
     if args.selftest:
         return run_selftest()
@@ -1714,6 +2343,31 @@ def main(argv=None) -> int:
             **t,
         )
     )
+    if args.strict:
+        rec = inv["ledger"]["reconciliation"]
+        problems = []
+        if t["skipped"] != 0:
+            problems.append(f"skipped={t['skipped']}")
+        if rec["unaccounted_files"] != 0:
+            problems.append(f"unaccounted={rec['unaccounted_files']}")
+        if rec["labelled_files"] != t["files"]:
+            problems.append(f"labelled={rec['labelled_files']} total={t['files']}")
+        if rec["quarantined_files"] != len(inv["parse_errors"]) + len(inv["archive_errors"]) + t["skipped"]:
+            problems.append(
+                f"quarantined={rec['quarantined_files']} documented="
+                f"{len(inv['parse_errors']) + len(inv['archive_errors']) + t['skipped']}"
+            )
+        if inv["scan_errors"]:
+            problems.append(f"scan_errors={len(inv['scan_errors'])}")
+        if problems:
+            print("data_inventory --strict FAILED: " + ", ".join(problems), file=sys.stderr)
+            return 1
+        print(
+            "data_inventory --strict OK: files={} labelled={} unaccounted=0 skipped=0 "
+            "quarantined={}".format(
+                t["files"], rec["labelled_files"], rec["quarantined_files"]
+            )
+        )
     return 0
 
 

@@ -15,7 +15,7 @@ use openlaunch_core::dtc::{
 };
 use openlaunch_core::elm327::{CanBus, Elm327Stream, Elm327Transport};
 use openlaunch_core::functions::{self as functions, FunctionAction};
-use openlaunch_core::health::{build_health_report_full_with_selection, render_html_report};
+use openlaunch_core::health::{build_health_report_full_with_dtc_sources, render_html_report};
 use openlaunch_core::imported_ids::{self, IdOverrides, ResolvedIds};
 use openlaunch_core::json::{self, Json};
 use openlaunch_core::macro_runner::{run_macro, Macro, MacroRun};
@@ -6585,6 +6585,18 @@ fn run(parsed: &Parsed) -> Result<String> {
                 Some(p) => Some(load_obdex(p)?),
                 None => None,
             };
+            let dtc_tables = load_dtc_tables(parsed)?;
+            let auto9_db = load_auto9(parsed)?;
+            let use_dtc_sources = parsed.dtc_table.is_some() || auto9_db.is_some();
+            let dtc_sources = openlaunch_core::health::DtcSources {
+                obdex: obdex_db.as_ref(),
+                auto9: auto9_db.as_ref(),
+                tables: if use_dtc_sources {
+                    Some(&dtc_tables)
+                } else {
+                    None
+                },
+            };
             let selection = openlaunch_core::health::ImportedSelection {
                 overrides: imported_overrides(parsed),
                 ecu_name: parsed.ecu_name.as_deref(),
@@ -6618,34 +6630,35 @@ fn run(parsed: &Parsed) -> Result<String> {
                             openlaunch_core::health::ImportedSource::Odx(db)
                         }
                     };
-                    build_health_report_full_with_selection(
+                    build_health_report_full_with_dtc_sources(
                         &mut transport,
                         brand,
                         parsed.mode,
                         Some(source),
-                        obdex_db.as_ref(),
                         selection,
+                        dtc_sources,
                     )
                 }
-                None => build_health_report_full_with_selection(
+                None => build_health_report_full_with_dtc_sources(
                     &mut transport,
                     brand,
                     parsed.mode,
                     None,
-                    obdex_db.as_ref(),
                     selection,
+                    dtc_sources,
                 ),
             };
             if parsed.bus_auto {
                 // Dual-bus scan: HS-CAN pack scan above, then switch the
                 // STN adapter to MS-CAN (STP53), sweep and merge, restore.
                 transport.set_can_bus(CanBus::MsCan)?;
-                let extra = openlaunch_core::health::sweep_ms_modules(
+                let extra = openlaunch_core::health::sweep_ms_modules_with_dtc_sources(
                     &mut transport,
                     parsed.mode,
+                    brand.id,
                     &report.modules,
                     openlaunch_core::health::MS_CAN_SWEEP_RANGES,
-                    obdex_db.as_ref(),
+                    dtc_sources,
                 );
                 let _ = transport.set_can_bus(CanBus::HighSpeed);
                 report.modules.extend(extra);
@@ -12664,6 +12677,15 @@ mod tests {
         parsed.args = vec!["read-dtc".into(), "fiat".into(), "0".into()];
         let out = run(&parsed).unwrap();
         assert!(out.contains("\"dtc_source\":\"auto9:Fiat\""), "{out}");
+
+        // health --auto9 enriches module DTCs with local resolver metadata.
+        parsed.args = vec!["health".into(), "fiat".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"local_description\":\"Fiat turbo overboost\""), "{out}");
+        assert!(out.contains("\"dtc_source\":\"auto9:Fiat\""), "{out}");
+        assert!(out.contains("\"dtc_tier\":3"), "{out}");
+        assert!(out.contains("\"unconfirmed\":true"), "{out}");
+        assert!(out.contains("\"mode\":\"sim\""), "{out}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

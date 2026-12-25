@@ -264,15 +264,19 @@ impl Auto9Db {
         None
     }
 
-    /// Recursively merge every `*.json` file under `dir` (any flexible
-    /// format accepted by [`parse_flexible_json`]) into `manufacturer`.
+    /// Recursively merge every local DTC data file under `dir`: flexible
+    /// JSON (`*.json`, see [`parse_flexible_json`]) plus tab-separated
+    /// driveforgelabs tables (`*.tsv`: `code<TAB>make<TAB>description<TAB>source`)
+    /// and dsoprea/driveforgelabs two-column text tables (`*.txt`:
+    /// `code<TAB>description`). License/readme/notice files are ignored.
     ///
     /// All merged codes are stored under `manufacturer` (case-insensitive
     /// reuse of an existing entry, else a new manufacturer). Existing
     /// entries from official Automotive-9 files win over local ones; within
-    /// local files the first sorted file wins. Malformed/unreadable files are
-    /// counted in [`LocalDtcStats::skipped_files`] and do not fail the merge.
-    /// A missing/unreadable directory returns [`Error::Io`].
+    /// local files the first sorted file wins. Malformed/unreadable files
+    /// (including text tables with no valid code rows) are counted in
+    /// [`LocalDtcStats::skipped_files`] and do not fail the merge. A
+    /// missing/unreadable directory returns [`Error::Io`].
     pub fn merge_local_dtc_dir(
         &mut self,
         manufacturer: &str,
@@ -285,12 +289,13 @@ impl Auto9Db {
             ));
         }
         let mut files = Vec::new();
-        collect_json_files(Path::new(dir), &mut files)?;
+        collect_local_dtc_files(Path::new(dir), &mut files)?;
         files.sort();
         self.merge_local_dtc_paths(manufacturer, dir, files)
     }
 
-    /// Merge one local flexible-format DTC JSON file into `manufacturer`.
+    /// Merge one local DTC data file (`.json`, `.tsv` or `.txt` table) into
+    /// `manufacturer`.
     ///
     /// Used by [`Auto9Db::load_with_local_dirs`] for shared multi-brand
     /// directories (`global/dtc`, `ev/dtc`, `rising/dtc`) where merging the
@@ -334,7 +339,16 @@ impl Auto9Db {
                 stats.skipped_files += 1;
                 continue;
             };
-            match parse_flexible_json(&text) {
+            let parsed = match path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(|ext| ext.to_ascii_lowercase())
+                .as_deref()
+            {
+                Some("tsv") | Some("txt") => parse_local_dtc_table(&text),
+                _ => parse_flexible_json(&text),
+            };
+            match parsed {
                 Ok(map) => {
                     stats.parsed_files += 1;
                     stats.raw_codes += map.len();
@@ -372,20 +386,19 @@ impl Auto9Db {
 /// always win over local entries. Peugeot/Citroen/DS share the PSA Diagbox
 /// corpus under `stellantis/dtc/pypsadiag`.
 ///
-/// Pure brand directories are merged recursively as JSON. Shared mixed-brand
-/// directories (`global/dtc`, `ev/dtc`, `rising/dtc`) are merged per file via
-/// [`LOCAL_DTC_FILES`] instead so each dictionary keeps its own brand key.
+/// Pure brand directories are merged recursively (JSON + TSV/TXT tables).
+/// Shared mixed-brand directories (`global/dtc`, `ev/dtc`, `rising/dtc`) are
+/// merged per file via [`LOCAL_DTC_FILES`] instead so each dictionary keeps
+/// its own brand key.
 pub const LOCAL_DTC_DIRS: &[(&str, &str)] = &[
     ("Hyundai", "hyundai/dtc"),
     ("Toyota", "toyota/dtc"),
     ("Mercedes", "mercedes/dtc"),
-    ("Fiat", "stellantis/dtc"),
     ("Peugeot", "stellantis/dtc/pypsadiag"),
     ("Citroen", "stellantis/dtc/pypsadiag"),
     ("DS", "stellantis/dtc/pypsadiag"),
     ("BMW", "bmw/dtc"),
     ("Honda", "honda/dtc"),
-    ("Ford", "ford/dtc"),
     ("Volkswagen", "vag/dtc"),
     ("GM", "gm/dtc"),
     ("Nissan", "nissan/dtc"),
@@ -393,22 +406,30 @@ pub const LOCAL_DTC_DIRS: &[(&str, &str)] = &[
     ("Lada", "lada/dtc"),
 ];
 
-/// Shared multi-brand local DTC JSON files merged by
+/// Shared multi-brand local DTC files merged by
 /// [`Auto9Db::load_with_local_dirs`] via [`Auto9Db::merge_local_dtc_file`].
 ///
 /// Each tuple is `(manufacturer, path relative to the data root)`; missing
-/// files are skipped. Official Automotive-9 entries keep precedence. Files
-/// use the same flexible JSON schemas accepted by [`parse_flexible_json`]
-/// (flat maps, `codes`/`dtcs` wrappers, `{dtc, l_dsc}` arrays, etc.).
+/// files are skipped. Official Automotive-9 entries keep precedence. JSON
+/// files use the flexible schemas accepted by [`parse_flexible_json`] (flat
+/// maps, `codes`/`dtcs` wrappers, `{dtc, l_dsc}` arrays, etc.); `.tsv` and
+/// `.txt` files use the tab-separated code/description tables described on
+/// [`Auto9Db::merge_local_dtc_dir`].
 pub const LOCAL_DTC_FILES: &[(&str, &str)] = &[
     // global/dtc: jaguar, land rover, subaru, suzuki, volvo, tesla.
     ("Jaguar", "global/dtc/dalathegreat_jaguar_ipace_dtc.json"),
     ("Jaguar", "global/dtc/kierandrewett_jaguar.json"),
+    ("Jaguar", "global/dtc/driveforgelabs_jaguar.tsv"),
+    ("Jaguar", "global/dtc/dsoprea_jaguar.txt"),
     ("LandRover", "global/dtc/kierandrewett_landrover.json"),
+    ("LandRover", "global/dtc/dsoprea_landrover.txt"),
     ("Subaru", "global/dtc/kierandrewett_subaru.json"),
     ("Subaru", "global/dtc/parhipov_subaru.json"),
+    ("Subaru", "global/dtc/driveforgelabs_subaru.tsv"),
+    ("Subaru", "global/dtc/dsoprea_subaru.txt"),
     ("Suzuki", "global/dtc/kierandrewett_suzuki.json"),
     ("Suzuki", "global/dtc/parhipov_suzuki.json"),
+    ("Suzuki", "global/dtc/driveforgelabs_suzuki.tsv"),
     ("Volvo", "global/dtc/kierandrewett_volvo.json"),
     ("Volvo", "global/dtc/dalathegreat_volvo_SPA_dtc.json"),
     ("Tesla", "global/dtc/dalathegreat_tesla_model3y_dtc.json"),
@@ -424,6 +445,32 @@ pub const LOCAL_DTC_FILES: &[(&str, &str)] = &[
     // rising/dtc: BYD Atto 3 + MG battery-emulator dictionaries.
     ("BYD", "rising/dtc/battery-emulator/byd_atto3_dtc.json"),
     ("MG", "rising/dtc/battery-emulator/mg_dtc.json"),
+    // ford/dtc is a mixed Ford + Mazda directory; keep ownership separate.
+    ("Ford", "ford/dtc/battery-emulator-ford-mache.json"),
+    ("Ford", "ford/dtc/ford.json"),
+    ("Ford", "ford/dtc/libre-ford.json"),
+    ("Ford", "ford/dtc/parhipov-ford.json"),
+    ("Mazda", "ford/dtc/libre-mazda.json"),
+    ("Mazda", "ford/dtc/mazda.json"),
+    ("Mazda", "ford/dtc/parhipov-mazda.json"),
+    // stellantis/dtc/kierandrewett carries several Stellantis marques.
+    ("AlfaRomeo", "stellantis/dtc/kierandrewett/alfa-romeo.json"),
+    ("Chrysler", "stellantis/dtc/kierandrewett/chrysler.json"),
+    ("Chrysler", "stellantis/dtc/kierandrewett/dodge.json"),
+    ("Chrysler", "stellantis/dtc/kierandrewett/jeep.json"),
+    ("Citroen", "stellantis/dtc/kierandrewett/citroen.json"),
+    ("Fiat", "stellantis/dtc/kierandrewett/fiat.json"),
+    ("GM", "stellantis/dtc/kierandrewett/opel.json"),
+    ("Peugeot", "stellantis/dtc/kierandrewett/peugeot.json"),
+    // PSA-RE YAML converted locally by tools/import_psa_re.py (Apache-2.0;
+    // generated files live under gitignored data/, missing files are skipped).
+    ("Peugeot", "stellantis/psa-re-parsed/dtc/peugeot.json"),
+    ("Citroen", "stellantis/psa-re-parsed/dtc/citroen.json"),
+    ("DS", "stellantis/psa-re-parsed/dtc/ds.json"),
+    ("GM", "stellantis/psa-re-parsed/dtc/opel.json"),
+    ("Fiat", "stellantis/psa-re-parsed/dtc/fiat.json"),
+    ("Mitsubishi", "stellantis/psa-re-parsed/dtc/mitsubishi.json"),
+    ("Toyota", "stellantis/psa-re-parsed/dtc/toyota.json"),
 ];
 
 fn read_local_dtc_text(path: &Path) -> Result<String> {
@@ -432,7 +479,7 @@ fn read_local_dtc_text(path: &Path) -> Result<String> {
     Ok(decode_local_dtc_text(&bytes))
 }
 
-/// Decode local DTC JSON bytes with a safe fallback chain:
+/// Decode local DTC data-file bytes with a safe fallback chain:
 /// UTF-16 BOM -> UTF-8 (BOM stripped) -> cp1252 (covers Windows legacy
 /// corpora; undefined bytes map to their Latin-1 control code points).
 fn decode_local_dtc_text(bytes: &[u8]) -> String {
@@ -562,7 +609,7 @@ fn flexible_code_is_valid(code: &str) -> bool {
             && code.len() <= 16
             && code
                 .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
             && code.chars().any(|c| c.is_ascii_digit()))
 }
 
@@ -605,21 +652,32 @@ pub fn parse_flexible_json(input: &str) -> Result<BTreeMap<String, String>> {
                     continue;
                 };
                 let code = match item.get("dtc") {
-                    Some(json::Json::String(text)) => text.as_str(),
-                    Some(_) => "",
-                    None => item
-                        .get("code")
-                        .and_then(json::Json::as_str)
-                        .unwrap_or(""),
+                    Some(json::Json::String(text)) if !text.trim().is_empty() => {
+                        text.trim().to_string()
+                    }
+                    _ => match item.get("code") {
+                        Some(json::Json::String(text)) if !text.trim().is_empty() => {
+                            text.trim().to_string()
+                        }
+                        Some(json::Json::Number(n))
+                            if n.is_finite() && *n >= 0.0 && *n <= 0xFFFF_FFFFu32 as f64 =>
+                        {
+                            // Battery-Emulator numeric codes are the raw
+                            // 24-bit fault value; BMW prints them as 6 hex
+                            // digits (e.g. 132864 -> 020700).
+                            format!("{:06X}", *n as u64)
+                        }
+                        _ => String::new(),
+                    },
                 };
-                if code.trim().is_empty() {
+                if code.is_empty() {
                     continue;
                 }
                 let description = ["l_dsc", "s_dsc", "text", "description", "name"]
                     .iter()
                     .find_map(|key| item.get(key).and_then(json::Json::as_str))
                     .unwrap_or("");
-                insert_flexible_code(&mut out, code, description);
+                insert_flexible_code(&mut out, &code, description);
             }
         }
         json::Json::Object(_) => {
@@ -645,7 +703,62 @@ pub fn parse_flexible_json(input: &str) -> Result<BTreeMap<String, String>> {
     Ok(out)
 }
 
-fn collect_json_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+/// Parse a tab-separated local DTC table (driveforgelabs TSV:
+/// `code<TAB>make<TAB>description<TAB>source`; dsoprea/driveforgelabs TXT:
+/// `code<TAB>description`). Blank lines, `#`/`;` comments and header lines
+/// without a valid code are ignored. Returns an error when the file has no
+/// valid code row (so notes/license-like text files count as skipped).
+fn parse_local_dtc_table(text: &str) -> Result<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    let mut saw_valid = false;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        let mut fields = line.split('\t');
+        let raw_code = fields.next().unwrap_or("");
+        let second = fields.next();
+        let third = fields.next();
+        let raw_description = match (second, third) {
+            (Some(_make), Some(description)) => description,
+            (Some(description), None) => description,
+            _ => continue,
+        };
+        let code = normalize_code(raw_code);
+        let description = raw_description.trim();
+        if !flexible_code_is_valid(&code) || description.is_empty() {
+            continue;
+        }
+        out.entry(code).or_insert_with(|| description.to_string());
+        saw_valid = true;
+    }
+    if !saw_valid {
+        return Err(Error::Protocol(
+            "local dtc table: no valid code rows".into(),
+        ));
+    }
+    Ok(out)
+}
+
+fn is_local_dtc_doc(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    const PREFIXES: &[&str] = &[
+        "license", "licence", "copying", "notice", "readme", "changelog",
+        "attribution", "authors", "contributing", "security",
+    ];
+    if PREFIXES.iter().any(|prefix| lower.starts_with(prefix)) {
+        return true;
+    }
+    ["license", "licence", "copyright", "readme", "changelog", "notice"]
+        .iter()
+        .any(|token| lower.contains(token))
+}
+
+fn collect_local_dtc_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     let entries = std::fs::read_dir(dir)
         .map_err(|e| Error::Io(format!("read_dir {}: {e}", dir.display())))?;
     let mut paths: Vec<PathBuf> = Vec::new();
@@ -659,14 +772,19 @@ fn collect_json_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
             continue;
         };
         if meta.is_dir() {
-            collect_json_files(&path, out)?;
-        } else if meta.is_file()
-            && path
+            collect_local_dtc_files(&path, out)?;
+        } else if meta.is_file() {
+            let supported = path
                 .extension()
                 .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-        {
-            out.push(path);
+                .is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("json")
+                        || ext.eq_ignore_ascii_case("tsv")
+                        || ext.eq_ignore_ascii_case("txt")
+                });
+            if supported && !is_local_dtc_doc(&path) {
+                out.push(path);
+            }
         }
     }
     Ok(())
@@ -695,6 +813,7 @@ pub fn brand_manufacturers(brand: &str) -> Vec<&'static str> {
         "alfa" | "alfaromeo" | "alfa-romeo" => vec!["AlfaRomeo"],
         "chrysler" | "jeep" | "dodge" | "ram" | "stellantis" => vec!["Chrysler"],
         "ford" => vec!["Ford"],
+        "mazda" => vec!["Mazda"],
         "opel" | "gm" | "chevrolet" | "cadillac" | "gmc" | "buick" | "vauxhall" => vec!["GM"],
         "bmw" | "mini" | "rolls-royce" => vec!["BMW"],
         "honda" | "acura" => vec!["Honda"],
@@ -918,13 +1037,18 @@ mod tests {
         assert_eq!(be.get("B110811").map(String::as_str), Some("Short"));
         assert_eq!(be.len(), 2);
 
-        // Array code/text (opendiag) and numeric code without dtc skipped.
+        // Array code/text (opendiag) and numeric code without dtc (BMW iX
+        // Battery-Emulator: decimal 132864 -> 6-digit hex 020700).
         let od = parse_flexible_json(
-            r#"[{"code":"B1000","text":"Centre airbag sensor"},{"code":132864,"dtc":"","l_dsc":"skip"}]"#,
+            r#"[{"code":"B1000","text":"Centre airbag sensor"},{"code":132864,"dtc":"","l_dsc":"SME transport mode"}]"#,
         )
         .unwrap();
         assert_eq!(od.get("B1000").map(String::as_str), Some("Centre airbag sensor"));
-        assert_eq!(od.len(), 1);
+        assert_eq!(
+            od.get("020700").map(String::as_str),
+            Some("SME transport mode")
+        );
+        assert_eq!(od.len(), 2);
 
         // Proprietary underscore identifiers (Battery-Emulator Tesla BMS)
         // are accepted by the flexible local parser.
@@ -965,9 +1089,9 @@ mod tests {
 
         let mut db = Auto9Db::parse_json("Toyota", r#"{"P1100":"Official Toyota"}"#).unwrap();
         let stats = db.merge_local_dtc_dir("toyota", &dir.to_string_lossy()).unwrap();
-        assert_eq!(stats.files, 3);
+        assert_eq!(stats.files, 4);
         assert_eq!(stats.parsed_files, 2);
-        assert_eq!(stats.skipped_files, 1);
+        assert_eq!(stats.skipped_files, 2);
         assert_eq!(stats.raw_codes, 4);
         assert_eq!(stats.codes_added, 2);
         assert_eq!(db.lookup("toyota", "P1100"), Some("Official Toyota"));
@@ -1077,6 +1201,16 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
+            stellantis_fiat.join("chrysler.json"),
+            r#"{"C1000":"Local Chrysler body"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            stellantis_fiat.join("opel.json"),
+            r#"{"P2000":"Local Opel engine"}"#,
+        )
+        .unwrap();
+        std::fs::write(
             stellantis_psa.join("BSI.json"),
             r#"{"_comment":{"name":"ignore"},"B1000":{"name":"Local PSA parking ECU"}}"#,
         )
@@ -1112,8 +1246,17 @@ mod tests {
             Some(("Mercedes", "Local Mercedes pressure"))
         );
         assert_eq!(db.lookup("Fiat", "B2253"), Some("Local Fiat lock"));
-        // Fiat merges all of stellantis/dtc; PSA aliases merge pypsadiag.
-        assert_eq!(db.lookup("Fiat", "B1000"), Some("Local PSA parking ECU"));
+        assert_eq!(
+            db.lookup_for_brand("chrysler", "C1000"),
+            Some(("Chrysler", "Local Chrysler body"))
+        );
+        assert_eq!(
+            db.lookup_for_brand("opel", "P2000"),
+            Some(("GM", "Local Opel engine"))
+        );
+        // Fiat gets only stellantis/dtc/kierandrewett/fiat.json; shared
+        // pypsadiag PSA dictionaries stay under PSA brands (not Fiat).
+        assert!(db.lookup("Fiat", "B1000").is_none());
         assert_eq!(
             db.lookup_for_brand("peugeot", "B1000"),
             Some(("Peugeot", "Local PSA parking ECU"))
@@ -1136,7 +1279,6 @@ mod tests {
             vec![
                 ("Citroen", "Local PSA parking ECU"),
                 ("DS", "Local PSA parking ECU"),
-                ("Fiat", "Local PSA parking ECU"),
                 ("Peugeot", "Local PSA parking ECU"),
             ]
         );
@@ -1218,12 +1360,11 @@ mod tests {
                 db.lookup("Fiat", "B2253"),
                 Some("Circuito bloccaggio cortocircuito verso positivo")
             );
+            // Fiat's B1000 comes from PSA-RE FIAT.full ("ECU fault"), not the
+            // shared PyPSADiag parking-assistance catalog.
             assert_eq!(
                 db.lookup_for_brand("fiat", "B1000"),
-                Some((
-                    "Fiat",
-                    "Parking assistance ECU calibration downloading fault"
-                ))
+                Some(("Fiat", "ECU fault"))
             );
             for brand in ["peugeot", "citroen", "ds"] {
                 assert_eq!(
@@ -1271,6 +1412,7 @@ mod tests {
             data.join("global").join("dtc"),
             data.join("ev").join("dtc").join("battery-emulator"),
             data.join("rising").join("dtc").join("battery-emulator"),
+            data.join("stellantis").join("psa-re-parsed").join("dtc"),
         ] {
             std::fs::create_dir_all(&dir).unwrap();
         }
@@ -1392,6 +1534,71 @@ mod tests {
         )
         .unwrap();
 
+        // Tab-separated local DTC tables (driveforgelabs TSV + dsoprea TXT)
+        // in both per-brand and shared directories.
+        std::fs::write(
+            data.join("bmw/dtc/driveforgelabs_bmw.tsv"),
+            "# code\tmake\tdescription\tsource\nP1083\tBMW\tLocal BMW TSV fuel trim\tupstream\n",
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("bmw/dtc/dsoprea_bmw.txt"),
+            "P1084\tLocal BMW TXT fuel trim\n",
+        )
+        .unwrap();
+        std::fs::write(data.join("bmw/dtc/dsoprea_LICENSE.txt"), "GPL text").unwrap();
+        std::fs::write(
+            data.join("honda/dtc/driveforgelabs_honda.tsv"),
+            "# code\tmake\tdescription\tsource\nP1106\tHONDA\tLocal Honda TSV BARO\tupstream\n",
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("honda/dtc/dsoprea_acura.txt"),
+            ";P1107\t( open )\nP1108\tLocal Acura TXT BARO\n",
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("global/dtc/driveforgelabs_jaguar.tsv"),
+            "# code\tmake\tdescription\tsource\nP1102\tJAGUAR\tLocal Jaguar TSV MAF\tupstream\n",
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("global/dtc/dsoprea_jaguar.txt"),
+            ";P1178\t( open )\nP1103\tLocal Jaguar TXT MAF\n",
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("global/dtc/dsoprea_landrover.txt"),
+            "P0101\tLocal LandRover TXT MAF\n",
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("global/dtc/driveforgelabs_subaru.tsv"),
+            "# code\tmake\tdescription\tsource\nP1100\tSUBARU\tLocal Subaru TSV BARO\tupstream\n",
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("global/dtc/driveforgelabs_suzuki.tsv"),
+            "# code\tmake\tdescription\tsource\nP1101\tSUZUKI\tLocal Suzuki TSV BARO\tupstream\n",
+        )
+        .unwrap();
+        // PSA-RE converter output (generated under data/ by tools/import_psa_re.py).
+        std::fs::write(
+            data.join("stellantis/psa-re-parsed/dtc/peugeot.json"),
+            r#"{"P0100":"PSA-RE air flow circuit","U1700-87":"PSA-RE bus communication"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("stellantis/psa-re-parsed/dtc/fiat.json"),
+            r#"{"B1000":"Local Fiat ECU fault"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("stellantis/psa-re-parsed/dtc/mitsubishi.json"),
+            r#"{"B2526":"Local Mitsubishi parking sensor"}"#,
+        )
+        .unwrap();
+
         let auto9 = official.to_string_lossy().to_string();
         let db = Auto9Db::load_with_local_dirs(&auto9).unwrap();
 
@@ -1404,13 +1611,24 @@ mod tests {
             Some(("BMW", "Local BMW \u{2019}cp1252\u{2019} interlock"))
         );
         assert_eq!(db.lookup("Honda", "P1300"), Some("Local Honda cylinder"));
+        assert_eq!(db.lookup("BMW", "P1083"), Some("Local BMW TSV fuel trim"));
+        assert_eq!(db.lookup("BMW", "P1084"), Some("Local BMW TXT fuel trim"));
+        assert_eq!(db.lookup("Honda", "P1106"), Some("Local Honda TSV BARO"));
+        assert_eq!(
+            db.lookup_for_brand("acura", "P1108"),
+            Some(("Honda", "Local Acura TXT BARO"))
+        );
+        assert!(db.lookup("Honda", "P1107").is_none());
         assert_eq!(
             db.lookup_for_brand("acura", "P1300"),
             Some(("Honda", "Local Honda cylinder"))
         );
         assert_eq!(db.lookup("Ford", "P0301"), Some("Official Ford misfire"));
         assert_eq!(db.lookup("Ford", "P1000"), Some("Local Ford OBD ready"));
-        assert_eq!(db.lookup("Ford", "P1309"), Some("Local Mazda misfire"));
+        assert_eq!(
+            db.lookup_for_brand("mazda", "P1309"),
+            Some(("Mazda", "Local Mazda misfire"))
+        );
         assert_eq!(
             db.lookup_for_brand("vag", "P0312"),
             Some(("Volkswagen", "Local VW cylinder 12"))
@@ -1432,6 +1650,28 @@ mod tests {
         );
         assert!(db.lookup("Subaru", "P0A0A").is_none());
         assert!(db.lookup("LandRover", "P0A0A").is_none());
+        assert_eq!(
+            db.lookup_for_brand("jaguar", "P1102"),
+            Some(("Jaguar", "Local Jaguar TSV MAF"))
+        );
+        assert_eq!(
+            db.lookup_for_brand("jaguar", "P1103"),
+            Some(("Jaguar", "Local Jaguar TXT MAF"))
+        );
+        assert!(db.lookup("Jaguar", "P1178").is_none());
+        assert_eq!(
+            db.lookup("LandRover", "P0101"),
+            Some("Local LandRover TXT MAF")
+        );
+        assert_eq!(
+            db.lookup_for_brand("subaru", "P1100"),
+            Some(("Subaru", "Local Subaru TSV BARO"))
+        );
+        assert_eq!(
+            db.lookup_for_brand("suzuki", "P1101"),
+            Some(("Suzuki", "Local Suzuki TSV BARO"))
+        );
+        assert!(db.lookup("LandRover", "P1102").is_none());
         assert_eq!(
             db.lookup_for_brand("subaru", "B1100"),
             Some(("Subaru", "Local Subaru body"))
@@ -1466,6 +1706,36 @@ mod tests {
             Some(("MG", "Local MG HVIL"))
         );
         assert!(db.lookup("BYD", "P0A0C00").is_none());
+        // PSA-RE converted JSON feeds PSA/Fiat/Mitsubishi/Toyota brands;
+        // hyphenated failure-type suffixes are accepted.
+        assert_eq!(
+            db.lookup_for_brand("peugeot", "U1700-87"),
+            Some(("Peugeot", "PSA-RE bus communication"))
+        );
+        assert_eq!(
+            db.lookup_for_brand("fiat", "B1000"),
+            Some(("Fiat", "Local Fiat ECU fault"))
+        );
+        assert_eq!(
+            db.lookup_for_brand("mitsubishi", "B2526"),
+            Some(("Mitsubishi", "Local Mitsubishi parking sensor"))
+        );
+        assert!(db.lookup("Peugeot", "B2526").is_none());
+
+        // Directory stats: JSON + TSV + TXT parse, notes.txt is the only skip,
+        // and license text files are never collected.
+        let mut stats_db = Auto9Db::default();
+        let stats = stats_db
+            .merge_local_dtc_dir("Honda", &data.join("honda/dtc").to_string_lossy())
+            .unwrap();
+        assert_eq!(stats.files, 4, "{stats:?}");
+        assert_eq!(stats.parsed_files, 3, "{stats:?}");
+        assert_eq!(stats.skipped_files, 1, "{stats:?}");
+        let bmw_stats = stats_db
+            .merge_local_dtc_dir("BMW", &data.join("bmw/dtc").to_string_lossy())
+            .unwrap();
+        assert_eq!(bmw_stats.parsed_files, 4, "{bmw_stats:?}");
+        assert_eq!(bmw_stats.skipped_files, 0, "{bmw_stats:?}");
 
         // Single-file helper validation errors.
         let mut fresh = Auto9Db::default();
@@ -1473,6 +1743,11 @@ mod tests {
         assert!(fresh
             .merge_local_dtc_file("Lada", "/no-such-local-dtc-file.json")
             .is_err());
+        let skipped_stats = fresh
+            .merge_local_dtc_file("Lada", &data.join("honda/dtc/notes.txt").to_string_lossy())
+            .unwrap();
+        assert_eq!(skipped_stats.parsed_files, 0);
+        assert_eq!(skipped_stats.skipped_files, 1);
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1498,9 +1773,14 @@ mod tests {
                 db.manufacturer_codes("Honda")
             );
             assert!(
-                db.manufacturer_codes("Ford").is_some_and(|n| n > 3315),
-                "Ford/Mazda local merge missing: {:?}",
+                db.manufacturer_codes("Ford").is_some_and(|n| n >= 3315),
+                "Ford local merge missing: {:?}",
                 db.manufacturer_codes("Ford")
+            );
+            assert!(
+                db.manufacturer_codes("Mazda").is_some_and(|n| n > 200),
+                "Mazda local merge missing: {:?}",
+                db.manufacturer_codes("Mazda")
             );
             assert!(
                 db.manufacturer_codes("Volkswagen").is_some_and(|n| n > 9137),
@@ -1544,15 +1824,35 @@ mod tests {
                 db.lookup_for_brand("jaguar", "P0A0A"),
                 Some(("Jaguar", "High Voltage System Interlock Circuit"))
             );
+            // TSV/TXT tables fill codes absent from the JSON dictionaries.
+            assert_eq!(
+                db.lookup_for_brand("jaguar", "P1102"),
+                Some(("Jaguar", "MAF Sensor In Range But Lower Than Expected"))
+            );
+            assert_eq!(
+                db.lookup_for_brand("jaguar", "P1178"),
+                Some((
+                    "Jaguar",
+                    "Long Term Fuel Trim Too Lean Banks 1 And 2 (AMFR)"
+                ))
+            );
+            assert_eq!(
+                db.lookup("LandRover", "P0101"),
+                Some("Mass Air Flow Sensor Signal Error Fault")
+            );
+            let bmw_stats = db.lookup("BMW", "P1083");
+            assert!(bmw_stats.is_some());
+            let honda_stats = db.lookup("Honda", "P1106");
+            assert!(honda_stats.is_some());
             assert_eq!(
                 db.lookup_for_brand("tesla", "BMS_A001"),
                 Some(("Tesla", "Pack Config Mismatch"))
             );
             let names = db.manufacturer_names();
             for expected in [
-                "BMW", "Honda", "Ford", "Volkswagen", "GM", "Nissan", "Mitsubishi",
-                "Lada", "Jaguar", "LandRover", "Subaru", "Suzuki", "Volvo", "Tesla",
-                "Renault", "Dacia", "BYD", "MG",
+                "BMW", "Honda", "Ford", "Mazda", "Volkswagen", "GM", "Nissan",
+                "Mitsubishi", "Lada", "Jaguar", "LandRover", "Subaru", "Suzuki",
+                "Volvo", "Tesla", "Renault", "Dacia", "BYD", "MG",
             ] {
                 assert!(names.contains(&expected), "missing {expected} in {names:?}");
             }

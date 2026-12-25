@@ -568,8 +568,8 @@ pub fn ford_report_json(sources: Option<&FordSources>) -> Json {
 }
 
 /// Look up a Ford or Mazda DTC through the `ford` and `mazda` brand chains
-/// (`automotive9::brand_manufacturers` → e.g. `Ford`; `mazda` is currently
-/// unmapped and has no local Automotive-9 dictionary).
+/// (`automotive9::brand_manufacturers` → `ford -> Ford`, `mazda -> Mazda`;
+/// local Mazda JSON dictionaries are merged by `Auto9Db::load_with_local_dirs`).
 ///
 /// Returns `(manufacturer, description)` pairs in brand/`Auto9Db` order,
 /// deduplicated; empty when the code is unknown or only present for other
@@ -1608,9 +1608,21 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
         assert!(ford_dtc_lookup(&other, "P0301").is_empty());
         let empty = Auto9Db::parse_json("Ford", "{}").unwrap();
         assert!(ford_dtc_lookup(&empty, "P0301").is_empty());
-        // Mazda is currently unmapped in Automotive-9 (no Mazda.json).
-        assert!(crate::automotive9::brand_manufacturers("mazda").is_empty());
+        // Mazda is now mapped to its own `Mazda` dictionary; lookup returns
+        // Mazda rows without attributing them to Ford.
+        assert_eq!(
+            crate::automotive9::brand_manufacturers("mazda"),
+            vec!["Mazda"]
+        );
         assert!(ford_dtc_lookup(&db, "P1309").is_empty());
+        let mut both = db.clone();
+        both.merge(
+            &Auto9Db::parse_json("Mazda", r#"{"P1309":"Mazda misfire"}"#).unwrap(),
+        );
+        assert_eq!(
+            ford_dtc_lookup(&both, "P1309"),
+            vec![("Mazda".to_string(), "Mazda misfire".to_string())]
+        );
     }
 
     #[test]

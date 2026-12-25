@@ -5,8 +5,10 @@
 //! `0x3E`, OBD modes 01/02/03/07/09/0A), so it works in both simulation and
 //! real-vehicle read-only mode.
 
+use crate::automotive9::Auto9Db;
 use crate::brands::BrandProfile;
 use crate::ddt4all_ecu::EcuDatabase;
+use crate::dtc_resolver::{self, DtcTables};
 use crate::imported_ids::{self, IdOverrides, ResolvedIds};
 use crate::obdex::ObdexDb;
 use crate::oem::OemHealth;
@@ -20,6 +22,14 @@ use crate::provenance;
 use crate::transport::{SafetyMode, Transport};
 use crate::uds::{DtcRecord, UdsClient};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Optional local/OEM DTC resolver sources for health enrichment.
+#[derive(Clone, Copy, Default)]
+pub struct DtcSources<'a> {
+    pub obdex: Option<&'a ObdexDb>,
+    pub auto9: Option<&'a Auto9Db>,
+    pub tables: Option<&'a DtcTables>,
+}
 
 /// Standard OBD-II live PIDs captured in the health snapshot.
 pub const HEALTH_LIVE_PIDS: &[u8] = &[
@@ -662,6 +672,32 @@ pub fn build_health_report_full_with_selection<T: Transport>(
     obdex: Option<&ObdexDb>,
     selection: ImportedSelection<'_>,
 ) -> HealthReport {
+    build_health_report_full_with_dtc_sources(
+        transport,
+        brand,
+        mode,
+        imported,
+        selection,
+        DtcSources {
+            obdex,
+            ..DtcSources::default()
+        },
+    )
+}
+
+/// Like [`build_health_report_full_with_selection`], additionally resolving
+/// each module DTC through the local/OEM DTC resolver when `auto9` and/or
+/// `tables` are supplied. Resolved descriptions/source/tier are attached to
+/// [`DtcRecord`] and exposed in the JSON/HTML report; no new bus traffic and
+/// no write paths are involved.
+pub fn build_health_report_full_with_dtc_sources<T: Transport>(
+    transport: &mut T,
+    brand: &'static BrandProfile,
+    mode: SafetyMode,
+    imported: Option<ImportedSource<'_>>,
+    selection: ImportedSelection<'_>,
+    sources: DtcSources<'_>,
+) -> HealthReport {
     let mut modules = Vec::with_capacity(brand.ecus.len());
     {
         let mut uds = UdsClient::new(&mut *transport, mode);
@@ -678,9 +714,15 @@ pub fn build_health_report_full_with_selection<T: Transport>(
             match uds.read_dtc_records(ecu.request_id) {
                 Ok(mut records) => {
                     module.online = true;
-                    // Enrich each DTC with snapshot + extended data
-                    // (best-effort: modules without 0x19 0x04/0x06 keep None).
-                    enrich_dtcs(&mut uds, ecu.request_id, &mut records, obdex);
+                    // Enrich each DTC with resolver metadata (when local
+                    // sources are supplied), snapshot + extended data.
+                    enrich_dtcs(
+                        &mut uds,
+                        brand.id,
+                        ecu.request_id,
+                        &mut records,
+                        sources,
+                    );
                     module.dtcs = records;
                     // VIN can be unsupported on some modules; leave None.
                     if let Ok(vin) = uds.read_vin(ecu.request_id) {
@@ -948,6 +990,21 @@ fn uds_dtc_json(record: &DtcRecord) -> Json {
             ),
         ));
     }
+    if let Some(description) = &record.local_description {
+        fields.push(("local_description".into(), Json::String(description.clone())));
+    }
+    if let Some(description_tr) = &record.local_description_tr {
+        fields.push((
+            "local_description_tr".into(),
+            Json::String(description_tr.clone()),
+        ));
+    }
+    if let Some(source) = &record.dtc_source {
+        fields.push(("dtc_source".into(), Json::String(source.clone())));
+    }
+    if let Some(tier) = record.dtc_tier {
+        fields.push(("dtc_tier".into(), Json::Number(tier as f64)));
+    }
     Json::Object(fields)
 }
 
@@ -1111,15 +1168,33 @@ fn imported_json(imported: Option<&ImportedHealth>) -> Json {
     }
 }
 
-/// Enrich DTC records with snapshot (0x19 0x04) and extended data
-/// (0x19 0x06), best-effort per record.
+/// Enrich DTC records with optional local/OEM resolver metadata and
+/// snapshot (0x19 0x04) + extended data (0x19 0x06), best-effort per record.
 fn enrich_dtcs<T: Transport>(
     uds: &mut UdsClient<T>,
+    brand_id: &str,
     request_id: u32,
     records: &mut [DtcRecord],
-    obdex: Option<&ObdexDb>,
+    sources: DtcSources<'_>,
 ) {
-    if let Some(db) = obdex {
+    if sources.auto9.is_some() || sources.tables.is_some() {
+        let empty = DtcTables::new();
+        let tables_ref = sources.tables.unwrap_or(&empty);
+        for record in records.iter_mut() {
+            let resolved = dtc_resolver::resolve_with_auto9(
+                brand_id,
+                &record.code,
+                tables_ref,
+                sources.obdex,
+                sources.auto9,
+            );
+            record.local_description = Some(resolved.description);
+            record.local_description_tr = Some(resolved.description_tr);
+            record.dtc_source = Some(resolved.source);
+            record.dtc_tier = Some(resolved.tier);
+        }
+    }
+    if let Some(db) = sources.obdex {
         for record in records.iter_mut() {
             if let Some(entry) = db.lookup(&record.code) {
                 record.obdex_title = Some(entry.title_en.clone());
@@ -1157,6 +1232,29 @@ pub fn sweep_ms_modules<T: Transport>(
     ranges: &[(u32, u32)],
     obdex: Option<&ObdexDb>,
 ) -> Vec<ModuleHealth> {
+    sweep_ms_modules_with_dtc_sources(
+        transport,
+        mode,
+        "",
+        existing,
+        ranges,
+        DtcSources {
+            obdex,
+            ..DtcSources::default()
+        },
+    )
+}
+
+/// Like [`sweep_ms_modules`], with a brand id + optional local/OEM DTC
+/// resolver sources (`--auto9` / `--dtc-table`) for the swept modules.
+pub fn sweep_ms_modules_with_dtc_sources<T: Transport>(
+    transport: &mut T,
+    mode: SafetyMode,
+    brand_id: &str,
+    existing: &[ModuleHealth],
+    ranges: &[(u32, u32)],
+    sources: DtcSources<'_>,
+) -> Vec<ModuleHealth> {
     let mut uds = UdsClient::new(transport, mode);
     let responders = crate::uds::sweep(&mut uds, ranges).unwrap_or_default();
     let mut out = Vec::new();
@@ -1174,7 +1272,13 @@ pub fn sweep_ms_modules<T: Transport>(
             error: None,
         };
         if let Ok(mut records) = uds.read_dtc_records(r.request_id) {
-            enrich_dtcs(&mut uds, r.request_id, &mut records, obdex);
+            enrich_dtcs(
+                &mut uds,
+                brand_id,
+                r.request_id,
+                &mut records,
+                sources,
+            );
             module.dtcs = records;
         }
         if let Ok(vin) = uds.read_vin(r.request_id) {
@@ -1306,18 +1410,27 @@ pub fn render_html_report(report: &HealthReport) -> String {
             m.dtcs
                 .iter()
                 .map(|d| {
+                    let tr_text = d
+                        .local_description_tr
+                        .clone()
+                        .or_else(|| dtc::describe_tr(&d.code).map(|s| s.to_string()))
+                        .or_else(|| d.obdex_title.clone())
+                        .unwrap_or_else(|| dtc::describe_or_generic_tr(&d.code).to_string());
+                    let en_text = d
+                        .local_description
+                        .clone()
+                        .unwrap_or_else(|| dtc::describe_or_generic(&d.code).to_string());
+                    let source_tag = d
+                        .dtc_source
+                        .as_deref()
+                        .map(|s| format!(" <span class=en>[{}]</span>", esc_html(s)))
+                        .unwrap_or_default();
                     let mut cell = format!(
-                        "<code>{}</code> {} <span class=en>({})</span> [FTB 0x{:02X} · status 0x{:02X}]",
+                        "<code>{}</code> {} <span class=en>({})</span>{} [FTB 0x{:02X} · status 0x{:02X}]",
                         esc_html(&d.code),
-                        esc_html(
-                            &dtc::describe_tr(&d.code)
-                                .map(|s| s.to_string())
-                                .or_else(|| d.obdex_title.clone())
-                                .unwrap_or_else(|| {
-                                    dtc::describe_or_generic_tr(&d.code).to_string()
-                                }),
-                        ),
-                        esc_html(dtc::describe_or_generic(&d.code)),
+                        esc_html(&tr_text),
+                        esc_html(&en_text),
+                        source_tag,
                         d.failure_type,
                         d.status
                     );
@@ -2609,5 +2722,79 @@ mod tests {
         assert_eq!(imp.response_id, None);
         assert_eq!(imp.readings.len(), 1);
         assert_eq!(imp.readings[0].value, Some(250.0));
+    }
+
+    #[test]
+    fn health_report_resolves_local_dtc_sources_and_preserves_sim_flag() {
+        let brand = by_id("renault").unwrap();
+        let baseline = build_health_report(
+            &mut MockTransport::new(brand),
+            brand,
+            SafetyMode::Simulation,
+        );
+        let code = baseline.modules[0].dtcs[0].code.clone();
+        let auto9 = Auto9Db::parse_json(
+            "Renault",
+            &format!(r#"{{"{code}":"Local Renault resolved fault"}}"#),
+        )
+        .unwrap();
+        let mut tables = DtcTables::new();
+        tables.insert(
+            "renault",
+            &code,
+            "Brand table resolved fault",
+            Some("Marka tablosu arıza"),
+        );
+        let report = build_health_report_full_with_dtc_sources(
+            &mut MockTransport::new(brand),
+            brand,
+            SafetyMode::Simulation,
+            None,
+            ImportedSelection::default(),
+            DtcSources {
+                auto9: Some(&auto9),
+                tables: Some(&tables),
+                ..DtcSources::default()
+            },
+        );
+        let record = &report.modules[0].dtcs[0];
+        assert_eq!(record.dtc_source.as_deref(), Some("brand:renault"));
+        assert_eq!(record.dtc_tier, Some(1));
+        assert_eq!(
+            record.local_description.as_deref(),
+            Some("Brand table resolved fault")
+        );
+        assert_eq!(record.local_description_tr.as_deref(), Some("Marka tablosu arıza"));
+        let text = report.to_json_string();
+        assert!(text.contains("\"dtc_source\":\"brand:renault\""), "{text}");
+        assert!(text.contains("\"dtc_tier\":1"), "{text}");
+        assert!(text.contains("\"local_description\":\"Brand table resolved fault\""), "{text}");
+        assert!(text.contains("\"unconfirmed\":true"), "{text}");
+        let html = render_html_report(&report);
+        assert!(html.contains("Marka tablosu arıza"), "{html}");
+        assert!(html.contains("brand:renault"), "{html}");
+
+        // Auto9-only resolution (tier 3) also fills local fields; default
+        // report without sources keeps the legacy fields absent.
+        let report = build_health_report_full_with_dtc_sources(
+            &mut MockTransport::new(brand),
+            brand,
+            SafetyMode::Simulation,
+            None,
+            ImportedSelection::default(),
+            DtcSources {
+                auto9: Some(&auto9),
+                ..DtcSources::default()
+            },
+        );
+        let record = &report.modules[0].dtcs[0];
+        assert_eq!(record.dtc_source.as_deref(), Some("auto9:Renault"));
+        assert_eq!(record.local_description.as_deref(), Some("Local Renault resolved fault"));
+        assert!(report.to_json_string().contains("\"dtc_tier\":3"));
+        assert!(!baseline
+            .modules[0]
+            .dtcs[0]
+            .dtc_source
+            .is_some());
     }
 }
