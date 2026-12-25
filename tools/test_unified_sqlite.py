@@ -715,6 +715,33 @@ def verify_samples(con: sqlite3.Connection, ck: Checker) -> None:
     ck.check("Fiat danardi78 UDS PID rows indexed (>= 170)", n_danardi >= 170, f"rows={n_danardi}")
     n_opel = scalar(con, "SELECT COUNT(*) FROM dids_pids WHERE kind='opel_dpf_pid'")
     ck.check("Opel diesel DPF PIDs indexed (5)", n_opel == 5, f"rows={n_opel}")
+    # PSA-RE diag (Apache-2.0, generated JSON under data/stellantis/psa-re-parsed)
+    n_psa_did = scalar(con, "SELECT COUNT(*) FROM dids_pids WHERE kind='psa_re_did'")
+    ck.check("PSA-RE DID rows indexed (11,938)", n_psa_did == 11938, f"rows={n_psa_did}")
+    n_psa_lid = scalar(con, "SELECT COUNT(*) FROM dids_pids WHERE kind='psa_re_lid'")
+    ck.check("PSA-RE LID rows indexed (4,215)", n_psa_lid == 4215, f"rows={n_psa_lid}")
+    n_psa_ioctl = scalar(con, "SELECT COUNT(*) FROM dids_pids WHERE kind='psa_re_ioctl'")
+    ck.check("PSA-RE ioctl rows indexed (2,888)", n_psa_ioctl == 2888, f"rows={n_psa_ioctl}")
+    row = con.execute(
+        "SELECT name, ecu FROM dids_pids WHERE kind='psa_re_did' AND identifier='0021' AND brand='psa' LIMIT 1"
+    ).fetchone()
+    ck.check(
+        "PSA-RE DID 0x0021 vehicle mileage indexed with ECU path",
+        bool(row and row[0] == "Vehicle mileage" and row[1] == "CMM/INJ_ZNA_K_KWP"),
+        f"row={row}",
+    )
+    n_psa_ecu = scalar(con, "SELECT COUNT(*) FROM ecus WHERE kind='psa_re_ecu'")
+    ck.check("PSA-RE ECU metadata rows indexed (486)", n_psa_ecu == 486, f"rows={n_psa_ecu}")
+    n_subaru_dtc = scalar(con, "SELECT COUNT(*) FROM dtcs WHERE brand='subaru' AND scope='subaru_dit'")
+    ck.check("Subaru DIT logger DTC rows indexed (473 unique)", n_subaru_dtc == 473, f"rows={n_subaru_dtc}")
+    row = con.execute(
+        "SELECT title FROM dtcs WHERE brand='subaru' AND scope='subaru_dit' AND code='P000A' LIMIT 1"
+    ).fetchone()
+    ck.check(
+        "Subaru DIT P000A description indexed",
+        bool(row and row[0] and "Intake Camshaft" in row[0]),
+        f"row={row}",
+    )
     # Delphi DID sample
     row = con.execute(
         "SELECT name, scope FROM dids_pids WHERE kind='delphi_did' AND brand='bmw' AND identifier='F100' LIMIT 1"
@@ -861,11 +888,37 @@ def verify_samples(con: sqlite3.Connection, ck: Checker) -> None:
     )
     n_traces = scalar(con, "SELECT COUNT(*) FROM can_messages WHERE kind='fiatcan_trace'")
     ck.check("fiatcan trace summaries indexed (3)", n_traces == 3, f"rows={n_traces}")
+    n_subaru_dbc = scalar(con, "SELECT COUNT(*) FROM can_messages WHERE kind='subaru_dit_dbc_message'")
+    ck.check("Subaru DIT DBC messages indexed (77)", n_subaru_dbc == 77, f"rows={n_subaru_dbc}")
+    n_psa_buses = scalar(con, "SELECT COUNT(*) FROM can_messages WHERE kind='psa_re_can_frame'")
+    ck.check("PSA-RE bus frame rows indexed (2,943)", n_psa_buses == 2943, f"rows={n_psa_buses}")
+    row = con.execute(
+        """SELECT name, bus, dlc, period_ms FROM can_messages
+           WHERE kind='psa_re_can_frame' AND identifier='10C'
+             AND scope LIKE 'AEE2010.full/HS.IS#%' LIMIT 1"""
+    ).fetchone()
+    ck.check(
+        "PSA-RE CAN frame 0x10C GAS_ECU_VERSION indexed with bus/DLC/period",
+        bool(row and row[0] == "GAS_ECU_VERSION" and row[1] == "HS.IS" and row[2] == "8" and row[3] == "trigger"),
+        f"row={row}",
+    )
+    n_psa_nodes = scalar(con, "SELECT COUNT(*) FROM ecus WHERE kind='psa_re_node'")
+    ck.check("PSA-RE topology nodes indexed (675)", n_psa_nodes == 675, f"rows={n_psa_nodes}")
+    row = con.execute(
+        "SELECT name, platform FROM ecus WHERE kind='psa_re_node' AND identifier='AEE2001.FULL/BSI' LIMIT 1"
+    ).fetchone()
+    ck.check(
+        "PSA-RE topology node AEE2001.full/BSI indexed",
+        bool(row and row[0] == "Body control module / main gateway" and row[1] == "AEE2001.full"),
+        f"row={row}",
+    )
     # Routines
     n_service = scalar(con, "SELECT COUNT(*) FROM routines WHERE kind='service_routine'")
     ck.check("Workshop service routines indexed (>= 20)", n_service >= 20, f"rows={n_service}")
     n_routines = scalar(con, "SELECT COUNT(*) FROM routines WHERE kind='uds_routine'")
     ck.check("Delphi UDS routines indexed (>= 2,300)", n_routines >= 2300, f"rows={n_routines}")
+    n_psa_routines = scalar(con, "SELECT COUNT(*) FROM routines WHERE kind='psa_re_routine'")
+    ck.check("PSA-RE routines indexed (1,472)", n_psa_routines == 1472, f"rows={n_psa_routines}")
     # Non-empty field ratios (negative/empty source fields are not fabricated)
     total_dtcs = scalar(con, "SELECT COUNT(*) FROM dtcs")
     with_desc = scalar(

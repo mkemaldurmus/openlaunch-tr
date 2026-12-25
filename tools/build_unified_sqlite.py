@@ -2185,6 +2185,541 @@ def load_renault_dids(m: RowMerger, reg: SourceRegistry) -> None:
     reg.add(rel, kind="renault_r5_pids_csv", title="Renault 5 E-Tech 29-bit DIDs", confidence="imported_unverified", license="CC-BY-SA-4.0", records=n)
 
 
+def load_psa_re_buses(m: RowMerger, reg: SourceRegistry) -> None:
+    """PSA-RE CAN/VAN/LIN bus frame + signal dictionaries (generated JSON)."""
+    base = DATA / "stellantis/psa-re-parsed/buses"
+    if not base.is_dir():
+        return
+    for path in sorted(base.glob("*.json")):
+        rel = relpath(path)
+        data = read_json(path)
+        frames = data.get("frames") if isinstance(data, dict) else data
+        if not isinstance(frames, list):
+            raise BuildError(f"{rel}: expected frames list")
+        n = 0
+        for f in frames:
+            if not isinstance(f, dict):
+                continue
+            platform = str(f.get("platform") or (data.get("platform") if isinstance(data, dict) else "") or "")
+            bus = str(f.get("bus") or "")
+            ident = canon_hex(f.get("id"))
+            if not ident or not platform:
+                m.skipped += 1
+                continue
+            source_file = str(f.get("source_file") or "")
+            stem = Path(source_file).stem
+            scope = f"{platform}/{bus}#{stem}" if stem else f"{platform}/{bus}"
+            comment = f.get("comment") or {}
+            en = comment.get("en") if isinstance(comment, dict) else None
+            period = f.get("periodicity") or []
+            signals = f.get("signals") or {}
+            content = " ".join(
+                [
+                    str(f.get("name") or ""),
+                    str(en or ""),
+                    " ".join(signals.keys()) if isinstance(signals, dict) else "",
+                ]
+            ).strip()
+            m.add(
+                ("psa_re_can_frame", ident, scope),
+                {
+                    "name": clean_text(f.get("name")),
+                    "bus": clean_text(bus),
+                    "dlc": str(f.get("length")) if f.get("length") is not None else None,
+                    "period_ms": ",".join(str(p) for p in period) if isinstance(period, list) else clean_text(period),
+                    "content": content[:8000] or None,
+                    "fields_json": json_compact({
+                        "signals": signals if isinstance(signals, dict) else {},
+                        "senders": f.get("senders") or [],
+                        "receivers": f.get("receivers") or [],
+                        "type": f.get("type"),
+                        "comment_fr": comment.get("fr") if isinstance(comment, dict) else None,
+                        "source_file": source_file,
+                    }),
+                    "brand": _psa_re_brand(platform),
+                    "vehicle": platform,
+                    "extra": json_compact({
+                        "format": "psa_re_bus_frame",
+                        "platform": platform,
+                        "bus": bus,
+                        "type": f.get("type"),
+                        "source_file": source_file,
+                        "license": "Apache-2.0",
+                    }),
+                },
+                source=rel,
+                confidence="imported_unverified",
+                license="Apache-2.0",
+                tier="psa_re",
+                priority=35,
+            )
+            n += 1
+        reg.add(
+            rel,
+            kind="psa_re_buses_json",
+            title=f"PSA-RE bus frames ({path.stem})",
+            confidence="imported_unverified",
+            license="Apache-2.0",
+            records=n,
+        )
+
+
+def load_psa_re_topology_nodes(m: RowMerger, reg: SourceRegistry) -> None:
+    """PSA-RE topology nodes (ECU acronyms per platform/bus, generated JSON)."""
+    path = DATA / "stellantis/psa-re-parsed/topology.json"
+    if not path.is_file():
+        return
+    rel = relpath(path)
+    data = read_json(path)
+    nodes = data.get("nodes") if isinstance(data, dict) else {}
+    if not isinstance(nodes, dict):
+        raise BuildError(f"{rel}: expected nodes mapping")
+    n = 0
+    for platform, node_map in sorted(nodes.items()):
+        if not isinstance(node_map, dict):
+            continue
+        for node, info in sorted(node_map.items()):
+            if not isinstance(info, dict):
+                continue
+            ident = f"{platform}/{node}".upper()
+            nm = info.get("name") or {}
+            if not isinstance(nm, dict):
+                nm = {}
+            en = clean_text(nm.get("en")) or clean_text(nm.get("fr")) or str(node)
+            ids = info.get("id") or {}
+            m.add(
+                ("psa_re_node", ident, _psa_re_brand(platform), platform),
+                {
+                    "name": en,
+                    "brand": _psa_re_brand(platform),
+                    "platform": platform,
+                    "keys": json_compact({
+                        "node": node,
+                        "bus": info.get("bus") or [],
+                        "id": ids,
+                        "alt": info.get("alt") or [],
+                        "name": nm,
+                        "comment": info.get("comment") or {},
+                        "source_file": info.get("source_file"),
+                        "license": "Apache-2.0",
+                    }),
+                    "extra": json_compact({
+                        "format": "psa_re_topology_node",
+                        "platform": platform,
+                        "node": node,
+                        "source_file": info.get("source_file"),
+                        "license": "Apache-2.0",
+                    }),
+                },
+                source=rel,
+                confidence="imported_unverified",
+                license="Apache-2.0",
+                tier="psa_re",
+                priority=35,
+            )
+            n += 1
+    reg.add(
+        rel,
+        kind="psa_re_topology_json",
+        title="PSA-RE topology (architectures/nodes/cars)",
+        confidence="imported_unverified",
+        license="Apache-2.0",
+        records=n,
+    )
+
+
+def load_subaru_dit_dtcs(m: RowMerger, reg: SourceRegistry) -> None:
+    """Subaru DIT RomRaider logger trouble-code tables (GPL-3.0 XML)."""
+    base = DATA / "global/subaru-dit-defs/logger"
+    if not base.is_dir():
+        return
+    pat = re.compile(r"\b([PBCU][0-9A-F]{4})\b", re.IGNORECASE)
+    for path in sorted(base.glob("*.xml")):
+        rel = relpath(path)
+        try:
+            root = ET.parse(path).getroot()
+        except ET.ParseError as exc:
+            raise BuildError(f"{rel}: XML parse error: {exc}") from exc
+        n = 0
+        for el in root.iter("dtcode"):
+            name = clean_text(el.attrib.get("name")) or ""
+            desc_raw = clean_text(el.attrib.get("desc")) or ""
+            m_code = pat.search(desc_raw) or pat.search(name)
+            if not m_code:
+                m.skipped += 1
+                continue
+            code = m_code.group(1).upper()
+            title = re.sub(r"^\s*" + re.escape(code) + r"\b[\s:,-]*", "", name, flags=re.I).strip()
+            m.add(
+                (code, "subaru", "subaru_dit"),
+                {
+                    "title": title or name or code,
+                    "description": title or name or None,
+                    "extra": json_compact({
+                        "format": "subaru_dit_logger_dtcode",
+                        "profile_file": path.name,
+                        "id": el.attrib.get("id"),
+                        "raw_name": name,
+                        "raw_desc": desc_raw,
+                        "tmpaddr": el.attrib.get("tmpaddr"),
+                        "memaddr": el.attrib.get("memaddr"),
+                        "bit": el.attrib.get("bit"),
+                        "source_file": rel,
+                        "license": "GPL-3.0",
+                    }),
+                },
+                source=rel,
+                confidence="imported_unverified",
+                license="GPL-3.0",
+                tier="subaru_dit",
+                priority=35,
+            )
+            n += 1
+        reg.add(
+            rel,
+            kind="subaru_dit_logger_xml",
+            title=f"Subaru DIT logger {path.name}",
+            confidence="imported_unverified",
+            license="GPL-3.0",
+            records=n,
+        )
+
+
+def _parse_dbc_signals(text: str) -> dict[str, list[dict]]:
+    """Minimal DBC BO_/SG_ extraction for Subaru DIT CAN dictionaries."""
+    messages: dict[str, list[dict]] = {}
+    current: str | None = None
+    bo_re = re.compile(r"^BO_\s+(\d+)\s+(\w+)\s*:\s*(\d+)\s+(\w+)")
+    sg_re = re.compile(
+        r"^\s*SG_\s+(\w+)\s*(?:\w+)?\s*:\s*(\d+)\|(\d+)@([01])([+-])\s*\(([^,]+),([^)]+)\)\s*\[([^|]+)\|([^\]]+)\]\s*\"([^\"]*)\"\s*(.*)$"
+    )
+    for line in text.splitlines():
+        m = bo_re.match(line)
+        if m:
+            current = f"{m.group(1)}:{m.group(2)}"
+            messages[current] = []
+            continue
+        if current is not None:
+            g = sg_re.match(line)
+            if g:
+                messages[current].append({
+                    "name": g.group(1),
+                    "start_bit": int(g.group(2)),
+                    "length": int(g.group(3)),
+                    "little_endian": g.group(4) == "1",
+                    "signed": g.group(5) == "-",
+                    "scale": g.group(6).strip(),
+                    "offset": g.group(7).strip(),
+                    "min": g.group(8).strip(),
+                    "max": g.group(9).strip(),
+                    "unit": g.group(10),
+                    "receivers": [r.strip() for r in g.group(11).split(",") if r.strip()],
+                })
+    return messages
+
+
+def load_subaru_dit_can(m: RowMerger, reg: SourceRegistry) -> None:
+    """Subaru DIT DBC message/signal dictionaries -> can_messages."""
+    base = DATA / "global/subaru-dit-defs/extras/can"
+    if not base.is_dir():
+        return
+    for path in sorted(base.glob("*.dbc")):
+        rel = relpath(path)
+        text = read_text(path)
+        sigs_by_msg = _parse_dbc_signals(text)
+        n = 0
+        for line in text.splitlines():
+            mm = re.match(r"^BO_\s+(\d+)\s+(\w+)\s*:\s*(\d+)\s+(\w+)", line)
+            if not mm:
+                continue
+            raw_id = int(mm.group(1))
+            ext = bool(raw_id & 0x80000000)
+            mid = raw_id & 0x1FFFFFFF if ext else raw_id & 0x7FF
+            ident = f"0X{mid:X}" if ext else f"0X{mid:X}"
+            msg_name = mm.group(2)
+            dlc = int(mm.group(3))
+            sender = mm.group(4)
+            sigs = sigs_by_msg.get(f"{mm.group(1)}:{msg_name}", [])
+            scope = f"subaru_dit/{path.name}"
+            m.add(
+                ("subaru_dit_dbc_message", ident, scope),
+                {
+                    "name": msg_name,
+                    "bus": "CAN",
+                    "dlc": str(dlc),
+                    "content": f"{msg_name} ({sender}) signals={len(sigs)}: "
+                    + ", ".join(sg["name"] for sg in sigs),
+                    "fields_json": json_compact({"sender": sender, "extended": ext, "signals": sigs}),
+                    "brand": "subaru",
+                    "vehicle": path.stem,
+                    "extra": json_compact({
+                        "format": "subaru_dit_dbc",
+                        "file": path.name,
+                        "source_file": rel,
+                        "license": "GPL-3.0",
+                    }),
+                },
+                source=rel,
+                confidence="imported_unverified",
+                license="GPL-3.0",
+                tier="subaru_dit",
+                priority=35,
+            )
+            n += 1
+        reg.add(
+            rel,
+            kind="subaru_dit_dbc",
+            title=f"Subaru DIT CAN DBC {path.name}",
+            confidence="imported_unverified",
+            license="GPL-3.0",
+            records=n,
+        )
+
+
+def _psa_re_brand(platform: str) -> str:
+    if platform.startswith("AEE"):
+        return "psa"
+    mapping = {"FIAT.full": "fiat", "MMC.full": "mitsubishi", "TOYOTA.full": "toyota"}
+    return mapping.get(platform, norm_brand(platform, "psa"))
+
+
+def load_psa_re_diag(m: RowMerger, reg: SourceRegistry) -> None:
+    """PSA-RE DID/LID/ioctl catalog (generated JSON, Apache-2.0)."""
+    base = DATA / "stellantis/psa-re-parsed/diag"
+    for cat, kind in (("dids", "psa_re_did"), ("lids", "psa_re_lid"), ("ioctls", "psa_re_ioctl")):
+        path = base / f"{cat}.json"
+        if not path.is_file():
+            continue
+        rel = relpath(path)
+        data = read_json(path)
+        records = data.get("records") if isinstance(data, dict) else data
+        if not isinstance(records, list):
+            raise BuildError(f"{rel}: expected records list")
+        n = 0
+        for r in records:
+            if not isinstance(r, dict):
+                continue
+            code = canon_hex(r.get("code"))
+            platform = str(r.get("platform") or "")
+            if not code or not platform:
+                m.skipped += 1
+                continue
+            name = clean_text(r.get("display_name_en")) or clean_text(r.get("name"))
+            desc = clean_text(r.get("display_name_fr"))
+            controls = r.get("control") or []
+            if not isinstance(controls, list):
+                controls = [controls]
+            scope = str(r.get("path") or f"{platform}/{r.get('node','')}/{r.get('model','')}")
+            source_file = str(r.get("source_file") or "")
+            if cat == "lids" and source_file:
+                # Some ECUs define two LIDs with the same id (e.g. 80.yml and
+                # 80_IDENT.yml); keep the source record distinct in the scope.
+                scope = f"{scope}#{Path(source_file).stem}"
+            m.add(
+                (kind, code, _psa_re_brand(platform), scope),
+                {
+                    "name": name,
+                    "description": desc,
+                    "header": clean_text(r.get("kind")),
+                    "ecu": f"{r.get('node','')}/{r.get('model','')}".strip("/"),
+                    "formula": ",".join(str(c) for c in controls) or None,
+                    "extra": json_compact({
+                        "format": "psa_re_diag",
+                        "category": cat,
+                        "platform": platform,
+                        "node": r.get("node"),
+                        "model": r.get("model"),
+                        "kind": r.get("kind"),
+                        "access": r.get("access"),
+                        "length": r.get("length"),
+                        "display_name_en": r.get("display_name_en"),
+                        "display_name_fr": r.get("display_name_fr"),
+                        "param_count": r.get("param_count"),
+                        "result_count": r.get("result_count"),
+                        "value_count": r.get("value_count"),
+                        "test_count": r.get("test_count"),
+                        "controls": r.get("controls") or [],
+                        "source_file": r.get("source_file"),
+                        "license": "Apache-2.0",
+                    }),
+                },
+                source=rel,
+                confidence="imported_unverified",
+                license="Apache-2.0",
+                tier="psa_re",
+                priority=35,
+            )
+            n += 1
+        reg.add(
+            rel,
+            kind="psa_re_diag_json",
+            title=f"PSA-RE {cat} catalog",
+            confidence="imported_unverified",
+            license="Apache-2.0",
+            records=n,
+        )
+
+
+def load_psa_re_routines(m: RowMerger, reg: SourceRegistry) -> None:
+    """PSA-RE routine catalog (generated JSON, Apache-2.0)."""
+    path = DATA / "stellantis/psa-re-parsed/diag/routines.json"
+    if not path.is_file():
+        return
+    rel = relpath(path)
+    data = read_json(path)
+    records = data.get("records") if isinstance(data, dict) else data
+    if not isinstance(records, list):
+        raise BuildError(f"{rel}: expected records list")
+    n = 0
+    for r in records:
+        if not isinstance(r, dict):
+            continue
+        code = canon_hex(r.get("code"))
+        platform = str(r.get("platform") or "")
+        if not code or not platform:
+            m.skipped += 1
+            continue
+        controls = r.get("control") or []
+        if not isinstance(controls, list):
+            controls = [controls]
+        scope = str(r.get("path") or f"{platform}/{r.get('node','')}/{r.get('model','')}")
+        m.add(
+            ("psa_re_routine", code, _psa_re_brand(platform), scope),
+            {
+                "name": clean_text(r.get("display_name_en")) or clean_text(r.get("name")),
+                "description": clean_text(r.get("display_name_fr")),
+                "ecu": f"{r.get('node','')}/{r.get('model','')}".strip("/"),
+                "routine_id": clean_text(r.get("code")),
+                "options": ",".join(str(c) for c in controls) or None,
+                "brand": _psa_re_brand(platform),
+                "extra": json_compact({
+                    "format": "psa_re_routine",
+                    "platform": platform,
+                    "node": r.get("node"),
+                    "model": r.get("model"),
+                    "name": r.get("name"),
+                    "display_name_en": r.get("display_name_en"),
+                    "display_name_fr": r.get("display_name_fr"),
+                    "control": controls,
+                    "param_count": r.get("param_count"),
+                    "result_count": r.get("result_count"),
+                    "value_count": r.get("value_count"),
+                    "test_count": r.get("test_count"),
+                    "source_file": r.get("source_file"),
+                    "license": "Apache-2.0",
+                }),
+            },
+            source=rel,
+            confidence="imported_unverified",
+            license="Apache-2.0",
+            tier="psa_re",
+            priority=35,
+        )
+        n += 1
+    reg.add(
+        rel,
+        kind="psa_re_diag_json",
+        title="PSA-RE routines catalog",
+        confidence="imported_unverified",
+        license="Apache-2.0",
+        records=n,
+    )
+
+
+def load_psa_re_ecus(m: RowMerger, reg: SourceRegistry) -> None:
+    """PSA-RE ECU metadata (generated per-platform JSON, Apache-2.0)."""
+    base = DATA / "stellantis/psa-re-parsed/ecu"
+    if not base.is_dir():
+        return
+    for path in sorted(base.glob("*.json")):
+        rel = relpath(path)
+        data = read_json(path)
+        ecus = data.get("ecus") if isinstance(data, dict) else data
+        if not isinstance(ecus, list):
+            raise BuildError(f"{rel}: expected ecus list")
+        n = 0
+        for e in ecus:
+            if not isinstance(e, dict):
+                continue
+            platform = str(e.get("platform") or path.stem)
+            ident = str(e.get("path") or f"{platform}/{e.get('node','')}/{e.get('model','')}").upper()
+            if not ident:
+                m.skipped += 1
+                continue
+            dn = e.get("display_name") or {}
+            name = None
+            if isinstance(dn, dict):
+                name = clean_text(dn.get("en")) or clean_text(dn.get("fr"))
+            addr = e.get("addressing") or []
+            tx = rx = None
+            if isinstance(addr, list) and addr and isinstance(addr[0], dict):
+                tx = clean_text(addr[0].get("request_id"))
+                rx = clean_text(addr[0].get("response_id"))
+            protocols = e.get("protocols") or []
+            cars = e.get("cars") or []
+            variants = e.get("variants") or {}
+            parts = []
+            if isinstance(variants, dict):
+                for v in variants.values():
+                    if isinstance(v, dict):
+                        for part in v.get("parts") or []:
+                            if part and str(part) not in parts:
+                                parts.append(str(part))
+            m.add(
+                ("psa_re_ecu", ident, _psa_re_brand(platform), platform),
+                {
+                    "name": name,
+                    "brand": _psa_re_brand(platform),
+                    "platform": platform,
+                    "tx_id": tx,
+                    "rx_id": rx,
+                    "protocol": ",".join(str(p) for p in protocols) or None,
+                    "vehicle": ",".join(str(c) for c in cars) or None,
+                    "part_number": ",".join(parts) or None,
+                    "keys": json_compact({
+                        "node": e.get("node"),
+                        "model": e.get("model"),
+                        "display_name": dn,
+                        "protocols": protocols,
+                        "cars": cars,
+                        "addressing": addr,
+                        "services": e.get("services") or [],
+                        "sessions": e.get("sessions") or [],
+                        "resets": e.get("resets") or [],
+                        "security_access": e.get("security_access") or [],
+                        "identification": e.get("identification"),
+                        "tester_present": e.get("tester_present"),
+                        "variants_total": len(variants) if isinstance(variants, dict) else 0,
+                        "parts_unique": len(parts),
+                        "source_file": e.get("source_file"),
+                        "license": "Apache-2.0",
+                    }),
+                    "extra": json_compact({
+                        "format": "psa_re_ecu",
+                        "node": e.get("node"),
+                        "model": e.get("model"),
+                        "display_name_fr": dn.get("fr") if isinstance(dn, dict) else None,
+                        "source_file": e.get("source_file"),
+                        "license": "Apache-2.0",
+                    }),
+                },
+                source=rel,
+                confidence="imported_unverified",
+                license="Apache-2.0",
+                tier="psa_re",
+                priority=30,
+            )
+            n += 1
+        reg.add(
+            rel,
+            kind="psa_re_ecu_json",
+            title=f"PSA-RE ECU metadata ({path.stem})",
+            confidence="imported_unverified",
+            license="Apache-2.0",
+            records=n,
+        )
+
+
 def load_beemuu_dids(m: RowMerger, reg: SourceRegistry) -> None:
     path = DATA / "staged/seedkey_and_routines/beemuu/src/js/signal_index.json"
     rel = relpath(path)
@@ -4006,6 +4541,7 @@ def build() -> dict:
                 load_fiat_manual_dtcs(m, r),
                 load_beemuu_dtcs(m, r),
                 load_renault_dtcs(m, r),
+                load_subaru_dit_dtcs(m, r),
             )),
             ("dids_pids", lambda m, r: (
                 load_fiat_tr_dids(m, r),
@@ -4014,6 +4550,7 @@ def build() -> dict:
                 load_beemuu_dids(m, r),
                 load_wican_dids(m, r),
                 load_torque_csvs(m, r),
+                load_psa_re_diag(m, r),
             )),
             ("proxi_coding", lambda m, r: (
                 load_fiat_proxi(m, r),
@@ -4027,10 +4564,12 @@ def build() -> dict:
                 load_renault_ecus(m, r),
                 load_wican_ecus(m, r),
                 load_beemuu_ecus(m, r),
+                load_psa_re_ecus(m, r),
+                load_psa_re_topology_nodes(m, r),
             )),
             ("seedkey_refs", lambda m, r: (load_seedkey_refs(m, r),)),
-            ("routines", lambda m, r: (load_routines(m, r),)),
-            ("can_messages", lambda m, r: (load_can_messages(m, r),)),
+            ("routines", lambda m, r: (load_routines(m, r), load_psa_re_routines(m, r))),
+            ("can_messages", lambda m, r: (load_can_messages(m, r), load_subaru_dit_can(m, r), load_psa_re_buses(m, r))),
             ("manuals", lambda m, r: (load_manuals(m, r),)),
             ("translations", lambda m, r: (load_translations(m, r),)),
             ("wmi", lambda m, r: (load_wmi(m, r),)),
