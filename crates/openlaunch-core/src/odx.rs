@@ -1358,6 +1358,237 @@ impl OdxDatabase {
     }
 }
 
+/// One `<INFO-COMPONENT>` inside an ODX `VEHICLE-INFO-SPEC`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OdxInfoComponent {
+    pub id: String,
+    /// `xsi:type` (OEM, VEHICLE-MODEL, MODEL-YEAR, ...).
+    pub component_type: String,
+    pub short_name: String,
+    pub long_name: String,
+}
+
+/// One `<VEHICLE-CONNECTOR-PIN>` (diagnostic connector pin assignment).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OdxVehiclePin {
+    pub id: String,
+    /// `TYPE` attribute (e.g. `HI`, `LOW`).
+    pub pin_type: String,
+    pub short_name: String,
+    pub long_name: String,
+    pub pin_number: Option<u32>,
+}
+
+/// One `<PHYSICAL-VEHICLE-LINK>` (e.g. `CAN1 (500kBit)`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OdxPhysicalLink {
+    pub id: String,
+    /// `TYPE` attribute (e.g. `ISO_11898_2_DWCAN`).
+    pub link_type: String,
+    pub short_name: String,
+    pub long_name: String,
+    pub pin_refs: Vec<String>,
+}
+
+/// One `<LINK-COMPARAM-REF>` override attached to a logical link.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OdxLinkComparam {
+    pub id_ref: String,
+    pub doc_ref: String,
+    pub value: String,
+}
+
+/// One `<LOGICAL-LINK>` (functional group / base-variant / protocol link).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OdxLogicalLink {
+    pub id: String,
+    /// `xsi:type` (e.g. `MEMBER-LOGICAL-LINK`).
+    pub link_type: String,
+    pub short_name: String,
+    pub long_name: String,
+    pub physical_link_ref: String,
+    pub protocol_ref: String,
+    pub base_variant_ref: String,
+    pub functional_group_ref: String,
+    pub comparams: Vec<OdxLinkComparam>,
+}
+
+/// ODX `VEHICLE-INFO-SPEC` (vehicle information / logical links).
+///
+/// This is the non-diagnostic ODX document type (e.g. the VW36X platform
+/// `VI_VW36X_001001.odx`): it lists vehicle info components, connector pins,
+/// physical buses and logical links with protocol/comparam references. It
+/// carries no DTCs or service definitions, so it is parsed separately from
+/// [`OdxDatabase`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OdxVehicleInfo {
+    pub id: String,
+    pub short_name: String,
+    pub long_name: String,
+    pub description: String,
+    pub revision_label: String,
+    pub state: String,
+    pub date: String,
+    pub tool: String,
+    pub info_components: Vec<OdxInfoComponent>,
+    pub pins: Vec<OdxVehiclePin>,
+    pub physical_links: Vec<OdxPhysicalLink>,
+    pub logical_links: Vec<OdxLogicalLink>,
+}
+
+impl OdxVehicleInfo {
+    /// Parse an ODX document containing `<VEHICLE-INFO-SPEC>`.
+    pub fn parse(input: &str) -> Result<Self> {
+        Self::parse_if_present(input)?
+            .ok_or_else(|| Error::Protocol("ODX document has no VEHICLE-INFO-SPEC".into()))
+    }
+
+    /// Parse the `<VEHICLE-INFO-SPEC>` when present; return `Ok(None)` for
+    /// ODX-D/diag-layer documents.
+    pub fn parse_if_present(input: &str) -> Result<Option<Self>> {
+        let root = xml::parse(input)?;
+        Ok(root
+            .find_descendant("VEHICLE-INFO-SPEC")
+            .map(Self::from_spec))
+    }
+
+    /// Whether the XML text contains a `<VEHICLE-INFO-SPEC>` element.
+    pub fn is_vehicle_info(input: &str) -> bool {
+        Self::parse_if_present(input)
+            .map(|v| v.is_some())
+            .unwrap_or(false)
+    }
+
+    fn from_spec(spec: &Element) -> Self {
+        let mut out = OdxVehicleInfo {
+            id: spec.attr("ID").unwrap_or_default().to_string(),
+            short_name: child_text(spec, "SHORT-NAME"),
+            long_name: child_text(spec, "LONG-NAME"),
+            description: spec
+                .child("DESC")
+                .map(|d| {
+                    let paras: Vec<&str> = d
+                        .find_all("p")
+                        .iter()
+                        .map(|p| p.text_trimmed())
+                        .filter(|t| !t.is_empty())
+                        .collect();
+                    if paras.is_empty() {
+                        d.text_trimmed().to_string()
+                    } else {
+                        paras.join(" ")
+                    }
+                })
+                .unwrap_or_default(),
+            ..Default::default()
+        };
+        if let Some(rev) = spec.find_descendant("DOC-REVISION") {
+            out.revision_label = child_text(rev, "REVISION-LABEL");
+            out.state = child_text(rev, "STATE");
+            out.date = child_text(rev, "DATE");
+            out.tool = child_text(rev, "TOOL");
+        }
+        for comp in spec.find_all("INFO-COMPONENT") {
+            out.info_components.push(OdxInfoComponent {
+                id: comp.attr("ID").unwrap_or_default().to_string(),
+                component_type: comp
+                    .attr("xsi:type")
+                    .or_else(|| comp.attr("TYPE"))
+                    .unwrap_or_default()
+                    .to_string(),
+                short_name: child_text(comp, "SHORT-NAME"),
+                long_name: child_text(comp, "LONG-NAME"),
+            });
+        }
+        for pin in spec.find_all("VEHICLE-CONNECTOR-PIN") {
+            out.pins.push(OdxVehiclePin {
+                id: pin.attr("ID").unwrap_or_default().to_string(),
+                pin_type: pin.attr("TYPE").unwrap_or_default().to_string(),
+                short_name: child_text(pin, "SHORT-NAME"),
+                long_name: child_text(pin, "LONG-NAME"),
+                pin_number: pin
+                    .child("PIN_NUMBER")
+                    .and_then(|n| n.text_trimmed().parse::<u32>().ok()),
+            });
+        }
+        for link in spec.find_all("PHYSICAL-VEHICLE-LINK") {
+            out.physical_links.push(OdxPhysicalLink {
+                id: link.attr("ID").unwrap_or_default().to_string(),
+                link_type: link.attr("TYPE").unwrap_or_default().to_string(),
+                short_name: child_text(link, "SHORT-NAME"),
+                long_name: child_text(link, "LONG-NAME"),
+                pin_refs: link
+                    .find_all("VEHICLE-CONNECTOR-PIN-REF")
+                    .iter()
+                    .filter_map(|r| r.attr("ID-REF").map(str::to_string))
+                    .collect(),
+            });
+        }
+        for link in spec.find_all("LOGICAL-LINK") {
+            let comparams = link
+                .find_all("LINK-COMPARAM-REF")
+                .iter()
+                .map(|c| OdxLinkComparam {
+                    id_ref: c.attr("ID-REF").unwrap_or_default().to_string(),
+                    doc_ref: c.attr("DOCREF").unwrap_or_default().to_string(),
+                    value: c
+                        .child("VALUE")
+                        .map(|v| v.text_trimmed().to_string())
+                        .unwrap_or_default(),
+                })
+                .collect();
+            out.logical_links.push(OdxLogicalLink {
+                id: link.attr("ID").unwrap_or_default().to_string(),
+                link_type: link
+                    .attr("xsi:type")
+                    .or_else(|| link.attr("TYPE"))
+                    .unwrap_or_default()
+                    .to_string(),
+                short_name: child_text(link, "SHORT-NAME"),
+                long_name: child_text(link, "LONG-NAME"),
+                physical_link_ref: link
+                    .child("PHYSICAL-VEHICLE-LINK-REF")
+                    .and_then(|r| r.attr("ID-REF"))
+                    .unwrap_or_default()
+                    .to_string(),
+                protocol_ref: link
+                    .child("PROTOCOL-REF")
+                    .and_then(|r| r.attr("ID-REF"))
+                    .unwrap_or_default()
+                    .to_string(),
+                base_variant_ref: link
+                    .child("BASE-VARIANT-REF")
+                    .and_then(|r| r.attr("ID-REF"))
+                    .unwrap_or_default()
+                    .to_string(),
+                functional_group_ref: link
+                    .child("FUNCTIONAL-GROUP-REF")
+                    .and_then(|r| r.attr("ID-REF"))
+                    .unwrap_or_default()
+                    .to_string(),
+                comparams,
+            });
+        }
+        out
+    }
+
+    /// Look up a logical link by ODX ID or short name (case-insensitive).
+    pub fn logical_link(&self, id_or_name: &str) -> Option<&OdxLogicalLink> {
+        self.logical_links.iter().find(|link| {
+            link.id.eq_ignore_ascii_case(id_or_name)
+                || link.short_name.eq_ignore_ascii_case(id_or_name)
+        })
+    }
+
+    /// Look up a physical link by ODX ID or short name (case-insensitive).
+    pub fn physical_link(&self, id_or_name: &str) -> Option<&OdxPhysicalLink> {
+        self.physical_links.iter().find(|link| {
+            link.id.eq_ignore_ascii_case(id_or_name)
+                || link.short_name.eq_ignore_ascii_case(id_or_name)
+        })
+    }
+}
+
 /// One decoded signal reading from an ODX service run.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OdxReading {
@@ -2222,6 +2453,162 @@ mod tests {
         assert_eq!(drop.dtc_dops[0].id, "dop.child_only");
         assert_eq!(drop.dtc_dops[0].dtcs[0].code(), "P0303");
         assert!(drop.dtc_by_code("P0301").is_none());
+    }
+
+    #[test]
+    fn vehicle_info_parses_components_connectors_links_and_comparams() {
+        const VI: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ODX MODEL-VERSION="2.0.1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <VEHICLE-INFO-SPEC ID="VI_TEST">
+    <SHORT-NAME>VI_TEST</SHORT-NAME>
+    <LONG-NAME>TEST</LONG-NAME>
+    <DESC><p>Platform overview.</p></DESC>
+    <ADMIN-DATA><DOC-REVISIONS><DOC-REVISION>
+      <REVISION-LABEL>001001</REVISION-LABEL><STATE>DRAFT</STATE>
+      <DATE>2011-01-18T08:06:42</DATE><TOOL>Version42</TOOL>
+    </DOC-REVISION></DOC-REVISIONS></ADMIN-DATA>
+    <INFO-COMPONENTS>
+      <INFO-COMPONENT xsi:type="OEM" ID="VI_TEST.IC_VW"><SHORT-NAME>IC_VW</SHORT-NAME><LONG-NAME>VW</LONG-NAME></INFO-COMPONENT>
+      <INFO-COMPONENT xsi:type="VEHICLE-MODEL" ID="VI_TEST.IC_MODEL"><SHORT-NAME>IC_MODEL</SHORT-NAME><LONG-NAME>TEST</LONG-NAME></INFO-COMPONENT>
+    </INFO-COMPONENTS>
+    <VEHICLE-INFORMATIONS><VEHICLE-INFORMATION>
+      <SHORT-NAME>VINFO_TEST</SHORT-NAME><LONG-NAME>TEST</LONG-NAME>
+      <VEHICLE-CONNECTORS><VEHICLE-CONNECTOR>
+        <SHORT-NAME>VC_OBD</SHORT-NAME><LONG-NAME>Diagnostic connector</LONG-NAME>
+        <VEHICLE-CONNECTOR-PINS>
+          <VEHICLE-CONNECTOR-PIN TYPE="HI" ID="VI_TEST.CANH"><SHORT-NAME>CANH</SHORT-NAME><LONG-NAME>CAN High</LONG-NAME><PIN_NUMBER>6</PIN_NUMBER></VEHICLE-CONNECTOR-PIN>
+          <VEHICLE-CONNECTOR-PIN TYPE="LOW" ID="VI_TEST.CANL"><SHORT-NAME>CANL</SHORT-NAME><LONG-NAME>CAN Low</LONG-NAME><PIN_NUMBER>14</PIN_NUMBER></VEHICLE-CONNECTOR-PIN>
+        </VEHICLE-CONNECTOR-PINS>
+      </VEHICLE-CONNECTOR></VEHICLE-CONNECTORS>
+      <LOGICAL-LINKS>
+        <LOGICAL-LINK xsi:type="MEMBER-LOGICAL-LINK" ID="LL_OBD">
+          <SHORT-NAME>LL_OBD</SHORT-NAME><LONG-NAME>All OBD systems</LONG-NAME>
+          <PHYSICAL-VEHICLE-LINK-REF ID-REF="CAN1"/>
+          <PROTOCOL-REF ID-REF="PR_OBDOnCAN"/>
+          <FUNCTIONAL-GROUP-REF DOCTYPE="LAYER" DOCREF="FG_AllOBDSyste" ID-REF="FG_AllOBDSyste"/>
+          <LINK-COMPARAM-REFS>
+            <LINK-COMPARAM-REF ID-REF="ISO_15765_4.CP_CanFuncReqId" DOCREF="ISO_OBD_on_ISO_15765_4"><VALUE>1792</VALUE></LINK-COMPARAM-REF>
+            <LINK-COMPARAM-REF ID-REF="ISO_15765_4.CP_RequestAddrMode"><VALUE>Functional</VALUE></LINK-COMPARAM-REF>
+          </LINK-COMPARAM-REFS>
+        </LOGICAL-LINK>
+        <LOGICAL-LINK xsi:type="MEMBER-LOGICAL-LINK" ID="LL_TEL">
+          <SHORT-NAME>LL_TEL</SHORT-NAME><LONG-NAME>Telephone UDS</LONG-NAME>
+          <PHYSICAL-VEHICLE-LINK-REF ID-REF="CAN1"/>
+          <PROTOCOL-REF ID-REF="PR_UDSOnCAN"/>
+          <BASE-VARIANT-REF ID-REF="BV_Tel"/>
+          <LINK-COMPARAM-REFS><LINK-COMPARAM-REF ID-REF="ISO_15765_2.CP_StMinOverride"><VALUE>2000</VALUE></LINK-COMPARAM-REF></LINK-COMPARAM-REFS>
+        </LOGICAL-LINK>
+      </LOGICAL-LINKS>
+      <PHYSICAL-VEHICLE-LINKS>
+        <PHYSICAL-VEHICLE-LINK TYPE="ISO_11898_2_DWCAN" ID="CAN1">
+          <SHORT-NAME>CAN1</SHORT-NAME><LONG-NAME>CAN1 (500kBit)</LONG-NAME>
+          <VEHICLE-CONNECTOR-PIN-REFS>
+            <VEHICLE-CONNECTOR-PIN-REF ID-REF="VI_TEST.CANH"/>
+            <VEHICLE-CONNECTOR-PIN-REF ID-REF="VI_TEST.CANL"/>
+          </VEHICLE-CONNECTOR-PIN-REFS>
+        </PHYSICAL-VEHICLE-LINK>
+      </PHYSICAL-VEHICLE-LINKS>
+    </VEHICLE-INFORMATION></VEHICLE-INFORMATIONS>
+  </VEHICLE-INFO-SPEC>
+</ODX>"#;
+        let vi = OdxVehicleInfo::parse(VI).unwrap();
+        assert!(OdxVehicleInfo::is_vehicle_info(VI));
+        assert_eq!(vi.id, "VI_TEST");
+        assert_eq!(vi.short_name, "VI_TEST");
+        assert_eq!(vi.long_name, "TEST");
+        assert_eq!(vi.description, "Platform overview.");
+        assert_eq!(vi.revision_label, "001001");
+        assert_eq!(vi.state, "DRAFT");
+        assert_eq!(vi.date, "2011-01-18T08:06:42");
+        assert_eq!(vi.tool, "Version42");
+        assert_eq!(vi.info_components.len(), 2);
+        assert_eq!(vi.info_components[0].component_type, "OEM");
+        assert_eq!(vi.pins.len(), 2);
+        assert_eq!(vi.pins[0].pin_number, Some(6));
+        assert_eq!(vi.pins[1].pin_type, "LOW");
+        assert_eq!(vi.physical_links.len(), 1);
+        let can = vi.physical_link("CAN1").unwrap();
+        assert_eq!(can.link_type, "ISO_11898_2_DWCAN");
+        assert_eq!(can.long_name, "CAN1 (500kBit)");
+        assert_eq!(can.pin_refs, vec!["VI_TEST.CANH", "VI_TEST.CANL"]);
+        assert_eq!(vi.logical_links.len(), 2);
+        let obd = vi.logical_link("LL_OBD").unwrap();
+        assert_eq!(obd.link_type, "MEMBER-LOGICAL-LINK");
+        assert_eq!(obd.protocol_ref, "PR_OBDOnCAN");
+        assert_eq!(obd.functional_group_ref, "FG_AllOBDSyste");
+        assert_eq!(obd.comparams.len(), 2);
+        assert_eq!(obd.comparams[0].id_ref, "ISO_15765_4.CP_CanFuncReqId");
+        assert_eq!(obd.comparams[0].value, "1792");
+        let tel = vi.logical_link("ll_tel").unwrap();
+        assert_eq!(tel.base_variant_ref, "BV_Tel");
+        assert_eq!(tel.comparams[0].value, "2000");
+
+        // An ODX-D/diag document is not a vehicle-info spec.
+        assert!(!OdxVehicleInfo::is_vehicle_info("<ODX><DIAG-LAYER-CONTAINER/></ODX>"));
+        assert!(OdxVehicleInfo::parse("<ODX/>").is_err());
+        assert!(OdxVehicleInfo::parse("<ODX><broken>").is_err());
+    }
+
+    #[test]
+    fn vehicle_info_real_data_vw36x_smoke() {
+        fn root() -> Option<std::path::PathBuf> {
+            for base in ["../../data", "data", "../data", "../../../data"] {
+                let path = std::path::PathBuf::from(base);
+                if path.join("vag/odx/VI_VW36X_001001.odx").is_file() {
+                    return Some(path);
+                }
+            }
+            None
+        }
+        let Some(root) = root() else {
+            eprintln!("odx vehicle-info real-data smoke skipped: data/ missing");
+            return;
+        };
+        let input = std::fs::read_to_string(root.join("vag/odx/VI_VW36X_001001.odx")).unwrap();
+        let vi = OdxVehicleInfo::parse(&input).unwrap();
+        assert_eq!(vi.id, "VI_VW36X");
+        assert_eq!(vi.short_name, "VI_VW36X");
+        assert_eq!(vi.long_name, "VW36X");
+        assert_eq!(vi.revision_label, "001001");
+        assert_eq!(vi.state, "DRAFT");
+        assert_eq!(vi.date, "2011-01-18T08:06:42");
+        assert!(vi.tool.starts_with("Version42"));
+        assert!(vi.description.contains("Fahrzeugplattform VW36X"));
+        assert_eq!(vi.info_components.len(), 3);
+        assert_eq!(vi.info_components[0].component_type, "OEM");
+        assert_eq!(vi.info_components[1].short_name, "IC_VW36X");
+        assert_eq!(vi.info_components[2].long_name, "2011");
+        assert_eq!(vi.pins.len(), 2);
+        assert_eq!(vi.pins[0].short_name, "CANH");
+        assert_eq!(vi.pins[0].pin_number, Some(6));
+        assert_eq!(vi.pins[1].short_name, "CANL");
+        assert_eq!(vi.pins[1].pin_number, Some(14));
+        assert_eq!(vi.physical_links.len(), 1);
+        let can = vi.physical_link("CAN1").unwrap();
+        assert_eq!(can.link_type, "ISO_11898_2_DWCAN");
+        assert_eq!(can.long_name, "CAN1 (500kBit)");
+        assert_eq!(can.pin_refs.len(), 2);
+        assert_eq!(vi.logical_links.len(), 4);
+        let obd = vi.logical_link("LL_AllOBDSyste").unwrap();
+        assert_eq!(obd.long_name, "All OBD systems");
+        assert_eq!(obd.physical_link_ref, "CAN1");
+        assert_eq!(obd.protocol_ref, "PR_OBDOnCAN");
+        assert_eq!(obd.functional_group_ref, "FG_AllOBDSyste");
+        let func_id = obd
+            .comparams
+            .iter()
+            .find(|c| c.id_ref.ends_with("CP_CanFuncReqId"))
+            .unwrap();
+        assert_eq!(func_id.value, "1792");
+        let uds = vi.logical_link("LL_AllUDSSyste").unwrap();
+        assert_eq!(uds.protocol_ref, "PR_UDSOnCAN");
+        assert_eq!(uds.comparams[0].value, "Functional");
+        let tel = vi.logical_link("LL_TelepUDS").unwrap();
+        assert_eq!(tel.base_variant_ref, "BV_TelepUDS");
+        assert_eq!(tel.comparams[0].id_ref, "ISO_15765_2.CP_StMinOverride");
+        assert_eq!(tel.comparams[0].value, "2000");
+        let em = vi.logical_link("LL_AllEmissRelatUDSSyste").unwrap();
+        assert_eq!(em.comparams[0].value, "1795");
     }
 
     #[test]

@@ -446,6 +446,9 @@ def consumer_for(rel: str):
         return "caruspex"
     if low == "global/sensei-caruspex/tools/dtc/bmw_numbers.csv":
         return "dtc_bulk"
+    # ODX VEHICLE-INFO-SPEC parser (odx.rs OdxVehicleInfo / `odx-vehicle` CLI).
+    if low.startswith("vag/odx/") and ext == "odx":
+        return "odx_vehicle"
     if low in {
         "stellantis/pypsadiag/data/DTCFailureType.json".lower(),
         "stellantis/pypsadiag/data/ECU_FAMILIES.json".lower(),
@@ -2443,6 +2446,7 @@ def run_selftest() -> int:
         assert consumer_for("renault/renault-5-e-tech-obd/data/ecus.csv") == "renault_wp9"
         assert consumer_for("stellantis/psa-re/diag/AEE2004.full/ABS/x/dtcs.yml") == "psa_re_importer"
         assert consumer_for("stellantis/psa-re/diag/AEE2004.full/ABS/x/ecu.yml") == "psa_re_importer"
+        assert consumer_for("vag/odx/VI_VW36X_001001.odx") == "odx_vehicle"
         assert consumer_for("stellantis/psa-re-parsed/ecu/AEE2004.full.json") == "psa_re"
         assert consumer_for("global/sensei-caruspex/data/ecus/bmw.csv") == "caruspex"
         assert consumer_for("ev/caruspex/nissan-ecus.csv") == "caruspex"

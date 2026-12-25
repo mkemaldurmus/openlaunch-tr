@@ -188,6 +188,7 @@ flags:\n\
   rollback <backup.json>                             restore old DID value from backup (sim or --allow-write; RealReadOnly/RealClearDtc blocked)\n\
   obdex <path> [code]    look up one OBDex entry, or summarize the database\n\
   odx <file|dir|pdx> [variant]                       summarize an ODX-D database or a flattened variant (inheritance/exclusions)\n\
+  odx-vehicle <file>                                 parse an ODX VEHICLE-INFO-SPEC (components, pins, buses, logical links)\n\
   lbl <labels_dir> <part_number> [address]           resolve a VCDS .lbl label file (REDIRECT chains, blocks/fields)\n\
   x431 <file.x431|file.dzx> [max_rows]               read a LAUNCH .x431/.dzx diagnostic log (columns + decoded rows)\n\
   live-odx <file> <brand> <ecu_index> [service] [samples]  live-read ODX service signals via batch 0x22\n\
@@ -9830,6 +9831,109 @@ fn run(parsed: &Parsed) -> Result<String> {
                 services.join(","),
                 routines.join(","),
                 dtc_dops.join(",")
+            ))
+        }
+        "odx-vehicle" => {
+            let path = args
+                .get(1)
+                .ok_or_else(|| Error::Protocol(format!("missing ODX vehicle-info file path\n{USAGE}")))?;
+            let input = std::fs::read_to_string(path)
+                .map_err(|e| Error::Io(format!("read {path}: {e}")))?;
+            let vi = openlaunch_core::odx::OdxVehicleInfo::parse(&input)?;
+            let components: Vec<String> = vi
+                .info_components
+                .iter()
+                .map(|c| {
+                    format!(
+                        "{{\"id\":\"{}\",\"type\":\"{}\",\"short_name\":\"{}\",\"long_name\":\"{}\"}}",
+                        esc(&c.id),
+                        esc(&c.component_type),
+                        esc(&c.short_name),
+                        esc(&c.long_name)
+                    )
+                })
+                .collect();
+            let pins: Vec<String> = vi
+                .pins
+                .iter()
+                .map(|p| {
+                    format!(
+                        "{{\"id\":\"{}\",\"type\":\"{}\",\"short_name\":\"{}\",\"long_name\":\"{}\",\"pin_number\":{}}}",
+                        esc(&p.id),
+                        esc(&p.pin_type),
+                        esc(&p.short_name),
+                        esc(&p.long_name),
+                        match p.pin_number {
+                            Some(n) => n.to_string(),
+                            None => "null".to_string(),
+                        }
+                    )
+                })
+                .collect();
+            let physical: Vec<String> = vi
+                .physical_links
+                .iter()
+                .map(|l| {
+                    let refs: Vec<String> = l
+                        .pin_refs
+                        .iter()
+                        .map(|r| format!("\"{}\"", esc(r)))
+                        .collect();
+                    format!(
+                        "{{\"id\":\"{}\",\"type\":\"{}\",\"short_name\":\"{}\",\"long_name\":\"{}\",\"pin_refs\":[{}]}}",
+                        esc(&l.id),
+                        esc(&l.link_type),
+                        esc(&l.short_name),
+                        esc(&l.long_name),
+                        refs.join(",")
+                    )
+                })
+                .collect();
+            let logical: Vec<String> = vi
+                .logical_links
+                .iter()
+                .map(|l| {
+                    let comparams: Vec<String> = l
+                        .comparams
+                        .iter()
+                        .map(|c| {
+                            format!(
+                                "{{\"id_ref\":\"{}\",\"doc_ref\":\"{}\",\"value\":\"{}\"}}",
+                                esc(&c.id_ref),
+                                esc(&c.doc_ref),
+                                esc(&c.value)
+                            )
+                        })
+                        .collect();
+                    format!(
+                        "{{\"id\":\"{}\",\"type\":\"{}\",\"short_name\":\"{}\",\"long_name\":\"{}\",\"physical_link_ref\":\"{}\",\"protocol_ref\":\"{}\",\"base_variant_ref\":\"{}\",\"functional_group_ref\":\"{}\",\"comparams\":[{}]}}",
+                        esc(&l.id),
+                        esc(&l.link_type),
+                        esc(&l.short_name),
+                        esc(&l.long_name),
+                        esc(&l.physical_link_ref),
+                        esc(&l.protocol_ref),
+                        esc(&l.base_variant_ref),
+                        esc(&l.functional_group_ref),
+                        comparams.join(",")
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "{{\"command\":\"odx-vehicle\",\"file\":\"{}\",\"id\":\"{}\",\"short_name\":\"{}\",\"long_name\":\"{}\",\"description\":\"{}\",\"revision_label\":\"{}\",\"state\":\"{}\",\"date\":\"{}\",\"tool\":\"{}\",\"info_components\":[{}],\"pins\":[{}],\"physical_links\":[{}],\"logical_links\":[{}],\"vehicle_verified\":false}}",
+                esc(path),
+                esc(&vi.id),
+                esc(&vi.short_name),
+                esc(&vi.long_name),
+                esc(&vi.description),
+                esc(&vi.revision_label),
+                esc(&vi.state),
+                esc(&vi.date),
+                esc(&vi.tool),
+                components.join(","),
+                pins.join(","),
+                physical.join(","),
+                logical.join(",")
             ))
         }
         "lbl" => {
