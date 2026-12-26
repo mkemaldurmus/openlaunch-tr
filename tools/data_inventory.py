@@ -217,6 +217,40 @@ MQB_KW1281_EXTRA_FILES = {
     "staged/seedkey_and_routines/mqb_contitool/dpdu/vw_pduapi_27.2/mdf_vw.xml",
     "staged/seedkey_and_routines/mqb_contitool/src/contitool/core/dtc_j533.py",
 }
+# WP21 build-time extraction of verified structured data from former
+# EXTERNAL_TOOL/NO_USABLE_DATA folders (tools/ingestors/wp21_ext_mined.py).
+WP21_EXT_MINED_FILES = {
+    "stellantis/x290-body-can/docs/can_signals.md",
+    "stellantis/x290-body-can/docs/obd_and_dpf.md",
+    "stellantis/x290-body-can/samples/2026-11-13-marked-tests.csv.gz",
+    "global/volvo-ddd/data/2005_xc70_b5254t2_aw55_us.h",
+    "global/volvo-can/volvocan/include/volvocan.h",
+    "global/volvo-can/doc/volvomodules/ccm.txt",
+    "global/volvo-can/doc/volvomodules/cem.txt",
+    "global/volvo-can/doc/volvomodules/gearbox.txt",
+    "global/volvo-can/doc/volvomodules/lsm.txt",
+    "global/volvo-can/doc/volvomodules/rem.txt",
+    "global/volvo-can/doc/volvomodules/swm.txt",
+    "bmw/refs/ediabaslib/vehicleseries.xml",
+    "bmw/refs/opendiag/bmw-chassis.json",
+    "bmw/refs/opendiag/bmw-modules.json",
+    "bmw/refs/idrive7_dpf_app/kit_runtime_ecus.js",
+    "bmw/refs/ediabaslib/e61_errors.ccpage",
+    "bmw/refs/ediabaslib/e90_errors.ccpage",
+    "bmw/refs/ediabaslib/g31_errors.ccpage",
+    "stellantis/esco-ev-obd-scanner/escoevobdscanner/cars/volvo-v70-2008.json",
+    "bmw/bimmer-json/assets/example/me9_4n_output_full.json",
+    "bmw/bimmer-json/assets/example/mev9n46_output_full.json",
+    "bmw/bimmer-json/assets/example/ms430ds0_output_full.json",
+    "test_tools/uds_emulators/ecubus-pro/test/dbc/can1-hyundai-kia-uds-v2.4.dbc",
+    "test_tools/uds_emulators/ecubus-pro/test/dbc/can1-vw-skoda-audi-uds-v2.5.dbc",
+    "test_tools/uds_emulators/ecubus-pro/test/dbc/scu.dbc",
+    "vag/vw-eup-obd-can-logs/carscanner.csv",
+    "vag/vw-eup-obd-can-logs/carscanner_7e5.csv",
+    "bmw/node-bmw-ref/canbus/e90-tool32-ids.csv",
+    "bmw/node-bmw-ref/canbus/module-diag-ids.csv",
+    "bmw/node-bmw-ref/ibus/fmt-bus-lib-clean.csv",
+}
 
 # Complete file-status partition used by the report ledger.  Every scanned
 # file entry gets exactly one label (precedence documented in
@@ -682,6 +716,8 @@ def consumer_for(rel: str):
         or low.startswith("global/wp19_deep_hunt_tr/nebigoktug/")
     ):
         return "mb_bmw_tr_wp19b"
+    if low in WP21_EXT_MINED_FILES:
+        return "wp21_ext_mined"
     return None
 
 
@@ -2898,6 +2934,12 @@ def run_selftest() -> int:
         assert consumer_for("ev/caruspex/nissan-ecus.csv") == "caruspex"
         assert consumer_for("global/sensei-caruspex/tools/dtc/bmw_numbers.csv") == "dtc_bulk"
         assert consumer_for("stellantis/pypsadiag/data/DTCFailureType.json") == "pypsadiag"
+        assert consumer_for("stellantis/x290-body-can/docs/CAN_SIGNALS.md") == "wp21_ext_mined"
+        assert consumer_for("global/volvo-ddd/data/2005_xc70_b5254t2_aw55_us.h") == "wp21_ext_mined"
+        assert consumer_for("bmw/refs/ediabaslib/VehicleSeries.xml") == "wp21_ext_mined"
+        assert consumer_for("stellantis/esco-ev-obd-scanner/EscoEvObdScanner/cars/volvo-v70-2008.json") == "wp21_ext_mined"
+        assert consumer_for("test_tools/uds_emulators/EcuBus-Pro/test/dbc/SCU.dbc") == "wp21_ext_mined"
+        assert consumer_for("bmw/node-bmw-ref/ibus/fmt-bus-lib-clean.csv") == "wp21_ext_mined"
         assert is_non_runtime_reference("global/automotive9-dtc-codes/BMW.json")
         assert not is_dtc_candidate("global/automotive9-dtc-codes/BMW.json")
         assert is_non_runtime_reference("global/lucasveneno-dtc/data/raw/batches/x.json")

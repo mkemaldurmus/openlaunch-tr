@@ -1,7 +1,7 @@
 {
   "schema": "openlaunch.data_tags.v1",
   "generated": "2026-12-26",
-  "updated_by": "wp19-integration",
+  "updated_by": "wp21-ext-mined",
   "allowed_tags": [
     "INTEGRATED",
     "UNLINKED_DATA",
@@ -37,11 +37,11 @@
       "updated_by": "wp18b-ssot-integration"
     },
     "bmw/bimmer-json": {
-      "tag": "EXTERNAL_TOOL",
-      "reason": "Harici BimmerJson C++ dönüştürücüsü ve örnek çıktıları; runtime tüketicisi yok.",
+      "tag": "INTEGRATED",
+      "reason": "wp21_ext_mined.py: me9_4n/mev9n46/ms430ds0 *_output_full.json dosyalarindan 90 KWP/DS2 istegi ve 432 parametre (FACT_A/FACT_B olcekleri) dids_pids tablosuna eklendi; unspecified lisans, vehicle_verified=0.",
       "date": "2026-12-26",
       "records": 13,
-      "updated_by": "wp18b-ssot-integration"
+      "updated_by": "wp21-ext-mined"
     },
     "bmw/bmw-advanced-tools": {
       "tag": "EXTERNAL_TOOL",
@@ -135,11 +135,11 @@
       "updated_by": "wp18b-ssot-integration"
     },
     "bmw/node-bmw-ref": {
-      "tag": "NO_USABLE_DATA",
-      "reason": "BMW I-Bus/Tool32 referans TXT/CSV notları; unified SQLite için teşhis tablosu üretmez (bmw.sqlite'ta derin veri var).",
+      "tag": "INTEGRATED",
+      "reason": "wp21_ext_mined.py: e90-tool32-ids.csv (407), module-diag-ids.csv (67 ECU) ve fmt-bus-lib-clean.csv (2.871 I-Bus mesaji) can_messages/ecus tablolarina eklendi; unspecified lisans, vehicle_verified=0.",
       "date": "2026-12-26",
       "records": 107,
-      "updated_by": "wp18b-ssot-integration"
+      "updated_by": "wp21-ext-mined"
     },
     "bmw/obdb": {
       "tag": "INTEGRATED",
@@ -163,11 +163,11 @@
       "updated_by": "wp18b-ssot-integration"
     },
     "bmw/refs": {
-      "tag": "EXTERNAL_TOOL",
-      "reason": "Harici referanslar: opendiag JSON, ediabas örnek .prg/.ccpage ve app snippet'i.",
+      "tag": "INTEGRATED",
+      "reason": "wp21_ext_mined.py: EDIABAS VehicleSeries.xml (16.923 ham -> 12.485 tekil ECU), opendiag 124 sasi + 50 modul adresi, 38 idrive7 adresi ve 65 ccpage ECU-SGBD eslemesi ecus tablosuna eklendi; GPL-3.0/MIT/unspecified, vehicle_verified=0.",
       "date": "2026-12-26",
       "records": 16,
-      "updated_by": "wp18b-ssot-integration"
+      "updated_by": "wp21-ext-mined"
     },
     "bmw/wp18_deep_hunt": {
       "tag": "INTEGRATED",
@@ -199,10 +199,10 @@
     },
     "ev/byd-dolphin-hacking": {
       "tag": "EXTERNAL_TOOL",
-      "reason": "BYD Dolphin hacking araştırma deposu (APK çıkarımları/araçlar); runtime tüketicisi yok.",
+      "reason": "WP21 inceleme: APK/guvenlik/head-unit arastirmasi; BYD 0xAA.. feature ID'lari CAN/UDS DID degil. driver-display.md dokumaninda 3 UDS CAN cifti (0x720/0x728, 0x747/0x74F, 0x782/0x78A) + 6 ag listesi var ama DID/DTC/PID tablosu yok (UDS service ID'leri bilinmiyor); yapisal veri olarak eklenecek katalog yok.",
       "date": "2026-12-26",
       "records": 221,
-      "updated_by": "wp18b-ssot-integration"
+      "updated_by": "wp21-ext-mined"
     },
     "ev/byd-pid-list": {
       "tag": "INTEGRATED",
@@ -423,10 +423,10 @@
     },
     "ford/van-hack-transit": {
       "tag": "EXTERNAL_TOOL",
-      "reason": "Harici Transit hack Python scriptleri; runtime verisi değil.",
+      "reason": "WP21 inceleme: yalniz FordPass/python-obd/pyserial/PyQt5 hack scriptleri ve bos read_canbus.py; 0 CAN ID/DID/PID/DTC/formul (README CELL_SIGNAL gorseli hex vermez). Runtime disi arac referansi.",
       "date": "2026-12-26",
       "records": 47,
-      "updated_by": "wp18b-ssot-integration"
+      "updated_by": "wp21-ext-mined"
     },
     "ford/wp18_deep_hunt": {
       "tag": "INTEGRATED",
@@ -590,18 +590,18 @@
       "updated_by": "wp18b-ssot-integration"
     },
     "global/volvo-can": {
-      "tag": "EXTERNAL_TOOL",
-      "reason": "Harici VolvoCan STM32 firmware/PDF kaynağı; runtime verisi değil.",
+      "tag": "INTEGRATED",
+      "reason": "wp21_ext_mined.py: VolvoCan.h + doc/VolvoModules notlarindan 7 29-bit CAN cercevesi (6 bitfield/kod cozumlu + SWM2 etiketi) can_messages tablosuna eklendi; LGPL-2.1, vehicle_verified=0.",
       "date": "2026-12-26",
       "records": 59,
-      "updated_by": "wp18b-ssot-integration"
+      "updated_by": "wp21-ext-mined"
     },
     "global/volvo-ddd": {
-      "tag": "EXTERNAL_TOOL",
-      "reason": "Harici Volvo DDD firmware/kaynak + fotoğraflar; runtime verisi değil.",
+      "tag": "INTEGRATED",
+      "reason": "wp21_ext_mined.py: 2005 XC70 B5254T2 AW55 baslik dosyasindan 7 modul (ECUS) + 41 aktif A5/A6 istekli sensor DID/formul dids_pids tablolarina eklendi (1 yorumli sensor dislandi); GPL-3.0, vehicle_verified=0.",
       "date": "2026-12-26",
       "records": 70,
-      "updated_by": "wp18b-ssot-integration"
+      "updated_by": "wp21-ext-mined"
     },
     "global/volvo-v50-can": {
       "tag": "NO_USABLE_DATA",
@@ -836,10 +836,10 @@
     },
     "mercedes/7226ctrl": {
       "tag": "EXTERNAL_TOOL",
-      "reason": "Harici 722.6 şanzıman kontrolcü firmware/kaynağı; runtime verisi değil.",
+      "reason": "WP21 inceleme: 722.6 sanziman kontrolcu firmware + PCB/BOM; CANBUS varsayilan kapali (#ifdef CANBUS) ve yalniz tek 560 decimal ID / byte0 8-7-6-5-10-9 vites test parcasi (main/input.cpp:78) icerir; DID/DTC/PID/CAN katalogu yok, ajo.csv analog log. Sadece firmware/hardware.",
       "date": "2026-12-26",
       "records": 95,
-      "updated_by": "wp18b-ssot-integration"
+      "updated_by": "wp21-ext-mined"
     },
     "mercedes/caesar-suite": {
       "tag": "EXTERNAL_TOOL",
@@ -1276,11 +1276,11 @@
       "updated_by": "wp18b-ssot-integration"
     },
     "stellantis/esco-ev-obd-scanner": {
-      "tag": "EXTERNAL_TOOL",
-      "reason": "Harici EscoEvObdScanner C# uygulaması; stellantis-ecmp.json kopyası ev-ecu/pypsadiag ile aynı/ayrıştırılır.",
+      "tag": "INTEGRATED",
+      "reason": "wp21_ext_mined.py: atlanmis EscoEvObdScanner/cars/volvo-v70-2008.json (4 ECU, 65 DID, 22 discovered DID, 6 live PID) eklendi; diger 3 arac JSON kopyasi zaten esco-ev-obd altindan indeksli; CC-BY-4.0, vehicle_verified=0.",
       "date": "2026-12-26",
       "records": 208,
-      "updated_by": "wp18b-ssot-integration"
+      "updated_by": "wp21-ext-mined"
     },
     "stellantis/ev-ecu": {
       "tag": "INTEGRATED",
@@ -1367,11 +1367,11 @@
       "updated_by": "wp18b-ssot-integration"
     },
     "stellantis/x290-body-can": {
-      "tag": "EXTERNAL_TOOL",
-      "reason": "Harici X290 CAN logger firmware/araçları + örnek CSV; runtime tüketicisi yok.",
+      "tag": "INTEGRATED",
+      "reason": "wp21_ext_mined.py: 36 X290 29-bit body-CAN frame/segment map (28 documented + 8 sample-only) ve 32 Mode 01 OBD PID (18DAF110, DPF formulleri) olarak can_messages/dids_pids tablolarina eklendi; on-disk CC-BY-4.0/MIT, vehicle_verified=0.",
       "date": "2026-12-26",
       "records": 43,
-      "updated_by": "wp18b-ssot-integration"
+      "updated_by": "wp21-ext-mined"
     },
     "test_tools": {
       "tag": "NO_USABLE_DATA",
@@ -1423,11 +1423,11 @@
       "updated_by": "wp18b-ssot-integration"
     },
     "test_tools/uds_emulators": {
-      "tag": "EXTERNAL_TOOL",
-      "reason": "Harici UDS emülatörleri/kütüphaneleri (EcuBus-Pro, udslib, vb.); çapraz test araçları.",
+      "tag": "INTEGRATED",
+      "reason": "wp21_ext_mined.py: EcuBus-Pro/test/dbc altindan 3 indekslenmemis DBC (Hyundai/Kia UDS, VW/Skoda/Audi UDS, SCU = 35 BO_/249 SG_) can_messages tablosuna eklendi; Model3CAN.dbc mükerrer atlandi; Apache-2.0, vehicle_verified=0.",
       "date": "2026-12-26",
       "records": 3262,
-      "updated_by": "wp18b-ssot-integration"
+      "updated_by": "wp21-ext-mined"
     },
     "toyota": {
       "tag": "NO_USABLE_DATA",
@@ -1459,10 +1459,10 @@
     },
     "toyota/gon7187-techstream": {
       "tag": "EXTERNAL_TOOL",
-      "reason": "Techstream tersine mühendislik çalışma alanı / görev takip JSON'u (148.465 OPEN kaydı); teşhis DTC/PID tablosu değil (dış araç referansı).",
+      "reason": "WP21 inceleme: native-operations.json 148.465 islem kaydi (148.433 OPEN, 32 implemented) + graph/171 contract takip dosyalari; Python/docs sentetik fixture ve protokol kodu, gercek DID/DTC/PID/formul katalogu yok. EXTERNAL_TOOL dogru.",
       "date": "2026-12-26",
       "records": 497,
-      "updated_by": "wp18b-ssot-integration"
+      "updated_by": "wp21-ext-mined"
     },
     "toyota/gr-yaris": {
       "tag": "INTEGRATED",
@@ -1668,11 +1668,11 @@
       "updated_by": "wp18b-ssot-integration"
     },
     "vag/vw-eup-obd-can-logs": {
-      "tag": "NO_USABLE_DATA",
-      "reason": "Ham VW e-Up .asc CAN logları; yapısal teşhis tablosu yok, run_cross_tests/replay_ecu replay fixture'ı olarak kullanılır.",
+      "tag": "INTEGRATED",
+      "reason": "wp21_ext_mined.py: carscanner.csv (34 Mode 22 PID) + carscanner_7E5.csv (17 Mode 22 PID) = 51 PID/denklem dids_pids tablosuna eklendi; kalan .asc loglari replay fixture; unspecified lisans, vehicle_verified=0.",
       "date": "2026-12-26",
       "records": 56,
-      "updated_by": "wp18b-ssot-integration"
+      "updated_by": "wp21-ext-mined"
     },
     "vag/vw-flash": {
       "tag": "INTEGRATED",
@@ -1764,6 +1764,62 @@
       "date": "2026-12-26",
       "records": 223,
       "updated_by": "wp19b-integration"
+    },
+    "ford/wp22_deep_hunt": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Paralel WP22-B indirmesi: 11 topluluk FORScan As-Built .xlsx referans tablosu (yalniz veri; runtime tuketicisi yok, bu WP21 turunda ice aktarilmadi). WP22-B ford_ren_toy ingestoru tarafindan islenecek; WP21 sync --strict kapisi icin gecici dis referans etiketi.",
+      "date": "2026-12-27",
+      "records": 11,
+      "updated_by": "wp21-ext-mined"
+    },
+    "gm/wp22_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Paralel WP22-B klasoru; global_ev_auto Auto-Sniffer ile build-time indekslendi (GM/Opel Corsa/Mokka OBDb JSON vb. 655 satır); WP22-B ozel ingestorlari tamamlaninca kapsami genisleyecek. vehicle_verified=0.",
+      "date": "2026-12-27",
+      "records": 601,
+      "updated_by": "wp21-ext-mined"
+    },
+    "mercedes/wp22_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Paralel WP22-B klasoru; global_ev_auto Auto-Sniffer ile build-time indekslendi (Mercedes W906/W212/W907/W447 kaynak/JSON/DBC 105 satır); WP22-B ozel ingestorlari tamamlaninca kapsami genisleyecek. vehicle_verified=0.",
+      "date": "2026-12-27",
+      "records": 329,
+      "updated_by": "wp21-ext-mined"
+    },
+    "nissan/wp22_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Paralel WP22-B klasoru; global_ev_auto Auto-Sniffer ile build-time indekslendi (Nissan cansult/notlar 6 satır); WP22-B ozel ingestorlari tamamlaninca kapsami genisleyecek. vehicle_verified=0.",
+      "date": "2026-12-27",
+      "records": 186,
+      "updated_by": "wp21-ext-mined"
+    },
+    "renault/wp22_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Paralel WP22-B klasoru; global_ev_auto Auto-Sniffer ile build-time indekslendi (Renault EV OBD PID JSON 171 satır); WP22-B ozel ingestorlari tamamlaninca kapsami genisleyecek. vehicle_verified=0.",
+      "date": "2026-12-27",
+      "records": 63,
+      "updated_by": "wp21-ext-mined"
+    },
+    "stellantis/wp22_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Paralel WP22-B klasoru; global_ev_auto Auto-Sniffer ile build-time indekslendi (Stellantis PROXI/arac kaynaklari 18 satır); WP22-B ozel ingestorlari tamamlaninca kapsami genisleyecek. vehicle_verified=0.",
+      "date": "2026-12-27",
+      "records": 113,
+      "updated_by": "wp21-ext-mined"
+    },
+    "toyota/wp22_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Paralel WP22-B klasoru; global_ev_auto Auto-Sniffer ile build-time indekslendi (Toyota Prius OBD kaynaklari 2 satır); WP22-B ozel ingestorlari tamamlaninca kapsami genisleyecek. vehicle_verified=0.",
+      "date": "2026-12-27",
+      "records": 49,
+      "updated_by": "wp21-ext-mined"
+    },
+    "vag/wp22_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Paralel WP22-B klasoru; global_ev_auto Auto-Sniffer ile build-time indekslendi (VAG coding/DTC/ODX kaynaklari 8 satır); WP22-B ozel ingestorlari tamamlaninca kapsami genisleyecek. vehicle_verified=0.",
+      "date": "2026-12-27",
+      "records": 971,
+      "updated_by": "wp21-ext-mined"
     }
   }
 }

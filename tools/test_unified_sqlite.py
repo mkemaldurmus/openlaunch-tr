@@ -3178,6 +3178,259 @@ def verify_latency(con: sqlite3.Connection, ck: Checker) -> None:
         )
 
 
+WP21_EXTRACT_KINDS = {
+    "x290_body_can_frame": 36,
+    "x290_obd_mode01_pid": 32,
+    "volvo_ddd_module": 7,
+    "volvo_ddd_sensor_did": 41,
+    "volvo_can_frame": 7,
+    "bmw_vehicle_series_ecu": 12485,
+    "bmw_opendiag_chassis": 124,
+    "bmw_opendiag_module": 50,
+    "bmw_idrive7_runtime_ecu": 38,
+    "bmw_ccpage_error_ecu": 65,
+    "esco_ev_obd_ecu": 4,
+    "esco_ev_obd_did": 65,
+    "esco_ev_obd_discovered_did": 22,
+    "esco_ev_obd_live_pid": 6,
+    "bmw_bimmerjson_param": 432,
+    "dbc_message": 35,
+    "vag_eup_mode22_pid": 51,
+    "bmw_node_e90_tool32_id": 407,
+    "bmw_node_module_diag_id": 67,
+    "bmw_ibus_message": 2871,
+}
+
+WP21_TAG_EXPECTATIONS = {
+    "stellantis/x290-body-can": ("INTEGRATED", "wp21_ext_mined.py"),
+    "global/volvo-ddd": ("INTEGRATED", "wp21_ext_mined.py"),
+    "global/volvo-can": ("INTEGRATED", "wp21_ext_mined.py"),
+    "bmw/refs": ("INTEGRATED", "wp21_ext_mined.py"),
+    "stellantis/esco-ev-obd-scanner": ("INTEGRATED", "wp21_ext_mined.py"),
+    "bmw/bimmer-json": ("INTEGRATED", "wp21_ext_mined.py"),
+    "test_tools/uds_emulators": ("INTEGRATED", "wp21_ext_mined.py"),
+    "vag/vw-eup-obd-can-logs": ("INTEGRATED", "wp21_ext_mined.py"),
+    "bmw/node-bmw-ref": ("INTEGRATED", "wp21_ext_mined.py"),
+    "ford/van-hack-transit": ("EXTERNAL_TOOL", "0 CAN"),
+    "ev/byd-dolphin-hacking": ("EXTERNAL_TOOL", "feature ID"),
+    "mercedes/7226ctrl": ("EXTERNAL_TOOL", "560"),
+    "toyota/gon7187-techstream": ("EXTERNAL_TOOL", "148.465"),
+}
+
+
+def verify_wp21_ext_mined(con: sqlite3.Connection, ck: Checker) -> None:
+    """WP21 extracted legacy EXTERNAL_TOOL/NO_USABLE_DATA corpora."""
+    ck.section("WP21 extracted EXTERNAL_TOOL/mislabeled corpora")
+    kind_tables = (
+        ("dids_pids", "x290_obd_mode01_pid"),
+        ("dids_pids", "volvo_ddd_sensor_did"),
+        ("dids_pids", "esco_ev_obd_did"),
+        ("dids_pids", "esco_ev_obd_discovered_did"),
+        ("dids_pids", "esco_ev_obd_live_pid"),
+        ("dids_pids", "bmw_bimmerjson_param"),
+        ("dids_pids", "vag_eup_mode22_pid"),
+        ("ecus", "volvo_ddd_module"),
+        ("ecus", "bmw_vehicle_series_ecu"),
+        ("ecus", "bmw_opendiag_chassis"),
+        ("ecus", "bmw_opendiag_module"),
+        ("ecus", "bmw_idrive7_runtime_ecu"),
+        ("ecus", "bmw_ccpage_error_ecu"),
+        ("ecus", "esco_ev_obd_ecu"),
+        ("ecus", "bmw_node_module_diag_id"),
+        ("can_messages", "x290_body_can_frame"),
+        ("can_messages", "volvo_can_frame"),
+        ("can_messages", "dbc_message"),
+        ("can_messages", "bmw_node_e90_tool32_id"),
+        ("can_messages", "bmw_ibus_message"),
+    )
+    for table, kind in kind_tables:
+        where = "kind=?" if kind != "dbc_message" else "kind=? AND scope LIKE 'ecubus_dbc:%'"
+        params: tuple = (kind,) if kind != "dbc_message" else (kind,)
+        n = int(scalar(con, f"SELECT COUNT(*) FROM {table} WHERE {where}", params) or 0)
+        want = WP21_EXTRACT_KINDS[kind]
+        ck.check(
+            f"WP21 {table} {kind} rows == {want}",
+            n == want,
+            f"rows={n}",
+        )
+
+    # Spot checks: real frame/signal/DID/formula values, not placeholders.
+    row = con.execute(
+        "SELECT license, fields_json, content FROM can_messages "
+        "WHERE kind='x290_body_can_frame' AND identifier='0X04214001'"
+    ).fetchone()
+    ok = False
+    if row:
+        try:
+            fields = json.loads(row[1])
+            ok = (
+                row[0] == "CC-BY-4.0"
+                and len(fields.get("signals") or []) >= 3
+                and "Coolant temperature" in (row[2] or "")
+                and any("b3" in s.get("bytes", "") and "40" in s.get("scaling", "") for s in fields.get("signals") or [])
+            )
+        except Exception:
+            ok = False
+    ck.check(
+        "WP21 X290 frame 0X04214001 carries coolant/rpm/load signals (CC-BY-4.0)",
+        ok,
+        f"row={row[1][:120] if row else None}",
+    )
+    row = con.execute(
+        "SELECT name, description, formula FROM dids_pids "
+        "WHERE kind='x290_obd_mode01_pid' AND identifier='0X7A'"
+    ).fetchone()
+    ck.check(
+        "WP21 X290 OBD PID 0x7A (DPF differential pressure) present with scaling note",
+        bool(row and "DPF" in (row[0] or "") and "kPa" in str(row[1] or row[2] or "")),
+        f"row={row}",
+    )
+    row = con.execute(
+        "SELECT formula, header FROM dids_pids "
+        "WHERE kind='volvo_ddd_sensor_did' AND identifier='ECM:A6:10:B8:01'"
+    ).fetchone()
+    ck.check(
+        "WP21 Volvo DDD coolant DID A6 10 B8 01 with 0.75/48 scaling formula",
+        bool(row and "0.75" in (row[0] or "") and "48" in (row[0] or "") and row[1] == "0X01200021"),
+        f"row={row}",
+    )
+    row = con.execute(
+        "SELECT fields_json FROM can_messages "
+        "WHERE kind='volvo_can_frame' AND identifier='0X03003028'"
+    ).fetchone()
+    ok = False
+    if row:
+        try:
+            fields = json.loads(row[0])
+            ok = bool(fields.get("firmware_expressions")) and "gear" in json.dumps(fields).lower()
+        except Exception:
+            ok = False
+    ck.check(
+        "WP21 Volvo CAN frame 0X03003028 gearbox has firmware expressions + doc text",
+        ok,
+        f"row={row[0][:120] if row else None}",
+    )
+    n_series = int(scalar(
+        con,
+        "SELECT COUNT(*) FROM ecus WHERE kind='bmw_vehicle_series_ecu' "
+        "AND keys LIKE '%\"series\":\"G20\"%' AND platform='G20'",
+    ) or 0)
+    n_zwg = int(scalar(
+        con,
+        "SELECT COUNT(*) FROM ecus WHERE kind='bmw_opendiag_module' AND name='ZGW'",
+    ) or 0)
+    ck.check(
+        "WP21 BMW VehicleSeries has G20 diagnostic-address rows and opendiag ZGW module",
+        n_series > 0 and n_zwg >= 1,
+        f"g20_rows={n_series} zgw_rows={n_zwg}",
+    )
+    row = con.execute(
+        "SELECT name, formula, header FROM dids_pids "
+        "WHERE kind='esco_ev_obd_did' AND identifier='ECM:0XDD01'"
+    ).fetchone()
+    ck.check(
+        "WP21 Esco Volvo V70 2008 ECM odometer DID 0xDD01 present",
+        bool(row and "Odometer" in (row[0] or "") and row[1] == "[B4:B7]" and row[2] == "0X7E0"),
+        f"row={row}",
+    )
+    n_req = int(scalar(
+        con,
+        "SELECT COUNT(DISTINCT source || '|' || json_extract(extra, '$.telegram_hex')) "
+        "FROM dids_pids WHERE kind='bmw_bimmerjson_param'",
+    ) or 0)
+    ck.check(
+        "WP21 BimmerJson 432 parameters span 90 distinct telegram requests",
+        n_req == 90,
+        f"requests={n_req}",
+    )
+    sig_total = 0
+    for (fj,) in con.execute(
+        "SELECT fields_json FROM can_messages WHERE kind='dbc_message' "
+        "AND scope LIKE 'ecubus_dbc:%'"
+    ):
+        try:
+            sig_total += len(json.loads(fj).get("signals") or [])
+        except Exception:
+            pass
+    ck.check(
+        "WP21 EcuBus-Pro 3 extra DBCs carry 249 signals across 35 messages",
+        sig_total == 249,
+        f"signals={sig_total}",
+    )
+    n_dbc_src = int(scalar(
+        con,
+        "SELECT COUNT(DISTINCT source) FROM can_messages WHERE kind='dbc_message' "
+        "AND source LIKE 'data/test_tools/uds_emulators/%'",
+    ) or 0)
+    ck.check(
+        "WP21 EcuBus-Pro DBC rows come from exactly 3 sources (Model3CAN duplicate skipped)",
+        n_dbc_src == 3,
+        f"sources={n_dbc_src}",
+    )
+    row = con.execute(
+        "SELECT fields_json FROM can_messages "
+        "WHERE kind='bmw_ibus_message' AND source LIKE '%fmt-bus-lib-clean.csv' "
+        "AND content LIKE '%Read identity Data=\"00\"%' LIMIT 1"
+    ).fetchone()
+    ck.check(
+        "WP21 BMW I-Bus fmt-bus-lib-clean parses src/dst/payload/description",
+        bool(row and json.loads(row[0]).get("source_bytes") == "00 00"),
+        f"row={row[0][:160] if row else None}",
+    )
+    # Every WP21 row has non-empty provenance/license and vehicle_verified=0
+    bad = 0
+    for table, kind in kind_tables:
+        where = "kind=?" if kind != "dbc_message" else "kind=? AND scope LIKE 'ecubus_dbc:%'"
+        params: tuple = (kind,) if kind != "dbc_message" else (kind,)
+        bad += int(scalar(
+            con,
+            f"SELECT COUNT(*) FROM {table} WHERE {where} AND ("
+            "source IS NULL OR trim(source)='' OR license IS NULL OR trim(license)='' "
+            "OR confidence IS NULL OR vehicle_verified <> 0)",
+            params,
+        ) or 0)
+    ck.check(
+        "WP21 extracted rows keep source/license/confidence and vehicle_verified=0",
+        bad == 0,
+        f"violations={bad}",
+    )
+
+
+def verify_wp21_data_tags(con: sqlite3.Connection, ck: Checker) -> None:
+    ck.section("WP21 data_tags + dataset_ledger expectations")
+    try:
+        raw = json.loads((ROOT / "tools" / "data_tags.json").read_text(encoding="utf-8"))
+        tags = raw.get("tags") or {}
+    except Exception as exc:  # noqa: BLE001
+        ck.check("WP21 data_tags.json parses", False, str(exc))
+        return
+    for key, (tag, token) in WP21_TAG_EXPECTATIONS.items():
+        e = tags.get(key) or {}
+        reason = str(e.get("reason") or "")
+        ck.check(
+            f"WP21 data_tags {key} = {tag} ({token})",
+            e.get("tag") == tag and token in reason and e.get("updated_by") == "wp21-ext-mined",
+            f"tag={e.get('tag')!r} updated_by={e.get('updated_by')!r} reason={reason[:120]!r}",
+        )
+    for key in WP21_TAG_EXPECTATIONS:
+        status = None
+        try:
+            row = con.execute(
+                "SELECT status, sqlite_rows, ingestor FROM dataset_ledger WHERE dataset=?",
+                (key,),
+            ).fetchone()
+            if row:
+                status = row[0]
+        except sqlite3.Error:
+            pass
+        want = "IN_SQLITE" if WP21_TAG_EXPECTATIONS[key][0] == "INTEGRATED" else "EXTERNAL_TOOL"
+        ck.check(
+            f"WP21 dataset_ledger {key} = {want}",
+            status == want,
+            f"status={status}",
+        )
+
+
 def verify_git_status(ck: Checker) -> None:
     ck.section("Generated DB is untracked / gitignored")
     try:
@@ -3737,6 +3990,8 @@ def main() -> int:
         verify_wp19b_ren_ford_nissan(con, ck)
         verify_wp19b_mb_bmw_tr(con, ck)
         verify_wp19b_ledger_tags(ck)
+        verify_wp21_ext_mined(con, ck)
+        verify_wp21_data_tags(con, ck)
         verify_dataset_ledger(con, ck)
         verify_fts(con, ck)
         verify_latency(con, ck)
