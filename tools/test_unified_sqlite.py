@@ -750,6 +750,958 @@ def verify_wp19_tr_dtc(con: sqlite3.Connection, ck: Checker) -> None:
     )
 
 
+def _wp19b_source_suffix(suffix: str) -> str:
+    safe = suffix.replace("'", "''")
+    return f"(source = '{safe}' OR source LIKE '%/{safe}' OR source LIKE '%/{safe}/%')"
+
+
+def _wp19b_count_check(
+    con: sqlite3.Connection,
+    ck: Checker,
+    label: str,
+    table: str,
+    where: str,
+    minimum: int,
+    note: str = "",
+) -> int:
+    try:
+        n = int(scalar(con, f"SELECT COUNT(*) FROM {table} WHERE {where}") or 0)
+    except sqlite3.Error as exc:
+        ck.check(label, False, f"sql_error={exc}")
+        return 0
+    suffix = f" {note}" if note else ""
+    ck.check(label, n >= minimum, f"rows={n} min={minimum}{suffix}")
+    return n
+
+
+def _wp19b_check_provenance(
+    con: sqlite3.Connection,
+    ck: Checker,
+    label: str,
+    checks: list[tuple[str, str]],
+    *,
+    require_rows: bool = True,
+) -> None:
+    total = 0
+    bad_vv = 0
+    bad_prov = 0
+    errors: list[str] = []
+    per_table: list[str] = []
+    for table, where in checks:
+        try:
+            n = int(scalar(con, f"SELECT COUNT(*) FROM {table} WHERE ({where})") or 0)
+            bvv = int(
+                scalar(
+                    con,
+                    f"SELECT COUNT(*) FROM {table} WHERE ({where}) AND vehicle_verified <> 0",
+                )
+                or 0
+            )
+            bp = int(
+                scalar(
+                    con,
+                    f"SELECT COUNT(*) FROM {table} WHERE ({where}) AND "
+                    "(source IS NULL OR trim(source) = '' OR license IS NULL OR trim(license) = '')",
+                )
+                or 0
+            )
+        except sqlite3.Error as exc:
+            errors.append(f"{table}: {exc}")
+            continue
+        total += n
+        bad_vv += bvv
+        bad_prov += bp
+        if n:
+            per_table.append(f"{table}={n}")
+    ok = not errors and bad_vv == 0 and bad_prov == 0 and (total > 0 if require_rows else True)
+    detail = (
+        f"rows={total} bad_vehicle_verified={bad_vv} bad_provenance={bad_prov} "
+        f"tables={','.join(per_table) or 'none'}"
+    )
+    if errors:
+        detail += f" errors={errors[:2]}"
+    ck.check(
+        f"{label} provenance vehicle_verified == 0, source/license non-empty",
+        ok,
+        detail,
+    )
+
+
+def verify_wp19b_vag_subbrands(con: sqlite3.Connection, ck: Checker) -> None:
+    """WP19-B lane 1: VAG sub-brand coding tags, Simos tables and SGO references."""
+    ck.section("WP19-B VAG sub-brand coding + Simos/SGO regression")
+    module, module_err = _load_ingestor_module("vag_wp19b")
+    ck.check(
+        "tools/ingestors/vag_wp19b.py exists and exposes ingest()",
+        module_err is None,
+        module_err or "ok",
+    )
+    vag_coding_src = (
+        "("
+        "(source LIKE 'data/vag/ross-tech/%' OR source = 'data/vag/ross-tech') "
+        "OR (source LIKE 'data/vag/community_coding/carscanner_coding_guides.json%') "
+        "OR (source LIKE 'data/vag/wp18_deep_hunt/kanaduchi-vwcoding/%' "
+        "OR source = 'data/vag/wp18_deep_hunt/kanaduchi-vwcoding')"
+        ")"
+    )
+    vag_coding_where = (
+        f"LOWER(COALESCE(kind,'')) = 'vag_coding_tag' AND {vag_coding_src}"
+    )
+    for brand, minimum in (("audi", 50), ("skoda", 10), ("seat", 10), ("cupra", 1)):
+        _wp19b_count_check(
+            con,
+            ck,
+            f"WP19-B vag_coding_tag rows brand={brand} >= {minimum}",
+            "proxi_coding",
+            f"{vag_coding_where} AND LOWER(COALESCE(brand,'')) = '{brand}'",
+            minimum,
+        )
+    try:
+        for token in ("dsg", "mqb"):
+            like = f"%{token}%"
+            n = int(
+                scalar(
+                    con,
+                    f"SELECT COUNT(*) FROM proxi_coding WHERE {vag_coding_where} "
+                    "AND LOWER(COALESCE(extra,'')) LIKE ?",
+                    (like,),
+                )
+                or 0
+            )
+            sample_row = con.execute(
+                f"SELECT brand, identifier FROM proxi_coding WHERE {vag_coding_where} "
+                "AND LOWER(COALESCE(extra,'')) LIKE ? LIMIT 1",
+                (like,),
+            ).fetchone()
+            ck.check(
+                f"WP19-B vag_coding_tag extra mentions {token.upper()}",
+                n >= 1,
+                f"rows={n} sample={sample_row}",
+            )
+    except sqlite3.Error as exc:
+        ck.check("WP19-B vag_coding_tag DSG/MQB SQL queries", False, str(exc))
+
+    vw_dtcs_where = (
+        f"{_wp19b_source_suffix('vw-flash/data/dtcs.csv')} "
+        "AND LOWER(COALESCE(brand,'')) = 'vag' "
+        "AND LOWER(COALESCE(scope,'')) = 'vw_flash_simos_dtc'"
+    )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B VAG vw-flash dtcs.csv rows (brand=vag, scope=vw_flash_simos_dtc) >= 657",
+        "dtcs",
+        vw_dtcs_where,
+        657,
+    )
+    box_where = (
+        f"{_wp19b_source_suffix('vw-flash/data/box_codes.csv')} "
+        "AND LOWER(COALESCE(kind,'')) = 'simos_box_code'"
+    )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B VAG ecus vw-flash box_codes.csv rows (kind=simos_box_code) >= 435",
+        "ecus",
+        box_where,
+        435,
+    )
+    sgo_fixture_where = (
+        "source LIKE 'data/vag/wp19_deep_hunt/sgo-reader/test_data/%.sgo' "
+        "AND LOWER(COALESCE(kind,'')) = 'sgo_fixture'"
+    )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B VAG manuals sgo-reader test_data .sgo fixtures (kind=sgo_fixture) >= 5",
+        "manuals",
+        sgo_fixture_where,
+        5,
+    )
+    sgo_map_where = (
+        "source LIKE 'data/vag/wp19_deep_hunt/unpacksgo/%.map' "
+        "AND LOWER(COALESCE(kind,'')) = 'sgo_memory_map'"
+    )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B VAG ecus unpacksgo .map memory maps (kind=sgo_memory_map) >= 10",
+        "ecus",
+        sgo_map_where,
+        10,
+    )
+    ergiss_where = "source LIKE 'data/vag/wp19_deep_hunt/ergissvag-can-esp32/%veh.cpp'"
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B VAG dids_pids ergissvag veh.cpp rows >= 5",
+        "dids_pids",
+        ergiss_where,
+        5,
+    )
+    dq250_where = (
+        "(source = 'data/vag/wp19_deep_hunt/dq250-mqb-bench-flash' "
+        "OR source LIKE 'data/vag/wp19_deep_hunt/dq250-mqb-bench-flash/%')"
+    )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B VAG manuals dq250-mqb-bench-flash references >= 1",
+        "manuals",
+        dq250_where,
+        1,
+    )
+    _wp19b_check_provenance(
+        con,
+        ck,
+        "WP19-B VAG ingestor rows",
+        [
+            ("proxi_coding", vag_coding_where),
+            ("dtcs", vw_dtcs_where),
+            ("ecus", f"({box_where}) OR ({sgo_map_where})"),
+            ("dids_pids", ergiss_where),
+            ("manuals", f"({sgo_fixture_where}) OR ({dq250_where})"),
+        ],
+    )
+
+    if module is None:
+        ck.check(
+            "WP19-B vag_wp19b.ingest(DATA_DIR) output excludes Wal33D dtc-database",
+            False,
+            module_err or "module unavailable",
+        )
+        return
+    try:
+        batch = module.ingest(DATA_DIR)
+        if isinstance(batch, dict):
+            rows = batch.get("rows") or {}
+            sources = batch.get("sources") or {}
+        else:
+            rows = getattr(batch, "rows", {}) or {}
+            sources = getattr(batch, "sources", {}) or {}
+        bad_refs: list[str] = []
+        row_count = 0
+        source_count = 0
+        if isinstance(sources, dict):
+            source_items = list(sources.items())
+        else:
+            source_items = list(enumerate(sources or []))
+        for key, entry in source_items:
+            source_count += 1
+            text = str(key)
+            if isinstance(entry, dict):
+                text += " " + str(entry.get("path") or "")
+            else:
+                text += " " + str(entry)
+            if "dtc-database" in text:
+                bad_refs.append(text[:120])
+        for table, table_rows in (rows or {}).items():
+            if not isinstance(table_rows, list):
+                continue
+            for row in table_rows:
+                if not isinstance(row, dict):
+                    continue
+                row_count += 1
+                row_src = " ".join(
+                    str(row.get(field) or "") for field in ("source", "sources")
+                )
+                if "dtc-database" in row_src:
+                    bad_refs.append(
+                        f"{table}:{row.get('identifier') or row.get('code')}:{row_src[:80]}"
+                    )
+        ck.check(
+            "WP19-B vag_wp19b.ingest(DATA_DIR) output excludes Wal33D dtc-database rows/sources",
+            row_count > 0 and not bad_refs,
+            f"rows={row_count} sources={source_count} bad_refs={bad_refs[:3]}",
+        )
+    except Exception as exc:  # noqa: BLE001
+        ck.check(
+            "WP19-B vag_wp19b.ingest(DATA_DIR) output excludes Wal33D dtc-database rows/sources",
+            False,
+            f"{type(exc).__name__}: {exc}",
+        )
+
+
+def verify_wp19b_gm_fiat_tofas(con: sqlite3.Connection, ck: Checker) -> None:
+    """WP19-B lane 2: GM/Opel GMW3110 PIDs, Fiat/Tofas IAW IDs and exclusion."""
+    ck.section("WP19-B GM/Fiat/Tofas DID, ECU and label regression")
+    _module, module_err = _load_ingestor_module("gm_fiat_wp19b")
+    ck.check(
+        "tools/ingestors/gm_fiat_wp19b.py exists and exposes ingest()",
+        module_err is None,
+        module_err or "ok",
+    )
+    pids = "GM-ECU-Simulator/Common/Pids"
+    mode22_src = _wp19b_source_suffix(f"{pids}/Mode22Library.bin")
+    mode1a_src = _wp19b_source_suffix(f"{pids}/Mode1ALibrary.bin")
+    mode01_src = _wp19b_source_suffix(f"{pids}/Mode01Library.bin")
+    mode22_ford_src = _wp19b_source_suffix(f"{pids}/Mode22LibraryFord.bin")
+    gmw_names_src = _wp19b_source_suffix(
+        "GM-ECU-Simulator/Common/Protocol/Gmw3110DidNames.cs"
+    )
+    mode22_where = (
+        f"{mode22_src} AND LOWER(COALESCE(brand,'')) = 'gm' "
+        "AND LOWER(COALESCE(scope,'')) = 'gmw3110_mode22' "
+        "AND identifier GLOB '22[0-9A-F][0-9A-F][0-9A-F][0-9A-F]'"
+    )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B GM Mode22Library.bin PIDs (brand=gm, scope=gmw3110_mode22, 22xxxx GLOB) >= 604",
+        "dids_pids",
+        mode22_where,
+        604,
+    )
+    mode1a_where = f"{mode1a_src} AND identifier GLOB '1A[0-9A-F][0-9A-F]'"
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B GM Mode1ALibrary.bin DIDs (1Axx GLOB) >= 37",
+        "dids_pids",
+        mode1a_where,
+        37,
+    )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B GM Mode01Library.bin PIDs >= 39",
+        "dids_pids",
+        mode01_src,
+        39,
+    )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B GM Mode22LibraryFord.bin Ford PIDs (brand=ford) >= 237",
+        "dids_pids",
+        f"{mode22_ford_src} AND LOWER(COALESCE(brand,'')) = 'ford'",
+        237,
+    )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B GM GMW3110 DID names (Gmw3110DidNames.cs) >= 44",
+        "dids_pids",
+        gmw_names_src,
+        44,
+    )
+
+    iaw_ecu_where = "source LIKE '%/iaw-scan-3/%ECU/iaw%.cs'"
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B Fiat/Tofas iaw-scan-3 ECU ISO IDs (iaw*.cs) >= 46",
+        "ecus",
+        iaw_ecu_where,
+        46,
+    )
+    tofas_where = (
+        f"{iaw_ecu_where} AND UPPER(COALESCE(vehicle,'')) LIKE '%TOFA%'"
+    )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B Fiat/Tofas iaw-scan-3 TOFAS vehicle rows >= 4",
+        "ecus",
+        tofas_where,
+        4,
+    )
+    iaw_lang_src = "source LIKE '%/iaw-scan-3/%Res/lang%.resx'"
+    iaw_lang_where = (
+        f"{iaw_lang_src} AND UPPER(COALESCE(context,'')) = 'IAW_SCAN3_LABELS'"
+    )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B iaw-scan-3 lang*.resx translations (context=iaw_scan3_labels) >= 1000",
+        "translations",
+        iaw_lang_where,
+        1000,
+    )
+    try:
+        n_keys = int(
+            scalar(
+                con,
+                f"SELECT COUNT(DISTINCT key) FROM translations WHERE {iaw_lang_where}",
+            )
+            or 0
+        )
+        n_err = int(
+            scalar(
+                con,
+                f"SELECT COUNT(DISTINCT key) FROM translations WHERE {iaw_lang_where} "
+                "AND key LIKE 'Err%'",
+            )
+            or 0
+        )
+        n_locales = int(
+            scalar(
+                con,
+                f"SELECT COUNT(DISTINCT locale) FROM translations WHERE {iaw_lang_where}",
+            )
+            or 0
+        )
+    except sqlite3.Error as exc:
+        ck.check("WP19-B iaw-scan-3 label distinct-count SQL queries", False, str(exc))
+    else:
+        ck.check(
+            "WP19-B iaw-scan-3 translations distinct keys >= 187",
+            n_keys >= 187,
+            f"distinct_keys={n_keys} min=187",
+        )
+        ck.check(
+            "WP19-B iaw-scan-3 translations distinct Err* fault keys >= 58",
+            n_err >= 58,
+            f"distinct_err_keys={n_err} min=58",
+        )
+        ck.check(
+            "WP19-B iaw-scan-3 translations distinct locales >= 8",
+            n_locales >= 8,
+            f"distinct_locales={n_locales} min=8",
+        )
+
+    opencom_where = (
+        "(source LIKE '%/opencom/%' OR source LIKE '%/opencom' OR source LIKE '%/opencom/')"
+    )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B GM opencom reference rows in manuals >= 1",
+        "manuals",
+        opencom_where,
+        1,
+    )
+
+    try:
+        gm5_sources = int(
+            scalar(
+                con,
+                "SELECT COUNT(*) FROM sources WHERE path LIKE '%Gm5BytePasswords%' "
+                "OR source_key LIKE '%Gm5BytePasswords%' OR source LIKE '%Gm5BytePasswords%'",
+            )
+            or 0
+        )
+    except sqlite3.Error as exc:
+        ck.check("WP19-B Gm5BytePasswords.bin exclusion (sources registry)", False, str(exc))
+    else:
+        ck.check(
+            "WP19-B Gm5BytePasswords.bin excluded from sources registry",
+            gm5_sources == 0,
+            f"source_registry_rows={gm5_sources}",
+        )
+    try:
+        gm5_rows = 0
+        gm5_tables: list[str] = []
+        for table in ALL_DATA_TABLES:
+            if table == "sources":
+                continue
+            n = int(
+                scalar(
+                    con,
+                    f"SELECT COUNT(*) FROM {table} WHERE source LIKE '%Gm5BytePasswords%'",
+                )
+                or 0
+            )
+            if n:
+                gm5_rows += n
+                gm5_tables.append(f"{table}={n}")
+    except sqlite3.Error as exc:
+        ck.check("WP19-B Gm5BytePasswords.bin excluded from all data tables", False, str(exc))
+    else:
+        ck.check(
+            "WP19-B Gm5BytePasswords.bin excluded from all data tables",
+            gm5_rows == 0,
+            f"rows={gm5_rows} tables={','.join(gm5_tables) or 'none'}",
+        )
+
+    _wp19b_check_provenance(
+        con,
+        ck,
+        "WP19-B GM/Fiat/Tofas ingestor rows",
+        [
+            ("dids_pids", "source LIKE '%/GM-ECU-Simulator/%'"),
+            ("ecus", iaw_ecu_where),
+            ("translations", iaw_lang_where),
+            ("manuals", opencom_where),
+        ],
+    )
+
+
+def verify_wp19b_ren_ford_nissan(con: sqlite3.Connection, ck: Checker) -> None:
+    """WP19-B lane 3: ddt4all coding summaries, zoeweb, Renault Studio, openRS, Nissan."""
+    ck.section("WP19-B Renault/Dacia/Ford/Nissan regression")
+    _module, module_err = _load_ingestor_module("ren_ford_nissan_wp19b")
+    ck.check(
+        "tools/ingestors/ren_ford_nissan_wp19b.py exists and exposes ingest()",
+        module_err is None,
+        module_err or "ok",
+    )
+    ddt_src = "source LIKE 'data/ddt4all/ecu-json%'"
+    ddt_where = (
+        f"{ddt_src} AND LOWER(COALESCE(kind,'')) = 'ddt4all_telecodage_summary'"
+    )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B ddt4all/ecu-json telecodage summaries >= 5674",
+        "proxi_coding",
+        ddt_where,
+        5674,
+    )
+    for brand in ("renault", "dacia", "nissan"):
+        _wp19b_count_check(
+            con,
+            ck,
+            f"WP19-B ddt4all telecodage summaries brand={brand} >= 1",
+            "proxi_coding",
+            f"{ddt_where} AND LOWER(COALESCE(brand,'')) = '{brand}'",
+            1,
+        )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B ddt4all telecodage summaries write_ref_only rows >= 5000",
+        "proxi_coding",
+        f"{ddt_where} AND LOWER(COALESCE(extra,'')) LIKE '%write_ref_only%'",
+        5000,
+    )
+    try:
+        summary_row = con.execute(
+            f"SELECT identifier, scope, extra FROM proxi_coding WHERE {ddt_src} "
+            "AND identifier = 'DDT4ALL_CORPUS_SUMMARY' LIMIT 1"
+        ).fetchone()
+    except sqlite3.Error as exc:
+        ck.check("WP19-B ddt4all corpus summary row", False, str(exc))
+    else:
+        extra_txt = str(summary_row[2] or "") if summary_row else ""
+        ck.check(
+            "WP19-B ddt4all DDT4ALL_CORPUS_SUMMARY has write_reqs=913313 evidence",
+            bool(summary_row) and "913313" in extra_txt,
+            f"row={summary_row[:2] if summary_row else None} "
+            f"extra_has_913313={'913313' in extra_txt} extra={extra_txt[:120]}",
+        )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B ddt4all rows tagged with scope ddt4all_ecu_json >= 1",
+        "proxi_coding",
+        f"{ddt_src} AND LOWER(COALESCE(scope,'')) = 'ddt4all_ecu_json'",
+        1,
+    )
+
+    zoeweb_src = (
+        "(source = 'data/renault/wp19_deep_hunt/zoeweb' "
+        "OR source LIKE 'data/renault/wp19_deep_hunt/zoeweb/%')"
+    )
+    zoeweb_where = f"{zoeweb_src} AND LOWER(COALESCE(brand,'')) = 'renault'"
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B zoeweb zoe/twingo UDS rows (brand=renault) >= 50000",
+        "dids_pids",
+        zoeweb_where,
+        50000,
+    )
+    studio_dtc_where = (
+        "source LIKE '%/Renault_Studio/%dtc_catalog.ts' "
+        "AND LOWER(COALESCE(brand,'')) = 'renault'"
+    )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B Renault_Studio dtc_catalog.ts DTCs (brand=renault) >= 147",
+        "dtcs",
+        studio_dtc_where,
+        147,
+    )
+    studio_ecu_where = "source LIKE '%/Renault_Studio/%ecu_definitions.json'"
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B Renault_Studio ecu_definitions.json ECUs >= 8",
+        "ecus",
+        studio_ecu_where,
+        8,
+    )
+
+    openrs_forscan_where = (
+        "source LIKE '%/openRS_/%forscan_modules.json' "
+        "AND LOWER(COALESCE(brand,'')) = 'ford'"
+    )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B openRS_ forscan_modules.json PIDs (brand=ford) >= 1148",
+        "dids_pids",
+        openrs_forscan_where,
+        1148,
+    )
+    openrs_combined_where = "source LIKE '%/openRS_/%combined_catalog.json'"
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B openRS_ combined_catalog.json PIDs >= 217",
+        "dids_pids",
+        openrs_combined_where,
+        217,
+    )
+    openrs_dtc_where = (
+        "source LIKE '%/openRS_/%dtc_database.json' "
+        "AND LOWER(COALESCE(brand,'')) = 'ford'"
+    )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B openRS_ dtc_database.json Ford DTCs >= 873",
+        "dtcs",
+        openrs_dtc_where,
+        873,
+    )
+    focus_ipc_where = "source LIKE '%/FocusIPCCtrl/can_sym.h'"
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B FocusIPCCtrl can_sym.h CAN messages >= 19",
+        "can_messages",
+        focus_ipc_where,
+        19,
+    )
+
+    openconsult_src = "source LIKE '%/nissan/wp19_deep_hunt/openconsult/%'"
+    openconsult_dtc_where = (
+        f"{openconsult_src} AND LOWER(COALESCE(brand,'')) = 'nissan'"
+    )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B openconsult Consult-I fault codes (brand=nissan) >= 67",
+        "dtcs",
+        openconsult_dtc_where,
+        67,
+    )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B openconsult Consult-I engine parameters >= 50",
+        "dids_pids",
+        openconsult_src,
+        50,
+    )
+    piconsult_where = "source LIKE '%/PiConsult/Documentation/%.pdf'"
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B PiConsult Documentation PDF manuals >= 5",
+        "manuals",
+        piconsult_where,
+        5,
+    )
+    qashqai_where = (
+        "source LIKE '%/nissan-qashqai-can-info/README.md' "
+        "AND LOWER(COALESCE(brand,'')) = 'nissan'"
+    )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B nissan-qashqai-can-info CAN messages (brand=nissan) >= 50",
+        "can_messages",
+        qashqai_where,
+        50,
+    )
+    arduino_src = (
+        "(source LIKE '%/Arduino-Nissan-Consult-Library/%' "
+        "OR source LIKE '%/Arduino-Nissan-Consult-Library')"
+    )
+    try:
+        arduino_total = 0
+        arduino_tables: list[str] = []
+        for table in ALL_DATA_TABLES:
+            if table == "sources":
+                continue
+            n = int(
+                scalar(con, f"SELECT COUNT(*) FROM {table} WHERE {arduino_src}") or 0
+            )
+            if n:
+                arduino_total += n
+                arduino_tables.append(f"{table}={n}")
+    except sqlite3.Error as exc:
+        ck.check(
+            "WP19-B Arduino-Nissan-Consult-Library rows across data tables >= 1",
+            False,
+            str(exc),
+        )
+    else:
+        ck.check(
+            "WP19-B Arduino-Nissan-Consult-Library rows across data tables >= 1",
+            arduino_total >= 1,
+            f"rows={arduino_total} tables={','.join(arduino_tables) or 'none'}",
+        )
+
+    prov_checks: list[tuple[str, str]] = [
+        ("proxi_coding", ddt_where),
+        ("dids_pids", zoeweb_where),
+        ("dtcs", studio_dtc_where),
+        ("ecus", studio_ecu_where),
+        ("dids_pids", f"({openrs_forscan_where}) OR ({openrs_combined_where})"),
+        ("dtcs", openrs_dtc_where),
+        ("can_messages", focus_ipc_where),
+        ("dtcs", openconsult_dtc_where),
+        ("dids_pids", openconsult_src),
+        ("manuals", piconsult_where),
+        ("can_messages", qashqai_where),
+    ]
+    for table in ALL_DATA_TABLES:
+        if table == "sources":
+            continue
+        prov_checks.append((table, arduino_src))
+    _wp19b_check_provenance(
+        con,
+        ck,
+        "WP19-B Renault/Ford/Nissan ingestor rows",
+        prov_checks,
+    )
+
+
+def verify_wp19b_mb_bmw_tr(con: sqlite3.Connection, ck: Checker) -> None:
+    """WP19-B lane 4: Mercedes UnlockECU metadata, BMW FDL labels and TR DTCs."""
+    ck.section("WP19-B Mercedes UnlockECU, BMW FDL and Turkish DTC regression")
+    _module, module_err = _load_ingestor_module("mb_bmw_tr_wp19b")
+    ck.check(
+        "tools/ingestors/mb_bmw_tr_wp19b.py exists and exposes ingest()",
+        module_err is None,
+        module_err or "ok",
+    )
+    unlock_src = "source LIKE '%/unlockecu/UnlockECU/db.json'"
+    unlock_seed_where = (
+        f"{unlock_src} AND LOWER(COALESCE(brand,'')) = 'mercedes'"
+    )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B Mercedes UnlockECU db.json seedkey_refs >= 3039",
+        "seedkey_refs",
+        unlock_seed_where,
+        3039,
+    )
+    try:
+        distinct_ids = int(
+            scalar(
+                con,
+                f"SELECT COUNT(DISTINCT identifier) FROM seedkey_refs WHERE {unlock_seed_where}",
+            )
+            or 0
+        )
+    except sqlite3.Error as exc:
+        ck.check("WP19-B Mercedes UnlockECU seedkey_refs distinct identifiers", False, str(exc))
+    else:
+        ck.check(
+            "WP19-B Mercedes UnlockECU seedkey_refs distinct identifier >= 3039",
+            distinct_ids >= 3039,
+            f"distinct_identifiers={distinct_ids} min=3039",
+        )
+    try:
+        bad_params = int(
+            scalar(
+                con,
+                f"SELECT COUNT(*) FROM seedkey_refs WHERE {unlock_seed_where} "
+                "AND (extra LIKE '%Parameters%' OR COALESCE(keys,'') LIKE '%Parameters%')",
+            )
+            or 0
+        )
+    except sqlite3.Error as exc:
+        ck.check(
+            "WP19-B Mercedes UnlockECU seedkey_refs contain no algorithm Parameters",
+            False,
+            str(exc),
+        )
+    else:
+        ck.check(
+            "WP19-B Mercedes UnlockECU seedkey_refs contain no algorithm Parameters",
+            bad_params == 0,
+            f"rows_with_parameters={bad_params}",
+        )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B Mercedes UnlockECU db.json ECU metadata rows >= 2237",
+        "ecus",
+        unlock_src,
+        2237,
+    )
+    try:
+        merc_seed_total = int(
+            scalar(
+                con,
+                "SELECT COUNT(*) FROM seedkey_refs "
+                "WHERE LOWER(COALESCE(brand,'')) = 'mercedes'",
+            )
+            or 0
+        )
+    except sqlite3.Error as exc:
+        ck.check("WP19-B seedkey_refs brand=mercedes gap closed (>0 rows)", False, str(exc))
+    else:
+        ck.check(
+            "WP19-B seedkey_refs brand=mercedes gap closed (>0 rows)",
+            merc_seed_total > 0,
+            f"rows={merc_seed_total}",
+        )
+    bmw_where = (
+        "source LIKE '%/bmw/wp19_bmw_esys_cheat_sheet/BMW coding list.csv' "
+        "AND LOWER(COALESCE(brand,'')) = 'bmw' "
+        "AND LOWER(COALESCE(kind,'')) = 'bmw_fdl_cheatsheet'"
+    )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B BMW E-Sys cheat sheet FDL labels >= 1314",
+        "proxi_coding",
+        bmw_where,
+        1314,
+    )
+    try:
+        n_bmw_ids = int(
+            scalar(
+                con,
+                f"SELECT COUNT(DISTINCT identifier) FROM proxi_coding WHERE {bmw_where}",
+            )
+            or 0
+        )
+        n_bmw_platforms = int(
+            scalar(
+                con,
+                f"SELECT COUNT(DISTINCT platform) FROM proxi_coding WHERE {bmw_where}",
+            )
+            or 0
+        )
+    except sqlite3.Error as exc:
+        ck.check("WP19-B BMW FDL distinct identifier/platform queries", False, str(exc))
+    else:
+        ck.check(
+            "WP19-B BMW E-Sys cheat sheet distinct FDL identifiers >= 1314",
+            n_bmw_ids >= 1314,
+            f"distinct_identifiers={n_bmw_ids} min=1314",
+        )
+        ck.check(
+            "WP19-B BMW E-Sys cheat sheet distinct platform/ECUs >= 156",
+            n_bmw_platforms >= 156,
+            f"distinct_platforms={n_bmw_platforms} min=156",
+        )
+
+    tr_src = _wp19b_source_suffix("wp19_deep_hunt_tr/nebigoktug/dtc_tr.tsv")
+    tr_where = (
+        f"{tr_src} AND LOWER(COALESCE(locale,'')) = 'tr' "
+        "AND UPPER(COALESCE(context,'')) = 'DTC_GLOSSARY_NEBIGOKTUG'"
+    )
+    _wp19b_count_check(
+        con,
+        ck,
+        "WP19-B nebigoktug dtc_tr.tsv translations (locale=tr, context=DTC_GLOSSARY_NEBIGOKTUG) >= 269",
+        "translations",
+        tr_where,
+        269,
+    )
+    try:
+        tr_values = [
+            str(row[0] or "")
+            for row in con.execute(
+                f"SELECT value FROM translations WHERE {tr_where}"
+            ).fetchall()
+        ]
+    except sqlite3.Error as exc:
+        ck.check("WP19-B nebigoktug translations Turkish text check", False, str(exc))
+    else:
+        turkish_values = [v for v in tr_values if _looks_turkish(v)]
+        ck.check(
+            "WP19-B nebigoktug dtc_tr.tsv translation values contain Turkish text",
+            bool(tr_values) and bool(turkish_values),
+            f"values={len(tr_values)} turkish_values={len(turkish_values)} "
+            f"sample={(turkish_values[0] if turkish_values else (tr_values[0] if tr_values else ''))[:100]!r}",
+        )
+
+    _wp19b_check_provenance(
+        con,
+        ck,
+        "WP19-B Mercedes/BMW/TR ingestor rows",
+        [
+            ("seedkey_refs", unlock_seed_where),
+            ("ecus", unlock_src),
+            ("proxi_coding", bmw_where),
+            ("translations", tr_where),
+        ],
+    )
+
+
+WP19B_TAG_EXPECTATIONS = {
+    "vag/wp19_deep_hunt": ("INTEGRATED", ("vag_wp19b.py",)),
+    "gm/wp19_deep_hunt": ("INTEGRATED", ("gm_fiat_wp19b.py",)),
+    "stellantis/wp19_deep_hunt": ("INTEGRATED", ("gm_fiat_wp19b.py",)),
+    "renault/wp19_deep_hunt": ("INTEGRATED", ("ren_ford_nissan_wp19b.py",)),
+    "ford/wp19_deep_hunt": ("INTEGRATED", ("ren_ford_nissan_wp19b.py",)),
+    "nissan/wp19_deep_hunt": ("INTEGRATED", ("ren_ford_nissan_wp19b.py",)),
+    "mercedes/wp19_deep_hunt": ("INTEGRATED", ("mb_bmw_tr_wp19b.py",)),
+    "bmw/wp19_bmw_esys_cheat_sheet": ("INTEGRATED", ("mb_bmw_tr_wp19b.py",)),
+    "global/wp19_deep_hunt_tr": ("INTEGRATED", ("tr_dtc_glossary", "mb_bmw_tr_wp19b.py")),
+    "toyota/wp19_deep_hunt": ("NO_USABLE_DATA", ()),
+}
+
+
+def verify_wp19b_ledger_tags(ck: Checker) -> None:
+    """WP19-B cross-cutting data_tags.json expectations for the 10 WP19 datasets."""
+    ck.section("WP19-B data_tags ledger expectations")
+    tags_path = ROOT / "tools" / "data_tags.json"
+    try:
+        raw = json.loads(tags_path.read_text(encoding="utf-8"))
+        tags = raw.get("tags") if isinstance(raw, dict) else None
+        if not isinstance(tags, dict):
+            raise ValueError("missing tags object")
+    except Exception as exc:  # noqa: BLE001
+        ck.check(
+            "WP19-B tools/data_tags.json parses",
+            False,
+            f"{type(exc).__name__}: {exc}",
+        )
+        return
+    ck.check("WP19-B tools/data_tags.json parses", True, f"entries={len(tags)}")
+    missing = sorted(set(WP19B_TAG_EXPECTATIONS) - set(tags))
+    ck.check(
+        "WP19-B data_tags.json contains all 10 WP19 dataset entries",
+        not missing,
+        f"missing={missing}",
+    )
+    unlinked = sorted(
+        key
+        for key, value in tags.items()
+        if isinstance(value, dict) and value.get("tag") == "UNLINKED_DATA"
+    )
+    ck.check(
+        "WP19-B data_tags.json has zero UNLINKED_DATA tags",
+        not unlinked,
+        f"unlinked={unlinked[:5]}",
+    )
+    empty_reasons = sorted(
+        key
+        for key, value in tags.items()
+        if not isinstance(value, dict) or not str(value.get("reason") or "").strip()
+    )
+    ck.check(
+        "WP19-B data_tags.json every entry has a non-empty reason",
+        not empty_reasons,
+        f"bad={empty_reasons[:5]}",
+    )
+    for key, (expected_tag, tokens) in WP19B_TAG_EXPECTATIONS.items():
+        entry = tags.get(key) if isinstance(tags.get(key), dict) else {}
+        tag = entry.get("tag")
+        reason = str(entry.get("reason") or "").strip()
+        missing_tokens = [token for token in tokens if token not in reason]
+        ok = tag == expected_tag and bool(reason) and not missing_tokens
+        ck.check(
+            f"WP19-B data_tags {key} tag={expected_tag} reason names ingestor",
+            ok,
+            f"tag={tag!r} updated_by={entry.get('updated_by')!r} "
+            f"missing_tokens={missing_tokens} reason={reason[:120]!r}",
+        )
+
+
 def verify_wp19_quality_audit(ck: Checker) -> None:
     """WP19 lane 5: quality_audit selftest, techstream audit and skipped report."""
     ck.section("WP19 quality_audit regression (techstream + skipped-row diagnosis)")
@@ -2198,6 +3150,11 @@ def main() -> int:
         verify_samples(con, ck)
         verify_wp19_bmw_index(con, ck)
         verify_wp19_tr_dtc(con, ck)
+        verify_wp19b_vag_subbrands(con, ck)
+        verify_wp19b_gm_fiat_tofas(con, ck)
+        verify_wp19b_ren_ford_nissan(con, ck)
+        verify_wp19b_mb_bmw_tr(con, ck)
+        verify_wp19b_ledger_tags(ck)
         verify_dataset_ledger(con, ck)
         verify_fts(con, ck)
         verify_latency(con, ck)
