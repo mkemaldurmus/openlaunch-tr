@@ -1,7 +1,7 @@
 {
   "schema": "openlaunch.data_tags.v1",
   "generated": "2026-12-26",
-  "updated_by": "wp18b-ssot-integration",
+  "updated_by": "wp19-integration",
   "allowed_tags": [
     "INTEGRATED",
     "UNLINKED_DATA",
@@ -1694,6 +1694,76 @@
       "date": "2026-12-26",
       "records": 773,
       "updated_by": "wp18b-ssot-integration"
+    },
+    "bmw/wp19_bmw_esys_cheat_sheet": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "WP19 araştırma hattı BMW E-Sys/FDL cheat sheet CSV/XML referansı; henüz runtime tüketicisi/WP19-B entegrasyonu yok.",
+      "date": "2026-12-26",
+      "records": 5,
+      "updated_by": "wp19-integration"
+    },
+    "mercedes/wp19_deep_hunt": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "WP19 araştırma hattı harici UnlockECU C# güvenlik algoritması aracı kopyası; runtime tüketicisi yok.",
+      "date": "2026-12-26",
+      "records": 78,
+      "updated_by": "wp19-integration"
+    },
+    "toyota/wp19_deep_hunt": {
+      "tag": "NO_USABLE_DATA",
+      "reason": "WP19 araştırma hattı dizini şu an boş; kullanılabilir veri yok.",
+      "date": "2026-12-26",
+      "records": 0,
+      "updated_by": "wp19-integration"
+    },
+    "ford/wp19_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "WP19 araştırma hattı çıktısı; Auto-Sniffer ile unified SQLite'a indekslendi (1073 satır), vehicle_verified=false.",
+      "date": "2026-12-26",
+      "records": 581,
+      "updated_by": "wp19-integration"
+    },
+    "global/wp19_deep_hunt_tr": {
+      "tag": "INTEGRATED",
+      "reason": "WP19 araştırma hattı Türkçe DTC sözlüğü; unified SQLite'a indekslendi (269 satır), vehicle_verified=false.",
+      "date": "2026-12-26",
+      "records": 2,
+      "updated_by": "wp19-integration"
+    },
+    "gm/wp19_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "WP19 araştırma hattı Opel/GM çıktısı; Auto-Sniffer ile unified SQLite'a indekslendi (5 satır), vehicle_verified=false.",
+      "date": "2026-12-26",
+      "records": 589,
+      "updated_by": "wp19-integration"
+    },
+    "nissan/wp19_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "WP19 araştırma hattı Nissan çıktısı; Auto-Sniffer ile unified SQLite'a indekslendi (1 satır), vehicle_verified=false.",
+      "date": "2026-12-26",
+      "records": 99,
+      "updated_by": "wp19-integration"
+    },
+    "renault/wp19_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "WP19 araştırma hattı Renault/Dacia çıktısı; Auto-Sniffer ile unified SQLite'a indekslendi (1 satır), vehicle_verified=false.",
+      "date": "2026-12-26",
+      "records": 303,
+      "updated_by": "wp19-integration"
+    },
+    "stellantis/wp19_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "WP19 araştırma hattı Stellantis/Fiat çıktısı; Auto-Sniffer ile unified SQLite'a indekslendi (8 satır), vehicle_verified=false.",
+      "date": "2026-12-26",
+      "records": 190,
+      "updated_by": "wp19-integration"
+    },
+    "vag/wp19_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "WP19 araştırma hattı VAG çıktısı; Auto-Sniffer ile unified SQLite'a indekslendi (16613 satır), vehicle_verified=false.",
+      "date": "2026-12-26",
+      "records": 223,
+      "updated_by": "wp19-integration"
     }
   }
 }

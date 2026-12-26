@@ -17,9 +17,9 @@
 //! call in this module can mutate the 146 MB unified index (or the attached
 //! BMW database, opened with URI `mode=ro`). Every returned row keeps its
 //! provenance: `source` (the exact local file path), `confidence`
-//! (`oem_manual`, `multi_source_confirmed`, `forum_reported` or
-//! `imported_unverified`) and `vehicle_verified` (always `false`; no record
-//! has been confirmed on a physical vehicle).
+//! (`oem_manual`, `multi_source_confirmed`, `forum_reported`,
+//! `imported_unverified` or `auto_glossary_tr`) and `vehicle_verified` (always
+//! `false`; no record has been confirmed on a physical vehicle).
 //!
 //! FTS5 queries are built from alphanumeric tokens only and each token is
 //! quoted before being passed to `MATCH`, so arbitrary user input cannot
@@ -42,11 +42,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// Allowed confidence tiers enforced by the unified DB schema.
-pub const CONFIDENCE_TIERS: [&str; 4] = [
+pub const CONFIDENCE_TIERS: [&str; 5] = [
     "oem_manual",
     "multi_source_confirmed",
     "forum_reported",
     "imported_unverified",
+    "auto_glossary_tr",
 ];
 
 /// Base data tables counted by [`UnifiedDb::stats`] (FTS mirror tables are
@@ -103,7 +104,8 @@ SELECT COUNT(*), \
        COALESCE(SUM(CASE WHEN confidence = 'oem_manual' THEN 1 ELSE 0 END), 0), \
        COALESCE(SUM(CASE WHEN confidence = 'multi_source_confirmed' THEN 1 ELSE 0 END), 0), \
        COALESCE(SUM(CASE WHEN confidence = 'forum_reported' THEN 1 ELSE 0 END), 0), \
-       COALESCE(SUM(CASE WHEN confidence = 'imported_unverified' THEN 1 ELSE 0 END), 0) \
+       COALESCE(SUM(CASE WHEN confidence = 'imported_unverified' THEN 1 ELSE 0 END), 0), \
+       COALESCE(SUM(CASE WHEN confidence = 'auto_glossary_tr' THEN 1 ELSE 0 END), 0) \
 FROM {table}";
 
 const SEARCH_FTS_SQL: &str = "\
@@ -762,6 +764,7 @@ impl UnifiedDb {
                 multi_source_confirmed,
                 forum_reported,
                 imported_unverified,
+                auto_glossary_tr,
             ) = stmt.query_row([], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
@@ -770,6 +773,7 @@ impl UnifiedDb {
                     row.get::<_, i64>(3)?,
                     row.get::<_, i64>(4)?,
                     row.get::<_, i64>(5)?,
+                    row.get::<_, i64>(6)?,
                 ))
             })?;
             let rows = to_u64(rows, table)?;
@@ -779,6 +783,7 @@ impl UnifiedDb {
                 to_u64(multi_source_confirmed, table)?,
                 to_u64(forum_reported, table)?,
                 to_u64(imported_unverified, table)?,
+                to_u64(auto_glossary_tr, table)?,
             ];
             for (slot, count) in confidence_counts.iter_mut().zip(per_confidence) {
                 *slot += count;
@@ -1126,7 +1131,8 @@ impl UnifiedDb {
     ///   `imported_unverified` and `vehicle_verified = false`.
     ///
     /// Results are deterministic: ranked main hits first, then attached hits,
-    /// deduplicated by `(kind, identifier, source)` and truncated to `limit`.
+    /// deduplicated by `(kind, identifier, brand, source)` (so one source file
+    /// can expose the same code under multiple brands) and truncated to `limit`.
     pub fn search_unified(
         &self,
         query: &str,
@@ -1233,9 +1239,14 @@ impl UnifiedDb {
         }
 
         let mut out = Vec::with_capacity(limit.min(main_hits.len() + bmw_hits.len()));
-        let mut seen: HashSet<(String, String, String)> = HashSet::new();
+        let mut seen: HashSet<(String, String, String, String)> = HashSet::new();
         for hit in main_hits.into_iter().chain(bmw_hits) {
-            let key = (hit.kind.clone(), hit.identifier.clone(), hit.source.clone());
+            let key = (
+                hit.kind.clone(),
+                hit.identifier.clone(),
+                hit.brand.clone(),
+                hit.source.clone(),
+            );
             if seen.insert(key) {
                 out.push(hit);
                 if out.len() >= limit {
@@ -2729,7 +2740,17 @@ mod tests {
             .as_deref()
             .is_some_and(|d| d.contains("mass air flow sensor (MAF)")));
         assert_eq!(generic.source, "data/obdex/P0xxx_enriched.yaml");
-        assert_eq!(generic.confidence, "imported_unverified");
+        // WP19 TR glossary rows merge into this key with auto_glossary_tr /
+        // multi_source_confirmed precedence, so the merged tier is one of the
+        // allowed provenance tiers (not a downgraded/unknown value).
+        assert!(
+            matches!(
+                generic.confidence.as_str(),
+                "imported_unverified" | "auto_glossary_tr" | "multi_source_confirmed"
+            ),
+            "unexpected generic P0100 confidence: {}",
+            generic.confidence
+        );
         assert_json_roundtrip(&generic.to_json());
 
         let fiat = db.lookup_dtc("p0100", Some("FIAT")).expect("Fiat P0100");
