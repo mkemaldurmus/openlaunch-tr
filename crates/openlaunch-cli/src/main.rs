@@ -11334,6 +11334,15 @@ h3{font-size:14px;margin:12px 0 6px}
 .badge{display:inline-block;font-size:11px;padding:2px 6px;border-radius:4px;border:1px solid #555;background:#222;color:#ccc;margin:0 4px 2px 0}
 .badge.tr{background:#1b3a2b;border-color:#2e7d32;color:#a5d6a7}
 .badge.unverified{background:#4a2c12;border-color:#ef6c00;color:#ffcc80}
+.badge.conf-backfill{background:#3b2f00;border-color:#f9a825;color:#ffe082}
+.badge.conf-multi{background:#103a2a;border-color:#2e7d32;color:#a5d6a7}
+.badge.conf-other{background:#2a2440;border-color:#7e57c2;color:#d1c4e9}
+.badge.conf-default{background:#222;border-color:#555;color:#ccc}
+.trbox{background:#12261d;border:1px solid #2e7d32;border-left:4px solid #43a047;border-radius:6px;padding:6px 8px}
+.trbox .trtitle{font-weight:600;color:#c8e6c9;margin-bottom:2px}
+.trdesc{background:#1b3a2b;border:1px solid #2e7d32;border-radius:4px;padding:4px 6px;color:#e8f5e9;font-weight:600;line-height:1.35}
+.endesc{color:#bbb}
+.unverifiedNotice{border-left:5px solid #ef6c00}
 table.ures{width:100%;border-collapse:collapse;margin:8px 0}
 table.ures th,table.ures td{border:1px solid #333;padding:6px;vertical-align:top;text-align:left;font-size:13px}
 table.ures th{background:#1a1a1a;color:#bbb}
@@ -11379,6 +11388,7 @@ Request <input id="reqname" size="24" placeholder="request/service name (run-fil
 <hr>
 <h2>Birleşik Arama &amp; Veri Durumu / Unified Search &amp; Data Status</h2>
 <section id="unifiedPanel">
+<div id="unifiedUnverified" class="warn unverifiedNotice" role="alert">Doğrulanmamış veri / Unverified data — vehicle_verified: false — tüm kayıtlar gerçek araçta doğrulanmadı / all records require real-vehicle verification</div>
 <div class="row">
 <input id="unifiedQuery" size="36" placeholder="Ara / Search: P0100, oxygen sensor, PROXI...">
 <input id="unifiedBrand" list="unifiedBrandList" size="14" placeholder="marka / brand (vag, fiat, psa, mb...)">
@@ -11509,6 +11519,23 @@ function renderStaleWarning(warning){
   if(warning){box.textContent='stale_data_warning: '+String(warning);box.style.display='block';}
   else{box.textContent='';box.style.display='none';}
 }
+function confidenceBadge(conf){
+  const c=String(conf||'').trim();
+  let cls='conf-default',label='bilinmiyor / unknown',hint='confidence not provided';
+  if(c==='generic_sae_tr_backfill'){cls='conf-backfill';label='SAE TR geri-doldurma';hint='generic_sae_tr_backfill: generic SAE J2012 Turkish description backfilled onto this row (not vehicle-verified)';}
+  else if(c==='multi_source_confirmed'){cls='conf-multi';label='Çok kaynaklı / multi-source';hint='multi_source_confirmed: confirmed across multiple sources (still not vehicle-verified)';}
+  else if(c==='auto_glossary_tr'){cls='conf-other';label='Otomatik sözlük / auto glossary';hint='auto_glossary_tr: automatic Turkish glossary translation';}
+  else if(c){cls='conf-other';label='Diğer / other';hint='confidence tier: '+c;}
+  const badge=makeNode('span','badge '+cls,label+(c?' ['+c+']':''));
+  badge.title=hint+(c?' — raw confidence: '+c:'');
+  return badge;
+}
+function unverifiedBadge(flag){
+  const isUnverified=(flag===false);
+  const badge=makeNode('span','badge unverified',isUnverified?'Doğrulanmamış / Unverified — vehicle_verified: false':'vehicle_verified: '+String(flag));
+  badge.title=isUnverified?'Doğrulanmamış veri / Unverified data — vehicle_verified: false (gerçek araçta doğrulanmadı / not verified on a real vehicle)':'vehicle_verified: '+String(flag);
+  return badge;
+}
 function statCard(label,value){
   const card=makeNode('div','stat');
   card.appendChild(makeNode('div','statk',label));
@@ -11520,7 +11547,7 @@ function renderUnifiedStatus(d){
   clearNode(box);
   renderStaleWarning(d.stale_data_warning);
   const meta=makeNode('div','row');
-  meta.appendChild(makeNode('span','badge unverified',d.vehicle_verified===false?'vehicle_verified: false':'vehicle_verified: '+String(d.vehicle_verified)));
+  meta.appendChild(unverifiedBadge(d.vehicle_verified));
   box.appendChild(meta);
   const l=d.ledger||{}, f=d.freshness||{};
   const grid=makeNode('div','statusgrid');
@@ -11556,7 +11583,7 @@ function renderUnifiedResults(d){
   const meta=$('unifiedMeta');
   clearNode(meta);
   meta.appendChild(makeNode('span','badge',(d.count==null?0:d.count)+' sonuç / results'));
-  meta.appendChild(makeNode('span','badge unverified','vehicle_verified: false'));
+  meta.appendChild(unverifiedBadge(false));
   if(d.kind) meta.appendChild(makeNode('span','badge','kind: '+String(d.kind)));
   if(d.brand) meta.appendChild(makeNode('span','badge','brand: '+String(d.brand)));
   if(d.stale_data_warning) renderStaleWarning(d.stale_data_warning);
@@ -11575,21 +11602,27 @@ function renderUnifiedResults(d){
     tr.appendChild(makeNode('td','',r.identifier||''));
     tr.appendChild(makeNode('td','',r.brand||''));
     tr.appendChild(makeNode('td','',r.title||''));
-    tr.appendChild(makeNode('td','',r.description||''));
+    tr.appendChild(makeNode('td','endesc',r.description||''));
     const trCell=document.createElement('td');
     const trDesc=String(r.description_tr||'').trim();
     const trTitle=String(r.title_tr||'').trim();
     if(trDesc||trTitle){
-      trCell.appendChild(makeNode('span','badge tr','TR'));
-      if(trTitle) trCell.appendChild(makeNode('div','',trTitle));
-      if(trDesc) trCell.appendChild(makeNode('div','',trDesc));
+      const trBox=makeNode('div','trbox');
+      trBox.title='Türkçe açıklama / Turkish description (title_tr/description_tr)';
+      trBox.appendChild(makeNode('span','badge tr','TR'));
+      if(trTitle) trBox.appendChild(makeNode('div','trtitle',trTitle));
+      if(trDesc) trBox.appendChild(makeNode('div','trdesc',trDesc));
+      trCell.appendChild(trBox);
     } else {
       trCell.textContent='-';
     }
     tr.appendChild(trCell);
-    tr.appendChild(makeNode('td','',(r.source||'')+(r.confidence?' ['+r.confidence+']':'')));
+    const srcCell=document.createElement('td');
+    if(r.source) srcCell.appendChild(makeNode('div','',r.source));
+    srcCell.appendChild(confidenceBadge(r.confidence));
+    tr.appendChild(srcCell);
     const vCell=document.createElement('td');
-    vCell.appendChild(makeNode('span','badge unverified',r.vehicle_verified===false?'vehicle_verified: false':'vehicle_verified: '+String(r.vehicle_verified)));
+    vCell.appendChild(unverifiedBadge(r.vehicle_verified));
     tr.appendChild(vCell);
     tbody.appendChild(tr);
   }
@@ -13002,6 +13035,79 @@ mod tests {
     }
 
     #[test]
+    fn web_html_has_tr_polish_markers() {
+        for marker in [
+            "id=\"unifiedUnverified\"",
+            "Doğrulanmamış veri / Unverified data",
+            "vehicle_verified: false",
+            "function confidenceBadge",
+            "function unverifiedBadge",
+            "generic_sae_tr_backfill",
+            "multi_source_confirmed",
+            "auto_glossary_tr",
+            "badge.conf-backfill",
+            "badge.conf-multi",
+            "badge.conf-other",
+            "badge.conf-default",
+            ".trbox{",
+            ".trdesc{",
+            "makeNode('div','trbox')",
+            "makeNode('span','badge '+cls",
+            "raw confidence: ",
+        ] {
+            assert!(
+                WEB_HTML.contains(marker),
+                "UI missing TR polish marker: {marker}"
+            );
+        }
+        let results_fn = WEB_HTML
+            .split("function renderUnifiedResults")
+            .nth(1)
+            .and_then(|s| s.split("function unifiedSearchParams").next())
+            .expect("renderUnifiedResults function");
+        for marker in [
+            "description_tr",
+            "title_tr",
+            "confidenceBadge",
+            "unverifiedBadge",
+            "trbox",
+            "trdesc",
+        ] {
+            assert!(
+                results_fn.contains(marker),
+                "unified results renderer missing TR polish marker: {marker}"
+            );
+        }
+        assert!(
+            !results_fn.contains("innerHTML"),
+            "unified results renderer must use safe DOM APIs instead of innerHTML"
+        );
+        let conf_fn = WEB_HTML
+            .split("function confidenceBadge")
+            .nth(1)
+            .and_then(|s| s.split("function unverifiedBadge").next())
+            .expect("confidenceBadge function");
+        assert!(
+            !conf_fn.contains("innerHTML"),
+            "confidence badge must use safe DOM APIs instead of innerHTML"
+        );
+        for marker in [
+            "conf-backfill",
+            "conf-multi",
+            "conf-other",
+            "conf-default",
+            "generic_sae_tr_backfill",
+            "multi_source_confirmed",
+            "auto_glossary_tr",
+        ] {
+            assert!(
+                conf_fn.contains(marker),
+                "confidenceBadge missing tier marker: {marker}"
+            );
+        }
+    }
+
+    #[test]
     fn web_html_includes_live_chart() {
         for marker in [
             "<canvas id=\"chart\"",
@@ -14176,6 +14282,10 @@ mod tests {
             .unwrap_or_else(|| panic!("missing P0100 dtcs hit: {body}"));
         assert_eq!(hit.get("brand").and_then(Json::as_str), Some("renault"));
         assert_eq!(hit.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert!(
+            hit.get("confidence").and_then(Json::as_str).is_some(),
+            "missing confidence: {body}"
+        );
         assert_eq!(
             hit.get("title_tr").and_then(Json::as_str),
             Some("Hava akış ölçer devresi arızası")
