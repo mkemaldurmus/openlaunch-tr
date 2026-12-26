@@ -28,11 +28,18 @@ from typing import Any, Iterable
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DATA_ROOT = ROOT / "data"
 
+# Confidence merge precedence (used by tools/build_unified_sqlite.py's
+# RowMerger with max(CONF_RANK)): relative order of the pre-existing
+# non-glossary entries stays oem_manual < forum_reported < imported_unverified;
+# auto_glossary_tr and multi_source_confirmed sit above imported_unverified so
+# TR glossary rows are not silently downgraded when merged with pre-existing
+# imported rows, with multi_source_confirmed highest.
 ALLOWED_CONFIDENCE = (
     "oem_manual",
-    "multi_source_confirmed",
     "forum_reported",
     "imported_unverified",
+    "auto_glossary_tr",
+    "multi_source_confirmed",
 )
 
 # Base data tables that ingestors may populate (sources/wmi etc. included).

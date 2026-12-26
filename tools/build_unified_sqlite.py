@@ -32,11 +32,18 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 DB_PATH = DATA / "openlaunch_unified.sqlite"
 
+# Confidence merge precedence (used with RowMerger max(CONF_RANK)): the
+# pre-existing non-glossary relative order stays oem_manual <
+# forum_reported < imported_unverified; auto_glossary_tr and
+# multi_source_confirmed are above imported_unverified so TR glossary rows
+# survive merging with pre-existing imported rows, with
+# multi_source_confirmed highest.
 ALLOWED_CONFIDENCE = (
     "oem_manual",
-    "multi_source_confirmed",
     "forum_reported",
     "imported_unverified",
+    "auto_glossary_tr",
+    "multi_source_confirmed",
 )
 CONF_RANK = {c: i for i, c in enumerate(ALLOWED_CONFIDENCE)}
 
@@ -461,7 +468,7 @@ PROV_DDL = """
     sources TEXT NOT NULL DEFAULT '[]',
     license TEXT NOT NULL DEFAULT 'unspecified',
     tier TEXT,
-    confidence TEXT NOT NULL CHECK (confidence IN ('oem_manual','multi_source_confirmed','forum_reported','imported_unverified')),
+    confidence TEXT NOT NULL CHECK (confidence IN ('oem_manual','multi_source_confirmed','forum_reported','imported_unverified','auto_glossary_tr')),
     vehicle_verified INTEGER NOT NULL DEFAULT 0 CHECK (vehicle_verified = 0)
 """
 
@@ -656,7 +663,7 @@ SCHEMA: dict[str, str] = {
             sources TEXT NOT NULL DEFAULT '[]',
             license TEXT NOT NULL DEFAULT 'unspecified',
             tier TEXT,
-            confidence TEXT NOT NULL CHECK (confidence IN ('oem_manual','multi_source_confirmed','forum_reported','imported_unverified')),
+            confidence TEXT NOT NULL CHECK (confidence IN ('oem_manual','multi_source_confirmed','forum_reported','imported_unverified','auto_glossary_tr')),
             vehicle_verified INTEGER NOT NULL DEFAULT 0 CHECK (vehicle_verified = 0),
             UNIQUE (kind, code, scope)
         )
@@ -670,7 +677,7 @@ SCHEMA: dict[str, str] = {
             kind TEXT,
             license TEXT NOT NULL DEFAULT 'unspecified',
             tier TEXT,
-            confidence TEXT NOT NULL CHECK (confidence IN ('oem_manual','multi_source_confirmed','forum_reported','imported_unverified')),
+            confidence TEXT NOT NULL CHECK (confidence IN ('oem_manual','multi_source_confirmed','forum_reported','imported_unverified','auto_glossary_tr')),
             vehicle_verified INTEGER NOT NULL DEFAULT 0 CHECK (vehicle_verified = 0),
             sha256 TEXT,
             bytes INTEGER,
