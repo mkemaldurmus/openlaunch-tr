@@ -786,21 +786,22 @@ def verify_wp20_tr_sae_backfill(con: sqlite3.Connection, ck: Checker) -> None:
         f"rows={backfill} blank={backfill_blank} vehicle_verified_nonzero={backfill_bad_vv}",
     )
     # Backfilled text must exist verbatim on the matching brand='generic' row.
-    unmatched = scalar(
-        con,
-        """
-        SELECT COUNT(*) FROM dtcs b
-        WHERE b.confidence='generic_sae_tr_backfill'
-          AND NOT EXISTS (
-            SELECT 1 FROM dtcs g
-            WHERE g.brand='generic'
-              AND upper(trim(g.code)) = upper(trim(b.code))
-              AND length(trim(COALESCE(g.description_tr,''))
-              ) > 0
-              AND trim(g.description_tr) = trim(b.description_tr)
-          )
-        """,
-    ) or 0
+    generic_tr_pairs = {
+        (str(code or "").strip().upper(), str(desc_tr or "").strip())
+        for code, desc_tr in con.execute(
+            "SELECT code, description_tr FROM dtcs "
+            "WHERE brand='generic' AND length(trim(COALESCE(description_tr,''))) > 0"
+        )
+    }
+    unmatched = sum(
+        1
+        for code, desc_tr in con.execute(
+            "SELECT code, description_tr FROM dtcs "
+            "WHERE confidence='generic_sae_tr_backfill'"
+        )
+        if (str(code or "").strip().upper(), str(desc_tr or "").strip())
+        not in generic_tr_pairs
+    )
     ck.check(
         "WP20 every backfilled description_tr matches a brand='generic' row",
         unmatched == 0,
