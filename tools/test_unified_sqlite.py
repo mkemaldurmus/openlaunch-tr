@@ -3139,6 +3139,466 @@ def verify_git_status(ck: Checker) -> None:
     )
 
 
+WP20_TR_BRAND_GROUPS = (
+    ("vag", ("volkswagen", "audi", "skoda", "seat", "cupra", "porsche")),
+    ("fiat", ("fiat", "alfaromeo", "alfa", "lancia", "stellantis")),
+    ("opel", ("opel", "gm", "vauxhall")),
+    ("renault", ("renault", "dacia")),
+    # `renault` is the group keyword (expands to renault+dacia); the member
+    # brand `dacia` and all other single brands filter exact-brand only.
+    ("dacia", ("dacia",)),
+    ("ford", ("ford",)),
+    ("toyota", ("toyota",)),
+    ("hyundai", ("hyundai",)),
+    ("mercedes", ("mercedes", "mb")),
+    ("bmw", ("bmw",)),
+    ("honda", ("honda",)),
+)
+
+# Raw stored brand spellings that the Rust unified brand filter normalizes into
+# a canonical group brand (see crates/openlaunch-core/src/unified_db.rs
+# BRAND_ALIASES). Candidate code selection avoids codes also stored under an
+# out-of-group alias so the exact-brand group assertions stay unambiguous.
+_WP20_STORED_BRAND_ALIASES = (
+    "vag", "vw", "vws",
+    "mb", "merc", "mercedesbenz", "mercedes-benz", "mercedes benz",
+    "alfa", "alfa-romeo", "alfa_romeo", "alfa romeo",
+    "vauxhall", "chevy", "chevrolet",
+    "land rover", "land-rover", "land_rover",
+)
+
+
+def _wp20_pick_brand_code(con: sqlite3.Connection, allowed: set[str]) -> str:
+    """Pick a representative DTC code for a brand group from the live DB.
+
+    Prefers codes carrying Turkish `description_tr` inside the allowed group,
+    shared by multiple group brands, and present under out-of-group brands
+    (so the brand filter has something real to exclude). Falls back to the
+    canonical builtin P0301 when the group has no Turkish-described rows.
+    """
+    allowed_list = sorted(allowed)
+    alias_outside = [a for a in _WP20_STORED_BRAND_ALIASES if a not in allowed]
+    params: dict[str, str] = {f"b{i}": b for i, b in enumerate(allowed_list)}
+    brand_ph = ",".join(f":b{i}" for i in range(len(allowed_list)))
+    alias_clause = ""
+    if alias_outside:
+        params.update({f"a{i}": a for i, a in enumerate(alias_outside)})
+        alias_ph = ",".join(f":a{i}" for i in range(len(alias_outside)))
+        alias_clause = (
+            "AND NOT EXISTS (SELECT 1 FROM dtcs a WHERE a.code = d.code "
+            f"AND lower(a.brand) IN ({alias_ph}))"
+        )
+    try:
+        rows = con.execute(
+            f"""
+            SELECT d.code, COUNT(DISTINCT d.brand) AS group_brands,
+                   (SELECT COUNT(DISTINCT o.brand) FROM dtcs o
+                    WHERE o.code = d.code AND lower(o.brand) NOT IN ({brand_ph})) AS outside_brands
+            FROM dtcs d
+            WHERE lower(d.brand) IN ({brand_ph})
+              AND length(trim(COALESCE(d.description_tr, ''))) > 0
+              AND d.code IS NOT NULL AND d.code <> ''
+              AND d.code GLOB '[A-Z0-9]*' AND d.code NOT GLOB '*[^A-Z0-9]*'
+              {alias_clause}
+            GROUP BY d.code
+            ORDER BY group_brands DESC, outside_brands DESC, d.code ASC
+            LIMIT 80
+            """,
+            params,
+        ).fetchall()
+    except sqlite3.Error:
+        return "P0301"
+    qmark_ph = ",".join("?" for _ in allowed_list)
+    for row in rows:
+        code = row[0]
+        tr_rows = con.execute(
+            f"SELECT description_tr FROM dtcs WHERE code = ? "
+            f"AND lower(brand) IN ({qmark_ph}) "
+            "AND length(trim(COALESCE(description_tr, ''))) > 0 ORDER BY brand",
+            (code, *allowed_list),
+        ).fetchall()
+        if any(_looks_turkish(r[0] or "") for r in tr_rows):
+            return str(code)
+    if rows:
+        return str(rows[0][0])
+    return "P0301"
+
+
+def verify_wp20_tr_brand_smoke(ck: Checker) -> None:
+    """WP20: end-to-end CLI + Web regression for all 11 Turkey brands.
+
+    Covers `search --brand`, Turkish `dtc-code`, `data-status`, and the Web
+    `/api/unified/search` + `/api/unified/status` endpoints. Every record is
+    asserted `vehicle_verified: false`; database access is read-only.
+    """
+    ck.section("WP20 Turkey 11-brand CLI + Web smoke regression")
+    binary = _ensure_cli_binary(ck)
+    ck.check("WP20 CLI binary available for 11-brand smoke", binary is not None, str(binary))
+    if binary is None:
+        return
+    tmp_root = Path(tempfile.mkdtemp(
+        prefix="openlaunch_wp20_smoke_",
+        dir="/tmp/opencode" if Path("/tmp/opencode").is_dir() else None,
+    ))
+    tmp_data = tmp_root / "data"
+    tmp_data.mkdir(parents=True)
+    tmp_sessions = tmp_root / "sessions"
+    tmp_sessions.mkdir()
+    proc: subprocess.Popen | None = None
+    try:
+        con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+        try:
+            picked: dict[str, tuple[str, set[str]]] = {}
+            for alias, allowed_tuple in WP20_TR_BRAND_GROUPS:
+                allowed = set(allowed_tuple)
+                picked[alias] = (_wp20_pick_brand_code(con, allowed), allowed)
+        finally:
+            con.close()
+
+        # 1) CLI search --kind dtc --brand <X> for all 11 brands.
+        for alias, (code, allowed) in picked.items():
+            try:
+                res = _run_cli_json(
+                    binary,
+                    [
+                        "search", code, "--kind", "dtc",
+                        "--brand", alias, "--limit", "10",
+                        "--unified-db", str(DB_PATH),
+                    ],
+                    tmp_data,
+                )
+                results = res.get("results") if isinstance(res, dict) else None
+                results = results if isinstance(results, list) else []
+                brands = {
+                    str(r.get("brand") or "").strip().lower()
+                    for r in results if isinstance(r, dict)
+                }
+                required = ("kind", "identifier", "brand", "confidence")
+                fields_ok = all(
+                    isinstance(r, dict) and all(k in r for k in required)
+                    for r in results
+                )
+                all_unverified = all(
+                    isinstance(r, dict) and r.get("vehicle_verified") is False
+                    for r in results
+                )
+                dedup_keys = [
+                    (
+                        r.get("kind"), r.get("identifier"),
+                        r.get("brand"), r.get("source"),
+                    )
+                    for r in results if isinstance(r, dict)
+                ]
+                dedup_ok = len(dedup_keys) == len(set(dedup_keys))
+                cond = (
+                    bool(results)
+                    and res.get("command") == "search"
+                    and res.get("count") == len(results)
+                    and brands <= allowed
+                    and all_unverified
+                    and dedup_ok
+                    and fields_ok
+                    and "stale_data_warning" in res
+                    and isinstance(res.get("freshness"), dict)
+                )
+                ck.check(
+                    f"WP20 CLI search {code} --brand {alias} returns only group brands and safe fields",
+                    cond,
+                    f"count={res.get('count')} brands={sorted(brands)} allowed={sorted(allowed)} "
+                    f"vehicle_verified_false={all_unverified} dedup={dedup_ok} fields={fields_ok} "
+                    f"freshness_dict={isinstance(res.get('freshness'), dict)} "
+                    f"stale_key={'stale_data_warning' in res}",
+                )
+            except Exception as exc:  # noqa: BLE001
+                ck.check(
+                    f"WP20 CLI search --brand {alias} execution",
+                    False,
+                    f"{type(exc).__name__}: {exc}",
+                )
+
+        # Unknown brand must not fall back to unfiltered results.
+        try:
+            unknown = _run_cli_json(
+                binary,
+                [
+                    "search", "P0100", "--kind", "dtc",
+                    "--brand", "wp20_unknown_brand_xyz", "--limit", "10",
+                    "--unified-db", str(DB_PATH),
+                ],
+                tmp_data,
+            )
+            ck.check(
+                "WP20 CLI search --brand wp20_unknown_brand_xyz returns 0 results",
+                unknown.get("count") == 0 and not (unknown.get("results") or []),
+                f"count={unknown.get('count')} results={len(unknown.get('results') or [])}",
+            )
+        except Exception as exc:  # noqa: BLE001
+            ck.check(
+                "WP20 CLI search unknown brand execution",
+                False,
+                f"{type(exc).__name__}: {exc}",
+            )
+
+        # 2) Turkish dtc-code for every group's representative code.
+        for alias, (code, allowed) in picked.items():
+            try:
+                payload = _run_cli_json(
+                    binary,
+                    ["dtc-code", code, "--unified-db", str(DB_PATH)],
+                    tmp_data,
+                )
+                desc = payload.get("description") if isinstance(payload.get("description"), str) else ""
+                desc_tr = payload.get("description_tr") if isinstance(payload.get("description_tr"), str) else ""
+                unified = payload.get("unified")
+                unified_safe = unified is None or (
+                    isinstance(unified, dict)
+                    and unified.get("vehicle_verified") is False
+                    and isinstance(unified.get("matches"), list)
+                    and all(
+                        isinstance(m, dict) and m.get("vehicle_verified") is False
+                        for m in unified.get("matches") or []
+                    )
+                )
+                contract_ok = (
+                    payload.get("command") == "dtc-code"
+                    and payload.get("code") == code.upper()
+                    and payload.get("known") is True
+                    and bool(desc.strip())
+                    and bool(desc_tr.strip())
+                    and _looks_turkish(desc_tr)
+                    and payload.get("vehicle_verified") is False
+                    and unified_safe
+                    and "stale_data_warning" in payload
+                )
+                ck.check(
+                    f"WP20 CLI dtc-code {code} --brand {alias} returns TR description and safe contract",
+                    contract_ok,
+                    f"code={payload.get('code')} known={payload.get('known')} "
+                    f"desc={bool(desc.strip())} desc_tr={bool(desc_tr.strip())} "
+                    f"turkish={_looks_turkish(desc_tr)} "
+                    f"unified={type(unified).__name__} "
+                    f"stale_key={'stale_data_warning' in payload}",
+                )
+                matches = unified.get("matches") if isinstance(unified, dict) else None
+                matches = matches if isinstance(matches, list) else []
+                group_tr = [
+                    m for m in matches
+                    if isinstance(m, dict)
+                    and str(m.get("brand") or "").strip().lower() in allowed
+                    and bool(str(m.get("description_tr") or "").strip())
+                ]
+                ck.check(
+                    f"WP20 CLI dtc-code {code} --brand {alias} unified.matches has group TR description",
+                    isinstance(unified, dict) and bool(group_tr),
+                    f"matches={len(matches)} group_tr={[(m.get('brand'), str(m.get('description_tr') or '')[:32]) for m in group_tr[:3]]}",
+                )
+            except Exception as exc:  # noqa: BLE001
+                ck.check(
+                    f"WP20 CLI dtc-code --brand {alias} execution",
+                    False,
+                    f"{type(exc).__name__}: {exc}",
+                )
+
+        # 3) data-status ledger/freshness contract.
+        try:
+            ds = _run_cli_json(
+                binary,
+                ["data-status", "--unified-db", str(DB_PATH)],
+                tmp_data,
+            )
+            ledger = ds.get("ledger") if isinstance(ds, dict) else None
+            freshness = ds.get("freshness") if isinstance(ds, dict) else None
+            status_ok = (
+                isinstance(ds, dict)
+                and ds.get("command") == "data-status"
+                and ds.get("vehicle_verified") is False
+                and isinstance(ledger, dict)
+                and int(ledger.get("total") or 0) > 0
+                and int(ledger.get("in_sqlite") or 0) > 0
+                and int(ledger.get("unlinked_data") or 0) == 0
+                and ledger.get("all_reconciled") is True
+                and isinstance(freshness, dict)
+                and isinstance(freshness.get("stale"), bool)
+                and "stale_data_warning" in ds
+            )
+            ck.check(
+                "WP20 CLI data-status ledger reconciled and freshness contract",
+                status_ok,
+                f"ledger_total={ledger.get('total') if isinstance(ledger, dict) else None} "
+                f"in_sqlite={ledger.get('in_sqlite') if isinstance(ledger, dict) else None} "
+                f"unlinked={ledger.get('unlinked_data') if isinstance(ledger, dict) else None} "
+                f"all_reconciled={ledger.get('all_reconciled') if isinstance(ledger, dict) else None} "
+                f"stale={freshness.get('stale') if isinstance(freshness, dict) else None} "
+                f"missing={len(freshness.get('missing_datasets') or []) if isinstance(freshness, dict) else None}",
+            )
+        except Exception as exc:  # noqa: BLE001
+            ck.check(
+                "WP20 CLI data-status execution",
+                False,
+                f"{type(exc).__name__}: {exc}",
+            )
+
+        # 4) Web end-to-end: token, search per brand, status.
+        port = _free_loopback_port()
+        origin_host = f"127.0.0.1:{port}"
+        env = dict(os.environ)
+        env["OPENLAUNCH_DATA_DIR"] = str(tmp_data)
+        env["OPENLAUNCH_SESSION_DIR"] = str(tmp_sessions)
+        try:
+            proc = subprocess.Popen(
+                [
+                    str(binary), "web", origin_host,
+                    "--unified-db", str(DB_PATH),
+                ],
+                cwd=str(ROOT),
+                env=env,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            ready = False
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    break
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                        ready = True
+                    break
+                except OSError:
+                    time.sleep(0.05)
+            if not ready:
+                out = err = ""
+                if proc.poll() is not None:
+                    out, err = proc.communicate(timeout=2)
+                ck.check(
+                    "WP20 web server starts on loopback port",
+                    False,
+                    f"ready={ready} rc={proc.poll()} stdout={str(out)[:200]} stderr={str(err)[:300]}",
+                )
+                return
+            ck.check("WP20 web server starts on loopback port", True, origin_host)
+
+            st_root, html = _http_get(port, "/", host=origin_host)
+            match = re.search(r'AUTH_TOKEN\s*=\s*["\']([^"\']*)["\']', html)
+            token = match.group(1) if match else ""
+            ck.check(
+                "WP20 web GET / injects per-launch AUTH_TOKEN",
+                st_root == 200
+                and bool(token)
+                and token != "__OPENLAUNCH_TOKEN__"
+                and len(token) >= 8,
+                f"status={st_root} html_bytes={len(html)} token_len={len(token)}",
+            )
+
+            for alias, (code, allowed) in picked.items():
+                try:
+                    st, body = _http_get(
+                        port,
+                        f"/api/unified/search?q={code}&brand={alias}&kind=dtc&limit=10",
+                        host=origin_host,
+                        token=token,
+                    )
+                    payload = json.loads(body) if body else {}
+                    results = payload.get("results") if isinstance(payload, dict) else None
+                    results = results if isinstance(results, list) else []
+                    brands = {
+                        str(r.get("brand") or "").strip().lower()
+                        for r in results if isinstance(r, dict)
+                    }
+                    all_unverified = all(
+                        isinstance(r, dict) and r.get("vehicle_verified") is False
+                        for r in results
+                    )
+                    description_tr_keys = all(
+                        isinstance(r, dict) and "description_tr" in r
+                        for r in results
+                    )
+                    web_ok = (
+                        st == 200
+                        and isinstance(payload, dict)
+                        and payload.get("ok") is True
+                        and payload.get("vehicle_verified") is False
+                        and payload.get("count") == len(results)
+                        and 0 < len(results) <= 10
+                        and brands <= allowed
+                        and all_unverified
+                        and description_tr_keys
+                        and "stale_data_warning" in payload
+                    )
+                    ck.check(
+                        f"WP20 Web /api/unified/search {code} brand={alias} returns group brands and TR field",
+                        web_ok,
+                        f"status={st} count={payload.get('count') if isinstance(payload, dict) else None} "
+                        f"brands={sorted(brands)} allowed={sorted(allowed)} "
+                        f"vehicle_verified_false={all_unverified} "
+                        f"description_tr_key={description_tr_keys} "
+                        f"stale_key={'stale_data_warning' in payload if isinstance(payload, dict) else False}",
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    ck.check(
+                        f"WP20 Web /api/unified/search brand={alias} execution",
+                        False,
+                        f"{type(exc).__name__}: {exc}",
+                    )
+
+            try:
+                st_status, body_status = _http_get(
+                    port, "/api/unified/status", host=origin_host, token=token
+                )
+                status_payload = json.loads(body_status) if body_status else {}
+                ledger = status_payload.get("ledger") if isinstance(status_payload, dict) else None
+                freshness = status_payload.get("freshness") if isinstance(status_payload, dict) else None
+                status_ok = (
+                    st_status == 200
+                    and isinstance(status_payload, dict)
+                    and status_payload.get("ok") is True
+                    and status_payload.get("vehicle_verified") is False
+                    and isinstance(ledger, dict)
+                    and isinstance(freshness, dict)
+                    and isinstance(status_payload.get("stats"), dict)
+                    and "stale_data_warning" in status_payload
+                )
+                ck.check(
+                    "WP20 Web /api/unified/status returns ledger, freshness and stats",
+                    status_ok,
+                    f"status={st_status} ledger={isinstance(ledger, dict)} "
+                    f"freshness={isinstance(freshness, dict)} "
+                    f"stats={isinstance(status_payload.get('stats'), dict) if isinstance(status_payload, dict) else False}",
+                )
+            except Exception as exc:  # noqa: BLE001
+                ck.check(
+                    "WP20 Web /api/unified/status execution",
+                    False,
+                    f"{type(exc).__name__}: {exc}",
+                )
+        except Exception as exc:  # noqa: BLE001
+            ck.check(
+                "WP20 web smoke test execution",
+                False,
+                f"{type(exc).__name__}: {exc}",
+            )
+    finally:
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=3)
+            except Exception:  # noqa: BLE001
+                pass
+            for stream in (proc.stdout, proc.stderr):
+                try:
+                    if stream is not None:
+                        stream.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+
 def main() -> int:
     t_start = time.perf_counter()
     ck = Checker()
@@ -3183,6 +3643,7 @@ def main() -> int:
     verify_wp19_brand_aliases(ck)
     verify_wp19_web_unified_status(ck)
     verify_live_new_dataset_regression(ck)
+    verify_wp20_tr_brand_smoke(ck)
     elapsed = time.perf_counter() - t_start
     ck.section("Summary")
     print(f"checks passed: {ck.passed}")
