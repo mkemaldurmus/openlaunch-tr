@@ -36,6 +36,7 @@ ALLOWED_CONFIDENCE = {
     "forum_reported",
     "imported_unverified",
     "auto_glossary_tr",
+    "generic_sae_tr_backfill",
 }
 
 COMMON_PROV = {"source", "sources", "license", "tier", "confidence", "vehicle_verified"}

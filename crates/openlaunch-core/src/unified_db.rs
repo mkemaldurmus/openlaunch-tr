@@ -18,8 +18,9 @@
 //! BMW database, opened with URI `mode=ro`). Every returned row keeps its
 //! provenance: `source` (the exact local file path), `confidence`
 //! (`oem_manual`, `multi_source_confirmed`, `forum_reported`,
-//! `imported_unverified` or `auto_glossary_tr`) and `vehicle_verified` (always
-//! `false`; no record has been confirmed on a physical vehicle).
+//! `imported_unverified`, `auto_glossary_tr` or
+//! `generic_sae_tr_backfill`) and `vehicle_verified` (always `false`; no
+//! record has been confirmed on a physical vehicle).
 //!
 //! FTS5 queries are built from alphanumeric tokens only and each token is
 //! quoted before being passed to `MATCH`, so arbitrary user input cannot
@@ -42,12 +43,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// Allowed confidence tiers enforced by the unified DB schema.
-pub const CONFIDENCE_TIERS: [&str; 5] = [
+pub const CONFIDENCE_TIERS: [&str; 6] = [
     "oem_manual",
     "multi_source_confirmed",
     "forum_reported",
     "imported_unverified",
     "auto_glossary_tr",
+    "generic_sae_tr_backfill",
 ];
 
 /// Base data tables counted by [`UnifiedDb::stats`] (FTS mirror tables are
@@ -105,7 +107,8 @@ SELECT COUNT(*), \
        COALESCE(SUM(CASE WHEN confidence = 'multi_source_confirmed' THEN 1 ELSE 0 END), 0), \
        COALESCE(SUM(CASE WHEN confidence = 'forum_reported' THEN 1 ELSE 0 END), 0), \
        COALESCE(SUM(CASE WHEN confidence = 'imported_unverified' THEN 1 ELSE 0 END), 0), \
-       COALESCE(SUM(CASE WHEN confidence = 'auto_glossary_tr' THEN 1 ELSE 0 END), 0) \
+       COALESCE(SUM(CASE WHEN confidence = 'auto_glossary_tr' THEN 1 ELSE 0 END), 0), \
+       COALESCE(SUM(CASE WHEN confidence = 'generic_sae_tr_backfill' THEN 1 ELSE 0 END), 0) \
 FROM {table}";
 
 const SEARCH_FTS_SQL: &str = "\
@@ -765,6 +768,7 @@ impl UnifiedDb {
                 forum_reported,
                 imported_unverified,
                 auto_glossary_tr,
+                generic_sae_tr_backfill,
             ) = stmt.query_row([], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
@@ -774,6 +778,7 @@ impl UnifiedDb {
                     row.get::<_, i64>(4)?,
                     row.get::<_, i64>(5)?,
                     row.get::<_, i64>(6)?,
+                    row.get::<_, i64>(7)?,
                 ))
             })?;
             let rows = to_u64(rows, table)?;
@@ -784,6 +789,7 @@ impl UnifiedDb {
                 to_u64(forum_reported, table)?,
                 to_u64(imported_unverified, table)?,
                 to_u64(auto_glossary_tr, table)?,
+                to_u64(generic_sae_tr_backfill, table)?,
             ];
             for (slot, count) in confidence_counts.iter_mut().zip(per_confidence) {
                 *slot += count;
@@ -2687,6 +2693,8 @@ mod tests {
                 .find(|c| c.confidence == tier)
                 .map_or(0, |c| c.rows)
         };
+        assert_eq!(stats.confidence.len(), CONFIDENCE_TIERS.len());
+        assert_eq!(confidence("unknown"), 0);
         assert!(confidence("oem_manual") >= 228);
         assert!(confidence("multi_source_confirmed") >= 986);
         assert!(confidence("forum_reported") >= 610);

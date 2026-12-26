@@ -31,13 +31,16 @@ DEFAULT_DATA_ROOT = ROOT / "data"
 # Confidence merge precedence (used by tools/build_unified_sqlite.py's
 # RowMerger with max(CONF_RANK)): relative order of the pre-existing
 # non-glossary entries stays oem_manual < forum_reported < imported_unverified;
-# auto_glossary_tr and multi_source_confirmed sit above imported_unverified so
-# TR glossary rows are not silently downgraded when merged with pre-existing
-# imported rows, with multi_source_confirmed highest.
+# generic_sae_tr_backfill is the generic SAE Turkish DTC fallback tier
+# (above imported_unverified, below true TR glossary rows); auto_glossary_tr
+# and multi_source_confirmed sit above imported_unverified so TR glossary rows
+# are not silently downgraded when merged with pre-existing imported rows,
+# with multi_source_confirmed highest.
 ALLOWED_CONFIDENCE = (
     "oem_manual",
     "forum_reported",
     "imported_unverified",
+    "generic_sae_tr_backfill",
     "auto_glossary_tr",
     "multi_source_confirmed",
 )

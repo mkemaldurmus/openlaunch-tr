@@ -34,7 +34,8 @@ DB_PATH = DATA / "openlaunch_unified.sqlite"
 
 # Confidence merge precedence (used with RowMerger max(CONF_RANK)): the
 # pre-existing non-glossary relative order stays oem_manual <
-# forum_reported < imported_unverified; auto_glossary_tr and
+# forum_reported < imported_unverified; generic_sae_tr_backfill is the
+# generic SAE Turkish DTC fallback tier; auto_glossary_tr and
 # multi_source_confirmed are above imported_unverified so TR glossary rows
 # survive merging with pre-existing imported rows, with
 # multi_source_confirmed highest.
@@ -42,6 +43,7 @@ ALLOWED_CONFIDENCE = (
     "oem_manual",
     "forum_reported",
     "imported_unverified",
+    "generic_sae_tr_backfill",
     "auto_glossary_tr",
     "multi_source_confirmed",
 )
@@ -468,7 +470,7 @@ PROV_DDL = """
     sources TEXT NOT NULL DEFAULT '[]',
     license TEXT NOT NULL DEFAULT 'unspecified',
     tier TEXT,
-    confidence TEXT NOT NULL CHECK (confidence IN ('oem_manual','multi_source_confirmed','forum_reported','imported_unverified','auto_glossary_tr')),
+    confidence TEXT NOT NULL CHECK (confidence IN ('oem_manual','multi_source_confirmed','forum_reported','imported_unverified','auto_glossary_tr','generic_sae_tr_backfill')),
     vehicle_verified INTEGER NOT NULL DEFAULT 0 CHECK (vehicle_verified = 0)
 """
 
@@ -663,7 +665,7 @@ SCHEMA: dict[str, str] = {
             sources TEXT NOT NULL DEFAULT '[]',
             license TEXT NOT NULL DEFAULT 'unspecified',
             tier TEXT,
-            confidence TEXT NOT NULL CHECK (confidence IN ('oem_manual','multi_source_confirmed','forum_reported','imported_unverified','auto_glossary_tr')),
+            confidence TEXT NOT NULL CHECK (confidence IN ('oem_manual','multi_source_confirmed','forum_reported','imported_unverified','auto_glossary_tr','generic_sae_tr_backfill')),
             vehicle_verified INTEGER NOT NULL DEFAULT 0 CHECK (vehicle_verified = 0),
             UNIQUE (kind, code, scope)
         )
@@ -677,7 +679,7 @@ SCHEMA: dict[str, str] = {
             kind TEXT,
             license TEXT NOT NULL DEFAULT 'unspecified',
             tier TEXT,
-            confidence TEXT NOT NULL CHECK (confidence IN ('oem_manual','multi_source_confirmed','forum_reported','imported_unverified','auto_glossary_tr')),
+            confidence TEXT NOT NULL CHECK (confidence IN ('oem_manual','multi_source_confirmed','forum_reported','imported_unverified','auto_glossary_tr','generic_sae_tr_backfill')),
             vehicle_verified INTEGER NOT NULL DEFAULT 0 CHECK (vehicle_verified = 0),
             sha256 TEXT,
             bytes INTEGER,
@@ -1087,6 +1089,24 @@ def scan_dataset_meta(data_root: Path, dataset: str) -> tuple[int, int, int | No
             total += st.st_size
             latest = max(latest, st.st_mtime_ns)
     return files, total, (latest or None)
+
+
+def load_ingestor_helper(module_name: str, attr: str):
+    """Load a callable helper from ``tools/ingestors/<module_name>.py``."""
+    path = INGESTOR_DIR / f"{module_name}.py"
+    if not path.is_file():
+        raise BuildError(f"ingestor helper module missing: {path}")
+    spec = importlib.util.spec_from_file_location(
+        f"openlaunch_ingestor_helper_{module_name}", path
+    )
+    if spec is None or spec.loader is None:
+        raise BuildError(f"cannot load ingestor helper {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    fn = getattr(module, attr, None)
+    if not callable(fn):
+        raise BuildError(f"ingestor helper {path} missing callable {attr}")
+    return fn
 
 
 def load_ingestor_batches() -> list[dict]:
@@ -5060,6 +5080,12 @@ def run_table(
             ingestor_touch if ingestor_touch is not None else {},
         )
     rows = m.rows_for_insert()
+    backfill_stats: dict | None = None
+    if table == "dtcs":
+        backfill = load_ingestor_helper(
+            "tr_dtc_glossary", "backfill_generic_sae_tr"
+        )
+        rows, backfill_stats = backfill(rows)
     if dataset_counts is not None:
         for row in rows:
             ds = dataset_of_path(row.get("source"))
@@ -5070,6 +5096,16 @@ def run_table(
     log(
         f"  {table:<14} raw={m.raw:>7}  rows={len(rows):>7}  skipped={m.skipped:>5}  {elapsed:5.2f}s"
     )
+    if backfill_stats is not None:
+        log(
+            "  dtcs TR SAE backfill: "
+            f"filled={backfill_stats['filled']} "
+            f"lookup_codes={backfill_stats['generic_lookup_codes']} "
+            f"preserved_existing_tr={backfill_stats['preserved_existing_description_tr']} "
+            f"excluded_suzuki_p1={backfill_stats['excluded_suzuki_p1']} "
+            f"unmatched={backfill_stats['unmatched']} "
+            f"by_brand={json_compact(backfill_stats.get('filled_by_brand', {}))}"
+        )
     return len(rows)
 
 

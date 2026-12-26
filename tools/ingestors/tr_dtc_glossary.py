@@ -64,6 +64,15 @@ Confidence / normalization rules:
   Suzuki).
 * Every emitted row keeps ``vehicle_verified=0``, a non-empty ``source`` and
   ``license``, and all batch sources are registered with existing paths.
+
+WP20 generic SAE Turkish backfill helper:
+``backfill_generic_sae_tr(rows)`` is a pure post-merge helper wired into
+``tools/build_unified_sqlite.py`` after ``RowMerger`` produces the ``dtcs``
+rows and before insert.  It fills NULL/blank ``description_tr`` cells on any
+brand's row from matching ``brand='generic'`` Turkish text, sets
+``confidence='generic_sae_tr_backfill'`` and ``vehicle_verified=0``, preserves
+all other provenance/OEM fields, never overwrites non-empty Turkish text and
+explicitly skips ``suzuki`` ``P1xxx`` rows.
 """
 
 from __future__ import annotations
@@ -78,7 +87,7 @@ import unicodedata
 import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 try:  # package import
     from .common import (
@@ -131,6 +140,7 @@ LIC_TSV = "unspecified"
 
 CONF_AUTO = "auto_glossary_tr"
 CONF_MULTI = "multi_source_confirmed"
+CONF_BACKFILL = "generic_sae_tr_backfill"
 
 
 # ---------------------------------------------------------------------------
@@ -188,6 +198,114 @@ def _rust_string(raw: str) -> str:
         return json.loads('"' + raw + '"')
     except Exception:
         return raw.replace('\\"', '"').replace("\\\\", "\\")
+
+
+# ---------------------------------------------------------------------------
+# Safe generic SAE Turkish DTC backfill (WP20)
+# ---------------------------------------------------------------------------
+def _confidence_rank(value: Any) -> int:
+    """Return the merge-precedence rank of a unified confidence tier."""
+    conf = str(value or "").strip()
+    try:
+        return ALLOWED_CONFIDENCE.index(conf)
+    except ValueError:
+        return -1
+
+
+def _is_suzuki_p1xxx(brand: str, code: str) -> bool:
+    """Defense-in-depth: Suzuki manufacturer-specific P1xxx codes stay untouched."""
+    return brand == "suzuki" and code.startswith("P1")
+
+
+def backfill_generic_sae_tr(
+    rows: Iterable[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Safely backfill blank ``description_tr`` from generic SAE TR rows.
+
+    Pure helper (input rows are never mutated; output rows are shallow copies)
+    returning ``(new_rows, stats)``.
+
+    Lookup construction is strictly limited to rows whose normalized brand is
+    exactly ``generic`` and whose ``description_tr`` is non-empty (never
+    ``suzuki`` or any other brand).  When multiple generic rows share one
+    canonical code, the winner is deterministic: highest allowed-confidence
+    tier, then lexicographically sorted ``source``, ``scope`` and normalized
+    text.
+
+    For every target row with a NULL/blank ``description_tr`` whose canonical
+    uppercase code matches the lookup:
+    * ``description_tr`` is set to the chosen generic Turkish text;
+    * ``confidence`` becomes ``generic_sae_tr_backfill``;
+    * ``vehicle_verified`` is forced to ``0``;
+    * ``source``, ``brand``, ``scope``, ``license``, ``title_tr``, ``extra``
+      and all other existing fields are preserved untouched.
+
+    Existing non-empty ``description_tr`` (e.g. OEM-specific Turkish) is
+    never overwritten, unmatched rows are returned unchanged, and ``suzuki``
+    ``P1xxx`` rows are explicitly excluded as defense-in-depth.
+    """
+    row_list = list(rows)
+    lookup: dict[str, tuple[tuple[Any, ...], str]] = {}
+    generic_rows_used = 0
+    for row in row_list:
+        brand = str(row.get("brand") or "").strip().lower()
+        if brand != "generic":
+            continue
+        code = canonical_code(row.get("code"))
+        text = normalize_tr(row.get("description_tr"))
+        if not code or not text:
+            continue
+        generic_rows_used += 1
+        source = str(row.get("source") or "")
+        scope = str(row.get("scope") or "")
+        choice_key = (
+            -_confidence_rank(row.get("confidence")),
+            source,
+            scope,
+            text,
+        )
+        prev = lookup.get(code)
+        if prev is None or choice_key < prev[0]:
+            lookup[code] = (choice_key, text)
+
+    out: list[dict[str, Any]] = []
+    filled_by_brand: Counter[str] = Counter()
+    stats: dict[str, Any] = {
+        "total_rows": len(row_list),
+        "generic_lookup_rows": generic_rows_used,
+        "generic_lookup_codes": len(lookup),
+        "filled": 0,
+        "preserved_existing_description_tr": 0,
+        "excluded_suzuki_p1": 0,
+        "unmatched": 0,
+    }
+    for row in row_list:
+        new_row = dict(row)
+        brand = str(new_row.get("brand") or "").strip().lower()
+        code = canonical_code(new_row.get("code"))
+        if normalize_tr(new_row.get("description_tr")):
+            stats["preserved_existing_description_tr"] += 1
+            out.append(new_row)
+            continue
+        if _is_suzuki_p1xxx(brand, code):
+            stats["excluded_suzuki_p1"] += 1
+            out.append(new_row)
+            continue
+        entry = lookup.get(code)
+        if entry is None:
+            stats["unmatched"] += 1
+            out.append(new_row)
+            continue
+        new_row["description_tr"] = entry[1]
+        new_row["confidence"] = CONF_BACKFILL
+        new_row["vehicle_verified"] = 0
+        stats["filled"] += 1
+        filled_by_brand[brand or ""] += 1
+        out.append(new_row)
+    stats["filled_by_brand"] = {
+        k: int(v) for k, v in sorted(filled_by_brand.items())
+    }
+    return out, stats
 
 
 # ---------------------------------------------------------------------------
@@ -1567,6 +1685,241 @@ def _check_batch_invariants(batch: NormalizedBatch, *, label: str, real_root: bo
         seen_d.add(dkey)
 
 
+def _run_backfill_selftest() -> dict[str, Any]:
+    """Synthetic coverage for ``backfill_generic_sae_tr`` (WP20)."""
+    assert CONF_BACKFILL in ALLOWED_CONFIDENCE, (
+        "ALLOWED_CONFIDENCE lacks generic_sae_tr_backfill"
+    )
+    input_rows: list[dict[str, Any]] = [
+        # Generic lookup sources (only brand='generic' + non-empty tr).
+        {
+            "code": "P0300", "brand": "generic", "scope": "",
+            "title_tr": "P0300 TR", "description_tr": "Rastgele çoklu silindir ateşleme arızası",
+            "confidence": "auto_glossary_tr",
+            "source": "data/obdex/P0xxx_enriched.yaml", "license": "CC0-1.0",
+            "extra": '{"format":"obdex"}', "vehicle_verified": 0,
+        },
+        {
+            "code": "P0420", "brand": "generic", "scope": "",
+            "description_tr": "Katalizör verimliliği düşük",
+            "confidence": "imported_unverified",
+            "source": "data/obdex/P0xxx_enriched.yaml", "license": "CC0-1.0",
+            "vehicle_verified": 0,
+        },
+        {
+            "code": "P1000", "brand": "generic", "scope": "",
+            "description_tr": "Genel SAE P1000 test metni",
+            "confidence": "imported_unverified",
+            "source": "data/obdex/P1xxx_enriched.yaml", "license": "CC0-1.0",
+            "vehicle_verified": 0,
+        },
+        # Duplicate generic code, same tier -> deterministic sorted source.
+        {
+            "code": "0xp0301", "brand": "generic", "scope": "s2",
+            "description_tr": "Kaynak B metni",
+            "confidence": "auto_glossary_tr",
+            "source": "data/obdex/b.yaml", "license": "CC0-1.0",
+            "vehicle_verified": 0,
+        },
+        {
+            "code": "P0301", "brand": "generic", "scope": "s1",
+            "description_tr": "Kaynak A metni",
+            "confidence": "auto_glossary_tr",
+            "source": "data/obdex/a.yaml", "license": "CC0-1.0",
+            "vehicle_verified": 0,
+        },
+        # Duplicate generic code, higher confidence tier wins.
+        {
+            "code": "P0302", "brand": "generic", "scope": "",
+            "description_tr": "Düşük güven metni",
+            "confidence": "imported_unverified",
+            "source": "data/obdex/a.yaml", "license": "CC0-1.0",
+            "vehicle_verified": 0,
+        },
+        {
+            "code": "P0302", "brand": "generic", "scope": "",
+            "description_tr": "Çok kaynaklı doğrulanmış metin",
+            "confidence": "multi_source_confirmed",
+            "source": "data/obdex/z.yaml", "license": "CC0-1.0",
+            "vehicle_verified": 0,
+        },
+        # Generic blank code must not become a lookup source.
+        {
+            "code": "P0400", "brand": "generic", "scope": "",
+            "description_tr": "   ", "confidence": "imported_unverified",
+            "source": "data/obdex/blank.yaml", "license": "CC0-1.0",
+            "vehicle_verified": 0,
+        },
+        # Non-generic brand must never contribute lookup text.
+        {
+            "code": "P0500", "brand": "suzuki", "scope": "suzuki",
+            "description_tr": "Suzuki özel metni", "confidence": "imported_unverified",
+            "source": "data/suzuki/suzuki.h", "license": "proprietary_local_only",
+            "vehicle_verified": 0,
+        },
+        # OEM target: blank description_tr gets backfilled; all provenance kept.
+        {
+            "code": "p0300", "brand": "bmw", "scope": "engine",
+            "title_tr": "OEM başlık korunur", "description_tr": None,
+            "confidence": "imported_unverified", "source": "data/bmw/bmw.sqlite",
+            "license": "MIT", "extra": '{"format":"bmw_dtc","keep":true}',
+            "sources": '["data/bmw/bmw.sqlite"]', "vehicle_verified": 0,
+        },
+        # Whitespace-only description_tr also counts as blank.
+        {
+            "code": "P0420", "brand": "ford", "scope": "",
+            "description_tr": " \t ", "confidence": "imported_unverified",
+            "source": "data/ford/ford.json", "license": "CC0-1.0",
+            "vehicle_verified": 0,
+        },
+        {
+            "code": "P0301", "brand": "honda", "scope": "",
+            "description_tr": "", "confidence": "imported_unverified",
+            "source": "data/honda/honda.json", "license": "MIT",
+            "vehicle_verified": 0,
+        },
+        {
+            "code": "P0302", "brand": "mazda", "scope": "",
+            "description_tr": None, "confidence": "imported_unverified",
+            "source": "data/mazda/mazda.json", "license": "MIT",
+            "vehicle_verified": 0,
+        },
+        # Generic SAE P1000 fills non-suzuki target rows too.
+        {
+            "code": "P1000", "brand": "bmw", "scope": "",
+            "description_tr": None, "confidence": "imported_unverified",
+            "source": "data/bmw/p1.json", "license": "MIT",
+            "vehicle_verified": 0,
+        },
+        # Suzuki P1xxx must be excluded even when generic P1000 exists.
+        {
+            "code": "P1000", "brand": "suzuki", "scope": "suzuki",
+            "title_tr": "Suzuki başlık", "description_tr": None,
+            "confidence": "imported_unverified", "source": "data/suzuki/suzuki.h",
+            "license": "proprietary_local_only", "vehicle_verified": 0,
+        },
+        # Existing OEM-specific Turkish is never overwritten.
+        {
+            "code": "P0300", "brand": "mercedes", "scope": "",
+            "description_tr": "Mercedes OEM özel Türkçe açıklama",
+            "confidence": "oem_manual", "source": "data/mercedes/oem.json",
+            "license": "proprietary_local_only", "vehicle_verified": 0,
+        },
+        # Suzuki-only text must not leak onto another brand.
+        {
+            "code": "P0500", "brand": "toyota", "scope": "",
+            "description_tr": None, "confidence": "imported_unverified",
+            "source": "data/toyota/toyota.json", "license": "MIT",
+            "vehicle_verified": 0,
+        },
+        # Unmatched blank row stays untouched.
+        {
+            "code": "P9999", "brand": "fiat", "scope": "",
+            "description_tr": None, "confidence": "imported_unverified",
+            "source": "data/fiat/fiat.json", "license": "proprietary_local_only",
+            "vehicle_verified": 0,
+        },
+    ]
+    originals = [dict(r) for r in input_rows]
+    out, stats = backfill_generic_sae_tr(input_rows)
+    assert input_rows == originals, "backfill helper mutated input rows"
+    assert len(out) == len(input_rows), "backfill changed row count"
+
+    def find(rows: list[dict[str, Any]], code: str, brand: str, scope: str,
+             source: str) -> dict[str, Any]:
+        for r in rows:
+            if (
+                canonical_code(r.get("code")) == code
+                and r.get("brand") == brand
+                and r.get("scope") == scope
+                and r.get("source") == source
+            ):
+                return r
+        raise AssertionError(f"missing synthetic row {code}/{brand}/{scope}/{source}")
+
+    # Generic -> OEM fills, confidence, invariant 0, provenance/title preserved.
+    bmw_p0300 = find(out, "P0300", "bmw", "engine", "data/bmw/bmw.sqlite")
+    assert bmw_p0300["description_tr"] == "Rastgele çoklu silindir ateşleme arızası"
+    assert bmw_p0300["confidence"] == CONF_BACKFILL
+    assert bmw_p0300["vehicle_verified"] == 0
+    assert bmw_p0300["code"] == "p0300", "target code was modified"
+    assert bmw_p0300["brand"] == "bmw" and bmw_p0300["scope"] == "engine"
+    assert bmw_p0300["source"] == "data/bmw/bmw.sqlite"
+    assert bmw_p0300["license"] == "MIT"
+    assert bmw_p0300["extra"] == '{"format":"bmw_dtc","keep":true}'
+    assert bmw_p0300["sources"] == '["data/bmw/bmw.sqlite"]'
+    assert bmw_p0300["title_tr"] == "OEM başlık korunur"
+
+    ford_p0420 = find(out, "P0420", "ford", "", "data/ford/ford.json")
+    assert ford_p0420["description_tr"] == "Katalizör verimliliği düşük"
+    assert ford_p0420["confidence"] == CONF_BACKFILL
+    assert ford_p0420["source"] == "data/ford/ford.json"
+    assert ford_p0420["vehicle_verified"] == 0
+
+    # Same-tier duplicates pick lexicographically sorted source (a.yaml).
+    honda_p0301 = find(out, "P0301", "honda", "", "data/honda/honda.json")
+    assert honda_p0301["description_tr"] == "Kaynak A metni"
+    assert honda_p0301["confidence"] == CONF_BACKFILL
+
+    # Higher-confidence duplicate wins regardless of source order.
+    mazda_p0302 = find(out, "P0302", "mazda", "", "data/mazda/mazda.json")
+    assert mazda_p0302["description_tr"] == "Çok kaynaklı doğrulanmış metin"
+    assert mazda_p0302["confidence"] == CONF_BACKFILL
+
+    bmw_p1000 = find(out, "P1000", "bmw", "", "data/bmw/p1.json")
+    assert bmw_p1000["description_tr"] == "Genel SAE P1000 test metni"
+    assert bmw_p1000["confidence"] == CONF_BACKFILL
+
+    # Suzuki P1xxx excluded even with matching generic lookup.
+    suz_p1000 = find(out, "P1000", "suzuki", "suzuki", "data/suzuki/suzuki.h")
+    assert suz_p1000["description_tr"] is None
+    assert suz_p1000["confidence"] == "imported_unverified"
+    assert suz_p1000["title_tr"] == "Suzuki başlık"
+    assert suz_p1000["source"] == "data/suzuki/suzuki.h"
+
+    # Existing OEM-specific description_tr and confidence preserved.
+    merc_p0300 = find(out, "P0300", "mercedes", "", "data/mercedes/oem.json")
+    assert merc_p0300["description_tr"] == "Mercedes OEM özel Türkçe açıklama"
+    assert merc_p0300["confidence"] == "oem_manual"
+    assert merc_p0300["source"] == "data/mercedes/oem.json"
+
+    # Unmatched / non-generic-only / blank-generic rows stay untouched.
+    toyota_p0500 = find(out, "P0500", "toyota", "", "data/toyota/toyota.json")
+    assert toyota_p0500["description_tr"] is None
+    assert toyota_p0500["confidence"] == "imported_unverified"
+    fiat_p9999 = find(out, "P9999", "fiat", "", "data/fiat/fiat.json")
+    assert fiat_p9999["description_tr"] is None
+    assert fiat_p9999["confidence"] == "imported_unverified"
+    generic_p0400 = find(out, "P0400", "generic", "", "data/obdex/blank.yaml")
+    assert generic_p0400["description_tr"] == "   "
+    assert generic_p0400["confidence"] == "imported_unverified"
+
+    # Stats + global invariants.
+    assert stats["filled"] == 5, stats
+    assert stats["generic_lookup_codes"] == 5, stats
+    assert stats["generic_lookup_rows"] == 7, stats
+    assert stats["excluded_suzuki_p1"] == 1, stats
+    assert stats["unmatched"] == 3, stats
+    assert stats["filled_by_brand"] == {
+        "bmw": 2, "ford": 1, "honda": 1, "mazda": 1,
+    }, stats
+    for r in out:
+        assert r["vehicle_verified"] == 0
+        assert str(r.get("source") or "").strip()
+    return {
+        "ok": True,
+        "stats": stats,
+        "filled_samples": {
+            "bmw_P0300": bmw_p0300["description_tr"],
+            "honda_P0301": honda_p0301["description_tr"],
+            "mazda_P0302": mazda_p0302["description_tr"],
+            "suzuki_P1000_excluded": suz_p1000["description_tr"],
+            "mercedes_existing_preserved": merc_p0300["description_tr"],
+            "unmatched_fiat_P9999": fiat_p9999["description_tr"],
+        },
+    }
+
+
 def _run_fixture_test() -> dict[str, Any]:
     """Tiny isolated fixture under /tmp/opencode (never touches shared data/)."""
     tmp_base = Path("/tmp/opencode")
@@ -1746,6 +2099,7 @@ def selftest() -> int:
         assert "wp19_tr_dtc_tsv" in p16_extra.get("tr_source_systems", [])
         assert ("P0016", "generic", "") in dtcs_by_key
 
+    backfill_selftest = _run_backfill_selftest()
     fixture = _run_fixture_test()
 
     print(batch.summary())
@@ -1777,6 +2131,7 @@ def selftest() -> int:
         "inspected_without_emitted_rows:",
         json_compact(stats.get("inspected_without_emitted_rows", [])),
     )
+    print("backfill_selftest:", json_compact(backfill_selftest))
     print("fixture:", json_compact(fixture))
     return 0
 
