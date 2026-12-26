@@ -751,6 +751,89 @@ def verify_wp19_tr_dtc(con: sqlite3.Connection, ck: Checker) -> None:
     )
 
 
+def verify_wp20_tr_sae_backfill(con: sqlite3.Connection, ck: Checker) -> None:
+    """WP20 lane 1: safe generic-SAE Turkish description_tr backfill."""
+    ck.section("WP20 safe generic SAE Turkish DTC backfill regression")
+    total = scalar(con, "SELECT COUNT(*) FROM dtcs") or 0
+    non_empty = scalar(
+        con,
+        "SELECT COUNT(*) FROM dtcs "
+        "WHERE length(trim(COALESCE(description_tr, ''))) > 0",
+    ) or 0
+    backfill = scalar(
+        con,
+        "SELECT COUNT(*) FROM dtcs WHERE confidence='generic_sae_tr_backfill'",
+    ) or 0
+    backfill_blank = scalar(
+        con,
+        "SELECT COUNT(*) FROM dtcs WHERE confidence='generic_sae_tr_backfill' "
+        "AND length(trim(COALESCE(description_tr, ''))) = 0",
+    ) or 0
+    backfill_bad_vv = scalar(
+        con,
+        "SELECT COUNT(*) FROM dtcs WHERE confidence='generic_sae_tr_backfill' "
+        "AND vehicle_verified <> 0",
+    ) or 0
+    pct = (non_empty * 100.0 / total) if total else 0.0
+    ck.check(
+        "WP20 dtcs non-empty description_tr >= 62,000 and >= 20% of rows",
+        non_empty >= 62000 and pct >= 20.0,
+        f"rows={non_empty}/{total} ({pct:.2f}%)",
+    )
+    ck.check(
+        "WP20 generic_sae_tr_backfill rows exist and are non-empty + vehicle_verified=0",
+        backfill >= 50000 and backfill_blank == 0 and backfill_bad_vv == 0,
+        f"rows={backfill} blank={backfill_blank} vehicle_verified_nonzero={backfill_bad_vv}",
+    )
+    # Backfilled text must exist verbatim on the matching brand='generic' row.
+    unmatched = scalar(
+        con,
+        """
+        SELECT COUNT(*) FROM dtcs b
+        WHERE b.confidence='generic_sae_tr_backfill'
+          AND NOT EXISTS (
+            SELECT 1 FROM dtcs g
+            WHERE g.brand='generic'
+              AND upper(trim(g.code)) = upper(trim(b.code))
+              AND length(trim(COALESCE(g.description_tr,''))
+              ) > 0
+              AND trim(g.description_tr) = trim(b.description_tr)
+          )
+        """,
+    ) or 0
+    ck.check(
+        "WP20 every backfilled description_tr matches a brand='generic' row",
+        unmatched == 0,
+        f"unmatched={unmatched}",
+    )
+    suz_p1_backfill = scalar(
+        con,
+        "SELECT COUNT(*) FROM dtcs WHERE brand='suzuki' AND code LIKE 'P1%' "
+        "AND confidence='generic_sae_tr_backfill'",
+    ) or 0
+    suz_p1_tr = scalar(
+        con,
+        "SELECT COUNT(*) FROM dtcs WHERE brand='suzuki' AND code LIKE 'P1%' "
+        "AND length(trim(COALESCE(description_tr, ''))) > 0",
+    ) or 0
+    ck.check(
+        "WP20 Suzuki P1xxx rows never receive generic_sae_tr_backfill",
+        suz_p1_backfill == 0 and suz_p1_tr == 1455,
+        f"backfilled={suz_p1_backfill} existing_tr={suz_p1_tr}",
+    )
+    preserved_non_backfill = scalar(
+        con,
+        "SELECT COUNT(*) FROM dtcs "
+        "WHERE confidence <> 'generic_sae_tr_backfill' "
+        "AND length(trim(COALESCE(description_tr, ''))) > 0",
+    ) or 0
+    ck.check(
+        "WP20 pre-existing non-backfill Turkish description_tr preserved (>= 34,365)",
+        preserved_non_backfill >= 34365,
+        f"rows={preserved_non_backfill}",
+    )
+
+
 def _wp19b_source_suffix(suffix: str) -> str:
     safe = suffix.replace("'", "''")
     return f"(source = '{safe}' OR source LIKE '%/{safe}' OR source LIKE '%/{safe}/%')"
@@ -2618,12 +2701,30 @@ def verify_samples(con: sqlite3.Connection, ck: Checker) -> None:
     )
     n_b1000 = scalar(con, "SELECT COUNT(*) FROM dtcs WHERE code='B1000'")
     ck.check("dtcs B1000 present (multi-module/multi-brand)", n_b1000 >= 20, f"rows={n_b1000}")
-    # Fiat EDC16C39 manual (110 DTCs, oem_manual)
-    n_edc = scalar(
+    # Fiat EDC16C39 manual (110 DTCs; WP20 backfill moves matching blank-TR
+    # rows from oem_manual to generic_sae_tr_backfill without losing rows).
+    n_edc_total = scalar(
+        con,
+        "SELECT COUNT(*) FROM dtcs WHERE brand='fiat' AND scope='edc16c39'",
+    )
+    n_edc_oem = scalar(
         con,
         "SELECT COUNT(*) FROM dtcs WHERE brand='fiat' AND scope='edc16c39' AND confidence='oem_manual'",
     )
-    ck.check("Fiat EDC16C39 manual DTCs indexed (110, oem_manual)", n_edc == 110, f"rows={n_edc}")
+    n_edc_backfill = scalar(
+        con,
+        "SELECT COUNT(*) FROM dtcs WHERE brand='fiat' AND scope='edc16c39' "
+        "AND confidence='generic_sae_tr_backfill' "
+        "AND length(trim(COALESCE(description_tr,''))) > 0",
+    )
+    ck.check(
+        "Fiat EDC16C39 manual DTCs indexed (110 total; oem_manual + generic_sae_tr_backfill)",
+        n_edc_total == 110
+        and n_edc_oem > 0
+        and n_edc_backfill > 0
+        and n_edc_oem + n_edc_backfill == n_edc_total,
+        f"total={n_edc_total} oem_manual={n_edc_oem} backfill={n_edc_backfill}",
+    )
     # Fiat PROXI byte 157
     row = con.execute(
         """SELECT feature, values_json, confidence FROM proxi_coding
@@ -3629,6 +3730,7 @@ def main() -> int:
         verify_samples(con, ck)
         verify_wp19_bmw_index(con, ck)
         verify_wp19_tr_dtc(con, ck)
+        verify_wp20_tr_sae_backfill(con, ck)
         verify_wp19b_vag_subbrands(con, ck)
         verify_wp19b_gm_fiat_tofas(con, ck)
         verify_wp19b_ren_ford_nissan(con, ck)

@@ -2695,10 +2695,11 @@ mod tests {
         };
         assert_eq!(stats.confidence.len(), CONFIDENCE_TIERS.len());
         assert_eq!(confidence("unknown"), 0);
-        assert!(confidence("oem_manual") >= 228);
+        assert!(confidence("oem_manual") >= 90);
         assert!(confidence("multi_source_confirmed") >= 986);
-        assert!(confidence("forum_reported") >= 610);
+        assert!(confidence("forum_reported") >= 600);
         assert!(confidence("imported_unverified") >= 201_339);
+        assert!(confidence("generic_sae_tr_backfill") >= 51_000);
 
         let json_text = db.stats_json();
         let parsed = json::parse(&json_text).expect("stats_json must be valid JSON");
@@ -2754,7 +2755,10 @@ mod tests {
         assert!(
             matches!(
                 generic.confidence.as_str(),
-                "imported_unverified" | "auto_glossary_tr" | "multi_source_confirmed"
+                "imported_unverified"
+                    | "auto_glossary_tr"
+                    | "multi_source_confirmed"
+                    | "generic_sae_tr_backfill"
             ),
             "unexpected generic P0100 confidence: {}",
             generic.confidence
@@ -2769,11 +2773,15 @@ mod tests {
         assert!(fiat.iter().all(|r| !r.vehicle_verified));
         let manual = fiat
             .iter()
-            .find(|r| r.confidence == "oem_manual")
+            .find(|r| r.source.contains("fiat_ducato_edc16c39_manual.json"))
             .expect("Fiat EDC16C39 manual P0100");
-        assert!(manual.source.contains("fiat_ducato_edc16c39_manual.json"));
+        assert_eq!(manual.confidence, "generic_sae_tr_backfill");
         assert_eq!(manual.title, None);
         assert_eq!(manual.description.as_deref(), Some("Air flow meter"));
+        assert!(manual
+            .description_tr
+            .as_deref()
+            .is_some_and(|tr| !tr.trim().is_empty()));
 
         let b1000 = db.lookup_dtc("B1000", None).expect("B1000 lookup");
         assert!(!b1000.is_empty());
@@ -2782,11 +2790,15 @@ mod tests {
             .iter()
             .find(|r| r.brand == "bmw")
             .expect("BMW B1000 row");
-        assert_eq!(bmw.confidence, "forum_reported");
+        assert_eq!(bmw.confidence, "generic_sae_tr_backfill");
         assert_eq!(
             bmw.title.as_deref(),
             Some("Airbag ECU malfunction (SRS module internal failure)")
         );
+        assert!(bmw
+            .description_tr
+            .as_deref()
+            .is_some_and(|tr| !tr.trim().is_empty()));
         assert!(bmw.source.contains("bmw_diag_dim01_dtcs.md"));
         let b1000_generic = b1000
             .iter()
