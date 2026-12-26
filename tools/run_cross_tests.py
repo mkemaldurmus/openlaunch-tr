@@ -2127,6 +2127,33 @@ exit 0
         )
 
 
+def suite_slcan(td: Path) -> None:
+    del td
+    suite = "SLCAN"
+    script = TOOLS / "cross_suites" / "slcan_suite.py"
+    if not script.is_file():
+        skip(suite, "suite", f"missing {script}")
+        return
+    try:
+        spec = importlib.util.spec_from_file_location("openlaunch_slcan_suite", script)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"cannot load {script}")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        results = mod.run_checks(ROOT)
+    except Exception as exc:  # noqa: BLE001
+        record(suite, "suite-error", False, repr(exc))
+        return
+    for result in results:
+        name = str(result.get("name", "check"))
+        detail = str(result.get("detail", ""))
+        status = result.get("status")
+        if status == "SKIP":
+            skip(suite, name, detail)
+        else:
+            record(suite, name, status == "PASS", detail)
+
+
 def suite_realtrace_corpus(td: Path) -> None:
     del td
     suite = "RealTrace-Corpus"
@@ -2258,6 +2285,11 @@ SUITES: dict[str, dict[str, Any]] = {
         "binaries": (),
         "run": lambda td, _launcher: suite_j2534_mock(td),
     },
+    "slcan": {
+        "description": "SLCAN Lawicel PTY cross-tests via tools/cross_suites/slcan_suite.py (ELM327-emulator -c)",
+        "binaries": ("cli",),
+        "run": lambda td, _launcher: suite_slcan(td),
+    },
 }
 
 SUITE_ORDER = [
@@ -2272,6 +2304,7 @@ SUITE_ORDER = [
     "real-write-gate",
     "realtrace-corpus",
     "j2534-mock",
+    "slcan",
 ]
 
 

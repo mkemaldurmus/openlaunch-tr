@@ -45,7 +45,7 @@ fn version_string() -> String {
     format!("openlaunch-cli {}", env!("CARGO_PKG_VERSION"))
 }
 
-const USAGE: &str = "usage: openlaunch-cli <command> [args] [--mode sim|real] [--allow-clear-dtc] [--allow-write] [--elm addr | --can iface | --kline port]\n\
+const USAGE: &str = "usage: openlaunch-cli <command> [args] [--mode sim|real] [--allow-clear-dtc] [--allow-write] [--elm addr | --can iface | --slcan port | --kline port]\n\
 commands:\n\
   brands\n\
   status                                             read-only env/data/db/ports self-check JSON (alias: selfcheck)\n\
@@ -133,6 +133,8 @@ flags:\n\
   --ecu-index <n>        select brand-pack ECU by decimal index (wins over --ecu and positional)\n\
   --bus hs|ms|auto       select HS-CAN (default), Ford MS-CAN, or auto dual-bus health scan (ELM only)\n\
   --can <iface>          Linux SocketCAN raw transport (e.g. can0 or virtual vcan0)\n\
+  --slcan <port>         Lawicel/SLCAN ASCII CAN over serial (CANable/USBtin/CANTact; 500 kbit/s; Windows COM or Linux/macOS device/PTY)\n\
+  --keepalive            silent UDS TesterPresent (0x3E 0x80) after >=2000 ms idle in extended session\n\
   --doip host:port       ISO 13400 DoIP over TCP (e.g. openlaunch-doip-sim)\n\
   --j2534 <dll>          SAE J2534 Pass-Thru DLL over CAN (Windows only)\n\
   --fd                   CAN FD ISO-TP framing (SocketCAN FD interfaces)\n\
@@ -211,6 +213,7 @@ struct Parsed {
     mode: SafetyMode,
     elm: Option<String>,
     can: Option<String>,
+    slcan: Option<String>,
     doip: Option<String>,
     j2534: Option<String>,
     fd: bool,
@@ -244,6 +247,7 @@ struct Parsed {
     ecu_name: Option<String>,
     ecu_index_flag: Option<usize>,
     kline: Option<String>,
+    keepalive: bool,
     args: Vec<String>,
 }
 
@@ -277,6 +281,7 @@ fn parse_args() -> Result<Parsed> {
     let mut allow_write = false;
     let mut elm = None;
     let mut can = None;
+    let mut slcan = None;
     let mut doip = None;
     let mut j2534 = None;
     let mut fd = false;
@@ -311,6 +316,7 @@ fn parse_args() -> Result<Parsed> {
     let mut ecu_name: Option<String> = None;
     let mut ecu_index_flag: Option<usize> = None;
     let mut kline: Option<String> = None;
+    let mut keepalive = false;
     let mut args = Vec::new();
     let mut it = std::env::args().skip(1).peekable();
     while let Some(a) = it.next() {
@@ -374,6 +380,14 @@ fn parse_args() -> Result<Parsed> {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --doip".into()))?;
                 doip = Some(v);
             }
+            "--slcan" => {
+                let v = it.next().ok_or_else(|| Error::Protocol("missing value for --slcan".into()))?;
+                if v.trim().is_empty() {
+                    return Err(Error::Protocol("missing value for --slcan".into()));
+                }
+                slcan = Some(v);
+            }
+            "--keepalive" => keepalive = true,
             "--fd" => fd = true,
             "--iso9141" => iso9141 = true,
             "--watch-pending" => watch_pending = true,
@@ -520,6 +534,7 @@ fn parse_args() -> Result<Parsed> {
     let transports = [
         elm.is_some(),
         can.is_some(),
+        slcan.is_some(),
         doip.is_some(),
         j2534.is_some(),
         kline.is_some(),
@@ -529,7 +544,7 @@ fn parse_args() -> Result<Parsed> {
     .count();
     if transports > 1 {
         return Err(Error::Protocol(
-            "use only one transport: --elm, --can, --doip, --j2534 or --kline".into(),
+            "use only one transport: --elm, --can, --slcan, --doip, --j2534 or --kline".into(),
         ));
     }
     if kline.is_some() && iso9141 {
@@ -555,7 +570,7 @@ fn parse_args() -> Result<Parsed> {
     } else {
         SafetyMode::Simulation
     };
-    Ok(Parsed { mode, elm, can, doip, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, backup_dir, unified_db, session_dir, no_session_log, web_token: None, report_dir: "reports".to_string(), request_id, response_id, ecu_name, ecu_index_flag, kline, args })
+    Ok(Parsed { mode, elm, can, slcan, doip, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, backup_dir, unified_db, session_dir, no_session_log, web_token: None, report_dir: "reports".to_string(), request_id, response_id, ecu_name, ecu_index_flag, kline, keepalive, args })
 }
 
 /// Brand simulator bridged onto foreign CAN request/response ids.
@@ -669,6 +684,7 @@ enum CliTransport {
     Sim(MockTransport),
     SimMapped(Box<MappedSimTransport>),
     Elm(Elm327Transport<Elm327Stream>),
+    Slcan(openlaunch_core::slcan::SlcanTransport),
     #[cfg(target_os = "linux")]
     Can(SocketCanTransport),
     Doip(DoipTransport),
@@ -676,6 +692,7 @@ enum CliTransport {
     J2534(openlaunch_core::j2534::J2534Transport<openlaunch_core::j2534::WinJ2534>),
     Imported(Box<openlaunch_core::ddt4all_ecu::ImportedTransport>),
     Logged(Box<LoggingTransport<CliTransport>>),
+    Keepalive(Box<openlaunch_core::keepalive::KeepaliveTransport<CliTransport>>),
 }
 
 impl Transport for CliTransport {
@@ -684,11 +701,13 @@ impl Transport for CliTransport {
             CliTransport::Sim(t) => t.send(frame),
             CliTransport::SimMapped(t) => t.send(frame),
             CliTransport::Elm(t) => t.send(frame),
+            CliTransport::Slcan(t) => t.send(frame),
             #[cfg(target_os = "linux")]
             CliTransport::Can(t) => t.send(frame),
             CliTransport::Doip(t) => t.send(frame),
             CliTransport::Imported(t) => t.send(frame),
             CliTransport::Logged(t) => t.send(frame),
+            CliTransport::Keepalive(t) => t.send(frame),
             #[cfg(windows)]
             CliTransport::J2534(t) => t.send(frame),
         }
@@ -699,11 +718,13 @@ impl Transport for CliTransport {
             CliTransport::Sim(t) => t.recv(),
             CliTransport::SimMapped(t) => t.recv(),
             CliTransport::Elm(t) => t.recv(),
+            CliTransport::Slcan(t) => t.recv(),
             #[cfg(target_os = "linux")]
             CliTransport::Can(t) => t.recv(),
             CliTransport::Doip(t) => t.recv(),
             CliTransport::Imported(t) => t.recv(),
             CliTransport::Logged(t) => t.recv(),
+            CliTransport::Keepalive(t) => t.recv(),
             #[cfg(windows)]
             CliTransport::J2534(t) => t.recv(),
         }
@@ -716,6 +737,7 @@ impl CliTransport {
         match self {
             CliTransport::Elm(t) => t.set_can_bus(bus),
             CliTransport::Logged(t) => t.inner_mut().set_can_bus(bus),
+            CliTransport::Keepalive(t) => t.inner_mut().set_can_bus(bus),
             _ => Err(Error::Protocol(
                 "--bus auto requires an --elm transport".into(),
             )),
@@ -725,6 +747,7 @@ impl CliTransport {
     fn session_log_paths(&self) -> Option<SessionLogPaths> {
         match self {
             CliTransport::Logged(t) => Some(t.paths()),
+            CliTransport::Keepalive(t) => t.inner().session_log_paths(),
             _ => None,
         }
     }
@@ -735,6 +758,7 @@ impl AutoTransport for CliTransport {
         match self {
             CliTransport::Elm(t) => t.prepare_auto_phase(phase),
             CliTransport::Logged(t) => t.prepare_auto_phase(phase),
+            CliTransport::Keepalive(t) => t.inner_mut().prepare_auto_phase(phase),
             CliTransport::Sim(_) | CliTransport::SimMapped(_) => Ok(()),
             // SocketCAN/DoIP/J2534/Imported: fixed link; the probes try
             // the phase ids directly.
@@ -746,6 +770,7 @@ impl AutoTransport for CliTransport {
         match self {
             CliTransport::Elm(t) => t.probe_kline_vin(),
             CliTransport::Logged(t) => t.probe_kline_vin(),
+            CliTransport::Keepalive(t) => t.inner_mut().probe_kline_vin(),
             _ => Err(Error::Protocol(
                 "K-Line VIN probe requires an --elm transport".into(),
             )),
@@ -1007,6 +1032,7 @@ fn imported_overrides(parsed: &Parsed) -> IdOverrides {
 fn has_explicit_transport(parsed: &Parsed) -> bool {
     parsed.elm.is_some()
         || parsed.can.is_some()
+        || parsed.slcan.is_some()
         || parsed.doip.is_some()
         || parsed.j2534.is_some()
         || parsed.kline.is_some()
@@ -1015,6 +1041,14 @@ fn has_explicit_transport(parsed: &Parsed) -> bool {
 /// Open the transport and, in Simulation only, bridge the deterministic
 /// brand simulator onto foreign ids when no explicit transport or imported
 /// transport covers them.
+fn is_sim_transport(transport: &CliTransport) -> bool {
+    match transport {
+        CliTransport::Sim(_) => true,
+        CliTransport::Keepalive(t) => is_sim_transport(t.inner()),
+        _ => false,
+    }
+}
+
 fn open_transport_with_ids(
     parsed: &Parsed,
     brand: &'static BrandProfile,
@@ -1023,7 +1057,7 @@ fn open_transport_with_ids(
     let transport = open_transport(parsed, brand)?;
     if parsed.mode == SafetyMode::Simulation
         && !has_explicit_transport(parsed)
-        && matches!(&transport, CliTransport::Sim(_))
+        && is_sim_transport(&transport)
     {
         let matching = brand.ecus.iter().find(|ecu| ecu.request_id == ids.request_id);
         let covered = matching.is_some_and(|ecu| {
@@ -1066,6 +1100,12 @@ fn open_raw_transport(parsed: &Parsed, brand: &'static BrandProfile) -> Result<C
     }
     if let Some(addr) = &parsed.doip {
         return Ok(CliTransport::Doip(DoipTransport::connect(addr, brand)?));
+    }
+    if let Some(port) = &parsed.slcan {
+        return Ok(CliTransport::Slcan(openlaunch_core::slcan::SlcanTransport::open(
+            port,
+            parsed.baud,
+        )?));
     }
     if let Some(iface) = &parsed.can {
         #[cfg(target_os = "linux")]
@@ -1137,6 +1177,9 @@ fn session_iface_label(parsed: &Parsed) -> String {
     if let Some(addr) = &parsed.elm {
         return addr.clone();
     }
+    if let Some(port) = &parsed.slcan {
+        return format!("slcan:{port}");
+    }
     if let Some(addr) = &parsed.doip {
         return format!("doip:{addr}");
     }
@@ -1161,7 +1204,13 @@ fn wrap_session_log(parsed: &Parsed, transport: CliTransport) -> Result<CliTrans
 
 fn open_transport(parsed: &Parsed, brand: &'static BrandProfile) -> Result<CliTransport> {
     let transport = open_raw_transport(parsed, brand)?;
-    wrap_session_log(parsed, transport)
+    let transport = wrap_session_log(parsed, transport)?;
+    if parsed.keepalive {
+        return Ok(CliTransport::Keepalive(Box::new(
+            openlaunch_core::keepalive::KeepaliveTransport::new(transport, parsed.mode),
+        )));
+    }
+    Ok(transport)
 }
 
 fn brand(id: Option<&String>) -> Result<&'static BrandProfile> {
@@ -12137,6 +12186,7 @@ mod tests {
             mode,
             elm: None,
             can: None,
+            slcan: None,
             doip: None,
             j2534: None,
             fd: false,
@@ -12170,6 +12220,7 @@ mod tests {
             ecu_name: None,
             ecu_index_flag: None,
             kline: None,
+            keepalive: false,
             args: Vec::new(),
         }
     }
@@ -17496,6 +17547,23 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
             matches!(err, Error::Protocol(ref msg) if msg.contains("--kline") && msg.contains("--iso9141")),
             "{err:?}"
         );
+    }
+
+    #[test]
+    fn wp18_slcan_flag_reports_missing_port_and_keepalive_wraps_sim_transport() {
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.slcan = Some("/nonexistent-openlaunch-slcan-port".into());
+        parsed.args = vec!["read-vin".into(), "renault".into(), "0".into()];
+        let err = run(&parsed).unwrap_err();
+        assert!(matches!(err, Error::Io(_)), "{err:?}");
+        assert!(err.to_string().contains("nonexistent-openlaunch-slcan-port"), "{err}");
+
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.keepalive = true;
+        parsed.args = vec!["obd-status".into(), "renault".into()];
+        let out = run(&parsed).unwrap();
+        assert!(out.contains("\"command\":\"obd-status\""), "{out}");
+        assert!(out.contains("\"vehicle_verified\":false") || out.contains("\"mode\":\"sim\""), "{out}");
     }
 
 }

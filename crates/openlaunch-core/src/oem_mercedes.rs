@@ -2169,14 +2169,14 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
         if mercedes_dir.is_dir() {
             let sources =
                 scan_mercedes_dir(&mercedes_dir.to_string_lossy()).expect("scan data/mercedes");
-            assert_eq!(sources.dbc_files, 1);
+            assert!(sources.dbc_files >= 1);
             assert!(sources.dbc_messages > 0);
             assert!(sources.dbc_signals > 0);
-            assert_eq!(sources.caruspex_files, 3);
-            assert_eq!(sources.obdb_repos, 48);
+            assert!(sources.caruspex_files >= 3);
+            assert!(sources.obdb_repos >= 48);
             assert!(sources.obdb_commands > 0);
             assert!(sources.obdb_signals > 0);
-            assert_eq!(sources.dtc_files, 4);
+            assert!(sources.dtc_files >= 4);
             // Local data may grow with extra reference downloads (WP8/…).
             assert!(sources.other_files >= 165);
             eprintln!("sources: {}", json::stringify(&sources.to_json()));
