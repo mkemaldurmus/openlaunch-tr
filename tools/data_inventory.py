@@ -49,6 +49,7 @@ from __future__ import annotations
 import argparse
 import codecs
 import concurrent.futures
+import contextlib
 import csv
 import io
 import json
@@ -67,6 +68,17 @@ from pathlib import Path
 SCHEMA = "openlaunch.data_inventory.v1"
 REPORT_ROOT_DEFAULT = "docs/DATA_INVENTORY_REPORT.md"
 DATA_ROOT_DEFAULT = "data"
+TAGS_SCHEMA = "openlaunch.data_tags.v1"
+DATA_TAG_NAMES = (
+    "INTEGRATED",
+    "UNLINKED_DATA",
+    "EXTERNAL_TOOL",
+    "NO_USABLE_DATA",
+)
+AUTO_TAG = "UNLINKED_DATA"
+AUTO_TAG_REASON = "Untagged new dataset (auto)"
+MISSING_TAGS_REASON = "tags file missing/invalid"
+AUTO_TAG_DATE = "2026-12-26"
 
 # Keep large CSV fields from tripping the csv module's 128 KiB default limit.
 try:
@@ -897,6 +909,226 @@ def dataset_of(rel: str) -> str:
     return "(root)"
 
 
+def default_tags_path() -> Path:
+    return Path(__file__).resolve().parent / "data_tags.json"
+
+
+def discover_dataset_dirs(root: str) -> set:
+    """Return dataset keys implied by the existing directory layout.
+
+    Mirrors ``dataset_of``: depth-2 folders are dataset keys, a top-level
+    folder is a key only when it holds files directly (or is a leaf folder),
+    and ``(root)`` exists when files sit directly under ``root``.  This lets
+    the tag ledger cover empty/new dataset folders too; ledger file counts
+    themselves stay derived only from scanned files.
+    """
+    real_root = os.path.realpath(root)
+    keys = set()
+    try:
+        top_entries = sorted(os.scandir(real_root), key=lambda e: e.name)
+    except OSError:
+        return keys
+    has_root_files = False
+    for top in top_entries:
+        try:
+            if not top.is_dir(follow_symlinks=False):
+                if top.is_file(follow_symlinks=False) or top.is_symlink():
+                    has_root_files = True
+                continue
+        except OSError:
+            continue
+        has_subdirs = False
+        has_direct_files = False
+        try:
+            children = sorted(os.scandir(top.path), key=lambda e: e.name)
+        except OSError:
+            children = []
+        for child in children:
+            try:
+                if child.is_dir(follow_symlinks=False):
+                    has_subdirs = True
+                    keys.add(f"{top.name}/{child.name}")
+                elif child.is_file(follow_symlinks=False) or child.is_symlink():
+                    has_direct_files = True
+            except OSError:
+                continue
+        if has_direct_files or not has_subdirs:
+            keys.add(top.name)
+    if has_root_files:
+        keys.add("(root)")
+    return keys
+
+
+def _tag_entry_error(entry) -> str | None:
+    if not isinstance(entry, dict):
+        return "entry must be a JSON object"
+    tag = entry.get("tag")
+    if tag not in DATA_TAG_NAMES:
+        return f"invalid tag {tag!r}"
+    reason = entry.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        return "reason must be a non-empty string"
+    date = entry.get("date")
+    if not isinstance(date, str) or not date.strip():
+        return "date must be a non-empty string"
+    records = entry.get("records")
+    if isinstance(records, bool) or not isinstance(records, int) or records < 0:
+        return "records must be a non-negative integer"
+    if "updated_by" in entry and not isinstance(entry["updated_by"], str):
+        return "updated_by must be a string when present"
+    return None
+
+
+def load_data_tags(tags_path=None):
+    """Load ``tools/data_tags.json`` without ever raising on bad input.
+
+    Returns ``(valid_entries, status)``.  A missing/unreadable/malformed file
+    yields an empty entry map with ``status["state"]`` in
+    ``{"missing", "invalid"}``; ``build_processing_tags`` then auto-tags every
+    dataset ``UNLINKED_DATA`` with reason ``tags file missing/invalid``.
+    Individual malformed entries are skipped and reported in
+    ``status["invalid_entries"]``; their datasets fall back to the normal
+    auto-tag rule.
+    """
+    if tags_path is None:
+        read_path = default_tags_path()
+        display_path = "tools/data_tags.json"
+    else:
+        read_path = Path(tags_path)
+        display_path = str(tags_path)
+    status = {
+        "path": display_path,
+        "state": "ok",
+        "error": None,
+        "schema": None,
+        "generated": None,
+        "entry_count": 0,
+        "valid_entries": 0,
+        "invalid_entries": [],
+    }
+    try:
+        raw_text = read_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        status["state"] = "missing"
+        status["error"] = f"tags file not found: {display_path}"
+        return {}, status
+    except OSError as exc:
+        status["state"] = "invalid"
+        status["error"] = f"cannot read tags file: {_short_err(exc)}"
+        return {}, status
+    try:
+        raw = json.loads(raw_text)
+    except (json.JSONDecodeError, ValueError, RecursionError) as exc:
+        status["state"] = "invalid"
+        status["error"] = f"invalid JSON: {_short_err(exc)}"
+        return {}, status
+    if not isinstance(raw, dict):
+        status["state"] = "invalid"
+        status["error"] = "root must be a JSON object"
+        return {}, status
+    schema = raw.get("schema")
+    if schema != TAGS_SCHEMA:
+        status["state"] = "invalid"
+        status["error"] = f"expected schema {TAGS_SCHEMA!r}, got {schema!r}"
+        return {}, status
+    tags_raw = raw.get("tags")
+    if not isinstance(tags_raw, dict):
+        status["state"] = "invalid"
+        status["error"] = "missing 'tags' object"
+        return {}, status
+    status["schema"] = schema
+    if isinstance(raw.get("generated"), str):
+        status["generated"] = raw["generated"]
+    entries = {}
+    invalid = []
+    for ds in sorted(tags_raw):
+        entry = tags_raw[ds]
+        if not isinstance(ds, str) or not ds.strip():
+            invalid.append({"dataset": str(ds), "error": "dataset key must be a non-empty string"})
+            continue
+        err = _tag_entry_error(entry)
+        if err:
+            invalid.append({"dataset": ds, "error": err})
+            continue
+        clean = {
+            "tag": entry["tag"],
+            "reason": entry["reason"].strip(),
+            "date": entry["date"].strip(),
+            "records": int(entry["records"]),
+        }
+        if isinstance(entry.get("updated_by"), str) and entry["updated_by"].strip():
+            clean["updated_by"] = entry["updated_by"].strip()
+        entries[ds] = clean
+    status["entry_count"] = len(tags_raw)
+    status["valid_entries"] = len(entries)
+    status["invalid_entries"] = invalid
+    return entries, status
+
+
+def build_processing_tags(dataset_keys, ledger_datasets, tags_entries, tags_status) -> dict:
+    counts = {tag: 0 for tag in DATA_TAG_NAMES}
+    files_by_tag = {tag: 0 for tag in DATA_TAG_NAMES}
+    datasets_out = {}
+    file_missing = tags_status.get("state") != "ok"
+    for ds in sorted(dataset_keys):
+        scanned = ledger_datasets.get(ds) or {}
+        files = int(scanned.get("files", 0))
+        raw = tags_entries.get(ds)
+        if raw is None:
+            auto = True
+            new_dataset = tags_status.get("state") == "ok"
+            tag = AUTO_TAG
+            reason = MISSING_TAGS_REASON if file_missing else AUTO_TAG_REASON
+            date = AUTO_TAG_DATE
+            records = files
+            source = "tags_file_missing_invalid" if file_missing else "auto_untagged"
+        else:
+            auto = False
+            new_dataset = False
+            tag = raw["tag"]
+            reason = raw["reason"]
+            date = raw["date"]
+            records = int(raw["records"])
+            source = "tags_file"
+        counts[tag] += 1
+        files_by_tag[tag] += files
+        entry = {
+            "dataset": ds,
+            "tag": tag,
+            "effective_tag": tag,
+            "auto_tagged": auto,
+            "new_dataset": bool(auto and new_dataset),
+            "reason": reason,
+            "date": date,
+            "records": records,
+            "files": files,
+            "bytes": int(scanned.get("bytes", 0)),
+            "source": source,
+        }
+        if raw is not None and raw.get("updated_by"):
+            entry["updated_by"] = raw["updated_by"]
+        datasets_out[ds] = entry
+    queue = [
+        entry for entry in datasets_out.values()
+        if entry["effective_tag"] == AUTO_TAG
+    ]
+    return {
+        "schema": TAGS_SCHEMA,
+        "tags_file": tags_status.get("path"),
+        "tags_state": tags_status.get("state"),
+        "tags_error": tags_status.get("error"),
+        "generated": tags_status.get("generated") or AUTO_TAG_DATE,
+        "allowed_tags": list(DATA_TAG_NAMES),
+        "dataset_count": len(datasets_out),
+        "auto_tagged_count": sum(1 for e in datasets_out.values() if e["auto_tagged"]),
+        "counts": counts,
+        "files_by_tag": files_by_tag,
+        "invalid_entries": tags_status.get("invalid_entries", []),
+        "datasets": datasets_out,
+        "unlinked_queue": queue,
+    }
+
+
 def assign_ledger_label(rel, cat, ext, parse_error, archive_error, consumer, is_fixture):
     """Return exactly one ledger status label for a scanned file entry."""
     if parse_error or archive_error:
@@ -1595,7 +1827,7 @@ def scan_tree(root: str):
 # inventory driver
 # ---------------------------------------------------------------------------
 
-def run_inventory(root: str, jobs: int = 0) -> dict:
+def run_inventory(root: str, jobs: int = 0, tags_path=None) -> dict:
     started = time.time()
     if jobs <= 0:
         jobs = min(8, os.cpu_count() or 1)
@@ -1773,6 +2005,16 @@ def run_inventory(root: str, jobs: int = 0) -> dict:
         },
     }
 
+    tags_entries, tags_status = load_data_tags(tags_path)
+    dataset_keys = set(ledger_datasets) | discover_dataset_dirs(root)
+    processing_tags = build_processing_tags(
+        dataset_keys, ledger_datasets, tags_entries, tags_status
+    )
+    for ds, tag_entry in processing_tags["datasets"].items():
+        if ds in ledger_datasets:
+            ledger_datasets[ds]["effective_tag"] = tag_entry["effective_tag"]
+            ledger_datasets[ds]["auto_tagged"] = tag_entry["auto_tagged"]
+
     inventory = {
         "schema": SCHEMA,
         "root": root,
@@ -1820,6 +2062,7 @@ def run_inventory(root: str, jobs: int = 0) -> dict:
             if label in acc["focus"]
         },
         "ledger": ledger,
+        "processing_tags": processing_tags,
     }
     return inventory
 
@@ -1856,6 +2099,47 @@ def _group_pattern(group: dict) -> str:
     return f"`data/**/{suffix}`"
 
 
+def render_unlinked_queue_lines(inv: dict, include_heading: bool = True,
+                                include_counts: bool = False) -> list:
+    pt = inv.get("processing_tags") or {}
+    queue = pt.get("unlinked_queue") or []
+    lines = []
+    if include_heading:
+        lines.append("## İşlenmemiş Veri Kuyruğu (`UNLINKED_DATA`)")
+        lines.append("")
+    if include_counts:
+        counts = pt.get("counts") or {}
+        parts = ", ".join(
+            f"`{tag}` {_fmt_int(counts.get(tag, 0))}" for tag in DATA_TAG_NAMES
+        )
+        lines.append(
+            f"Processing tags across **{_fmt_int(pt.get('dataset_count', 0))}** dataset(s): "
+            f"{parts}; auto-tagged **{_fmt_int(pt.get('auto_tagged_count', 0))}** "
+            f"(tags file `{_md_escape(pt.get('tags_file') or '')}`, "
+            f"state `{_md_escape(pt.get('tags_state') or '')}`)."
+        )
+        lines.append("")
+    if not queue:
+        lines.append("_Yok_ — `UNLINKED_DATA` kuyruğunda veri seti yok.")
+        lines.append("")
+        return lines
+    lines.append("| Dataset | Reason | Records | Date | Auto/New |")
+    lines.append("| :--- | :--- | ---: | :--- | :---: |")
+    for entry in queue:
+        if entry.get("auto_tagged"):
+            marker = "auto/new" if entry.get("new_dataset") else "auto"
+        else:
+            marker = "-"
+        lines.append(
+            f"| `{_md_escape(entry.get('dataset', ''))}` | "
+            f"{_md_escape(entry.get('reason', ''))} | "
+            f"{_fmt_int(entry.get('records', 0))} | "
+            f"{_md_escape(entry.get('date', ''))} | {marker} |"
+        )
+    lines.append("")
+    return lines
+
+
 def render_report(inv: dict) -> str:
     t = inv["totals"]
     diag = inv["diagnostics"]
@@ -1873,6 +2157,7 @@ def render_report(inv: dict) -> str:
     lines.append(f"- Elapsed: **{inv['elapsed_seconds']} s** with {inv['workers']} worker(s)")
     lines.append(f"- Schema: `{inv['schema']}`")
     lines.append("")
+    lines.extend(render_unlinked_queue_lines(inv, include_heading=True, include_counts=True))
     lines.append("## Headline counts")
     lines.append("")
     lines.append("| Metric | Count |")
@@ -2392,7 +2677,41 @@ def run_selftest() -> int:
         os.symlink("codes.txt", root / "staged" / "codes-link.txt")
         os.symlink("..", root / "staged" / "loop-dir")
 
-        inv = run_inventory(str(root), jobs=1)
+        files_for_tags, _, _ = scan_tree(str(root))
+        fixture_file_counts = Counter(dataset_of(item[1]) for item in files_for_tags)
+        fixture_keys = sorted(set(fixture_file_counts) | discover_dataset_dirs(str(root)))
+        untagged_key = "bmw/ecu-json"
+        assert untagged_key in fixture_keys, fixture_keys
+        fixture_tags = {
+            "schema": TAGS_SCHEMA,
+            "generated": "2026-12-26",
+            "tags": {},
+        }
+        fixture_assignment = {
+            "automotive9": ("INTEGRATED", "selftest: wired automotive9"),
+            "bmw/dtc": ("INTEGRATED", "selftest: wired bmw dtc"),
+            "staged": ("INTEGRATED", "selftest: wired staged data"),
+            "staged/.git": ("EXTERNAL_TOOL", "selftest: git reference metadata"),
+            "test_tools/.venv": ("NO_USABLE_DATA", "selftest: venv duplicate"),
+            "test_tools/fixtures": ("NO_USABLE_DATA", "selftest: broken fixture files"),
+        }
+        for key in fixture_keys:
+            if key == untagged_key:
+                continue
+            tag, reason = fixture_assignment.get(
+                key, ("INTEGRATED", f"selftest: fixture {key}")
+            )
+            fixture_tags["tags"][key] = {
+                "tag": tag,
+                "reason": reason,
+                "date": "2026-12-26",
+                "records": fixture_file_counts.get(key, 0),
+            }
+        assert untagged_key not in fixture_tags["tags"]
+        tags_path = Path(tmp) / "data_tags.json"
+        tags_path.write_text(json.dumps(fixture_tags, indent=2) + "\n", encoding="utf-8")
+
+        inv = run_inventory(str(root), jobs=1, tags_path=str(tags_path))
         t = inv["totals"]
         assert t["skipped"] == 0, t
         assert t["files"] == t["read_files"], t
@@ -2451,8 +2770,33 @@ def run_selftest() -> int:
         assert ledger["labels"]["linked"]["files"] >= 4, ledger["labels"]
         assert ledger["labels"]["deferred"]["files"] >= 1, ledger["labels"]
         assert any(g["label"] == "quarantined" for g in ledger["groups"])
+        # Dataset processing tags: explicit entries applied, untagged key auto UNLINKED_DATA.
+        pt = inv["processing_tags"]
+        assert pt["tags_state"] == "ok", pt
+        assert pt["dataset_count"] == len(fixture_keys), (pt["dataset_count"], len(fixture_keys))
+        assert set(pt["counts"]) == set(DATA_TAG_NAMES), pt["counts"]
+        assert sum(pt["counts"].values()) == len(fixture_keys), pt["counts"]
+        for tag_name in DATA_TAG_NAMES:
+            assert pt["counts"][tag_name] >= 1, (tag_name, pt["counts"])
+        assert pt["datasets"]["automotive9"]["effective_tag"] == "INTEGRATED"
+        assert pt["datasets"]["automotive9"]["auto_tagged"] is False
+        assert pt["datasets"]["staged/.git"]["effective_tag"] == "EXTERNAL_TOOL"
+        assert pt["datasets"]["test_tools/.venv"]["effective_tag"] == "NO_USABLE_DATA"
+        auto = pt["datasets"][untagged_key]
+        assert auto["effective_tag"] == "UNLINKED_DATA", auto
+        assert auto["tag"] == "UNLINKED_DATA", auto
+        assert auto["auto_tagged"] is True, auto
+        assert auto["new_dataset"] is True, auto
+        assert auto["reason"] == AUTO_TAG_REASON, auto
+        assert auto["date"] == AUTO_TAG_DATE, auto
+        assert auto["records"] == fixture_file_counts[untagged_key], auto
+        assert ledger["datasets"][untagged_key]["effective_tag"] == "UNLINKED_DATA"
+        assert ledger["datasets"][untagged_key]["auto_tagged"] is True
+        assert len(pt["unlinked_queue"]) == 1, pt["unlinked_queue"]
+        assert pt["unlinked_queue"][0]["dataset"] == untagged_key
+        assert sum(e["files"] for e in ledger["labels"].values()) == t["files"]
         # Determinism: second run matches excluding volatile timing/workers.
-        inv2 = run_inventory(str(root), jobs=1)
+        inv2 = run_inventory(str(root), jobs=1, tags_path=str(tags_path))
         a = {k: v for k, v in inv.items() if k not in ("elapsed_seconds",)}
         b = {k: v for k, v in inv2.items() if k not in ("elapsed_seconds",)}
         assert a == b, "inventory output was not deterministic"
@@ -2462,7 +2806,7 @@ def run_selftest() -> int:
         unreadable.write_text("secret", encoding="utf-8")
         os.chmod(unreadable, 0)
         try:
-            inv3 = run_inventory(str(root), jobs=1)
+            inv3 = run_inventory(str(root), jobs=1, tags_path=str(tags_path))
             if os.geteuid() != 0:
                 assert inv3["totals"]["skipped"] == 1, inv3["totals"]
                 assert inv3["totals"]["read_files"] == inv3["totals"]["files"] - 1
@@ -2522,7 +2866,8 @@ def run_selftest() -> int:
         assert not is_dtc_candidate("global/automotive9-dtc-codes/BMW.json")
         assert is_non_runtime_reference("global/lucasveneno-dtc/data/raw/batches/x.json")
 
-        # Report renderer smoke.
+        # Report renderer smoke + top UNLINKED_DATA queue section.
+        heading = "## İşlenmemiş Veri Kuyruğu (`UNLINKED_DATA`)"
         report = render_report(inv)
         assert "vehicle_verified: false" in report
         assert "Parse errors" in report
@@ -2530,6 +2875,88 @@ def run_selftest() -> int:
         assert "Complete per-dataset label ledger" in report
         assert "unaccounted **0**" in report
         assert "`quarantined`" in report and "`deferred`" in report
+        assert heading in report
+        assert report.index(heading) < report.index("## Headline counts")
+        assert untagged_key in report
+        assert AUTO_TAG_REASON in report
+        assert "auto/new" in report
+        for tag_name in DATA_TAG_NAMES:
+            assert f"`{tag_name}`" in report, tag_name
+
+        # --unlinked-only prints only the queue table and exits 0 (no report write).
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = main([
+                "--root", str(root), "--tags", str(tags_path),
+                "--unlinked-only", "--jobs", "1",
+            ])
+        out = buf.getvalue()
+        assert rc == 0, (rc, out)
+        assert heading in out, out
+        assert untagged_key in out, out
+        assert AUTO_TAG_REASON in out, out
+        assert "auto/new" in out, out
+        assert "Headline counts" not in out, out
+        assert "data_inventory: files=" not in out, out
+
+        # --strict invariants are unchanged by dataset processing tags.
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = main([
+                "--root", str(root), "--tags", str(tags_path),
+                "--strict", "--no-report", "--jobs", "1",
+            ])
+        assert rc == 0, buf.getvalue()
+        assert "data_inventory --strict OK" in buf.getvalue()
+
+        # Empty queue renders the explicit empty note.
+        full_tags = json.loads(tags_path.read_text(encoding="utf-8"))
+        full_tags["tags"][untagged_key] = {
+            "tag": "NO_USABLE_DATA",
+            "reason": "selftest: explicitly tagged",
+            "date": "2026-12-26",
+            "records": fixture_file_counts[untagged_key],
+        }
+        all_tags_path = Path(tmp) / "data_tags_all.json"
+        all_tags_path.write_text(json.dumps(full_tags, indent=2) + "\n", encoding="utf-8")
+        inv_full = run_inventory(str(root), jobs=1, tags_path=str(all_tags_path))
+        assert inv_full["processing_tags"]["counts"]["UNLINKED_DATA"] == 0
+        assert inv_full["processing_tags"]["unlinked_queue"] == []
+        full_report = render_report(inv_full)
+        assert heading in full_report and "_Yok_" in full_report
+        assert inv_full["ledger"]["reconciliation"]["unaccounted_files"] == 0
+        assert inv_full["ledger"]["reconciliation"]["labelled_files"] == inv_full["totals"]["files"]
+
+        # Missing tags file -> graceful all-UNLINKED_DATA fallback.
+        missing_path = Path(tmp) / "no-such-tags.json"
+        inv_missing = run_inventory(str(root), jobs=1, tags_path=str(missing_path))
+        pt_missing = inv_missing["processing_tags"]
+        assert pt_missing["tags_state"] == "missing", pt_missing
+        assert pt_missing["counts"]["UNLINKED_DATA"] == pt_missing["dataset_count"]
+        assert pt_missing["auto_tagged_count"] == pt_missing["dataset_count"]
+        assert all(
+            e["effective_tag"] == "UNLINKED_DATA"
+            and e["reason"] == MISSING_TAGS_REASON
+            and e["auto_tagged"] is True
+            and e["new_dataset"] is False
+            for e in pt_missing["datasets"].values()
+        )
+        assert pt_missing["unlinked_queue"]
+        assert inv_missing["ledger"]["reconciliation"]["unaccounted_files"] == 0
+        assert inv_missing["ledger"]["labels"]["deferred"]["files"] >= 1
+        missing_report = render_report(inv_missing)
+        assert heading in missing_report and MISSING_TAGS_REASON in missing_report
+        assert untagged_key in missing_report
+
+        # Invalid JSON tags file -> same graceful fallback, no crash.
+        bad_tags_path = Path(tmp) / "bad-tags.json"
+        bad_tags_path.write_text("{not valid json", encoding="utf-8")
+        inv_bad = run_inventory(str(root), jobs=1, tags_path=str(bad_tags_path))
+        pt_bad = inv_bad["processing_tags"]
+        assert pt_bad["tags_state"] == "invalid", pt_bad
+        assert pt_bad["counts"]["UNLINKED_DATA"] == pt_bad["dataset_count"]
+        assert all(e["reason"] == MISSING_TAGS_REASON for e in pt_bad["datasets"].values())
+        assert inv_bad["ledger"]["reconciliation"]["unaccounted_files"] == 0
         print("data_inventory selftest: OK")
         print(
             "fixture totals: files={files} read={read_files} ok={ok} skipped={skipped} "
@@ -2549,10 +2976,16 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", default=DATA_ROOT_DEFAULT, help="data root to scan (default: data)")
     parser.add_argument("--json", dest="json_path", default=None, help="optional JSON output path")
-    parser.add_argument("--report", default=REPORT_ROOT_DEFAULT, help="markdown report path (default: docs/DATA_INVENTORY_REPORT.md)")
+    parser.add_argument("--report", default=None, help="markdown report path (default: docs/DATA_INVENTORY_REPORT.md)")
+    parser.add_argument("--tags", default=None, help="dataset processing tags JSON (default: tools/data_tags.json)")
     parser.add_argument("--jobs", type=int, default=0, help="worker processes (default: min(8, cpu_count))")
     parser.add_argument("--selftest", action="store_true", help="run temporary-fixture self test and exit")
     parser.add_argument("--no-report", action="store_true", help="do not write the markdown report")
+    parser.add_argument(
+        "--unlinked-only",
+        action="store_true",
+        help="print only the effective UNLINKED_DATA dataset queue and exit 0",
+    )
     parser.add_argument(
         "--strict",
         action="store_true",
@@ -2561,30 +2994,40 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.selftest:
         return run_selftest()
-    inv = run_inventory(args.root, jobs=args.jobs)
+    inv = run_inventory(args.root, jobs=args.jobs, tags_path=args.tags)
     if args.json_path:
         out = Path(args.json_path)
         if out.parent and str(out.parent) not in ("", "."):
             out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(inv, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
-    if not args.no_report:
-        report_path = Path(args.report)
+    should_write_report = not args.no_report and (
+        args.report is not None or not args.unlinked_only
+    )
+    if should_write_report:
+        report_path = Path(args.report or REPORT_ROOT_DEFAULT)
         if report_path.parent and str(report_path.parent) not in ("", "."):
             report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(render_report(inv), encoding="utf-8")
     t = inv["totals"]
     d = inv["diagnostics"]
-    print(
-        "data_inventory: files={files} bytes={bytes} read={read_files} ok={ok} skipped={skipped} "
-        "repaired={repaired} fallback={fallback} parse_errors={parse_errors} "
-        "dtc_codes={codes} dtc_unlinked={du} ecu_unlinked={eu} elapsed={elapsed}s".format(
-            codes=d["distinct_dtc_codes"],
-            du=d["dtc_candidates"]["unlinked_files"],
-            eu=d["ecu_candidates"]["unlinked_files"],
-            elapsed=inv["elapsed_seconds"],
-            **t,
+    if args.unlinked_only:
+        print("\n".join(render_unlinked_queue_lines(
+            inv, include_heading=True, include_counts=False
+        )))
+        if not args.strict:
+            return 0
+    else:
+        print(
+            "data_inventory: files={files} bytes={bytes} read={read_files} ok={ok} skipped={skipped} "
+            "repaired={repaired} fallback={fallback} parse_errors={parse_errors} "
+            "dtc_codes={codes} dtc_unlinked={du} ecu_unlinked={eu} elapsed={elapsed}s".format(
+                codes=d["distinct_dtc_codes"],
+                du=d["dtc_candidates"]["unlinked_files"],
+                eu=d["ecu_candidates"]["unlinked_files"],
+                elapsed=inv["elapsed_seconds"],
+                **t,
+            )
         )
-    )
     if args.strict:
         rec = inv["ledger"]["reconciliation"]
         problems = []

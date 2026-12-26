@@ -1,0 +1,1692 @@
+{
+  "schema": "openlaunch.data_tags.v1",
+  "generated": "2026-12-26",
+  "updated_by": "wp18a-data-tag-ledger",
+  "allowed_tags": [
+    "INTEGRATED",
+    "UNLINKED_DATA",
+    "EXTERNAL_TOOL",
+    "NO_USABLE_DATA"
+  ],
+  "criteria": {
+    "INTEGRATED": "Runtime loader/scanner, build-time importer or unified SQLite builder consumes the dataset.",
+    "UNLINKED_DATA": "Usable vehicle diagnostic data present but not wired to a runtime consumer/importer yet (queue).",
+    "EXTERNAL_TOOL": "Third-party tool/library/test emulator/firmware/reference source or external binary; not OpenLaunch runtime data.",
+    "NO_USABLE_DATA": "Docs/link lists/readme/license-only/duplicates/virtualenv/UI strings/no usable diagnostic data."
+  },
+  "tags": {
+    "(root)": {
+      "tag": "INTEGRATED",
+      "reason": "openlaunch_unified.sqlite; unified_db.rs tarafından çalışma zamanında salt-okunur okunur.",
+      "date": "2026-12-26",
+      "records": 1,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "automotive9": {
+      "tag": "INTEGRATED",
+      "reason": "Resmi Automotive-9 DTC JSON'ları automotive9.rs + unified SQLite tarafından yüklenir.",
+      "date": "2026-12-26",
+      "records": 10,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "bmw": {
+      "tag": "INTEGRATED",
+      "reason": "ms42/ms43 CAN wiki TXT'leri bmw_mb_extra tarafından okunur (JSON'lar 2 baytlık yer tutucu).",
+      "date": "2026-12-26",
+      "records": 4,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "bmw/bimmer-json": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici BimmerJson C++ dönüştürücüsü ve örnek çıktıları; runtime tüketicisi yok.",
+      "date": "2026-12-26",
+      "records": 13,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "bmw/bmw-advanced-tools": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Tescilli INPA/NCSExpert .prg/.ipo/.grp ikilileri; WP18 ediabasx köprüsü adayı, runtime tüketicisi yok.",
+      "date": "2026-12-26",
+      "records": 12015,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "bmw/bmw-coding": {
+      "tag": "UNLINKED_DATA",
+      "reason": "BMW E89 NCS coding TRC izleri; henüz runtime tüketicisine bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 52,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "bmw/bmw-e65-canbus": {
+      "tag": "UNLINKED_DATA",
+      "reason": "E65 CAN log/CSV/DBC/PDF referansları; tüketici yok, kuyrukta.",
+      "date": "2026-12-26",
+      "records": 45,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "bmw/bmw-f": {
+      "tag": "UNLINKED_DATA",
+      "reason": "BMW F serisi kodlama cheat XML'leri (21); henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 53,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "bmw/bmw-pid-data": {
+      "tag": "INTEGRATED",
+      "reason": "BMW PID CSV'leri bmw_mb_extra tarafından ayrıştırılır.",
+      "date": "2026-12-26",
+      "records": 45,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "bmw/bmw-unified-db": {
+      "tag": "UNLINKED_DATA",
+      "reason": "BMW Unified DB (bmw.sqlite + derleme scriptleri); hazır SQLite henüz runtime tüketicisine bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 82,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "bmw/caruspex": {
+      "tag": "INTEGRATED",
+      "reason": "Caruspex ECU CSV'leri caruspex.rs tarafından yüklenir.",
+      "date": "2026-12-26",
+      "records": 8,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "bmw/diesel-x5m": {
+      "tag": "UNLINKED_DATA",
+      "reason": "X5M .trc CAN logları; henüz işlenmedi/bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 67,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "bmw/dtc": {
+      "tag": "INTEGRATED",
+      "reason": "BMW yerel DTC JSON/TSV/TXT sözlükleri automotive9 ile birleştirilir.",
+      "date": "2026-12-26",
+      "records": 17,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "bmw/ediabaslib": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici EDIABAS C# kütüphanesi kaynağı; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 4404,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "bmw/ediabasx-docs-sgbd": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici ediabasx SGBD doküman seti; referans, runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 2501,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "bmw/gtsulaia-bimmercode": {
+      "tag": "INTEGRATED",
+      "reason": "BimmerCode DTC JSON'ları bmw_mb_extra + unified SQLite tarafından işlenir.",
+      "date": "2026-12-26",
+      "records": 243,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "bmw/klemme15": {
+      "tag": "NO_USABLE_DATA",
+      "reason": "Yalnızca UI metin JSON'ları ve dokümanlar; teşhis verisi yok.",
+      "date": "2026-12-26",
+      "records": 22,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "bmw/node-bmw-ref": {
+      "tag": "UNLINKED_DATA",
+      "reason": "BMW CAN ID/komut TXT/CSV referans notları; henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 107,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "bmw/obdb": {
+      "tag": "INTEGRATED",
+      "reason": "OBDb signalset JSON'ları obdb.rs tarafından ayrıştırılır.",
+      "date": "2026-12-26",
+      "records": 199,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "bmw/opendbc": {
+      "tag": "UNLINKED_DATA",
+      "reason": "BMW opendbc DBC dosyası; işlevsel tüketiciye bağlanmadı (yalnızca tarayıcı sayımı).",
+      "date": "2026-12-26",
+      "records": 2,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "bmw/pids": {
+      "tag": "UNLINKED_DATA",
+      "reason": "parhipov BMW PID JSON'u; henüz tüketiciye bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 2,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "bmw/refs": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici referanslar: opendiag JSON, ediabas örnek .prg/.ccpage ve app snippet'i.",
+      "date": "2026-12-26",
+      "records": 16,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "bmw/wp18_deep_hunt": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "WP18 araştırma klonları (klartext, nbtevo-diag); harici araç/kaynak, runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 203,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ddt4all": {
+      "tag": "INTEGRATED",
+      "reason": "projects.json ve OEM index cache ddt4all.rs tarafından yüklenir.",
+      "date": "2026-12-26",
+      "records": 2,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ddt4all/ecu-json": {
+      "tag": "INTEGRATED",
+      "reason": "5.674 ECU JSON tanımı ddt4all_ecu/ddt4all tarafından yüklenir.",
+      "date": "2026-12-26",
+      "records": 5674,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ev/battery-emulator": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici Battery-Emulator C++ kaynağı; runtime verisi değil, referans.",
+      "date": "2026-12-26",
+      "records": 215,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ev/byd-dolphin-hacking": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "BYD Dolphin hacking araştırma deposu (APK çıkarımları/araçlar); runtime tüketicisi yok.",
+      "date": "2026-12-26",
+      "records": 221,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ev/byd-pid-list": {
+      "tag": "INTEGRATED",
+      "reason": "BYD PID README tablosu wican_profiles::load_byd_pid_readme tarafından ayrıştırılır.",
+      "date": "2026-12-26",
+      "records": 30,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ev/caruspex": {
+      "tag": "INTEGRATED",
+      "reason": "Caruspex ECU CSV'leri caruspex.rs tarafından yüklenir.",
+      "date": "2026-12-26",
+      "records": 14,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ev/dalathegreat-ev-canlogs": {
+      "tag": "UNLINKED_DATA",
+      "reason": "EV CAN logları (~613 MB); ham veri, henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 172,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ev/dtc": {
+      "tag": "INTEGRATED",
+      "reason": "EV marka DTC JSON'ları automotive9 ile birleştirilir.",
+      "date": "2026-12-26",
+      "records": 12,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ev/evdash": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici evDash firmware/kaynak ve dağıtım ikilileri; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 121,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ev/iternio-ev-obd-pids": {
+      "tag": "INTEGRATED",
+      "reason": "Iternio EV PID JSON'ları oem_ev/iternio loader'ı ile okunur.",
+      "date": "2026-12-26",
+      "records": 34,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ev/mg-ev-obd-pid": {
+      "tag": "INTEGRATED",
+      "reason": "MG EV PID CSV'leri wican_profiles + unified SQLite tarafından işlenir.",
+      "date": "2026-12-26",
+      "records": 37,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ev/mgzsev-uk-torque-pids": {
+      "tag": "INTEGRATED",
+      "reason": "MG ZS EV Torque PID CSV'leri wican_profiles + unified SQLite tarafından işlenir.",
+      "date": "2026-12-26",
+      "records": 33,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ev/nexon": {
+      "tag": "INTEGRATED",
+      "reason": "Nexon EV TDS20 PID JSON'ları oem_ev::load_nexon_summaries ile okunur.",
+      "date": "2026-12-26",
+      "records": 22,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ev/obdb": {
+      "tag": "INTEGRATED",
+      "reason": "OBDb Leaf signalset JSON'ları obdb.rs tarafından ayrıştırılır.",
+      "date": "2026-12-26",
+      "records": 12,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ev/opendbc": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Leaf opendbc DBC dosyaları; işlevsel tüketiciye bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 8,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ev/ovms-vehicles": {
+      "tag": "INTEGRATED",
+      "reason": "OVMS araç C++ kaynakları oem_ev::load_ovms_index ile taranır.",
+      "date": "2026-12-26",
+      "records": 676,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ev/pids": {
+      "tag": "UNLINKED_DATA",
+      "reason": "EV PID CSV/YAML/JSON (iternio/openleaf/Leaf/Zoe); henüz tüketiciye bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 12,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ev/refs": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici battery-emulator C++ başlık/kaynak referansları; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 10,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ev/saic-python-client-ng": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici SAIC iSmart Python istemci kütüphanesi; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 95,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ev/zoeweb": {
+      "tag": "INTEGRATED",
+      "reason": "ZoéWeb assets CSV'leri oem_ev/zoeweb loader'ı tarafından ayrıştırılır.",
+      "date": "2026-12-26",
+      "records": 213,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ford/abraham-dbc": {
+      "tag": "INTEGRATED",
+      "reason": "candump verisi run_cross_tests/replay_ecu gerçek-trace replayinde okunur.",
+      "date": "2026-12-26",
+      "records": 45,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ford/apim-asbuilt-decode": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici Python AsBuilt decode aracı; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 15,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ford/asbuilt-browser": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici TypeScript AsBuilt tarayıcı uygulaması; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 58,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ford/asbuilt-explorer": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici C# AsBuiltExplorer aracı + tanım DB/CSV'leri; runtime tüketicisi yok.",
+      "date": "2026-12-26",
+      "records": 130,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ford/caruspex": {
+      "tag": "INTEGRATED",
+      "reason": "Caruspex ECU CSV'leri caruspex.rs tarafından yüklenir.",
+      "date": "2026-12-26",
+      "records": 9,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ford/cyanlabs": {
+      "tag": "INTEGRATED",
+      "reason": "CyanLabs As-Built JSON'ları oem_ford::load_cyanlabs_asbuilt ile okunur.",
+      "date": "2026-12-26",
+      "records": 2,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ford/dtc": {
+      "tag": "INTEGRATED",
+      "reason": "Ford/Mazda yerel DTC JSON'ları automotive9 ile birleştirilir.",
+      "date": "2026-12-26",
+      "records": 11,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ford/elm327-obd-for-mac": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici Rust ELM327 köprü uygulaması kaynağı; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 37,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ford/fiesta-mk5-ms-can": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Fiesta Mk5 MS-CAN KCD tanımları; henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 37,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ford/libretuner-mazda": {
+      "tag": "INTEGRATED",
+      "reason": "LibreTuner Mazda JSON/XML tanımları oem_ford::load_libretuner_mazda ile okunur.",
+      "date": "2026-12-26",
+      "records": 124,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ford/mazda-canbus": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Mazda RX8/Skyactiv KCD tanımları; henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 32,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ford/mazda3-canbus": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Mazda3 KCD/CAN tanımları; henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 43,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ford/obd2core": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Ford Powerstroke YAML profil tanımları; henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 4,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ford/obdb": {
+      "tag": "INTEGRATED",
+      "reason": "OBDb signalset JSON'ları obdb.rs tarafından ayrıştırılır.",
+      "date": "2026-12-26",
+      "records": 131,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ford/opendbc": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Ford opendbc DBC dosyaları; işlevsel tüketiciye bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 12,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ford/van-hack-transit": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici Transit hack Python scriptleri; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 47,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "ford/wp18_deep_hunt": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "WP18 araştırma klonları (synemu3, wican-profiles); harici kaynak/araç.",
+      "date": "2026-12-26",
+      "records": 129,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/automotive9-dtc-codes": {
+      "tag": "NO_USABLE_DATA",
+      "reason": "automotive9 JSON'larının ham kopyası/duplikası; runtime dışı referans.",
+      "date": "2026-12-26",
+      "records": 41,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/caruspex": {
+      "tag": "INTEGRATED",
+      "reason": "Caruspex ECU CSV'leri caruspex.rs tarafından yüklenir.",
+      "date": "2026-12-26",
+      "records": 29,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/css-vehicle-can-dbc-files": {
+      "tag": "UNLINKED_DATA",
+      "reason": "CSS-Electronics DBC/signalset koleksiyonu (2.487 dosya); henüz tüketiciye bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 2487,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/dtc": {
+      "tag": "INTEGRATED",
+      "reason": "Global DTC JSON/TSV/TXT sözlükleri automotive9 ile birleştirilir.",
+      "date": "2026-12-26",
+      "records": 22,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/erdesigns-delphi-obd": {
+      "tag": "INTEGRATED",
+      "reason": "Delphi-OBD katalogları delphi_catalog.rs + unified SQLite tarafından işlenir.",
+      "date": "2026-12-26",
+      "records": 2063,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/karlyamashita-can": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici STM32 CAN firmware kaynağı; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 373,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/knio-carhack": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici carhack kaynak/araçları ve Windows CANUSB ikilileri; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 240,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/lucasveneno-dtc": {
+      "tag": "INTEGRATED",
+      "reason": "İşlenmiş DTC JSON'ları dtc_bulk + unified SQLite tarafından okunur (ham arşiv referans).",
+      "date": "2026-12-26",
+      "records": 14626,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/meatpi-wican-fw": {
+      "tag": "INTEGRATED",
+      "reason": "vehicle_profiles.json wican_profiles.rs + unified SQLite tarafından işlenir.",
+      "date": "2026-12-26",
+      "records": 309,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/mytrile-obd-dtc": {
+      "tag": "UNLINKED_DATA",
+      "reason": "myTrile DTC CSV/JSON/SQLite verisi; henüz tüketiciye bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 34,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/obdb": {
+      "tag": "INTEGRATED",
+      "reason": "OBDb signalset JSON'ları obdb.rs tarafından ayrıştırılır.",
+      "date": "2026-12-26",
+      "records": 286,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/opendbc": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Global opendbc DBC dosyaları; işlevsel tüketiciye bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 30,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/opendbc-car": {
+      "tag": "INTEGRATED",
+      "reason": "opendbc-car Python fingerprint/katalog kaynağı oem_global::load_opendbc_car ile okunur.",
+      "date": "2026-12-26",
+      "records": 206,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/pids": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Jaguar/Subaru/Suzuki PID JSON ve log config'leri; henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 11,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/provrb-obdium": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici OBDium Rust uygulaması + gömülü SQLite DB'leri; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 150,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/pyobd": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici python-OBD kütüphanesi kaynağı; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 131,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/rusefi-oem-docs": {
+      "tag": "NO_USABLE_DATA",
+      "reason": "Yalnızca Markdown OEM dokümanları (430 dosya); yapısal veri yok.",
+      "date": "2026-12-26",
+      "records": 476,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/sensei-caruspex": {
+      "tag": "INTEGRATED",
+      "reason": "Caruspex ECU/DTC tools CSV'leri caruspex.rs, dtc_bulk + unified SQLite tarafından işlenir.",
+      "date": "2026-12-26",
+      "records": 4952,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/subaru-dit-defs": {
+      "tag": "INTEGRATED",
+      "reason": "Seçili Subaru DIT logger/CAN/DBC korpusu subaru_dit.rs + unified SQLite tarafından okunur.",
+      "date": "2026-12-26",
+      "records": 60,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/talking-with-cars": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Ham CAN logları ve Python araçları; yalnızca türetilmiş fixture'lar testte, ham korpus bağlı değil.",
+      "date": "2026-12-26",
+      "records": 94,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/todrobbins-dtcdb": {
+      "tag": "UNLINKED_DATA",
+      "reason": "generic.csv DTC tablosu; henüz tüketiciye bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 32,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/tumftm-uds-decoder": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici TUMFTM UDS decoder (C#/Teensy) kaynağı; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 70,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/volvo-can": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici VolvoCan STM32 firmware/PDF kaynağı; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 59,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/volvo-ddd": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici Volvo DDD firmware/kaynak + fotoğraflar; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 70,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/volvo-v50-can": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Volvo V50 ham CAN CSV logları (16 dosya); henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 49,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "global/wal33d-dtc-database": {
+      "tag": "INTEGRATED",
+      "reason": "Wal33D source-data TXT'leri dtc_bulk + unified SQLite tarafından okunur.",
+      "date": "2026-12-26",
+      "records": 121,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "gm/astra-h-public": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici Astra H CAN firmware/kaynak deposu; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 71,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "gm/car-can-message-db": {
+      "tag": "NO_USABLE_DATA",
+      "reason": "Yalnızca Markdown CAN mesaj dokümanları; yapısal veri dosyası yok.",
+      "date": "2026-12-26",
+      "records": 38,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "gm/caruspex": {
+      "tag": "INTEGRATED",
+      "reason": "Caruspex ECU CSV'leri caruspex.rs tarafından yüklenir.",
+      "date": "2026-12-26",
+      "records": 8,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "gm/dtc": {
+      "tag": "INTEGRATED",
+      "reason": "GM yerel DTC JSON'ları automotive9 ile birleştirilir.",
+      "date": "2026-12-26",
+      "records": 9,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "gm/gocan": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici Go CAN adapter aracı kaynağı; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 34,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "gm/obd2core": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Chevrolet Duramax YAML PID tanımları; henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 5,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "gm/obdb": {
+      "tag": "INTEGRATED",
+      "reason": "OBDb signalset JSON'ları obdb.rs tarafından ayrıştırılır.",
+      "date": "2026-12-26",
+      "records": 254,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "gm/opendbc": {
+      "tag": "UNLINKED_DATA",
+      "reason": "GM opendbc DBC dosyaları; işlevsel tüketiciye bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 13,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "honda/caruspex": {
+      "tag": "INTEGRATED",
+      "reason": "Caruspex ECU CSV'leri caruspex.rs tarafından yüklenir.",
+      "date": "2026-12-26",
+      "records": 8,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "honda/dtc": {
+      "tag": "INTEGRATED",
+      "reason": "Honda yerel DTC JSON/TSV/TXT sözlükleri automotive9 ile birleştirilir.",
+      "date": "2026-12-26",
+      "records": 14,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "honda/honda-diagnostic-suite": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici HondaDiagnosticSuite Rust diagnostik uygulaması kaynağı; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 150,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "honda/obdb": {
+      "tag": "INTEGRATED",
+      "reason": "OBDb signalset JSON'ları obdb.rs tarafından ayrıştırılır.",
+      "date": "2026-12-26",
+      "records": 163,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "honda/opendbc": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Honda opendbc DBC dosyaları; işlevsel tüketiciye bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 33,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "honda/pids": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Honda e:Ny1 / parhipov PID JSON'ları; henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 4,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "honda/wp18_deep_hunt": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "WP18 araştırma klonları (HondaDiagnosticSuite, wican-profiles); harici kaynak.",
+      "date": "2026-12-26",
+      "records": 283,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "hyundai": {
+      "tag": "INTEGRATED",
+      "reason": "Tiburon DBC community_sheets tarafından okunur (wiki TXT referans).",
+      "date": "2026-12-26",
+      "records": 2,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "hyundai/caruspex": {
+      "tag": "INTEGRATED",
+      "reason": "Caruspex ECU CSV'leri caruspex.rs tarafından yüklenir.",
+      "date": "2026-12-26",
+      "records": 15,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "hyundai/dtc": {
+      "tag": "INTEGRATED",
+      "reason": "Hyundai yerel DTC JSON'ları automotive9 ile birleştirilir.",
+      "date": "2026-12-26",
+      "records": 10,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "hyundai/elantra-cn7-pids": {
+      "tag": "INTEGRATED",
+      "reason": "Elantra CN7 PID CSV'si community_sheets + unified SQLite tarafından okunur.",
+      "date": "2026-12-26",
+      "records": 33,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "hyundai/gds4all": {
+      "tag": "UNLINKED_DATA",
+      "reason": "GDS4ALL XML/LUT teşhis verisi; tüketici yok, deferred adaylar + 1 parse hatası kuyrukta.",
+      "date": "2026-12-26",
+      "records": 3601,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "hyundai/hyundai-can": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici Hyundai CAN Python alıcı/INI kaynağı; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 35,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "hyundai/ioniq5-torque-pids": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Ioniq 5 Torque PID CSV'leri; henüz tüketiciye bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 33,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "hyundai/jejusoul-hkmc-evs": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Kona/Ioniq EV PID CSV/dash verileri; henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 105,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "hyundai/obdb": {
+      "tag": "INTEGRATED",
+      "reason": "OBDb signalset JSON'ları obdb.rs tarafından ayrıştırılır.",
+      "date": "2026-12-26",
+      "records": 272,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "hyundai/opendbc": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Hyundai opendbc DBC dosyaları; işlevsel tüketiciye bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 21,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "hyundai/pids": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Hyundai/Kia PID CSV/JSON koleksiyonu (çoğu kopya); henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 83,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "hyundai/refs": {
+      "tag": "NO_USABLE_DATA",
+      "reason": "Yalnızca LICENSE + README (kefico-med17-actuators); işlenebilir veri yok.",
+      "date": "2026-12-26",
+      "records": 2,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "hyundai/wp18_deep_hunt": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "WP18 araştırma klonları (uds-address, kona-ev-dbc, wican-profiles); harici kaynak.",
+      "date": "2026-12-26",
+      "records": 236,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "lada": {
+      "tag": "NO_USABLE_DATA",
+      "reason": "Yalnızca SOURCES.md kaynak notu; teşhis verisi dosyası yok.",
+      "date": "2026-12-26",
+      "records": 1,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "lada/carlab": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici CarLab TS kaynak referansı; türetilmiş DTC'ler lada/dtc'de.",
+      "date": "2026-12-26",
+      "records": 4,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "lada/dtc": {
+      "tag": "INTEGRATED",
+      "reason": "Lada/VAZ DTC JSON'ları automotive9 ile birleştirilir.",
+      "date": "2026-12-26",
+      "records": 3,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "mercedes/7226ctrl": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici 722.6 şanzıman kontrolcü firmware/kaynağı; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 95,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "mercedes/caesar-suite": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici CaesarSuite CBF kütüphanesi/araçları; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 149,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "mercedes/caruspex": {
+      "tag": "INTEGRATED",
+      "reason": "Caruspex ECU CSV'leri caruspex.rs tarafından yüklenir.",
+      "date": "2026-12-26",
+      "records": 3,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "mercedes/dtc": {
+      "tag": "INTEGRATED",
+      "reason": "Mercedes yerel DTC JSON'ları automotive9 ile birleştirilir.",
+      "date": "2026-12-26",
+      "records": 6,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "mercedes/mb-can-bus": {
+      "tag": "NO_USABLE_DATA",
+      "reason": "Yalnızca README/.gitattributes; kullanılabilir veri yok.",
+      "date": "2026-12-26",
+      "records": 31,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "mercedes/mblink": {
+      "tag": "UNLINKED_DATA",
+      "reason": "MBLink DID/sinyal katalog JSON'ları; henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 5,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "mercedes/mbseedkey": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici mbseedkey C++/QML seed-key aracı kaynağı; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 20,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "mercedes/mbux-port": {
+      "tag": "INTEGRATED",
+      "reason": "W204 CAN bus log TXT'leri bmw_mb_extra tarafından okunur; kalan uygulama kaynağı.",
+      "date": "2026-12-26",
+      "records": 460,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "mercedes/mercedes-hacking-docs": {
+      "tag": "NO_USABLE_DATA",
+      "reason": "Yalnızca Markdown/görsel hacking dokümanları; yapısal veri yok.",
+      "date": "2026-12-26",
+      "records": 27,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "mercedes/obdb": {
+      "tag": "INTEGRATED",
+      "reason": "OBDb signalset JSON'ları obdb.rs tarafından ayrıştırılır.",
+      "date": "2026-12-26",
+      "records": 190,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "mercedes/open-vehicle-diag": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici OpenVehicleDiag/CBF parser Rust kaynağı; BYO köprüsü henüz bağlı değil.",
+      "date": "2026-12-26",
+      "records": 124,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "mercedes/opendbc": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Mercedes opendbc DBC dosyası; işlevsel tüketiciye bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 2,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "mercedes/openstar": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici OpenStar Rust parça/kod referansı; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 5,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "mercedes/sprinter": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici Sprinter gauge/kod referansları (Kotlin/MD); runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 5,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "mercedes/w203-canbus": {
+      "tag": "INTEGRATED",
+      "reason": "W203 CANBUS h/cpp/ino ve Google Sheets CSV'leri bmw_mb_extra tarafından okunur.",
+      "date": "2026-12-26",
+      "records": 227,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "mercedes/w246": {
+      "tag": "UNLINKED_DATA",
+      "reason": "W246 DID/torque CSV ve dokümanları; henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 5,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "mercedes/wp18_deep_hunt": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "WP18 araştırma klonları (mercedes-mcp CBF, vs30-dbc, vs.); harici kaynak/araç.",
+      "date": "2026-12-26",
+      "records": 270,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "mitsubishi/caruspex": {
+      "tag": "INTEGRATED",
+      "reason": "Caruspex ECU CSV'leri caruspex.rs tarafından yüklenir.",
+      "date": "2026-12-26",
+      "records": 5,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "mitsubishi/dtc": {
+      "tag": "INTEGRATED",
+      "reason": "Mitsubishi yerel DTC JSON'ları automotive9 ile birleştirilir.",
+      "date": "2026-12-26",
+      "records": 4,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "mitsubishi/obdb": {
+      "tag": "INTEGRATED",
+      "reason": "OBDb signalset JSON'ları obdb.rs tarafından ayrıştırılır.",
+      "date": "2026-12-26",
+      "records": 62,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "mitsubishi/opendbc": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Mitsubishi opendbc DBC dosyaları; işlevsel tüketiciye bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 11,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "mitsubishi/refs": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici referans kaynak/dokümanlar (battery-emulator, ecu-explorer); runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 96,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "nissan": {
+      "tag": "NO_USABLE_DATA",
+      "reason": "Tek 649 baytlık Leaf OBD manual TXT alıntısı; yapısal veri yok.",
+      "date": "2026-12-26",
+      "records": 1,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "nissan/caruspex": {
+      "tag": "INTEGRATED",
+      "reason": "Caruspex ECU CSV'leri caruspex.rs tarafından yüklenir.",
+      "date": "2026-12-26",
+      "records": 5,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "nissan/community": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici shindan Rust CONSult kaynağı; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 4,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "nissan/dtc": {
+      "tag": "INTEGRATED",
+      "reason": "Nissan yerel DTC JSON'ları automotive9 ile birleştirilir.",
+      "date": "2026-12-26",
+      "records": 11,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "nissan/howroyd-elevate": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Howroyd Elevate CSV/TSV/log korpusu (~124 MB); henüz tüketiciye bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 109,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "nissan/leaf-can-bus-messages": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Leaf CAN DBC/XLSX mesaj tanımları; henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 40,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "nissan/nisprog": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici nisprog C aracı kaynağı; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 28,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "nissan/obdb": {
+      "tag": "INTEGRATED",
+      "reason": "OBDb signalset JSON'ları obdb.rs tarafından ayrıştırılır.",
+      "date": "2026-12-26",
+      "records": 181,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "nissan/opendbc": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Nissan opendbc DBC dosyaları; işlevsel tüketiciye bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 5,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "obdb": {
+      "tag": "INTEGRATED",
+      "reason": "Kök nissan-leaf.json obdb.rs tarafından ayrıştırılır (community HTML referans).",
+      "date": "2026-12-26",
+      "records": 2,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "obdex": {
+      "tag": "INTEGRATED",
+      "reason": "7 enriched DTC YAML obdex.rs + unified SQLite tarafından okunur.",
+      "date": "2026-12-26",
+      "records": 7,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "renault": {
+      "tag": "INTEGRATED",
+      "reason": "leverandco DF→DTC JSON'u renault_wp9 + unified SQLite tarafından okunur (HTML kaynak).",
+      "date": "2026-12-26",
+      "records": 2,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "renault/cansee": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici CANSee donanım/firmware projesi; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 42,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "renault/canze": {
+      "tag": "INTEGRATED",
+      "reason": "CanZE ECU/DTC/field/frame CSV'leri oem_renault/canze tarafından ayrıştırılır.",
+      "date": "2026-12-26",
+      "records": 65,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "renault/canze-plus": {
+      "tag": "INTEGRATED",
+      "reason": "Spring CanZE+ asset CSV'leri renault_wp9 tarafından okunur; kalan uygulama kaynağı referans.",
+      "date": "2026-12-26",
+      "records": 627,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "renault/caruspex": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Renault/Dacia Caruspex ECU CSV'leri loader kapsamı dışında; henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 5,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "renault/k9k-pids": {
+      "tag": "INTEGRATED",
+      "reason": "K9K PID CSV'leri renault_wp9 + unified SQLite tarafından okunur.",
+      "date": "2026-12-26",
+      "records": 37,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "renault/obdb": {
+      "tag": "INTEGRATED",
+      "reason": "OBDb signalset JSON'ları obdb.rs tarafından ayrıştırılır.",
+      "date": "2026-12-26",
+      "records": 37,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "renault/pyclip": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici PyClip Python aracı kaynağı; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 22,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "renault/pyren": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici PyRen Python teşhis aracı kaynağı; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 121,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "renault/pyren-obd2": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici PyRen OBD2 Python aracı kaynağı; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 149,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "renault/renault-5-e-tech-obd": {
+      "tag": "INTEGRATED",
+      "reason": "R5 E-Tech PID/ECU CSV'leri renault_wp9 + unified SQLite tarafından okunur.",
+      "date": "2026-12-26",
+      "records": 110,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "rising/caruspex": {
+      "tag": "INTEGRATED",
+      "reason": "Caruspex ECU CSV'leri caruspex.rs tarafından yüklenir.",
+      "date": "2026-12-26",
+      "records": 18,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "rising/dtc": {
+      "tag": "INTEGRATED",
+      "reason": "Rising yerel DTC JSON'ları automotive9 ile birleştirilir.",
+      "date": "2026-12-26",
+      "records": 4,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "rising/obdb": {
+      "tag": "INTEGRATED",
+      "reason": "OBDb signalset JSON'ları obdb.rs tarafından ayrıştırılır.",
+      "date": "2026-12-26",
+      "records": 130,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "rising/opendbc": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Rising opendbc DBC dosyaları; işlevsel tüketiciye bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 7,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "rising/pids": {
+      "tag": "UNLINKED_DATA",
+      "reason": "MG/BYD/Çin PID CSV/JSON verileri; henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 9,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "rising/refs": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici Rising kaynak/başlık referansları (battery-emulator, openpilot port, gwm tools); runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 30,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "staged/awesome-automotive-can-id": {
+      "tag": "NO_USABLE_DATA",
+      "reason": "Awesome-list dokümanı/lisans; yapısal veri yok.",
+      "date": "2026-12-26",
+      "records": 8,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "staged/gists": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Tek harici gist TXT (Leaf AT komutları/SOH hesabı); runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 1,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "staged/google_sheets": {
+      "tag": "INTEGRATED",
+      "reason": "Google Sheets CSV'leri community_sheets + bmw_mb_extra tarafından okunur.",
+      "date": "2026-12-26",
+      "records": 55,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "staged/manuals_pipeline": {
+      "tag": "INTEGRATED",
+      "reason": "Parsed manuals JSON'ları manuals_kb + unified SQLite tarafından okunur; PDF/arşiv referans.",
+      "date": "2026-12-26",
+      "records": 199,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "staged/seedkey_and_routines": {
+      "tag": "INTEGRATED",
+      "reason": "Seed-key/routine kaynakları seedkey_db, mqb_kw1281_extra + unified SQLite tarafından işlenir.",
+      "date": "2026-12-26",
+      "records": 1613,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "staged/troublecodes_net": {
+      "tag": "UNLINKED_DATA",
+      "reason": "4 küçük DTC JSON'u (audi/ford/kia/nissan); henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 4,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "staged/wikis_and_dbcs": {
+      "tag": "UNLINKED_DATA",
+      "reason": "8 ham wiki HTML anlık görüntüsü; henüz ayrıştırılmadı.",
+      "date": "2026-12-26",
+      "records": 8,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "stellantis/alfa-giulia-stelvio-pids": {
+      "tag": "INTEGRATED",
+      "reason": "Giulia/Stelvio custom PID CSV/CSP/dashboard JSON pypsadiag.rs Alfa parser'ları tarafından okunur.",
+      "date": "2026-12-26",
+      "records": 36,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "stellantis/alfix": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici alfix script/araç seti; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 10,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "stellantis/arduino-psa-diag": {
+      "tag": "INTEGRATED",
+      "reason": "PSA Arduino markdown dtc/actuator dosyaları oem_stellantis/arduino-psa-diag tarafından ayrıştırılır.",
+      "date": "2026-12-26",
+      "records": 396,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "stellantis/caruspex": {
+      "tag": "INTEGRATED",
+      "reason": "Caruspex ECU CSV'leri caruspex.rs tarafından yüklenir.",
+      "date": "2026-12-26",
+      "records": 12,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "stellantis/dtc": {
+      "tag": "INTEGRATED",
+      "reason": "Stellantis marka DTC JSON'ları automotive9 ile birleştirilir.",
+      "date": "2026-12-26",
+      "records": 38,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "stellantis/esco-ev-obd-scanner": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici EscoEvObdScanner C# uygulaması; stellantis-ecmp.json kopyası ev-ecu/pypsadiag ile aynı/ayrıştırılır.",
+      "date": "2026-12-26",
+      "records": 208,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "stellantis/ev-ecu": {
+      "tag": "INTEGRATED",
+      "reason": "e-CMP EV ECU JSON'u oem_stellantis/ev-ecu tarafından okunur.",
+      "date": "2026-12-26",
+      "records": 3,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "stellantis/fca-ecu": {
+      "tag": "INTEGRATED",
+      "reason": "Pacifica ECU JSON'u oem_stellantis/fca-ecu tarafından okunur.",
+      "date": "2026-12-26",
+      "records": 4,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "stellantis/fiat_tr": {
+      "tag": "INTEGRATED",
+      "reason": "fiat_tr parsed JSON/CAN doc/log verileri fiat_tr_extra + unified SQLite tarafından okunur.",
+      "date": "2026-12-26",
+      "records": 767,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "stellantis/fiatmon": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici FiatMon STM32/C firmware projesi; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 226,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "stellantis/multiecuscan": {
+      "tag": "INTEGRATED",
+      "reason": "supported_vehicles.json oem_stellantis/multiecuscan tarafından okunur.",
+      "date": "2026-12-26",
+      "records": 1,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "stellantis/obdb": {
+      "tag": "INTEGRATED",
+      "reason": "OBDb signalset JSON'ları obdb.rs tarafından ayrıştırılır.",
+      "date": "2026-12-26",
+      "records": 427,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "stellantis/opendbc": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Stellantis opendbc DBC dosyaları; işlevsel tüketiciye bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 10,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "stellantis/psa-ecu": {
+      "tag": "INTEGRATED",
+      "reason": "PSA ECU JSON'ları oem_stellantis/psa-ecu tarafından ayrıştırılır.",
+      "date": "2026-12-26",
+      "records": 56,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "stellantis/psa-re": {
+      "tag": "INTEGRATED",
+      "reason": "PSA-RE YAML korpusu import_psa_re/buses + psa_re* tarafından işlenir.",
+      "date": "2026-12-26",
+      "records": 24538,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "stellantis/psa-re-parsed": {
+      "tag": "INTEGRATED",
+      "reason": "Türetilmiş PSA-RE JSON'ları automotive9, psa_re, psa_re_diag, psa_re_buses tarafından okunur.",
+      "date": "2026-12-26",
+      "records": 34,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "stellantis/pypsadiag": {
+      "tag": "INTEGRATED",
+      "reason": "PyPSADiag DTC/ECU JSON, metadata ve TR çevirileri pypsadiag + unified SQLite tarafından işlenir.",
+      "date": "2026-12-26",
+      "records": 224,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "stellantis/stellantis-config-messer": {
+      "tag": "INTEGRATED",
+      "reason": "Messer config JSON'ları oem_stellantis/messer tarafından okunur.",
+      "date": "2026-12-26",
+      "records": 17,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "stellantis/x290-body-can": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici X290 CAN logger firmware/araçları + örnek CSV; runtime tüketicisi yok.",
+      "date": "2026-12-26",
+      "records": 43,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "test_tools": {
+      "tag": "NO_USABLE_DATA",
+      "reason": "Test harness kopya/rapor dosyaları (clone/cross-test report); teşhis verisi değil.",
+      "date": "2026-12-26",
+      "records": 3,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "test_tools/.venv": {
+      "tag": "NO_USABLE_DATA",
+      "reason": "Python sanal ortamı (5.218 dosya); bağımlılık kopyası, teşhis verisi değil.",
+      "date": "2026-12-26",
+      "records": 5218,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "test_tools/can-utils": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici can-utils kaynağı; çapraz testlerde opsiyonel candump/canplayer aracı.",
+      "date": "2026-12-26",
+      "records": 238,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "test_tools/conformance": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici ISO-TP conformance/pytest paketleri; test referansı.",
+      "date": "2026-12-26",
+      "records": 122,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "test_tools/elm_kline_doip": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici ELM327/KWP/DoIP emülatör ve araç kaynakları; çapraz test araçları.",
+      "date": "2026-12-26",
+      "records": 896,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "test_tools/fuzz_replay": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici UDS fuzz/replay araçları (gallia, UDSim, vb.); çapraz test araçları.",
+      "date": "2026-12-26",
+      "records": 490,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "test_tools/j2534_seedkey_win": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici J2534/seed-key Windows araçları; çapraz test araçları.",
+      "date": "2026-12-26",
+      "records": 1142,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "test_tools/uds_emulators": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici UDS emülatörleri/kütüphaneleri (EcuBus-Pro, udslib, vb.); çapraz test araçları.",
+      "date": "2026-12-26",
+      "records": 3262,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "toyota": {
+      "tag": "NO_USABLE_DATA",
+      "reason": "Tek Markdown Techstream rehberi (kaikozlov); yapısal veri yok.",
+      "date": "2026-12-26",
+      "records": 1,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "toyota/caruspex": {
+      "tag": "INTEGRATED",
+      "reason": "Caruspex ECU CSV'leri caruspex.rs tarafından yüklenir.",
+      "date": "2026-12-26",
+      "records": 10,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "toyota/ddb2cat": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici ddb2cat Python dönüştürücü aracı; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 35,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "toyota/dtc": {
+      "tag": "INTEGRATED",
+      "reason": "Toyota yerel DTC JSON/TSV/TXT sözlükleri automotive9 ile birleştirilir.",
+      "date": "2026-12-26",
+      "records": 16,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "toyota/gon7187-techstream": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Techstream Python kaynağı + çıkarılmış JSON/veriler; WP18 BYO köprüsü henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 497,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "toyota/gr-yaris": {
+      "tag": "INTEGRATED",
+      "reason": "exportedPIDs.csv community_sheets tarafından okunur.",
+      "date": "2026-12-26",
+      "records": 1,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "toyota/obdb": {
+      "tag": "INTEGRATED",
+      "reason": "OBDb signalset JSON'ları obdb.rs tarafından ayrıştırılır.",
+      "date": "2026-12-26",
+      "records": 355,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "toyota/opendbc": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Toyota opendbc DBC dosyaları; işlevsel tüketiciye bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 14,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "toyota/pids": {
+      "tag": "INTEGRATED",
+      "reason": "Prius torque PID CSV'leri unified SQLite/pid-csv tarafından işlenir; diğer PID referansları.",
+      "date": "2026-12-26",
+      "records": 20,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "toyota/prius-gen1-torque-pids": {
+      "tag": "NO_USABLE_DATA",
+      "reason": "toyota/pids/prius-gen1-torque kopyası duplikası; tekrar.",
+      "date": "2026-12-26",
+      "records": 31,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "toyota/prius-gen2-torque-pids": {
+      "tag": "NO_USABLE_DATA",
+      "reason": "toyota/pids/prius-gen2-torque kopyası duplikası; tekrar.",
+      "date": "2026-12-26",
+      "records": 32,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "toyota/refs": {
+      "tag": "NO_USABLE_DATA",
+      "reason": "Yalnızca Markdown etnga-obd protokol/ECU dokümanları; yapısal veri yok.",
+      "date": "2026-12-26",
+      "records": 31,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "toyota/toyotamanuals": {
+      "tag": "NO_USABLE_DATA",
+      "reason": "Tek sayfa HTML/CSS site iskeleti; ayrıştırılabilir veri yok.",
+      "date": "2026-12-26",
+      "records": 3,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "toyota/wp18_deep_hunt": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "WP18 araştırma klonları (TechstreamReader, Toyota-DDB-Info, vs.); harici kaynak/araç.",
+      "date": "2026-12-26",
+      "records": 274,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "toyota/yaris-xp90-repair": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Yaris XP90 onarım/teşhis Python aracı + DTC/CSV verileri; henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 110,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "vag": {
+      "tag": "INTEGRATED",
+      "reason": "goingelectric_eup_wiki.txt ve vw_eup_carscanner.csv community_sheets tarafından okunur (JSON 2B yer tutucu).",
+      "date": "2026-12-26",
+      "records": 3,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "vag/caruspex": {
+      "tag": "UNLINKED_DATA",
+      "reason": "VAG Caruspex ECU CSV'leri (scan kolonlu) loader dışı; henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 6,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "vag/community_coding": {
+      "tag": "INTEGRATED",
+      "reason": "community_coding JSON'ları oem_vag::load_community_coding tarafından okunur.",
+      "date": "2026-12-26",
+      "records": 4,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "vag/dtc": {
+      "tag": "INTEGRATED",
+      "reason": "VAG yerel DTC JSON/TXT sözlükleri automotive9 ile birleştirilir.",
+      "date": "2026-12-26",
+      "records": 4,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "vag/gnits-vag-labels": {
+      "tag": "UNLINKED_DATA",
+      "reason": "3 VCDS .lbl etiket dosyası; işlevsel tüketiciye bağlanmadı (yalnızca tarayıcı sayımı).",
+      "date": "2026-12-26",
+      "records": 4,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "vag/mcd-diag-rs": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici mcd-diag-rs kaynağı + ODX test fixture'ları; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 3,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "vag/meb-ev-can": {
+      "tag": "INTEGRATED",
+      "reason": "MEB EV CAN PID CSV'si community_sheets tarafından okunur.",
+      "date": "2026-12-26",
+      "records": 31,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "vag/mqb-simos-logs": {
+      "tag": "INTEGRATED",
+      "reason": "MQB Simos exportedPIDs.csv community_sheets + unified SQLite tarafından okunur.",
+      "date": "2026-12-26",
+      "records": 31,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "vag/mqb-steering-controller": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici MQB direksiyon kontrolcü donanım/firmware projesi (190 .bin); runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 364,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "vag/obdb": {
+      "tag": "INTEGRATED",
+      "reason": "OBDb signalset JSON'ları obdb.rs tarafından ayrıştırılır.",
+      "date": "2026-12-26",
+      "records": 150,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "vag/odx": {
+      "tag": "INTEGRATED",
+      "reason": "VI_VW36X_001001.odx odx.rs::OdxVehicleInfo tarafından ayrıştırılır.",
+      "date": "2026-12-26",
+      "records": 1,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "vag/opendbc": {
+      "tag": "UNLINKED_DATA",
+      "reason": "VAG opendbc DBC dosyaları; işlevsel tüketiciye bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 8,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "vag/parse-can-logs": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Mustang S550 CAN logu + ayrıştırıcı script/özetleri; henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 36,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "vag/pyvcds": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici pyVCDS referans/snippet'leri (blocks.json/bus/vwtp notları); runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 5,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "vag/q8-flexray-dumps": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Q8 FlexRay/CAN ham dökümleri (~716 MB); henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 55,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "vag/ross-tech": {
+      "tag": "INTEGRATED",
+      "reason": "Ross-Tech fault code JSON'ları oem_vag::load_ross_tech tarafından okunur.",
+      "date": "2026-12-26",
+      "records": 4,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "vag/vag-blocks": {
+      "tag": "UNLINKED_DATA",
+      "reason": "Tek VCDS .lbl blok dosyası; işlevsel tüketiciye bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 3,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "vag/vag-looker": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Harici VAG label web aracı (JS) kaynağı; runtime verisi değil.",
+      "date": "2026-12-26",
+      "records": 31,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "vag/vagdroid": {
+      "tag": "UNLINKED_DATA",
+      "reason": "517 VCDS .lbl + XPL/SCL VAGDroid verisi; henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 545,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "vag/vw-eup-obd-can-logs": {
+      "tag": "INTEGRATED",
+      "reason": "VW e-Up .asc logları run_cross_tests/replay_ecu tarafından replay edilir.",
+      "date": "2026-12-26",
+      "records": 56,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "vag/vw-flash": {
+      "tag": "INTEGRATED",
+      "reason": "VW-Flash CSV'leri oem_vag/vw-flash + unified SQLite tarafından okunur.",
+      "date": "2026-12-26",
+      "records": 101,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "vag/vw-gte-contactorbox": {
+      "tag": "UNLINKED_DATA",
+      "reason": "VW GTE contactor box DBC/CAN CSV/Arduino verisi; henüz bağlanmadı.",
+      "date": "2026-12-26",
+      "records": 34,
+      "updated_by": "wp18a-data-tag-ledger"
+    },
+    "vag/wp18_deep_hunt": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "WP18 araştırma klonları (mqbcan, odis-project-explorer, pq-flasher, tumftm, vs.); harici kaynak/araç.",
+      "date": "2026-12-26",
+      "records": 773,
+      "updated_by": "wp18a-data-tag-ledger"
+    }
+  }
+}
