@@ -8,6 +8,7 @@ This file captures permanent hard rules learned from past review rounds so futur
   - **Every target OS** (`Linux` AND `Windows` — e.g. SocketCAN `vcan0` is Linux-only; Windows needs TCP loopback, mock J2534 DLL, and virtual COM/`com0com` tests).
   - **Every source type** (official specs/conformance suites, GitHub repos, forums in multiple languages, PDFs/manuals, real recorded trace datasets, test vectors, independent emulators).
 - Never assume "no emulator/tool exists" without actually searching across all protocol layers and languages (Python, Rust, C/C++, C#, TypeScript).
+- **Never Say "Yok" Early:** Never claim a dataset, format, or diagnostic table (such as VAG `.clb`/`.odx`, Fiat PROXI, BMW SGBD/`.prg`, Mercedes `.cbf`/`.smr-d`, Toyota `.ddb`, GM `.xef`, or OEM CAN/DID/DTC corpora) "doesn't exist" without first executing a full local `data/` unlinked-asset audit AND a multi-language, multi-channel hunt (GitHub, GitLab, Codeberg, Gists, Archive.org, OEM PDFs/SSPs, forums in EN/DE/RU/PL/IT/FR/TR/JA/KO/ZH, and flash/RE extraction repos) following `.agents/skills/automotive-deep-hunt/SKILL.md`.
 - Always write down every verified finding **and** every negative/closed result (HTTP 403/404, login-gated, SPA shell, truly proprietary) so the next session never re-searches the same dead end.
 
 ## 2. Verification & Honesty Rule
@@ -32,3 +33,8 @@ This file captures permanent hard rules learned from past review rounds so futur
 - Kullanıcı doğrudan uygulama hedefi verdiyse (belirli komut/düzeltme/özellik) ağır plan turu olmadan doğrudan uygula; paralel işler için yine worktree/alt ajan kullanılabilir.
 - Her önemli karar/plan hafızaya yazılır: `PLAN.md` (yaşayan plan; önceki kayıtlar korunur) + `codebase-memory-mcp` ADR kaydı. Dış kaynaklar 5 filtreyle (`gerçek veri/parser`, `lisans`, `tekrar/boşluk`, `salt-okunur uygunluk`, `entegrasyon maliyeti`) değerlendirilmeden kabul edilmez; gerçek araç/MCP salt-okunur kilitleri asla gevşetilmez.
 - Not: `std-only` zorunluluğu kullanıcı kararıyla kaldırılmıştır; gerçek değer katan harici crate'ler (`serde_json`, `quick-xml`, `zip`, `rusqlite`, `serde_yaml` vb.) lisans/`Cargo.lock`/offline-locked ve test gerekçesiyle kullanılabilir; yine de önce std/Python stdlib ile basit çözüm tercih edilir.
+
+## 5. Personal / Non-Commercial Project Policy
+- **Strictly personal & non-commercial (`kişisel, ticari değil`):** This project is for personal, non-commercial use. Do **NOT** over-engineer license blocks or reject publicly accessible non-commercial datasets or tools (`CC BY-NC`, `PolyForm Noncommercial`, unlicensed public GitHub repos, or local `data/` corpora) from being used as **gitignored local runtime data or external CLI bridges**.
+- **Gitignored storage & provenance:** Keep all upstream third-party data, manuals, and binaries strictly under gitignored `data/` (never commit upstream third-party blobs to git), and always preserve `source`, `license`, `confidence`, and `vehicle_verified: false` metadata on every imported record.
+- **Hard legal & safety boundaries stay intact:** Never bypass paywalls, logins, Cloudflare/Akamai blocks, or CAPTCHAs, and **NEVER** weaken `--mode real` or MCP read-only vehicle safety gates.
