@@ -36,7 +36,7 @@ use crate::json::{self, Json};
 use crate::transport::{Error, Result};
 use rusqlite::{Connection, OpenFlags, Row};
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -1086,9 +1086,29 @@ impl UnifiedDb {
     /// Filtered full-text search across the unified DB and, when attached and
     /// compatible, the read-only `bmw` sidecar.
     ///
-    /// * `brand_filter`: trimmed/lowercased with basic aliases
-    ///   (`vw` -> `volkswagen`, `mercedes-benz` -> `mercedes`,
-    ///   `alfa romeo` -> `alfaromeo`, ...); empty means no brand filter.
+    /// * `brand_filter`: trimmed/lowercased with brand aliases and groups
+    ///   (spaces/hyphens/underscores ignored for matching):
+    ///   - existing single-brand aliases: `vw` -> `volkswagen`,
+    ///     `mercedes-benz`/`merc`/`mb` -> `mercedes`,
+    ///     `alfa romeo`/`alfa` -> `alfaromeo`, `bimmer` -> `bmw`,
+    ///     `chevy` -> `chevrolet`, `land rover` -> `landrover`;
+    ///   - `vag` expands to `volkswagen`, `audi`, `skoda`, `seat`, `cupra`,
+    ///     `porsche` (plus stored `vag` rows normalized to `volkswagen`);
+    ///   - `opel`/`gm`/`vauxhall` are bidirectional and each expands to
+    ///     `opel`, `gm`, `vauxhall`;
+    ///   - `fiat` expands to `fiat`, `alfaromeo`, `alfa`, `lancia`,
+    ///     `stellantis`;
+    ///   - `psa` expands to `peugeot`, `citroen`, `ds`, `psa`;
+    ///   - `mb`/`mercedes`/`mercedes-benz`/`merc` are bidirectional and each
+    ///     expands to `mercedes` + stored `mb` rows;
+    ///   - `renault` expands to `renault`, `dacia`.
+    ///
+    /// Listed non-trigger brands (`audi`, `dacia`, `peugeot`, `alfa`,
+    /// `lancia`, `stellantis`, ...) keep exact single-brand semantics
+    /// (aliases still normalize, e.g. `alfa`/`alfa romeo` -> `alfaromeo`).
+    /// Empty means no brand filter; hit brands are normalized through the
+    /// same alias table before set membership, so stored alias-brand rows
+    /// (`vag`, `mb`, `alfa`, `vauxhall`, ...) match their group too.
     /// * `kind_filter`: `dtc`/`dtcs` -> `dtcs`; `did`/`pid`/`dids_pids` ->
     ///   `dids_pids`; `ecu`/`ecus` -> `ecus`; `coding`/`proxi`/
     ///   `proxi_coding` -> `proxi_coding` (plus attached `bmw_coding`);
@@ -1123,14 +1143,7 @@ impl UnifiedDb {
         let Some(spec) = parse_unified_kind_filter(kind_filter) else {
             return Ok(Vec::new());
         };
-        let brand = brand_filter.and_then(|raw| {
-            let normalized = normalize_brand_alias(raw);
-            if normalized.is_empty() {
-                None
-            } else {
-                Some(normalized)
-            }
-        });
+        let brand = brand_filter.and_then(brand_filter_from);
 
         let mut main_hits: Vec<SearchHit> = Vec::new();
         if spec.include_main {
@@ -1150,8 +1163,8 @@ impl UnifiedDb {
                             continue;
                         }
                     }
-                    if let Some(expected_brand) = &brand {
-                        if normalize_brand_alias(&hit.brand) != *expected_brand {
+                    if let Some(filter) = &brand {
+                        if !filter.matches(&hit.brand) {
                             continue;
                         }
                     }
@@ -1176,7 +1189,7 @@ impl UnifiedDb {
 
         let mut bmw_hits: Vec<SearchHit> = Vec::new();
         let include_bmw = self.bmw_attached.get()
-            && brand.as_deref().is_none_or(|value| value == "bmw")
+            && brand.as_ref().is_none_or(|filter| filter.includes_bmw())
             && !spec.bmw_groups.is_empty();
         if include_bmw {
             let bmw_expr = if spec.bmw_groups.as_slice() == BMW_GROUPS.as_slice() {
@@ -1278,31 +1291,40 @@ impl UnifiedDb {
         Ok(scored.into_iter().map(|(_, hit)| hit).collect())
     }
 
-    /// Exact DTC code lookup, optionally filtered by brand (case-insensitive).
+    /// Exact DTC code lookup, optionally filtered by brand (case-insensitive,
+    /// aliases and groups such as `vag`, `opel`/`gm`/`vauxhall`, `fiat`,
+    /// `psa`, `mb`/`mercedes`, `renault` expanded like
+    /// [`UnifiedDb::search_unified`]). Blank brand means no filter.
     pub fn lookup_dtc(&self, code: &str, brand: Option<&str>) -> Result<Vec<DtcRow>> {
         let code = code.trim().to_ascii_uppercase();
         if code.is_empty() {
             return Ok(Vec::new());
         }
-        let brand = brand
-            .map(normalize_brand)
-            .filter(|value| !value.is_empty());
-        let sql = match brand {
-            Some(_) => format!(
-                "SELECT {DTC_COLUMNS} FROM dtcs WHERE code = ?1 AND brand = ?2 \
-                 ORDER BY CASE WHEN scope = '' THEN 0 ELSE 1 END, scope, id"
-            ),
-            None => format!(
-                "SELECT {DTC_COLUMNS} FROM dtcs WHERE code = ?1 \
-                 ORDER BY CASE WHEN brand = 'generic' THEN 1 ELSE 0 END, brand, \
-                          CASE WHEN scope = '' THEN 0 ELSE 1 END, scope, id"
-            ),
-        };
+        if let Some(filter) = brand.and_then(brand_filter_from) {
+            let sql = format!(
+                "SELECT {DTC_COLUMNS} FROM dtcs WHERE code = ? AND {} \
+                 ORDER BY CASE WHEN brand = ? THEN 0 ELSE 1 END, brand ASC, \
+                          CASE WHEN scope = '' THEN 0 ELSE 1 END, scope, id",
+                brand_in_clause(&filter)
+            );
+            let mut stmt = self.conn.prepare_cached(&sql)?;
+            let mut params = vec![rusqlite::types::Value::Text(code)];
+            params.extend(brand_params(&filter));
+            params.push(rusqlite::types::Value::Text(filter.primary.clone()));
+            let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                out.push(map_dtc_row(row)?);
+            }
+            return Ok(out);
+        }
+        let sql = format!(
+            "SELECT {DTC_COLUMNS} FROM dtcs WHERE code = ?1 \
+             ORDER BY CASE WHEN brand = 'generic' THEN 1 ELSE 0 END, brand, \
+                      CASE WHEN scope = '' THEN 0 ELSE 1 END, scope, id"
+        );
         let mut stmt = self.conn.prepare_cached(&sql)?;
-        let mut rows = match &brand {
-            Some(brand) => stmt.query(rusqlite::params![code, brand])?,
-            None => stmt.query(rusqlite::params![code])?,
-        };
+        let mut rows = stmt.query(rusqlite::params![code])?;
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
             out.push(map_dtc_row(row)?);
@@ -1329,22 +1351,39 @@ impl UnifiedDb {
 
     /// PROXI/coding rows for one byte index, or all rows when `byte` is `None`.
     pub fn proxi_bytes(&self, byte: Option<u8>) -> Result<Vec<ProxiRow>> {
-        let sql = match byte {
-            Some(_) => format!(
-                "SELECT {PROXI_COLUMNS} FROM proxi_coding WHERE byte_index = ?1 \
-                 ORDER BY brand, identifier, id"
-            ),
-            None => format!(
-                "SELECT {PROXI_COLUMNS} FROM proxi_coding \
-                 ORDER BY CASE WHEN byte_index IS NULL THEN 1 ELSE 0 END, byte_index, \
-                          brand, identifier, id"
-            ),
+        self.proxi_for_brand(byte, None)
+    }
+
+    /// PROXI/coding rows optionally filtered by byte index and brand. The
+    /// brand filter uses the same aliases/groups as
+    /// [`UnifiedDb::search_unified`] (`vag`, `opel`/`gm`/`vauxhall`, `fiat`,
+    /// `psa`, `mb`/`mercedes`, `renault`, ...); a blank brand means no filter.
+    pub fn proxi_for_brand(&self, byte: Option<u8>, brand: Option<&str>) -> Result<Vec<ProxiRow>> {
+        let filter = brand.and_then(brand_filter_from);
+        let mut clauses: Vec<String> = Vec::new();
+        let mut params: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(byte) = byte {
+            clauses.push("byte_index = ?".to_string());
+            params.push(rusqlite::types::Value::Integer(i64::from(byte)));
+        }
+        if let Some(filter) = &filter {
+            clauses.push(brand_in_clause(filter));
+            params.extend(brand_params(filter));
+        }
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", clauses.join(" AND "))
         };
+        let order_sql = if byte.is_some() {
+            " ORDER BY brand, identifier, id"
+        } else {
+            " ORDER BY CASE WHEN byte_index IS NULL THEN 1 ELSE 0 END, byte_index, \
+               brand, identifier, id"
+        };
+        let sql = format!("SELECT {PROXI_COLUMNS} FROM proxi_coding{where_sql}{order_sql}");
         let mut stmt = self.conn.prepare_cached(&sql)?;
-        let mut rows = match byte {
-            Some(byte) => stmt.query(rusqlite::params![i64::from(byte)])?,
-            None => stmt.query([])?,
-        };
+        let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
             out.push(map_proxi_row(row)?);
@@ -1352,26 +1391,37 @@ impl UnifiedDb {
         Ok(out)
     }
 
-    /// Routines for one brand, or every routine when `brand` is `None`.
+    /// Routines for one brand (aliases/groups expanded like
+    /// [`UnifiedDb::search_unified`]), or every routine when `brand` is
+    /// `None`. A present blank brand still returns no rows.
     pub fn routines_for(&self, brand: Option<&str>) -> Result<Vec<RoutineRow>> {
-        let brand = brand.map(normalize_brand);
-        if brand.as_deref() == Some("") {
+        let filter = brand.and_then(brand_filter_from);
+        if brand.is_some() && filter.is_none() {
             return Ok(Vec::new());
         }
-        let sql = match brand {
-            Some(_) => format!(
-                "SELECT {ROUTINE_COLUMNS} FROM routines WHERE brand = ?1 \
-                 ORDER BY kind, identifier, id"
+        let (sql, params) = match &filter {
+            Some(filter) => (
+                format!(
+                    "SELECT {ROUTINE_COLUMNS} FROM routines WHERE {} \
+                     ORDER BY CASE WHEN brand = ? THEN 0 ELSE 1 END, brand, \
+                              kind, identifier, id",
+                    brand_in_clause(filter)
+                ),
+                {
+                    let mut params = brand_params(filter);
+                    params.push(rusqlite::types::Value::Text(filter.primary.clone()));
+                    params
+                },
             ),
-            None => format!(
-                "SELECT {ROUTINE_COLUMNS} FROM routines ORDER BY brand, kind, identifier, id"
+            None => (
+                format!(
+                    "SELECT {ROUTINE_COLUMNS} FROM routines ORDER BY brand, kind, identifier, id"
+                ),
+                Vec::new(),
             ),
         };
         let mut stmt = self.conn.prepare_cached(&sql)?;
-        let mut rows = match &brand {
-            Some(brand) => stmt.query(rusqlite::params![brand])?,
-            None => stmt.query([])?,
-        };
+        let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
             out.push(map_routine_row(row)?);
@@ -1462,26 +1512,37 @@ impl UnifiedDb {
         Ok(None)
     }
 
-    /// Per-brand counts plus sample rows and top ECU names.
+    /// Per-brand counts plus sample rows and top ECU names. The brand filter
+    /// is alias/group aware like [`UnifiedDb::search_unified`] (`vag`,
+    /// `opel`/`gm`/`vauxhall`, `fiat`, `psa`, `mb`/`mercedes`, `renault`,
+    /// plus single-brand aliases); counts aggregate every brand in the
+    /// expanded group while `summary.brand` keeps the trimmed lowercase
+    /// requested label. Samples prefer the requested brand first, then the
+    /// remaining group brands in deterministic brand/id order.
     pub fn vehicle_summary(&self, brand: &str) -> Result<VehicleSummary> {
-        let brand = normalize_brand(brand);
-        if brand.is_empty() {
-            return Ok(VehicleSummary::zero(brand));
+        let display_brand = normalize_brand(brand);
+        if display_brand.is_empty() {
+            return Ok(VehicleSummary::zero(display_brand));
         }
+        let Some(filter) = brand_filter_from(brand) else {
+            return Ok(VehicleSummary::zero(display_brand));
+        };
 
-        let mut summary = VehicleSummary::zero(brand.clone());
-        summary.ecu_count = self.brand_count("ecus", &brand)?;
-        summary.dtc_count = self.brand_count("dtcs", &brand)?;
-        summary.did_count = self.brand_count("dids_pids", &brand)?;
-        summary.proxi_count = self.brand_count("proxi_coding", &brand)?;
-        summary.routine_count = self.brand_count("routines", &brand)?;
+        let mut summary = VehicleSummary::zero(display_brand);
+        summary.ecu_count = self.brand_count("ecus", &filter)?;
+        summary.dtc_count = self.brand_count("dtcs", &filter)?;
+        summary.did_count = self.brand_count("dids_pids", &filter)?;
+        summary.proxi_count = self.brand_count("proxi_coding", &filter)?;
+        summary.routine_count = self.brand_count("routines", &filter)?;
 
         {
-            let mut stmt = self.conn.prepare_cached(
+            let sql = format!(
                 "SELECT COALESCE(NULLIF(TRIM(name), ''), identifier) AS n, COUNT(*) AS c \
-                 FROM ecus WHERE brand = ?1 GROUP BY n ORDER BY c DESC, n ASC LIMIT 8",
-            )?;
-            let mut rows = stmt.query(rusqlite::params![brand])?;
+                 FROM ecus WHERE {} GROUP BY n ORDER BY c DESC, n ASC LIMIT 8",
+                brand_in_clause(&filter)
+            );
+            let mut stmt = self.conn.prepare_cached(&sql)?;
+            let mut rows = stmt.query(rusqlite::params_from_iter(brand_params(&filter)))?;
             while let Some(row) = rows.next()? {
                 let name: String = row.get(0)?;
                 let count: i64 = row.get(1)?;
@@ -1492,54 +1553,80 @@ impl UnifiedDb {
             }
         }
 
+        let brand_clause = brand_in_clause(&filter);
         summary.sample_ecus = self.summary_hits(
             "ecus",
-            "SELECT identifier, COALESCE(NULLIF(name, ''), ''), \
-                    COALESCE(NULLIF(platform, ''), NULLIF(vehicle, ''), \
-                             NULLIF(part_number, ''), ''), \
-                    brand, source, confidence, vehicle_verified \
-             FROM ecus WHERE brand = ?1 ORDER BY id ASC LIMIT 5",
-            &brand,
+            &format!(
+                "SELECT identifier, COALESCE(NULLIF(name, ''), ''), \
+                        COALESCE(NULLIF(platform, ''), NULLIF(vehicle, ''), \
+                                 NULLIF(part_number, ''), ''), \
+                        brand, source, confidence, vehicle_verified \
+                 FROM ecus WHERE {brand_clause} \
+                 ORDER BY CASE WHEN brand = ? THEN 0 ELSE 1 END, brand ASC, id ASC LIMIT 5"
+            ),
+            &filter,
         )?;
         summary.sample_dtcs = self.summary_hits(
             "dtcs",
-            "SELECT code, COALESCE(NULLIF(title, ''), NULLIF(title_tr, ''), ''), \
-                    COALESCE(NULLIF(description, ''), NULLIF(description_tr, ''), ''), \
-                    brand, source, confidence, vehicle_verified \
-             FROM dtcs WHERE brand = ?1 ORDER BY id ASC LIMIT 5",
-            &brand,
+            &format!(
+                "SELECT code, COALESCE(NULLIF(title, ''), NULLIF(title_tr, ''), ''), \
+                        COALESCE(NULLIF(description, ''), NULLIF(description_tr, ''), ''), \
+                        brand, source, confidence, vehicle_verified \
+                 FROM dtcs WHERE {brand_clause} \
+                 ORDER BY CASE WHEN brand = ? THEN 0 ELSE 1 END, brand ASC, id ASC LIMIT 5"
+            ),
+            &filter,
         )?;
         summary.sample_dids = self.summary_hits(
             "dids_pids",
-            "SELECT identifier, COALESCE(NULLIF(name, ''), NULLIF(description, ''), ''), \
-                    COALESCE(description, ''), brand, source, confidence, vehicle_verified \
-             FROM dids_pids WHERE brand = ?1 ORDER BY id ASC LIMIT 5",
-            &brand,
+            &format!(
+                "SELECT identifier, COALESCE(NULLIF(name, ''), NULLIF(description, ''), ''), \
+                        COALESCE(description, ''), brand, source, confidence, vehicle_verified \
+                 FROM dids_pids WHERE {brand_clause} \
+                 ORDER BY CASE WHEN brand = ? THEN 0 ELSE 1 END, brand ASC, id ASC LIMIT 5"
+            ),
+            &filter,
         )?;
         summary.sample_proxi = self.summary_hits(
             "proxi_coding",
-            "SELECT identifier, COALESCE(NULLIF(feature, ''), identifier), \
-                    COALESCE(NULLIF(notes, ''), values_json, ''), \
-                    brand, source, confidence, vehicle_verified \
-             FROM proxi_coding WHERE brand = ?1 \
-             ORDER BY CASE WHEN byte_index IS NULL THEN 1 ELSE 0 END, byte_index, id \
-             LIMIT 5",
-            &brand,
+            &format!(
+                "SELECT identifier, COALESCE(NULLIF(feature, ''), identifier), \
+                        COALESCE(NULLIF(notes, ''), values_json, ''), \
+                        brand, source, confidence, vehicle_verified \
+                 FROM proxi_coding WHERE {brand_clause} \
+                 ORDER BY CASE WHEN brand = ? THEN 0 ELSE 1 END, \
+                          CASE WHEN byte_index IS NULL THEN 1 ELSE 0 END, \
+                          byte_index, brand ASC, id ASC LIMIT 5"
+            ),
+            &filter,
         )?;
 
         Ok(summary)
     }
 
-    fn brand_count(&self, table: &str, brand: &str) -> Result<u64> {
-        let sql = format!("SELECT COUNT(*) FROM {table} WHERE brand = ?1");
+    fn brand_count(&self, table: &str, filter: &BrandFilter) -> Result<u64> {
+        let sql = format!(
+            "SELECT COUNT(*) FROM {table} WHERE {}",
+            brand_in_clause(filter)
+        );
         let mut stmt = self.conn.prepare_cached(&sql)?;
-        let count: i64 = stmt.query_row(rusqlite::params![brand], |row| row.get(0))?;
+        let count: i64 = stmt.query_row(
+            rusqlite::params_from_iter(brand_params(filter)),
+            |row| row.get(0),
+        )?;
         to_u64(count, table)
     }
 
-    fn summary_hits(&self, kind: &str, sql: &str, brand: &str) -> Result<Vec<SearchHit>> {
+    fn summary_hits(
+        &self,
+        kind: &str,
+        sql: &str,
+        filter: &BrandFilter,
+    ) -> Result<Vec<SearchHit>> {
         let mut stmt = self.conn.prepare_cached(sql)?;
-        let mut rows = stmt.query(rusqlite::params![brand])?;
+        let mut params = brand_params(filter);
+        params.push(rusqlite::types::Value::Text(filter.primary.clone()));
+        let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
             let identifier: String = row.get(0)?;
@@ -1872,27 +1959,186 @@ fn normalize_brand(raw: &str) -> String {
     raw.trim().to_lowercase()
 }
 
-/// Canonical brand name for [`UnifiedDb::search_unified`] filtering, applying
-/// a small alias table on both the requested filter and hit brands.
-fn normalize_brand_alias(raw: &str) -> String {
-    let collapsed = raw
+/// Lowercase brand key with hyphens/underscores converted to spaces and
+/// whitespace collapsed: `"  Mercedes-Benz "` -> `"mercedes benz"`.
+fn normalize_brand_key(raw: &str) -> String {
+    let lowered: String = raw
         .trim()
         .to_lowercase()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    match collapsed.as_str() {
+        .chars()
+        .map(|ch| if matches!(ch, '-' | '_') { ' ' } else { ch })
+        .collect();
+    lowered.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Separator-free brand key: `"alfa romeo"`/`"alfa-romeo"` -> `"alfaromeo"`.
+fn compact_brand_key(raw: &str) -> String {
+    normalize_brand_key(raw).replace(' ', "")
+}
+
+/// Canonical brand name used to compare unified hit brands and filters,
+/// applying the alias table on both sides. Whitespace/hyphens/underscores are
+/// removed so `alfa romeo` / `alfa-romeo` -> `alfaromeo` and
+/// `land rover` / `land-rover` -> `landrover`.
+fn normalize_brand_alias(raw: &str) -> String {
+    let compact = compact_brand_key(raw);
+    match compact.as_str() {
+        "" => String::new(),
         "vw" | "vws" | "vag" => "volkswagen".to_string(),
-        "merc" | "mercedesbenz" | "mercedes-benz" | "mercedes_benz" | "mb" => {
-            "mercedes".to_string()
-        }
-        "alfa" | "alfa-romeo" | "alfa_romeo" | "alfa romeo" => "alfaromeo".to_string(),
+        "merc" | "mercedes" | "mercedesbenz" | "mb" => "mercedes".to_string(),
+        "alfa" | "alfaromeo" => "alfaromeo".to_string(),
         "bimmer" => "bmw".to_string(),
         "chevy" => "chevrolet".to_string(),
         "vauxhall" => "opel".to_string(),
-        "land rover" | "land-rover" | "land_rover" | "landrover" => "landrover".to_string(),
-        _ => collapsed,
+        "landrover" => "landrover".to_string(),
+        _ => compact,
     }
+}
+
+// Group brand filters. `->` groups expand only from the group keyword;
+// listed member brands keep exact single-brand filtering. `<->` groups
+// (`opel`/`gm`/`vauxhall`, `mercedes`/`mb` + aliases) expand from every
+// member in the group so all directions return the whole group.
+const BRAND_GROUP_VAG: &[&str] = &[
+    "volkswagen",
+    "audi",
+    "skoda",
+    "seat",
+    "cupra",
+    "porsche",
+];
+const BRAND_GROUP_OPEL: &[&str] = &["opel", "gm", "vauxhall"];
+const BRAND_GROUP_FIAT: &[&str] = &["fiat", "alfaromeo", "alfa", "lancia", "stellantis"];
+const BRAND_GROUP_PSA: &[&str] = &["peugeot", "citroen", "ds", "psa"];
+const BRAND_GROUP_MB: &[&str] = &["mercedes", "mb"];
+const BRAND_GROUP_RENAULT: &[&str] = &["renault", "dacia"];
+
+/// Compact normalized filter key -> canonical unified-DB brand members.
+fn brand_group_members(compact_key: &str) -> Option<&'static [&'static str]> {
+    match compact_key {
+        "vag" => Some(BRAND_GROUP_VAG),
+        "opel" | "gm" | "vauxhall" => Some(BRAND_GROUP_OPEL),
+        "fiat" => Some(BRAND_GROUP_FIAT),
+        "psa" => Some(BRAND_GROUP_PSA),
+        "mb" | "mercedes" | "mercedesbenz" | "merc" => Some(BRAND_GROUP_MB),
+        "renault" => Some(BRAND_GROUP_RENAULT),
+        _ => None,
+    }
+}
+
+/// Alias spellings that normalize into a canonical brand. Used to build the
+/// SQL `brand IN (...)` list so rows stored under alias brand strings (e.g.
+/// `vag`, `mb`, `alfa`, `vauxhall`) still match their canonical/group filter.
+const BRAND_ALIASES: &[(&str, &str)] = &[
+    ("vw", "volkswagen"),
+    ("vws", "volkswagen"),
+    ("vag", "volkswagen"),
+    ("volkswagen", "volkswagen"),
+    ("merc", "mercedes"),
+    ("mercedes", "mercedes"),
+    ("mercedes-benz", "mercedes"),
+    ("mercedes_benz", "mercedes"),
+    ("mercedesbenz", "mercedes"),
+    ("mercedes benz", "mercedes"),
+    ("mb", "mercedes"),
+    ("alfa", "alfaromeo"),
+    ("alfaromeo", "alfaromeo"),
+    ("alfa-romeo", "alfaromeo"),
+    ("alfa_romeo", "alfaromeo"),
+    ("alfa romeo", "alfaromeo"),
+    ("bimmer", "bmw"),
+    ("bmw", "bmw"),
+    ("chevy", "chevrolet"),
+    ("chevrolet", "chevrolet"),
+    ("vauxhall", "opel"),
+    ("opel", "opel"),
+    ("gm", "gm"),
+    ("land rover", "landrover"),
+    ("land-rover", "landrover"),
+    ("land_rover", "landrover"),
+    ("landrover", "landrover"),
+];
+
+/// Expanded brand filter for unified queries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BrandFilter {
+    /// Primary canonical brand (used to prioritize exact-brand rows in
+    /// deterministic summaries/lookups); e.g. `vag` -> `volkswagen`.
+    primary: String,
+    /// Canonical normalized brands used to match hit brands.
+    normalized: BTreeSet<String>,
+    /// Raw brand spellings (canonical + stored aliases) for SQL `IN`.
+    sql_values: BTreeSet<String>,
+}
+
+impl BrandFilter {
+    fn matches(&self, hit_brand: &str) -> bool {
+        self.normalized.contains(&normalize_brand_alias(hit_brand))
+    }
+
+    fn includes_bmw(&self) -> bool {
+        self.normalized.contains("bmw")
+    }
+}
+
+/// Expand a raw brand filter into group/alias canonical brands plus the raw
+/// DB brand spellings needed for SQL filters. Returns `None` for blank input.
+fn brand_filter_from(raw: &str) -> Option<BrandFilter> {
+    let compact = compact_brand_key(raw);
+    if compact.is_empty() {
+        return None;
+    }
+    let primary = normalize_brand_alias(raw);
+    let members: Vec<String> = match brand_group_members(&compact) {
+        Some(group) => group.iter().map(|member| (*member).to_string()).collect(),
+        None => vec![primary.clone()],
+    };
+    let mut normalized = BTreeSet::new();
+    let mut sql_values = BTreeSet::new();
+    for member in &members {
+        let canonical = normalize_brand_alias(member);
+        if !canonical.is_empty() {
+            normalized.insert(canonical);
+        }
+        sql_values.insert(member.clone());
+        let compact_member = compact_brand_key(member);
+        if !compact_member.is_empty() {
+            sql_values.insert(compact_member);
+        }
+    }
+    for (alias, canonical) in BRAND_ALIASES {
+        if normalized.contains(*canonical) {
+            sql_values.insert((*alias).to_string());
+            let compact_alias = compact_brand_key(alias);
+            if !compact_alias.is_empty() {
+                sql_values.insert(compact_alias);
+            }
+        }
+    }
+    for canonical in &normalized {
+        sql_values.insert(canonical.clone());
+    }
+    if !primary.is_empty() {
+        normalized.insert(primary.clone());
+    }
+    Some(BrandFilter {
+        primary,
+        normalized,
+        sql_values,
+    })
+}
+
+fn brand_in_clause(filter: &BrandFilter) -> String {
+    let placeholders = vec!["?"; filter.sql_values.len()].join(",");
+    format!("brand IN ({placeholders})")
+}
+
+fn brand_params(filter: &BrandFilter) -> Vec<rusqlite::types::Value> {
+    filter
+        .sql_values
+        .iter()
+        .map(|value| rusqlite::types::Value::Text(value.clone()))
+        .collect()
 }
 
 #[derive(Debug, Clone)]
@@ -2488,7 +2734,9 @@ mod tests {
 
         let fiat = db.lookup_dtc("p0100", Some("FIAT")).expect("Fiat P0100");
         assert!(fiat.len() >= 2);
-        assert!(fiat.iter().all(|r| r.brand == "fiat"));
+        assert!(fiat
+            .iter()
+            .all(|r| BRAND_GROUP_FIAT.contains(&r.brand.as_str())));
         assert!(fiat.iter().all(|r| !r.vehicle_verified));
         let manual = fiat
             .iter()
@@ -2596,6 +2844,9 @@ mod tests {
         };
         let fiat = db.routines_for(Some("Fiat")).expect("Fiat routines");
         assert!(fiat.len() >= 180);
+        assert!(fiat
+            .iter()
+            .all(|r| BRAND_GROUP_FIAT.contains(&r.brand.as_str())));
         let routine = fiat
             .iter()
             .find(|r| r.kind == "manual_service_procedure")
@@ -2760,7 +3011,7 @@ mod tests {
             .chain(&summary.sample_dids)
             .chain(&summary.sample_proxi)
         {
-            assert_eq!(sample.brand, "fiat");
+            assert!(BRAND_GROUP_FIAT.contains(&sample.brand.as_str()));
             assert!(!sample.vehicle_verified);
             assert!(!sample.source.is_empty());
             assert!(assert_valid_confidence(&sample.confidence));
@@ -3526,25 +3777,27 @@ mod tests {
         assert_eq!(all, again);
 
         let fiat = db
-            .search_unified("P0100", Some("FIAT"), None, 10)
+            .search_unified("P0100", Some("FIAT"), None, 20)
             .expect("fiat filter");
         assert!(!fiat.is_empty());
-        assert!(fiat.iter().all(|h| h.brand.eq_ignore_ascii_case("fiat")));
+        assert!(fiat
+            .iter()
+            .all(|h| BRAND_GROUP_FIAT.contains(&h.brand.as_str())));
         let fiat_trimmed = db
-            .search_unified("p0100", Some("  fiat  "), Some("all"), 10)
+            .search_unified("p0100", Some("  fiat  "), Some("all"), 20)
             .expect("fiat trimmed/all");
         assert_eq!(fiat, fiat_trimmed);
         let fiat_dtc = db
-            .search_unified("P0100", Some("fiat"), Some("dtc"), 10)
+            .search_unified("P0100", Some("fiat"), Some("dtc"), 20)
             .expect("fiat dtc");
         let fiat_dtcs = db
-            .search_unified("P0100", Some("fiat"), Some("dtcs"), 10)
+            .search_unified("P0100", Some("fiat"), Some("dtcs"), 20)
             .expect("fiat dtcs");
         assert!(!fiat_dtc.is_empty());
         assert_eq!(fiat_dtc, fiat_dtcs);
         assert!(fiat_dtc
             .iter()
-            .all(|h| h.kind == "dtcs" && h.brand == "fiat"));
+            .all(|h| h.kind == "dtcs" && BRAND_GROUP_FIAT.contains(&h.brand.as_str())));
 
         let vw = db
             .search_unified("P0100", Some("vw"), None, 10)
@@ -3563,36 +3816,36 @@ mod tests {
             .all(|h| normalize_brand_alias(&h.brand) == "mercedes"));
 
         let did_a = db
-            .search_unified("2218E4", Some("fiat"), Some("did"), 5)
+            .search_unified("2218E4", Some("fiat"), Some("did"), 20)
             .expect("did filter");
         let did_b = db
-            .search_unified("2218E4", Some("fiat"), Some("pid"), 5)
+            .search_unified("2218E4", Some("fiat"), Some("pid"), 20)
             .expect("pid alias");
         let did_c = db
-            .search_unified("2218E4", Some("fiat"), Some("dids_pids"), 5)
+            .search_unified("2218E4", Some("fiat"), Some("dids_pids"), 20)
             .expect("dids_pids alias");
         assert!(!did_a.is_empty());
         assert_eq!(did_a, did_b);
         assert_eq!(did_a, did_c);
-        assert!(did_a
-            .iter()
-            .all(|h| h.kind == "dids_pids" && h.brand == "fiat"));
+        assert!(did_a.iter().all(|h| {
+            h.kind == "dids_pids" && BRAND_GROUP_FIAT.contains(&h.brand.as_str())
+        }));
 
         let coding = db
-            .search_unified("CarPlay", Some("fiat"), Some("coding"), 5)
+            .search_unified("CarPlay", Some("fiat"), Some("coding"), 20)
             .expect("coding alias");
         let proxi = db
-            .search_unified("CarPlay", Some("fiat"), Some("proxi"), 5)
+            .search_unified("CarPlay", Some("fiat"), Some("proxi"), 20)
             .expect("proxi alias");
         let proxi_coding = db
-            .search_unified("CarPlay", Some("fiat"), Some("proxi_coding"), 5)
+            .search_unified("CarPlay", Some("fiat"), Some("proxi_coding"), 20)
             .expect("proxi_coding alias");
         assert!(!coding.is_empty());
         assert_eq!(coding, proxi);
         assert_eq!(coding, proxi_coding);
-        assert!(coding
-            .iter()
-            .all(|h| h.kind == "proxi_coding" && h.brand == "fiat"));
+        assert!(coding.iter().all(|h| {
+            h.kind == "proxi_coding" && BRAND_GROUP_FIAT.contains(&h.brand.as_str())
+        }));
 
         let can_hits = db
             .search_unified("Ducato", None, Some("can"), 5)
@@ -3625,14 +3878,14 @@ mod tests {
         assert_eq!(seed_hits, seed_hits_long);
 
         let ecu_hits = db
-            .search_unified("Marelli", Some("fiat"), Some("ecu"), 5)
+            .search_unified("Marelli", Some("fiat"), Some("ecu"), 20)
             .expect("ecu filter");
         assert!(!ecu_hits.is_empty());
-        assert!(ecu_hits
-            .iter()
-            .all(|h| h.kind == "ecus" && h.brand == "fiat"));
+        assert!(ecu_hits.iter().all(|h| {
+            h.kind == "ecus" && BRAND_GROUP_FIAT.contains(&h.brand.as_str())
+        }));
         let ecu_hits_long = db
-            .search_unified("Marelli", Some("fiat"), Some("ecus"), 5)
+            .search_unified("Marelli", Some("fiat"), Some("ecus"), 20)
             .expect("ecus alias");
         assert_eq!(ecu_hits, ecu_hits_long);
 
@@ -3862,6 +4115,663 @@ mod tests {
         drop(cold2);
         let _ = fs::remove_dir_all(&cold_dir);
         let _ = fs::remove_dir_all(&cold2_dir);
+    }
+
+    fn brand_set(values: &[&str]) -> BTreeSet<String> {
+        values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    #[test]
+    fn brand_alias_groups_expand_and_match_hits() {
+        for (raw, expected) in [
+            ("  VW ", "volkswagen"),
+            ("vw", "volkswagen"),
+            ("vws", "volkswagen"),
+            ("vag", "volkswagen"),
+            ("Mercedes", "mercedes"),
+            ("Mercedes-Benz", "mercedes"),
+            ("mercedes_benz", "mercedes"),
+            ("mercedes benz", "mercedes"),
+            ("merc", "mercedes"),
+            ("mb", "mercedes"),
+            ("alfa", "alfaromeo"),
+            ("alfa romeo", "alfaromeo"),
+            ("alfa-romeo", "alfaromeo"),
+            ("alfa_romeo", "alfaromeo"),
+            ("alfaromeo", "alfaromeo"),
+            ("bimmer", "bmw"),
+            ("chevy", "chevrolet"),
+            ("vauxhall", "opel"),
+            ("land rover", "landrover"),
+            ("land-rover", "landrover"),
+            ("LandRover", "landrover"),
+            ("FIAT", "fiat"),
+            ("   ", ""),
+        ] {
+            assert_eq!(normalize_brand_alias(raw), expected, "{raw}");
+        }
+
+        let vag = brand_filter_from("vag").expect("vag group");
+        assert_eq!(vag.primary, "volkswagen");
+        assert_eq!(
+            vag.normalized,
+            brand_set(&["volkswagen", "audi", "skoda", "seat", "cupra", "porsche"])
+        );
+        assert!(vag.sql_values.contains("vag"));
+        assert!(vag.matches("vag"));
+        assert!(vag.matches("VOLKSWAGEN"));
+        assert!(vag.matches("audi"));
+        assert!(!vag.matches("bmw"));
+        assert!(!vag.includes_bmw());
+        for raw in [" vag ", "VAG", "VaG"] {
+            assert_eq!(
+                brand_filter_from(raw).expect("vag variants").normalized,
+                vag.normalized
+            );
+        }
+        // Existing alias `vw` stays exact volkswagen, not the whole VAG group.
+        let vw = brand_filter_from("vw").expect("vw alias");
+        assert_eq!(vw.normalized, brand_set(&["volkswagen"]));
+        assert!(vw.matches("volkswagen"));
+        assert!(vw.matches("vag"));
+        assert!(!vw.matches("audi"));
+        assert!(!vw.includes_bmw());
+
+        // opel <-> gm / vauxhall expands in both directions.
+        let opel = brand_filter_from("opel").expect("opel group");
+        assert_eq!(opel.normalized, brand_set(&["opel", "gm"]));
+        assert_eq!(opel.sql_values, brand_set(&["opel", "gm", "vauxhall"]));
+        for raw in ["opel", "OPEL", "gm", "GM", "vauxhall", "Vauxhall"] {
+            let filter = brand_filter_from(raw).expect("opel variants");
+            assert_eq!(filter.normalized, opel.normalized, "{raw}");
+            assert_eq!(filter.sql_values, opel.sql_values, "{raw}");
+        }
+        for brand in ["opel", "gm", "vauxhall"] {
+            assert!(opel.matches(brand), "{brand}");
+        }
+        assert!(!opel.matches("chevrolet"));
+
+        // fiat -> fiat / alfaromeo / alfa / lancia / stellantis.
+        let fiat = brand_filter_from("fiat").expect("fiat group");
+        assert_eq!(
+            fiat.normalized,
+            brand_set(&["fiat", "alfaromeo", "lancia", "stellantis"])
+        );
+        for brand in ["fiat", "alfaromeo", "alfa", "lancia", "stellantis"] {
+            assert!(fiat.sql_values.contains(brand), "{brand}");
+            assert!(fiat.matches(brand), "{brand}");
+        }
+        assert!(!fiat.matches("bmw"));
+        // Canonical aliases map alfa romeo -> alfaromeo; listed non-trigger
+        // members keep exact single-brand semantics.
+        for raw in ["alfa", "alfa romeo", "alfa-romeo", "Alfa_Romeo", "alfaromeo"] {
+            let filter = brand_filter_from(raw).expect("alfa aliases");
+            assert_eq!(filter.normalized, brand_set(&["alfaromeo"]), "{raw}");
+            assert!(filter.matches("alfa"));
+            assert!(filter.matches("alfaromeo"));
+            assert!(!filter.matches("fiat"), "{raw} must stay exact");
+            assert!(!filter.matches("lancia"), "{raw} must stay exact");
+        }
+        for raw in [
+            "lancia",
+            "stellantis",
+            "peugeot",
+            "citroen",
+            "ds",
+            "audi",
+            "dacia",
+            "porsche",
+        ] {
+            let filter = brand_filter_from(raw).expect("single brand");
+            let expected = normalize_brand_alias(raw);
+            assert_eq!(filter.normalized, brand_set(&[expected.as_str()]), "{raw}");
+        }
+        assert!(brand_filter_from("lancia").expect("lancia").matches("lancia"));
+        assert!(!brand_filter_from("lancia").expect("lancia").matches("stellantis"));
+        assert!(brand_filter_from("stellantis")
+            .expect("stellantis")
+            .matches("stellantis"));
+        assert!(!brand_filter_from("stellantis")
+            .expect("stellantis")
+            .matches("fiat"));
+
+        // psa -> peugeot / citroen / ds / psa.
+        let psa = brand_filter_from("psa").expect("psa group");
+        assert_eq!(
+            psa.normalized,
+            brand_set(&["peugeot", "citroen", "ds", "psa"])
+        );
+        for brand in ["peugeot", "citroen", "ds", "psa"] {
+            assert!(psa.matches(brand), "{brand}");
+        }
+        assert!(!psa.matches("fiat"));
+
+        // mb <-> mercedes: every alias expands to mercedes + stored mb rows.
+        let mb = brand_filter_from("mb").expect("mb group");
+        assert_eq!(mb.normalized, brand_set(&["mercedes"]));
+        assert!(mb.sql_values.contains("mb"));
+        assert!(mb.sql_values.contains("mercedes"));
+        for raw in [
+            "mb",
+            "MB",
+            "mercedes",
+            "Mercedes",
+            "mercedes-benz",
+            "Mercedes-Benz",
+            "merc",
+            "MERC",
+        ] {
+            let filter = brand_filter_from(raw).expect("mb variants");
+            assert_eq!(filter.normalized, mb.normalized, "{raw}");
+            assert!(filter.sql_values.contains("mb"), "{raw}");
+            assert!(filter.sql_values.contains("mercedes"), "{raw}");
+            assert!(filter.matches("mb") && filter.matches("mercedes"), "{raw}");
+        }
+
+        // renault -> renault / dacia; dacia itself stays exact.
+        let renault = brand_filter_from("renault").expect("renault group");
+        assert_eq!(renault.normalized, brand_set(&["renault", "dacia"]));
+        assert!(renault.matches("renault") && renault.matches("dacia"));
+        let dacia = brand_filter_from("dacia").expect("dacia");
+        assert_eq!(dacia.normalized, brand_set(&["dacia"]));
+        assert!(!dacia.matches("renault"));
+
+        assert!(brand_filter_from("   ").is_none());
+        let unknown = brand_filter_from("  Aston Martin ").expect("unknown brand");
+        assert_eq!(unknown.normalized, brand_set(&["astonmartin"]));
+        assert!(unknown.matches("astonmartin"));
+        for raw in ["bmw", "bimmer"] {
+            assert!(brand_filter_from(raw).expect("bmw").includes_bmw(), "{raw}");
+        }
+        assert!(!brand_filter_from("vag").expect("vag").includes_bmw());
+    }
+
+    const PROBE_BRANDS: &[(&str, &str)] = &[
+        ("volkswagen", "G0001"),
+        ("audi", "G0002"),
+        ("skoda", "G0003"),
+        ("seat", "G0004"),
+        ("cupra", "G0005"),
+        ("porsche", "G0006"),
+        ("vag", "G0007"),
+        ("opel", "G0008"),
+        ("gm", "G0009"),
+        ("vauxhall", "G0010"),
+        ("fiat", "G0011"),
+        ("alfaromeo", "G0012"),
+        ("alfa", "G0013"),
+        ("lancia", "G0014"),
+        ("stellantis", "G0015"),
+        ("peugeot", "G0016"),
+        ("citroen", "G0017"),
+        ("ds", "G0018"),
+        ("psa", "G0019"),
+        ("mercedes", "G0020"),
+        ("mb", "G0021"),
+        ("renault", "G0022"),
+        ("dacia", "G0023"),
+        ("bmw", "G0024"),
+    ];
+
+    fn install_brand_group_probe_fixture(db_path: &Path) {
+        let conn = rusqlite::Connection::open(db_path).expect("open probe fixture");
+        for (brand, _code) in PROBE_BRANDS {
+            let dtc_source = format!("data/test/brand_group_probe/{brand}/dtcs.json");
+            conn.execute(
+                "INSERT INTO dtcs(code, brand, title, description, source, confidence, vehicle_verified) \
+                 VALUES ('Z9999', ?1, ?2, ?3, ?4, 'imported_unverified', 0)",
+                rusqlite::params![
+                    brand,
+                    format!("GroupProbe DTC {brand}"),
+                    format!("GroupProbe DTC description {brand}"),
+                    dtc_source,
+                ],
+            )
+            .expect("insert probe dtc");
+            let ecu_source = format!("data/test/brand_group_probe/{brand}/ecus.json");
+            conn.execute(
+                "INSERT INTO ecus(kind, identifier, name, brand, source, confidence, vehicle_verified) \
+                 VALUES ('test_ecu', 'ECU_GROUP', ?1, ?2, ?3, 'imported_unverified', 0)",
+                rusqlite::params![
+                    format!("GroupProbeECU {brand}"),
+                    brand,
+                    ecu_source,
+                ],
+            )
+            .expect("insert probe ecu");
+            let did_source = format!("data/test/brand_group_probe/{brand}/dids.json");
+            conn.execute(
+                "INSERT INTO dids_pids(kind, identifier, name, description, brand, source, confidence, vehicle_verified) \
+                 VALUES ('test_did', 'DID_GROUP', 'GroupProbeDID', 'GroupProbe DID', ?1, ?2, 'imported_unverified', 0)",
+                rusqlite::params![brand, did_source],
+            )
+            .expect("insert probe did");
+            let proxi_source = format!("data/test/brand_group_probe/{brand}/proxi.json");
+            conn.execute(
+                "INSERT INTO proxi_coding(kind, identifier, brand, byte_index, feature, source, confidence, vehicle_verified) \
+                 VALUES ('proxi_byte', ?1, ?2, 7, ?3, ?4, 'imported_unverified', 0)",
+                rusqlite::params![
+                    format!("PROXI_GROUP_{brand}"),
+                    brand,
+                    format!("GroupProbe Proxi {brand}"),
+                    proxi_source,
+                ],
+            )
+            .expect("insert probe proxi");
+            let routine_source = format!("data/test/brand_group_probe/{brand}/routines.json");
+            conn.execute(
+                "INSERT INTO routines(kind, identifier, name, brand, source, confidence, vehicle_verified) \
+                 VALUES ('test_routine', 'ROUTINE_GROUP', ?1, ?2, ?3, 'imported_unverified', 0)",
+                rusqlite::params![
+                    format!("GroupProbeRoutine {brand}"),
+                    brand,
+                    routine_source,
+                ],
+            )
+            .expect("insert probe routine");
+        }
+        conn.execute_batch(
+            "INSERT INTO dtcs_fts(dtcs_fts) VALUES('rebuild'); \
+             INSERT INTO ecus_fts(ecus_fts) VALUES('rebuild'); \
+             INSERT INTO dids_pids_fts(dids_pids_fts) VALUES('rebuild'); \
+             INSERT INTO proxi_coding_fts(proxi_coding_fts) VALUES('rebuild');",
+        )
+        .expect("rebuild probe FTS indexes");
+    }
+
+    fn probe_dtc_brands(db: &UnifiedDb, brand: &str) -> BTreeSet<String> {
+        db.lookup_dtc("Z9999", Some(brand))
+            .expect("probe lookup_dtc")
+            .into_iter()
+            .map(|row| row.brand)
+            .collect()
+    }
+
+    fn probe_search_brands(
+        db: &UnifiedDb,
+        brand: &str,
+        kind: &str,
+        limit: usize,
+    ) -> BTreeSet<String> {
+        db.search_unified("GroupProbe", Some(brand), Some(kind), limit)
+            .expect("probe search_unified")
+            .into_iter()
+            .map(|hit| hit.brand)
+            .collect()
+    }
+
+    #[test]
+    fn brand_group_filters_work_across_unified_query_apis() {
+        let db_path = copy_mini_fixture("brand_groups");
+        install_brand_group_probe_fixture(&db_path);
+        let db = UnifiedDb::open_read_only(&db_path).expect("open probe fixture");
+        assert!(!db.bmw_sqlite_attached());
+
+        // lookup_dtc group expansion (stored alias-brand rows included).
+        let vag_raw = brand_set(&[
+            "volkswagen",
+            "audi",
+            "skoda",
+            "seat",
+            "cupra",
+            "porsche",
+            "vag",
+        ]);
+        assert_eq!(probe_dtc_brands(&db, "vag"), vag_raw);
+        assert_eq!(probe_dtc_brands(&db, " VAG "), vag_raw);
+        assert_eq!(
+            probe_dtc_brands(&db, "vw"),
+            brand_set(&["volkswagen", "vag"])
+        );
+        let opel_raw = brand_set(&["opel", "gm", "vauxhall"]);
+        for alias in ["opel", "OPEL", "gm", "vauxhall"] {
+            assert_eq!(probe_dtc_brands(&db, alias), opel_raw, "{alias}");
+        }
+        let fiat_raw = brand_set(&["fiat", "alfaromeo", "alfa", "lancia", "stellantis"]);
+        assert_eq!(probe_dtc_brands(&db, "fiat"), fiat_raw);
+        assert_eq!(probe_dtc_brands(&db, "FIAT"), fiat_raw);
+        assert_eq!(
+            probe_dtc_brands(&db, "alfa"),
+            brand_set(&["alfa", "alfaromeo"])
+        );
+        assert_eq!(
+            probe_dtc_brands(&db, "alfa romeo"),
+            brand_set(&["alfa", "alfaromeo"])
+        );
+        assert_eq!(probe_dtc_brands(&db, "alfa-romeo"), brand_set(&["alfa", "alfaromeo"]));
+        assert_eq!(probe_dtc_brands(&db, "lancia"), brand_set(&["lancia"]));
+        assert_eq!(
+            probe_dtc_brands(&db, "stellantis"),
+            brand_set(&["stellantis"])
+        );
+        assert_eq!(
+            probe_dtc_brands(&db, "psa"),
+            brand_set(&["peugeot", "citroen", "ds", "psa"])
+        );
+        for alias in ["mb", "mercedes", "Mercedes-Benz", "merc"] {
+            assert_eq!(
+                probe_dtc_brands(&db, alias),
+                brand_set(&["mercedes", "mb"]),
+                "{alias}"
+            );
+        }
+        assert_eq!(
+            probe_dtc_brands(&db, "renault"),
+            brand_set(&["renault", "dacia"])
+        );
+        assert_eq!(probe_dtc_brands(&db, "dacia"), brand_set(&["dacia"]));
+        assert_eq!(probe_dtc_brands(&db, "audi"), brand_set(&["audi"]));
+        assert_eq!(probe_dtc_brands(&db, "bmw"), brand_set(&["bmw"]));
+        assert!(db
+            .lookup_dtc("Z9999", Some("virgin-no-such-brand"))
+            .expect("unknown brand")
+            .is_empty());
+
+        // routines_for matches the same group sets and keeps ordering stable.
+        let routine_brands = |brand: &str| -> BTreeSet<String> {
+            db.routines_for(Some(brand))
+                .expect("probe routines_for")
+                .into_iter()
+                .map(|row| row.brand)
+                .collect()
+        };
+        assert_eq!(routine_brands("vag"), vag_raw);
+        assert_eq!(routine_brands("opel"), opel_raw);
+        assert_eq!(routine_brands("gm"), opel_raw);
+        assert_eq!(routine_brands("vauxhall"), opel_raw);
+        assert_eq!(routine_brands("fiat"), fiat_raw);
+        assert_eq!(
+            routine_brands("psa"),
+            brand_set(&["peugeot", "citroen", "ds", "psa"])
+        );
+        for alias in ["mb", "mercedes", "mercedes-benz", "merc"] {
+            assert_eq!(
+                routine_brands(alias),
+                brand_set(&["mercedes", "mb"]),
+                "{alias}"
+            );
+        }
+        assert_eq!(
+            routine_brands("renault"),
+            brand_set(&["renault", "dacia"])
+        );
+        assert_eq!(routine_brands("dacia"), brand_set(&["dacia"]));
+        assert!(db
+            .routines_for(Some("virgin-no-such-brand"))
+            .expect("unknown brand")
+            .is_empty());
+        assert!(db.routines_for(Some("")).expect("blank brand").is_empty());
+
+        // proxi_for_brand expands groups; proxi_bytes remains the unfiltered API.
+        let proxi_brands = |brand: &str| -> BTreeSet<String> {
+            db.proxi_for_brand(Some(7), Some(brand))
+                .expect("probe proxi_for_brand")
+                .into_iter()
+                .map(|row| row.brand)
+                .collect()
+        };
+        assert_eq!(proxi_brands("vag"), vag_raw);
+        assert_eq!(proxi_brands("opel"), opel_raw);
+        assert_eq!(proxi_brands("gm"), opel_raw);
+        assert_eq!(proxi_brands("vauxhall"), opel_raw);
+        assert_eq!(proxi_brands("fiat"), fiat_raw);
+        assert_eq!(
+            proxi_brands("psa"),
+            brand_set(&["peugeot", "citroen", "ds", "psa"])
+        );
+        for alias in ["mb", "mercedes", "mercedes-benz", "merc"] {
+            assert_eq!(
+                proxi_brands(alias),
+                brand_set(&["mercedes", "mb"]),
+                "{alias}"
+            );
+        }
+        assert_eq!(
+            proxi_brands("renault"),
+            brand_set(&["renault", "dacia"])
+        );
+        assert_eq!(proxi_brands("dacia"), brand_set(&["dacia"]));
+        let all_proxi = db.proxi_bytes(Some(7)).expect("all probe proxi");
+        assert_eq!(
+            all_proxi.len(),
+            PROBE_BRANDS.len(),
+            "proxi_bytes must stay unfiltered"
+        );
+        assert_eq!(
+            db.proxi_for_brand(Some(7), None)
+                .expect("proxi_for_brand none")
+                .len(),
+            all_proxi.len()
+        );
+        assert!(db
+            .proxi_for_brand(Some(7), Some("virgin-no-such-brand"))
+            .expect("unknown proxi brand")
+            .is_empty());
+
+        // vehicle_summary aggregates every brand in the group.
+        let vag_summary = db.vehicle_summary("vag").expect("vag summary");
+        assert_eq!(vag_summary.brand, "vag");
+        assert_eq!(vag_summary.ecu_count, 7);
+        assert_eq!(vag_summary.dtc_count, 7);
+        assert_eq!(vag_summary.did_count, 7);
+        assert_eq!(vag_summary.proxi_count, 7);
+        assert_eq!(vag_summary.routine_count, 7);
+        for hit in vag_summary
+            .sample_ecus
+            .iter()
+            .chain(&vag_summary.sample_dtcs)
+            .chain(&vag_summary.sample_dids)
+            .chain(&vag_summary.sample_proxi)
+        {
+            assert!(vag_raw.contains(&hit.brand), "{hit:?}");
+            assert!(!hit.vehicle_verified);
+        }
+        let opel_summary = db.vehicle_summary("gm").expect("gm summary");
+        assert_eq!(opel_summary.brand, "gm");
+        assert_eq!(opel_summary.ecu_count, 3);
+        assert_eq!(opel_summary.dtc_count, 3);
+        assert_eq!(opel_summary.did_count, 3);
+        assert_eq!(opel_summary.proxi_count, 3);
+        assert_eq!(opel_summary.routine_count, 3);
+        let fiat_summary = db.vehicle_summary("fiat").expect("fiat summary");
+        assert_eq!(fiat_summary.brand, "fiat");
+        assert_eq!(fiat_summary.ecu_count, 5);
+        assert_eq!(fiat_summary.dtc_count, 5);
+        assert_eq!(fiat_summary.did_count, 5);
+        assert_eq!(fiat_summary.proxi_count, 5);
+        assert_eq!(fiat_summary.routine_count, 5);
+        for hit in fiat_summary
+            .sample_ecus
+            .iter()
+            .chain(&fiat_summary.sample_dtcs)
+            .chain(&fiat_summary.sample_dids)
+            .chain(&fiat_summary.sample_proxi)
+        {
+            assert!(fiat_raw.contains(&hit.brand), "{hit:?}");
+        }
+        let psa_summary = db.vehicle_summary("psa").expect("psa summary");
+        assert_eq!(psa_summary.ecu_count, 4);
+        assert_eq!(psa_summary.routine_count, 4);
+        let mb_summary = db.vehicle_summary("mb").expect("mb summary");
+        assert_eq!(mb_summary.brand, "mb");
+        assert_eq!(mb_summary.ecu_count, 2);
+        assert_eq!(mb_summary.dtc_count, 2);
+        assert_eq!(mb_summary.routine_count, 2);
+        let renault_group = db.vehicle_summary("renault").expect("renault summary");
+        let dacia_only = db.vehicle_summary("dacia").expect("dacia summary");
+        assert_eq!(dacia_only.ecu_count, 1);
+        assert_eq!(dacia_only.dtc_count, 1);
+        assert_eq!(dacia_only.routine_count, 1);
+        assert!(renault_group.ecu_count >= dacia_only.ecu_count + 2);
+        assert!(renault_group.dtc_count >= dacia_only.dtc_count + 2);
+        assert!(renault_group.routine_count > dacia_only.routine_count);
+        let single_audi = db.vehicle_summary("audi").expect("audi summary");
+        assert_eq!(single_audi.ecu_count, 1);
+        assert_eq!(single_audi.routine_count, 1);
+        assert_eq!(single_audi.proxi_count, 1);
+        let blank_summary = db.vehicle_summary("   ").expect("blank summary");
+        assert_eq!(blank_summary.ecu_count, 0);
+
+        // search_unified applies the same group semantics to FTS hits, with
+        // ranking/dedup/limit deterministic and attached BMW excluded.
+        assert_eq!(probe_search_brands(&db, "vag", "dtc", 50), vag_raw);
+        assert_eq!(probe_search_brands(&db, "VAG", "dtc", 50), vag_raw);
+        let vag_limited = db
+            .search_unified("GroupProbe", Some("vag"), Some("dtc"), 3)
+            .expect("limited group search");
+        assert_eq!(vag_limited.len(), 3);
+        assert!(vag_limited
+            .iter()
+            .all(|hit| hit.kind == "dtcs" && vag_raw.contains(&hit.brand)));
+        let vag_limited_again = db
+            .search_unified("GroupProbe", Some("vag"), Some("dtcs"), 3)
+            .expect("limited group search again");
+        assert_eq!(vag_limited, vag_limited_again);
+        assert_eq!(
+            probe_search_brands(&db, "vw", "dtc", 50),
+            brand_set(&["volkswagen", "vag"])
+        );
+        for alias in ["opel", "gm", "vauxhall"] {
+            assert_eq!(probe_search_brands(&db, alias, "dtc", 50), opel_raw, "{alias}");
+        }
+        assert_eq!(probe_search_brands(&db, "fiat", "dtc", 50), fiat_raw);
+        assert_eq!(
+            probe_search_brands(&db, "alfa", "dtc", 50),
+            brand_set(&["alfa", "alfaromeo"])
+        );
+        assert_eq!(
+            probe_search_brands(&db, "lancia", "dtc", 50),
+            brand_set(&["lancia"])
+        );
+        assert_eq!(
+            probe_search_brands(&db, "stellantis", "dtc", 50),
+            brand_set(&["stellantis"])
+        );
+        assert_eq!(
+            probe_search_brands(&db, "psa", "dtc", 50),
+            brand_set(&["peugeot", "citroen", "ds", "psa"])
+        );
+        for alias in ["mb", "mercedes", "Mercedes-Benz", "merc"] {
+            assert_eq!(
+                probe_search_brands(&db, alias, "dtc", 50),
+                brand_set(&["mercedes", "mb"]),
+                "{alias}"
+            );
+        }
+        assert_eq!(
+            probe_search_brands(&db, "renault", "dtc", 50),
+            brand_set(&["renault", "dacia"])
+        );
+        assert_eq!(
+            probe_search_brands(&db, "dacia", "dtc", 50),
+            brand_set(&["dacia"])
+        );
+        assert_eq!(
+            probe_search_brands(&db, "bmw", "dtc", 50),
+            brand_set(&["bmw"])
+        );
+        assert!(db
+            .search_unified("GroupProbe", Some("vag"), Some("dtc"), 50)
+            .expect("vag search")
+            .iter()
+            .all(|hit| !hit.kind.starts_with("bmw_") && !hit.vehicle_verified));
+        assert!(db
+            .search_unified("GroupProbe", Some("virgin-no-such-brand"), Some("dtc"), 50)
+            .expect("unknown brand search")
+            .is_empty());
+
+        drop(db);
+        let _ = fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn brand_group_filters_real_db_smoke_when_present() {
+        let Some(db) = real_db() else {
+            return;
+        };
+        let vag = db.lookup_dtc("B1000", Some("vag")).expect("vag B1000");
+        assert!(!vag.is_empty());
+        assert!(vag
+            .iter()
+            .all(|row| BRAND_GROUP_VAG.contains(&row.brand.as_str())
+                || row.brand == "vag"));
+        assert!(vag.iter().any(|row| row.brand == "vag"));
+        assert!(vag.iter().all(|row| !row.vehicle_verified));
+
+        let fiat = db.lookup_dtc("P0100", Some("fiat")).expect("fiat P0100");
+        assert!(fiat.iter().all(|row| BRAND_GROUP_FIAT.contains(&row.brand.as_str())));
+        assert!(fiat.iter().any(|row| row.brand == "fiat"));
+        let fiat_stellantis = db
+            .lookup_dtc("P0100", Some("stellantis"))
+            .expect("stellantis P0100");
+        if !fiat_stellantis.is_empty() {
+            assert!(fiat.iter().any(|row| row.brand == "stellantis"));
+        }
+        assert!(!fiat
+            .iter()
+            .any(|row| normalize_brand_alias(&row.brand) == "bmw"));
+
+        let opel_brands: BTreeSet<String> = db
+            .lookup_dtc("B1000", Some("opel"))
+            .expect("opel B1000")
+            .into_iter()
+            .map(|row| row.brand)
+            .collect();
+        for alias in ["gm", "vauxhall"] {
+            let alias_brands: BTreeSet<String> = db
+                .lookup_dtc("B1000", Some(alias))
+                .expect("opel alias B1000")
+                .into_iter()
+                .map(|row| row.brand)
+                .collect();
+            assert_eq!(opel_brands, alias_brands, "{alias}");
+        }
+        assert!(opel_brands.iter().all(|brand| BRAND_GROUP_OPEL.contains(&brand.as_str())));
+
+        let mb_brands: BTreeSet<String> = db
+            .lookup_dtc("B1000", Some("mb"))
+            .expect("mb B1000")
+            .into_iter()
+            .map(|row| row.brand)
+            .collect();
+        for alias in ["mercedes", "mercedes-benz", "merc"] {
+            let alias_brands: BTreeSet<String> = db
+                .lookup_dtc("B1000", Some(alias))
+                .expect("mercedes alias B1000")
+                .into_iter()
+                .map(|row| row.brand)
+                .collect();
+            assert_eq!(mb_brands, alias_brands, "{alias}");
+        }
+        assert!(mb_brands
+            .iter()
+            .all(|brand| brand == "mercedes" || brand == "mb"));
+
+        let psa_routines = db.routines_for(Some("psa")).expect("psa routines");
+        assert!(!psa_routines.is_empty());
+        let psa_brands: BTreeSet<&str> = psa_routines.iter().map(|row| row.brand.as_str()).collect();
+        assert!(psa_brands
+            .iter()
+            .all(|brand| BRAND_GROUP_PSA.contains(brand)));
+        assert!(db.routines_for(Some("dacia")).expect("dacia routines")
+            .iter()
+            .all(|row| row.brand == "dacia"));
+        assert!(db.routines_for(Some("renault")).expect("renault routines")
+            .iter()
+            .any(|row| row.brand == "dacia"));
+
+        let vag_summary = db.vehicle_summary("vag").expect("vag summary");
+        let vw_summary = db.vehicle_summary("volkswagen").expect("vw summary");
+        assert!(vag_summary.ecu_count >= vw_summary.ecu_count);
+        assert!(vag_summary.dtc_count >= vw_summary.dtc_count);
+        assert!(vag_summary.sample_dtcs.iter().all(|hit| {
+            BRAND_GROUP_VAG.contains(&hit.brand.as_str()) || hit.brand == "vag"
+        }));
+        let fiat_summary = db.vehicle_summary("fiat").expect("fiat summary");
+        assert!(fiat_summary.dtc_count >= 747);
+        assert!(fiat_summary.sample_dtcs.iter().all(|hit| {
+            BRAND_GROUP_FIAT.contains(&hit.brand.as_str())
+        }));
     }
 }
 
