@@ -896,10 +896,13 @@ cargo run -p openlaunch-cli --bin openlaunch-cli -- kwp1281-clear vag --allow-cl
 ### WP12/WP13: unified DB, adapter doctor, backups and real-mode safety tiers
 
 - `unified <db> stats|search|dtc|vehicle|proxi|routines|seedkey|wmi` queries
-  the read-only rusqlite FTS5 `data/openlaunch_unified.sqlite` (203,163 rows,
-  `vehicle_verified:false`); `dtc-code` and `health` auto-enrich from the
-  default DB when present, Web exposes `GET /api/unified/search`, and MCP
-  adds `unified_search`.
+  the read-only rusqlite FTS5 `data/openlaunch_unified.sqlite` (965,827 rows,
+  `vehicle_verified:false`); WP18-B adds `search <q> [--brand B] [--kind K]
+  [--limit N]`, `data-status` (dataset_ledger 240/240 + freshness), `data-sync
+  [--strict]`, `stale_data_warning` in `dtc-code`/`health`/`identify`/Web
+  `/api/unified/search`, and MCP read-only whitelist entries `search` +
+  `data-status`. `dtc-code` and `health` auto-enrich from the
+  default DB when present, and MCP adds `unified_search`.
 - `ports` lists USB/serial diagnostic adapters by VID/PID. `doctor [brand]`
   classifies the adapter (`StnObdLink`/`VLinker`/`StandardElm`/
   `RestrictedClone`), probes MS-CAN/29-bit/multi-frame support, detects
@@ -1230,19 +1233,23 @@ all real-vehicle paths).
   keep-alive). J2534 mock
   DLL (`tools/mock_j2534.c`, 166-check Linux host selftest
   `tools/j2534_mock_selftest.c`) + Windows CI smoke; J2534 Rust FFI fixed
-  to classic 04.04 ABI (5-arg Connect, 4-arg WriteMsgs). Unified SQLite now
-  204.7 MiB / 203,163 rows (PSA-RE diag/buses/ECUs/nodes + Subaru DTC/DBC
-  added), 290/290 checks; cross pipeline 82/82 (new `j2534-mock` suite).
-  Inventory final: 102,856 files / 11,737,745,656 bytes, 0 skipped,
-  0 unaccounted, 0 quarantined, 0 deferred. Cargo test: 817 core + 31
-  proptest_fuzz + 77 CLI + 5 tp20_vectors + 3 real_trace + 1 odx_local_file
-  + 1 local_dtc = 935 passed (+1 ignored). All imported records remain
-  `vehicle_verified:false`. Round 3 (push `becc482`): deterministic TP2.0
-  timeout/retry (`MNTC`/`MNT`), RNR `T_WAIT_MS`/`MNTB`, and A3 keep-alive
-  added (12 unit + 5 vector tests; total 935 passed); real GitHub Actions CI
-  run 51723886911 is green on Linux and Windows, including MSVC build of
-  `mock_j2534.dll`, `dumpbin /exports`, and `read-vin`/`obd-status --j2534`
-  smoke. Real vehicle/bench hardware remains unverified.
+  to classic 04.04 ABI (5-arg Connect, 4-arg WriteMsgs). WP18-B single
+  source of truth: modular `tools/ingestors/*.py` + Auto-Sniffer +
+  `tools/sync_data.py` -> **1,168.5 MiB / 965,827 rows / 6,269 sources** and
+  `dataset_ledger` **240/240** (`IN_SQLITE` 166, `ATTACHED_SQLITE` 1,
+  `EXTERNAL_TOOL` 47, `NO_USABLE_DATA` 26, `UNLINKED_DATA` 0),
+  `data_tags.json` synced, 307/307 unified checks (incl. live new-folder
+  freshness->auto-sniff->search regression), cross pipeline **80 pass /
+  0 fail / 7 skip**. Inventory final: **108,776 files / 14,034,770,149
+  bytes**, 0 skipped, 0 unaccounted, 1 quarantined, 0 deferred. Cargo test:
+  **967 passed (+1 ignored)**: 848 core + 78 CLI + 31 proptest_fuzz + 5
+  tp20_vectors + 3 real_trace + 2 local/odx integration. All imported
+  records remain `vehicle_verified:false`. Earlier round 3 (push `becc482`):
+  deterministic TP2.0 timeout/retry (`MNTC`/`MNT`), RNR `T_WAIT_MS`/`MNTB`,
+  and A3 keep-alive added; real GitHub Actions CI run 51723886911 is green
+  on Linux and Windows, including MSVC build of `mock_j2534.dll`,
+  `dumpbin /exports`, and `read-vin`/`obd-status --j2534` smoke. Real
+  vehicle/bench hardware remains unverified.
 
 ## Next spikes
 

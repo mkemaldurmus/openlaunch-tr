@@ -74,6 +74,9 @@ export PATH="$HOME/.cargo/bin:$PATH"
 ./target/release/openlaunch-cli status                                                     # salt-okunur ortam/veri/db/port öz-kontrol
 ./target/release/openlaunch-cli sessions list                                              # kullanıcıya özel session logları (0700/0600)
 ./target/release/openlaunch-cli identify renault --ecu-dir data/ddt4all                    # özyinelemeli ddt4all/PSA ECU indeksi (WP17)
+./target/release/openlaunch-cli search P0100 --brand bmw --kind dtc --limit 5               # WP18-B tek kaynaklı birleşik arama (tüm lokal korpuslar)
+./target/release/openlaunch-cli data-status                                                 # dataset_ledger 240/240 + 2 ms bayat-veri kontrolü
+./target/release/openlaunch-cli data-sync --strict                                          # SQLite + dataset_ledger yeniden üret (tools/sync_data.py)
 ./target/release/openlaunch-cli health fiat --auto9 data/automotive9                       # yerel DTC birleştirme + çözümleyici zengin sağlık JSON/HTML
 python3 tools/import_psa_re.py                                                            # PSA-RE YAML -> gitignored data/ JSON (Apache-2.0)
 python3 tools/import_psa_re_buses.py                                                      # PSA-RE buses/topology YAML -> gitignored data/ JSON (Apache-2.0)
@@ -92,8 +95,8 @@ python3 tools/ocr_schematics.py                                                 
 python3 tools/fetch_subaru_dit.py                                                          # seçmeli GPL-3.0 Subaru DIT logger/CAN import -> data/global/subaru-dit-defs
 ./target/release/openlaunch-cli subaru-dit data summary                                    # Subaru DIT logger/DBC özeti (5 profil, 1.216 DTC, 3 DBC)
 ./target/release/openlaunch-cli odx-vehicle data/vag/odx/VI_VW36X_001001.odx               # ODX VEHICLE-INFO-SPEC parser (bileşen/pin/logical link)
-python3 tools/build_unified_sqlite.py && python3 tools/test_unified_sqlite.py               # WP10 unified SQLite/FTS5 (204,7 MiB, 203.163 satır, 290 kontrol)
-data/test_tools/.venv/bin/python tools/run_cross_tests.py                                 # WP11 bağımsız çapraz pipeline (82 PASS / 0 SKIP, J2534 mock C dahil)
+python3 tools/sync_data.py --strict && python3 tools/test_unified_sqlite.py                # WP18-B birleşik SQLite/FTS5 (1.17 GiB, 965.827 satır, 240/240 ledger, 307 kontrol)
+data/test_tools/.venv/bin/python tools/run_cross_tests.py                                 # WP11 bağımsız çapraz pipeline (80 PASS / 0 FAIL / 7 SKIP, J2534 mock C dahil)
 ```
 
 Başlatıcı (terminal kapanmaz):
@@ -237,7 +240,7 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
 ✅ WP11 testbed  3 ISO hatası düzeltildi (DTC count byte, DoIP Table 24, TCP announcement yok), fault_sim 45 test, Zephyr 18/18, IC204 16/16,
                  HyundaiSIMK 6/6, SA2 4/4, EDC15 Lvl41 40/40, EDC15 checksum 12/12, KWP2000 addressing/stale + SensorValue + VDO/Marelli SKC/keyfinder/dump/part-number vektörleri,
                  çapraz pipeline opsiyonel araçlarla 61 PASS/0 FAIL/0 SKIP (10 marka + ELM327 TCP/PTY 0+DTC + çift yönlü DoIP + replay + xaloqi/udslib/gallia/can-replay/can-utils), CI Linux vcan/29-bit/CAN-FD/PTY + Windows TCP
-✅ WP12 hazır     rusqlite FTS5 unified CLI/Web/MCP (177.963 satır, P0100 median ~71 µs), serialport + K-Line fast/5-baud HAL,
+✅ WP12 hazır     rusqlite FTS5 unified CLI/Web/MCP (965.827 satır, P0100 median ~71 µs), serialport + K-Line fast/5-baud HAL,
                  zorunlu read-before-write JSON yedek/rollback kalkanı, adapter doctor + SGW/SFD + Türkçe kablo rehberi, RFC/NIST kripto +
                  31 proptest 0-panic testi; 18 seed-key algoritması; RealReadOnly sıfır-yazma kapıları
 ✅ WP13 hazır     kademeli gerçek modlar (RealReadOnly 0x10 01/03 + RealClearDtc ön-silme JSON yedeği + RealWrite voltaj>=11.8V/RPM=0 KOEO ön kontrolü),
@@ -253,7 +256,7 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
                  çapraz test paketi ve CI release arşivleri/başlatıcılar
 ✅ WP16 hazır     yerel DTC sözlük birleştirme + Clio IV X98 EMS3140 uçtan uca simülasyon dilimi (openlaunch-slice, fixture, provenance);
                  bench_check.py runbook/self-test; gerçek bench koşusu BLOCKED (donanım yok; vehicle_verified:false)
-✅ WP17 hazır     kapsamlı salt-okunur data/ envanteri (son: 102.856 girdi / ~11,7 GB, 0 skipped, 0 unaccounted, 7 etiketli defter,
+✅ WP17 hazır     kapsamlı salt-okunur data/ envanteri (son: 108.776 girdi / ~14,0 GB, 0 skipped, 0 unaccounted, 7 etiketli defter,
                  0 karantina, 0 ertelenen; 11 onarım); 15+ yerel DTC dizini bağlı (JSON/TSV/TXT + numerik hex/PSA tireli kod),
                  PSA-RE 363 YAML -> 7.630 kod + 486 ECU, health çözümleyici zenginleştirmesi, özyinelemeli ddt4all/PSA ECU indeksi
 ✅ Goal turu     K-Line StartCommunication 81/C1 8F 8F + echo stripping, UDS bozuk-DTC reddi, ISO-TP/CAN-FD/UDsoncan vektörleri;
@@ -263,9 +266,14 @@ Ayrıca 5 eğitim/test projesi (`Contrôle`, `DDT-Training`) var. Proje kodları
 ✅ Goal tur 2    PSA-RE diag 20.513 kayıt + buses 2.943 frame/27.664 sinyal + topoloji 675 node/118 araç; Caruspex tools
                  79/109/24 CSV; ODX VEHICLE-INFO-SPEC (VW36X); Subaru DIT GPL-3.0 seçmeli import (59 dosya, 5 profil, 1.216 DTC,
                  3 DBC/77 mesaj/460 sinyal); VW TP2.0 codec + 12 birim/5 vektör testi (MNTC/MNT retry, RNR T_WAIT/MNTB, A3 keep-alive); Windows J2534 mock DLL + 166 kontrol Linux host
-                 self-test + CI smoke, 04.04 FFI ABI düzeltmesi; unified SQLite 204,7 MiB/203.163 satır; cross 82/82
-✅ Kalite        TDD, son yeşil commit'te 817 core + 31 proptest_fuzz + 77 CLI + 5 tp20_vectors + 3 real_trace + 1 odx_local_file
-                 + 1 local_dtc = 935 geçen test (+1 ignored), Linux + Windows CI yeşil (run 51723886911; MSVC J2534 mock DLL + smoke), çevrimdışı test/build
+                 self-test + CI smoke, 04.04 FFI ABI düzeltmesi; unified SQLite 1,17 GiB/965.827 satır; cross 80 pass/0 fail/7 skip
+✅ WP18-B SSOT    tools/ingestors/{vag,bmw_mb,honda_hkmc,suzuki_fiat_ford_toyota,global_ev_auto,legacy_bridge}.py + auto-sniffer +
+                 tools/sync_data.py -> openlaunch_unified.sqlite (1,17 GiB, 965.827 satır, 6.269 kaynak, 7 FTS5 tablosu);
+                 dataset_ledger 240/240 (IN_SQLITE 166, ATTACHED_SQLITE 1, EXTERNAL_TOOL 47, NO_USABLE_DATA 26, UNLINKED_DATA 0);
+                 Rust UnifiedDb ledger/freshness/BMW salt-okunur ATTACH/search_unified; CLI search/data-status/data-sync +
+                 MCP whitelist + Web /api/unified/search bayat uyarısı; canlı yeni-klasör freshness->auto-sniff->search regresyonu
+✅ Kalite        TDD, 967 geçen (+1 ignored): 848 core + 78 CLI + 31 proptest_fuzz + 5 tp20_vectors + 3 real_trace + 2 local/odx,
+                 Linux + Windows CI yeşil geçmişi, çevrimdışı test/build
 ```
 
 **Henüz bitmeyenler (dürüst liste):**

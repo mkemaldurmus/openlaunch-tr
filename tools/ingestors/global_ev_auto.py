@@ -3806,18 +3806,18 @@ AUTO_SKIP_PREFIXES = (
     "global/wal33d-dtc-database", "global/pyobd", "mercedes/cbf_parsed",
     "staged/manuals_pipeline", "staged/seedkey_and_routines", "staged/google_sheets",
     "stellantis/psa-re", "stellantis/psa-re-parsed",
-    "ev/zoeweb", "ev/iternio-ev-obd-pids", "ev/nexon", "ev/battery-emulator",
+    "ev/zoeweb", "ev/nexon", "ev/battery-emulator",
     "ev/byd-dolphin-hacking", "ev/saic-python-client-ng", "ev/mgzsev-uk-torque-pids",
-    "ev/dtc", "ev/refs",
+    "ev/refs",
     "renault/canze", "renault/canze-plus", "renault/k9k-pids", "renault/renault-5-e-tech-obd",
     "renault/pyclip", "renault/pyren", "renault/pyren-obd2",
     "hyundai/elantra-cn7-pids", "hyundai/hyundai-can", "hyundai/refs",
-    "toyota/ddb2cat", "toyota/gr-yaris", "toyota/refs", "toyota/toyotamanuals",
+    "toyota/ddb2cat", "toyota/refs", "toyota/toyotamanuals",
     "toyota/gon7187-techstream",
     "vag/vw-eup-obd-can-logs", "vag/vw-flash", "vag/mqb-simos-logs", "vag/mqb-steering-controller",
-    "vag/community_coding", "vag/odx", "vag/pyvcds", "vag/ross-tech", "vag/vag-looker",
+    "vag/community_coding", "vag/pyvcds", "vag/ross-tech", "vag/vag-looker",
     "vag/vw-gte-contactorbox", "vag/mcd-diag-rs",
-    "stellantis/arduino-psa-diag", "stellantis/esco-ev-obd-scanner", "stellantis/ev-ecu",
+    "stellantis/esco-ev-obd-scanner",
     "stellantis/fca-ecu", "stellantis/multiecuscan", "stellantis/psa-ecu", "stellantis/pypsadiag",
     "stellantis/stellantis-config-messer", "stellantis/x290-body-can",
     "stellantis/alfa-giulia-stelvio-pids",
@@ -3827,19 +3827,15 @@ AUTO_SKIP_PREFIXES = (
     "nissan/community", "lada/carlab",
 )
 
-# caruspex dirs already loaded by legacy builder except these two explicitly-unlinked ones
-AUTO_KEEP_CARUSPEX = {"renault/caruspex", "vag/caruspex"}
+# caruspex and */dtc trees are intentionally included in the generic
+# Auto-Sniffer pass (CSV/JSON/TSV/TXT headers) so the unified SQLite index
+# covers every local dataset (WP18-B dataset_ledger UNLINKED_DATA=0).
 
 
 def _auto_skip_reason(key: str) -> str | None:
     for pref in AUTO_SKIP_PREFIXES:
         if key == pref or key.startswith(pref + "/") or (pref.endswith("-") and key.startswith(pref)):
             return f"skip_list:{pref}"
-    parts = key.split("/")
-    if len(parts) == 2 and parts[1] == "dtc":
-        return "legacy_dtc_loader"
-    if len(parts) == 2 and parts[1] == "caruspex" and key not in AUTO_KEEP_CARUSPEX:
-        return "legacy_caruspex_loader"
     if key == "ddt4all":  # ecu-json is explicit; projects.json is explicit
         return "explicit_ddt4all"
     return None

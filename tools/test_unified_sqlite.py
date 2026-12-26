@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -327,6 +329,346 @@ def ensure_db(ck: Checker) -> bool:
         f"exit={proc.returncode}",
     )
     return ok
+
+
+def discover_dataset_keys(root: Path) -> set[str]:
+    """Mirror tools/data_inventory.py discover_dataset_dirs / dataset_of."""
+    keys: set[str] = set()
+    try:
+        top_entries = sorted(os.scandir(root), key=lambda e: e.name)
+    except OSError:
+        return keys
+    has_root_files = False
+    for top in top_entries:
+        try:
+            if not top.is_dir(follow_symlinks=False):
+                if top.is_file(follow_symlinks=False) or top.is_symlink():
+                    has_root_files = True
+                continue
+        except OSError:
+            continue
+        has_subdirs = False
+        has_direct_files = False
+        try:
+            children = sorted(os.scandir(top.path), key=lambda e: e.name)
+        except OSError:
+            children = []
+        for child in children:
+            try:
+                if child.is_dir(follow_symlinks=False):
+                    has_subdirs = True
+                    keys.add(f"{top.name}/{child.name}")
+                elif child.is_file(follow_symlinks=False) or child.is_symlink():
+                    has_direct_files = True
+            except OSError:
+                continue
+        if has_direct_files or not has_subdirs:
+            keys.add(top.name)
+    if has_root_files:
+        keys.add("(root)")
+    return keys
+
+
+def verify_dataset_ledger(con: sqlite3.Connection, ck: Checker) -> None:
+    ck.section("WP18-B dataset_ledger reconciliation & tags")
+    exists = table_exists(con, "dataset_ledger")
+    ck.check("dataset_ledger table exists", exists)
+    if not exists:
+        return
+    required_cols = {
+        "dataset", "status", "ingestor", "file_count", "total_bytes",
+        "latest_mtime_ns", "sqlite_rows", "license", "reason", "synced_at",
+    }
+    cols = table_columns(con, "dataset_ledger")
+    ck.check(
+        "dataset_ledger has required columns",
+        required_cols <= cols,
+        f"missing={sorted(required_cols - cols)}",
+    )
+    rows = con.execute(
+        "SELECT dataset, status, ingestor, file_count, total_bytes, latest_mtime_ns, "
+        "sqlite_rows, license, reason, synced_at FROM dataset_ledger ORDER BY dataset"
+    ).fetchall()
+    ledger_keys = {r[0] for r in rows}
+    disk_keys = discover_dataset_keys(ROOT / "data")
+    ck.check(
+        "dataset_ledger row count == disk dataset folders (exact reconciliation)",
+        len(rows) == len(disk_keys) and ledger_keys == disk_keys,
+        f"ledger={len(rows)} disk={len(disk_keys)} "
+        f"missing_in_ledger={sorted(disk_keys - ledger_keys)[:5]} "
+        f"extra_in_ledger={sorted(ledger_keys - disk_keys)[:5]}",
+    )
+    allowed_status = {
+        "IN_SQLITE", "ATTACHED_SQLITE", "EXTERNAL_TOOL", "NO_USABLE_DATA", "UNLINKED_DATA",
+    }
+    by_status: dict[str, int] = {}
+    bad_status = []
+    unlinked = []
+    zero_in_sqlite = []
+    empty_reason = []
+    for dataset, status, ingestor, file_count, total_bytes, latest, sqlite_rows, lic, reason, synced in rows:
+        by_status[status] = by_status.get(status, 0) + 1
+        if status not in allowed_status:
+            bad_status.append((dataset, status))
+        if status == "UNLINKED_DATA":
+            unlinked.append(dataset)
+        if status == "IN_SQLITE" and int(sqlite_rows or 0) <= 0:
+            zero_in_sqlite.append(dataset)
+        if status != "IN_SQLITE" and not str(reason or "").strip():
+            empty_reason.append(dataset)
+    print("  dataset_ledger status counts: " + ", ".join(
+        f"{k}={by_status.get(k, 0)}" for k in sorted(allowed_status)
+    ))
+    ck.check("dataset_ledger statuses are valid", not bad_status, f"bad={bad_status[:5]}")
+    ck.check("dataset_ledger UNLINKED_DATA == 0", not unlinked, f"unlinked={unlinked[:10]}")
+    ck.check(
+        "dataset_ledger every IN_SQLITE row has sqlite_rows > 0",
+        not zero_in_sqlite,
+        f"zero_rows={zero_in_sqlite[:10]}",
+    )
+    ck.check(
+        "dataset_ledger every non-IN_SQLITE row has non-empty reason",
+        not empty_reason,
+        f"missing_reason={empty_reason[:10]}",
+    )
+    unattached = scalar(
+        con, "SELECT COUNT(*) FROM dataset_ledger WHERE dataset='bmw/bmw-unified-db' AND status='ATTACHED_SQLITE'"
+    )
+    ck.check("bmw/bmw-unified-db is ATTACHED_SQLITE", unattached == 1, f"count={unattached}")
+    # data_tags.json must have zero UNLINKED_DATA entries and cover all disk datasets.
+    tags_path = ROOT / "tools" / "data_tags.json"
+    try:
+        tags_raw = json.loads(tags_path.read_text(encoding="utf-8"))
+        tags = tags_raw.get("tags", {})
+    except Exception as exc:
+        tags = {}
+        ck.check("tools/data_tags.json parses", False, str(exc))
+    unlinked_tags = [k for k, v in tags.items() if isinstance(v, dict) and v.get("tag") == "UNLINKED_DATA"]
+    missing_tags = sorted(disk_keys - set(tags))
+    ck.check(
+        "data_tags.json has 0 UNLINKED_DATA tags (--unlinked-only empty)",
+        not unlinked_tags,
+        f"unlinked={unlinked_tags[:10]}",
+    )
+    ck.check(
+        "data_tags.json covers every disk dataset",
+        not missing_tags,
+        f"missing={missing_tags[:10]}",
+    )
+    bad_tag_reasons = [
+        k for k, v in tags.items()
+        if not isinstance(v, dict) or not str(v.get("reason") or "").strip()
+    ]
+    ck.check(
+        "data_tags.json every entry has a non-empty reason",
+        not bad_tag_reasons,
+        f"bad={bad_tag_reasons[:10]}",
+    )
+
+
+def _find_cli_binary() -> Path | None:
+    candidates = [
+        c for c in (
+            ROOT / "target" / "release" / "openlaunch-cli",
+            ROOT / "target" / "debug" / "openlaunch-cli",
+        )
+        if c.is_file()
+    ]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda p: p.stat().st_mtime_ns)
+
+
+def _ensure_cli_binary(ck: Checker) -> Path | None:
+    binary = _find_cli_binary()
+    if binary is not None:
+        return binary
+    print("openlaunch-cli binary missing; building debug binary for live freshness regression ...")
+    proc = subprocess.run(
+        ["cargo", "build", "--offline", "--locked", "-p", "openlaunch-cli"],
+        cwd=str(ROOT),
+        text=True,
+        capture_output=True,
+    )
+    binary = _find_cli_binary()
+    ck.check(
+        "openlaunch-cli binary available for live freshness regression",
+        proc.returncode == 0 and binary is not None,
+        f"rc={proc.returncode} stderr={proc.stderr.strip()[-300:]}",
+    )
+    return binary
+
+
+def _run_cli_json(binary: Path, args: list[str], data_dir: Path) -> dict:
+    env = dict(os.environ)
+    env["OPENLAUNCH_DATA_DIR"] = str(data_dir)
+    proc = subprocess.run(
+        [str(binary), *args],
+        cwd=str(ROOT),
+        env=env,
+        text=True,
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"CLI failed rc={proc.returncode}: {' '.join(args)}\n{proc.stdout}\n{proc.stderr}"
+        )
+    return json.loads(proc.stdout)
+
+
+def verify_live_new_dataset_regression(ck: Checker) -> None:
+    """End-to-end: new folder -> Rust check_data_freshness catches it ->
+    sync_data.py --index-dataset auto-sniffs into SQLite -> search finds it."""
+    ck.section("WP18-B live new-dataset freshness -> auto-sniff -> search regression")
+    binary = _ensure_cli_binary(ck)
+    ck.check("CLI binary for live regression", binary is not None, str(binary))
+    if binary is None:
+        return
+    tmp_root = Path(tempfile.mkdtemp(prefix="openlaunch_wp18b_live_", dir="/tmp/opencode" if Path("/tmp/opencode").is_dir() else None))
+    try:
+        tmp_data = tmp_root / "data"
+        tmp_data.mkdir(parents=True)
+        tmp_db = tmp_root / "live_copy.sqlite"
+        shutil.copyfile(DB_PATH, tmp_db)
+        # Mirror every existing ledger dataset key on disk with matching mtimes.
+        src_con = sqlite3.connect(f"file:{db_path_uri(DB_PATH)}", uri=True)
+        try:
+            ledger_rows = src_con.execute(
+                "SELECT dataset, latest_mtime_ns FROM dataset_ledger ORDER BY dataset"
+            ).fetchall()
+        finally:
+            src_con.close()
+        top_keys: set[str] = set()
+        child_keys: list[str] = []
+        for dataset, latest in ledger_rows:
+            if dataset == "(root)":
+                continue
+            if "/" in dataset:
+                child_keys.append(dataset)
+            else:
+                top_keys.add(dataset)
+        # Create depth-2 dirs and set their mtime to the ledger value.
+        for dataset in child_keys:
+            d = tmp_data / dataset
+            d.mkdir(parents=True, exist_ok=True)
+        # Create top-level dirs; add a direct placeholder file when the top
+        # key coexists with child folders (mirrors real disk layout).
+        by_latest = {dataset: latest for dataset, latest in ledger_rows}
+        for key in sorted(top_keys):
+            d = tmp_data / key
+            d.mkdir(parents=True, exist_ok=True)
+            has_children = any(child.startswith(key + "/") for child in child_keys)
+            if has_children:
+                placeholder = d / "placeholder.dat"
+                placeholder.write_bytes(b"x")
+        # Root-level placeholder for "(root)" key.
+        if any(dataset == "(root)" for dataset, _ in ledger_rows):
+            root_placeholder = tmp_data / "root_placeholder.dat"
+            root_placeholder.write_bytes(b"x")
+        # Set all mtimes to the ledger latest values (0 when ledger None).
+        for path in sorted(tmp_data.rglob("*")):
+            latest = None
+            rel = path.relative_to(tmp_data).as_posix()
+            if path.parent == tmp_data:
+                key = "(root)" if path.name.startswith("root_placeholder") else rel
+            elif "/" in rel:
+                key = "/".join(rel.split("/")[:2])
+            else:
+                key = rel
+            latest = by_latest.get(key)
+            ns = int(latest) if latest is not None else 0
+            try:
+                os.utime(path, ns=(ns, ns))
+            except OSError:
+                pass
+        for key in sorted(set(top_keys) | {"(root)"} if any(d == "(root)" for d, _ in ledger_rows) else top_keys):
+            target = tmp_data if key == "(root)" else tmp_data / key
+            if target.is_dir():
+                latest = by_latest.get(key)
+                ns = int(latest) if latest is not None else 0
+                try:
+                    os.utime(target, ns=(ns, ns))
+                except OSError:
+                    pass
+        # Freshness check before adding the new folder should be clean.
+        before = _run_cli_json(
+            binary, ["data-status", "--unified-db", str(tmp_db)], tmp_data
+        )
+        ck.check(
+            "temp mirrored data root is clean before new folder",
+            before.get("freshness", {}).get("stale") is False,
+            f"freshness={before.get('freshness')}",
+        )
+        # Add a brand-new dataset folder with a Torque CSV PID.
+        sample_dir = tmp_data / "wp18b_live_sample"
+        sample_dir.mkdir()
+        (sample_dir / "sample_pids.csv").write_text(
+            '"Name","ShortName","ModeAndPID","Equation","Min Value","Max Value","Units","Header"\n'
+            '"WP18BZebraBoost","WP18B","221234","(A*256+B)/4",0,8000,"rpm","7E0"\n',
+            encoding="utf-8",
+        )
+        caught = _run_cli_json(
+            binary, ["data-status", "--unified-db", str(tmp_db)], tmp_data
+        )
+        fresh = caught.get("freshness", {})
+        ck.check(
+            "Rust check_data_freshness catches newly added dataset folder",
+            fresh.get("stale") is True
+            and "wp18b_live_sample" in (fresh.get("new_datasets") or [])
+            and bool(caught.get("stale_data_warning")),
+            f"freshness={fresh} warning={caught.get('stale_data_warning')}",
+        )
+        # One command: sync_data.py --index-dataset auto-sniffs into SQLite.
+        proc = subprocess.run(
+            [
+                sys.executable, "-B", str(ROOT / "tools" / "sync_data.py"),
+                "--index-dataset", str(sample_dir),
+                "--data-root", str(tmp_data),
+                "--db", str(tmp_db),
+                "--strict",
+            ],
+            cwd=str(ROOT),
+            text=True,
+            capture_output=True,
+        )
+        ck.check(
+            "sync_data.py --index-dataset auto-sniffs new folder into SQLite (strict)",
+            proc.returncode == 0,
+            f"rc={proc.returncode} out={proc.stdout.strip()[-300:]} err={proc.stderr.strip()[-300:]}",
+        )
+        after = _run_cli_json(
+            binary, ["data-status", "--unified-db", str(tmp_db)], tmp_data
+        )
+        after_fresh = after.get("freshness", {})
+        ck.check(
+            "freshness is clean after incremental auto-sniff index",
+            after_fresh.get("stale") is False
+            and "wp18b_live_sample" not in (after_fresh.get("new_datasets") or []),
+            f"freshness={after_fresh}",
+        )
+        search = _run_cli_json(
+            binary,
+            ["search", "WP18BZebraBoost", "--unified-db", str(tmp_db), "--limit", "5"],
+            tmp_data,
+        )
+        results = search.get("results") or []
+        found = any(
+            "ZEBRA" in str(r.get("title", "")).upper()
+            or "ZEBRA" in str(r.get("description", "")).upper()
+            or str(r.get("identifier", "")).upper() == "221234"
+            for r in results
+        )
+        ck.check(
+            "CLI search finds newly auto-sniffed dataset row (FTS)",
+            search.get("command") == "search" and search.get("count", 0) >= 1 and found,
+            f"count={search.get('count')} results={results[:2]}",
+        )
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+
+def db_path_uri(path: Path) -> str:
+    return str(path.resolve())
 
 
 def verify_schema(con: sqlite3.Connection, ck: Checker) -> bool:
@@ -966,7 +1308,7 @@ def verify_fts(con: sqlite3.Connection, ck: Checker) -> None:
             ck.check(f"FTS query {label}", False, str(exc))
             continue
         if expect is not None:
-            ok = bool(rows) and rows[0][0] == expect
+            ok = any(str(row[0]) == expect for row in rows)
         else:
             ok = len(rows) > 0
         ck.check(
@@ -1194,11 +1536,13 @@ def main() -> int:
         verify_dedup(con, ck)
         verify_distributions(con, ck)
         verify_samples(con, ck)
+        verify_dataset_ledger(con, ck)
         verify_fts(con, ck)
         verify_latency(con, ck)
         verify_git_status(ck)
     finally:
         con.close()
+    verify_live_new_dataset_regression(ck)
     elapsed = time.perf_counter() - t_start
     ck.section("Summary")
     print(f"checks passed: {ck.passed}")

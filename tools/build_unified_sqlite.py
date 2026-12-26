@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -23,6 +24,7 @@ import re
 import sqlite3
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -45,6 +47,40 @@ class BuildError(RuntimeError):
 
 def log(msg: str) -> None:
     print(msg, flush=True)
+
+
+def dir_manifest_digest(path: Path) -> tuple[str, int]:
+    """Deterministic manifest SHA-256 + total bytes for a directory source.
+
+    Directory-level ingestors (e.g. GDS4ALL XML trees, CSS DBC/JSON trees)
+    register a folder as their source_key. Reading and hashing every byte of a
+    multi-GB corpus on every build is wasteful, so we hash the sorted
+    repo-relative file list + sizes as a stable directory manifest digest.
+    """
+    import hashlib as _hashlib
+
+    digest = _hashlib.sha256()
+    total = 0
+    entries: list[tuple[str, int]] = []
+    for root_dir, dirnames, filenames in os.walk(path, followlinks=False):
+        dirnames[:] = sorted(
+            d for d in dirnames if not os.path.islink(os.path.join(root_dir, d)) and d != ".git"
+        )
+        for filename in filenames:
+            full = os.path.join(root_dir, filename)
+            try:
+                st = os.lstat(full)
+            except OSError:
+                continue
+            rel = os.path.relpath(full, path).replace(os.sep, "/")
+            entries.append((rel, st.st_size))
+            total += st.st_size
+    for rel, size in sorted(entries):
+        digest.update(rel.encode("utf-8", "surrogateescape"))
+        digest.update(b"\0")
+        digest.update(str(size).encode("ascii"))
+        digest.update(b"\n")
+    return digest.hexdigest(), total
 
 
 def relpath(path: Path) -> str:
@@ -645,6 +681,20 @@ SCHEMA: dict[str, str] = {
             sources TEXT NOT NULL DEFAULT '[]'
         )
     """,
+    "dataset_ledger": """
+        CREATE TABLE dataset_ledger (
+            dataset TEXT PRIMARY KEY,
+            status TEXT NOT NULL CHECK (status IN ('IN_SQLITE','ATTACHED_SQLITE','EXTERNAL_TOOL','NO_USABLE_DATA','UNLINKED_DATA')),
+            ingestor TEXT,
+            file_count INTEGER NOT NULL DEFAULT 0,
+            total_bytes INTEGER NOT NULL DEFAULT 0,
+            latest_mtime_ns INTEGER,
+            sqlite_rows INTEGER NOT NULL DEFAULT 0,
+            license TEXT,
+            reason TEXT NOT NULL DEFAULT '',
+            synced_at TEXT NOT NULL
+        )
+    """,
 }
 
 TABLE_COLUMNS: dict[str, list[str]] = {
@@ -848,7 +898,494 @@ INDEXES = [
     "CREATE INDEX idx_manuals_identifier ON manuals(identifier)",
     "CREATE INDEX idx_translations_key ON translations(key)",
     "CREATE INDEX idx_wmi_code ON wmi(code)",
+    "CREATE INDEX idx_dataset_ledger_status ON dataset_ledger(status)",
 ]
+
+
+# ---------------------------------------------------------------------------
+# WP18-B ingestor integration + dataset ledger
+# ---------------------------------------------------------------------------
+INGESTOR_DIR = ROOT / "tools" / "ingestors"
+INGESTOR_MODULES = (
+    "vag",
+    "bmw_mb",
+    "honda_hkmc",
+    "suzuki_fiat_ford_toyota",
+    "global_ev_auto",
+)
+
+INGESTOR_KEY_FIELDS: dict[str, tuple[str, ...]] = {
+    "dtcs": ("code", "brand", "scope"),
+    "dids_pids": ("kind", "identifier", "brand", "scope"),
+    "proxi_coding": ("kind", "identifier", "platform", "scope"),
+    "ecus": ("kind", "identifier", "brand", "scope"),
+    "seedkey_refs": ("kind", "identifier", "provider", "scope"),
+    "routines": ("kind", "identifier", "brand", "scope"),
+    "can_messages": ("kind", "identifier", "scope"),
+    "manuals": ("kind", "identifier"),
+    "translations": ("locale", "context", "key", "scope"),
+    "wmi": ("kind", "code", "scope"),
+}
+
+UPPERCASE_IDENTIFIER_TABLES = {
+    "dtcs": "code",
+    "dids_pids": "identifier",
+    "proxi_coding": "identifier",
+    "ecus": "identifier",
+    "seedkey_refs": "identifier",
+    "can_messages": "identifier",
+    "manuals": "identifier",
+}
+
+
+def dataset_of_path(rel: str | None) -> str | None:
+    """Mirror data_inventory.dataset_of for a repo-relative source path."""
+    if not rel:
+        return None
+    p = str(rel).replace("\\", "/")
+    if p.startswith("./"):
+        p = p[2:]
+    if p.startswith("data/"):
+        p = p[5:]
+    elif not p.startswith("data/"):
+        # Sources outside data/ (e.g. crates/.../dtc.rs) are not datasets.
+        return None
+    parts = [part for part in p.split("/") if part]
+    if not parts:
+        return None
+    if len(parts) >= 3:
+        return parts[0] + "/" + parts[1]
+    if len(parts) == 2:
+        # A source key that is itself a depth-2 dataset directory (e.g.
+        # data/ddt4all/ecu-json or data/hyundai/jejusoul-hkmc-evs) belongs to
+        # that dataset, whereas a direct file under a top-level folder (e.g.
+        # data/vag/vw_eup_carscanner.csv) belongs to the top-level dataset.
+        candidate = DATA / parts[0] / parts[1]
+        if candidate.is_dir():
+            return parts[0] + "/" + parts[1]
+        return parts[0]
+    return "(root)"
+
+
+def discover_dataset_keys(data_root: Path) -> set[str]:
+    """Mirror tools/data_inventory.py discover_dataset_dirs."""
+    keys: set[str] = set()
+    try:
+        top_entries = sorted(os.scandir(data_root), key=lambda e: e.name)
+    except OSError:
+        return keys
+    has_root_files = False
+    for top in top_entries:
+        try:
+            if not top.is_dir(follow_symlinks=False):
+                if top.is_file(follow_symlinks=False) or top.is_symlink():
+                    has_root_files = True
+                continue
+        except OSError:
+            continue
+        has_subdirs = False
+        has_direct_files = False
+        try:
+            children = sorted(os.scandir(top.path), key=lambda e: e.name)
+        except OSError:
+            children = []
+        for child in children:
+            try:
+                if child.is_dir(follow_symlinks=False):
+                    has_subdirs = True
+                    keys.add(f"{top.name}/{child.name}")
+                elif child.is_file(follow_symlinks=False) or child.is_symlink():
+                    has_direct_files = True
+            except OSError:
+                continue
+        if has_direct_files or not has_subdirs:
+            keys.add(top.name)
+    if has_root_files:
+        keys.add("(root)")
+    return keys
+
+
+def scan_dataset_meta(data_root: Path, dataset: str) -> tuple[int, int, int | None]:
+    """Return (file_count, total_bytes, latest_mtime_ns) for one dataset key."""
+    files = 0
+    total = 0
+    latest = 0
+    if dataset == "(root)":
+        try:
+            entries = list(os.scandir(data_root))
+        except OSError:
+            entries = []
+        for entry in entries:
+            name = entry.name
+            if name.startswith(".openlaunch_unified.sqlite.tmp"):
+                continue
+            try:
+                if entry.is_file(follow_symlinks=False):
+                    st = entry.stat(follow_symlinks=False)
+                    files += 1
+                    total += st.st_size
+                    latest = max(latest, st.st_mtime_ns)
+                elif entry.is_symlink():
+                    files += 1
+                    latest = max(latest, entry.stat(follow_symlinks=False).st_mtime_ns)
+            except OSError:
+                continue
+        return files, total, (latest or None)
+
+    if "/" in dataset:
+        base = data_root / dataset
+        recursive = True
+    else:
+        base = data_root / dataset
+        recursive = False
+    if not base.is_dir():
+        return 0, 0, None
+    if not recursive:
+        try:
+            entries = list(os.scandir(base))
+        except OSError:
+            entries = []
+        for entry in entries:
+            try:
+                if entry.is_file(follow_symlinks=False):
+                    st = entry.stat(follow_symlinks=False)
+                    files += 1
+                    total += st.st_size
+                    latest = max(latest, st.st_mtime_ns)
+                elif entry.is_symlink():
+                    files += 1
+                    latest = max(latest, entry.stat(follow_symlinks=False).st_mtime_ns)
+            except OSError:
+                continue
+        try:
+            latest = max(latest, base.stat().st_mtime_ns)
+        except OSError:
+            pass
+        return files, total, (latest or None)
+    for root_dir, dirnames, filenames in os.walk(base, followlinks=False):
+        dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(root_dir, d))]
+        try:
+            latest = max(latest, os.stat(root_dir).st_mtime_ns)
+        except OSError:
+            pass
+        for filename in filenames:
+            if filename.startswith(".openlaunch_unified.sqlite.tmp"):
+                continue
+            path = os.path.join(root_dir, filename)
+            try:
+                st = os.lstat(path)
+            except OSError:
+                continue
+            files += 1
+            total += st.st_size
+            latest = max(latest, st.st_mtime_ns)
+    return files, total, (latest or None)
+
+
+def load_ingestor_batches() -> list[dict]:
+    """Import and run every tools/ingestors/*.py module (WP18-B)."""
+    batches: list[dict] = []
+    if not INGESTOR_DIR.is_dir():
+        return batches
+    module_names = list(INGESTOR_MODULES)
+    for path in sorted(INGESTOR_DIR.glob("*.py")):
+        if path.name.startswith("_") or path.stem == "common":
+            continue
+        if path.stem not in module_names:
+            module_names.append(path.stem)
+    for name in module_names:
+        path = INGESTOR_DIR / f"{name}.py"
+        if not path.is_file():
+            continue
+        start = time.perf_counter()
+        spec = importlib.util.spec_from_file_location(f"openlaunch_ingestor_{name}", path)
+        if spec is None or spec.loader is None:
+            raise BuildError(f"cannot load ingestor module {path}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        ingest_fn = getattr(module, "ingest", None)
+        if not callable(ingest_fn):
+            raise BuildError(f"ingestor {name} does not expose ingest(data_root)")
+        try:
+            batch = ingest_fn(DATA)
+        except Exception as exc:  # noqa: BLE001
+            raise BuildError(f"ingestor {name} failed: {exc}") from exc
+        if hasattr(batch, "to_dict"):
+            payload = batch.to_dict()
+        elif isinstance(batch, dict):
+            payload = batch
+        else:
+            raise BuildError(f"ingestor {name} returned unsupported batch type {type(batch)!r}")
+        rows = payload.get("rows") or {}
+        sources = payload.get("sources") or []
+        quarantined = payload.get("quarantined") or []
+        counts = {t: len(v) for t, v in rows.items() if v}
+        total_rows = sum(counts.values())
+        batches.append(
+            {
+                "module": name,
+                "rows": rows,
+                "sources": sources,
+                "quarantined": quarantined,
+                "stats": payload.get("stats") or {},
+            }
+        )
+        elapsed = time.perf_counter() - start
+        log(
+            f"  ingestor {name:<24} rows={total_rows:>8} sources={len(sources):>4} "
+            f"quarantined={len(quarantined):>3} ({elapsed:.2f}s)"
+        )
+    return batches
+
+
+def register_ingestor_sources(reg: SourceRegistry, batches: list[dict]) -> None:
+    """Register every ingestor source file in the provenance registry."""
+    invalid: list[str] = []
+    for batch in batches:
+        module = batch["module"]
+        for entry in batch.get("sources") or []:
+            rel = entry.get("path") if isinstance(entry, dict) else None
+            if not rel:
+                invalid.append(f"{module}: source entry missing path")
+                continue
+            rel = str(rel).replace("\\", "/")
+            while rel.startswith("./"):
+                rel = rel[2:]
+            path = ROOT / rel
+            if not path.exists():
+                invalid.append(f"{module}: {rel} (does not exist)")
+                continue
+            confidence = entry.get("confidence") or "imported_unverified"
+            if confidence not in CONF_RANK:
+                confidence = "imported_unverified"
+            reg.add(
+                rel,
+                kind=entry.get("kind") or f"ingestor_{module}",
+                title=entry.get("title"),
+                confidence=confidence,
+                license=entry.get("license") or license_for(rel),
+                tier=entry.get("tier"),
+                url=entry.get("url"),
+                notes=entry.get("notes"),
+                records=int(entry.get("records") or 0),
+            )
+    if invalid:
+        preview = "\n  ".join(invalid[:25])
+        raise BuildError(
+            f"ingestor sources must be existing repo-relative files ({len(invalid)} invalid):\n  {preview}"
+        )
+
+
+def merge_ingestor_rows(
+    m: RowMerger,
+    table: str,
+    batches: list[dict],
+    reg: SourceRegistry,
+    dataset_rows: dict[str, int],
+    ingestor_touch: dict[str, dict[str, int]],
+) -> None:
+    """Merge normalized ingestor rows into the table's RowMerger."""
+    key_fields = INGESTOR_KEY_FIELDS[table]
+    known_cols = TABLE_COLUMNS[table]
+    ident_col = UPPERCASE_IDENTIFIER_TABLES.get(table)
+    for batch in batches:
+        module = batch["module"]
+        rows = (batch.get("rows") or {}).get(table) or []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            src = clean_text(row.get("source"))
+            if not src:
+                raise BuildError(f"{module}.{table}: row missing source")
+            if src not in reg.docs:
+                raise BuildError(f"{module}.{table}: unregistered source {src!r}")
+            normalized: dict = {}
+            for field in key_fields:
+                val = clean_text(row.get(field))
+                normalized[field] = val or ""
+            if table == "dtcs":
+                normalized["code"] = canonical_code(normalized.get("code"))
+                normalized["brand"] = norm_brand(normalized.get("brand"))
+                normalized["scope"] = normalized.get("scope") or ""
+            elif table == "proxi_coding":
+                normalized["kind"] = normalized.get("kind") or "ingested"
+                normalized["identifier"] = (normalized.get("identifier") or "").upper()
+                normalized["platform"] = normalized.get("platform") or ""
+                normalized["scope"] = normalized.get("scope") or ""
+            elif table == "can_messages":
+                normalized["kind"] = normalized.get("kind") or "ingested"
+                normalized["identifier"] = (normalized.get("identifier") or "").upper()
+                normalized["scope"] = normalized.get("scope") or ""
+            elif table == "manuals":
+                normalized["kind"] = normalized.get("kind") or "ingested"
+                normalized["identifier"] = (normalized.get("identifier") or "").upper()
+            elif table == "translations":
+                normalized["locale"] = normalized.get("locale") or "tr"
+                normalized["context"] = (normalized.get("context") or "").upper()
+                normalized["scope"] = normalized.get("scope") or ""
+            elif table == "wmi":
+                normalized["kind"] = normalized.get("kind") or "wmi"
+                normalized["code"] = (normalized.get("code") or "").upper()
+                normalized["scope"] = normalized.get("scope") or ""
+            else:
+                normalized["kind"] = normalized.get("kind") or "ingested"
+                normalized["identifier"] = (normalized.get("identifier") or "").upper()
+                normalized["brand"] = norm_brand(normalized.get("brand"))
+                normalized["scope"] = normalized.get("scope") or ""
+                if table == "seedkey_refs":
+                    normalized["provider"] = normalized.get("provider") or ""
+            if ident_col and not normalized.get(ident_col):
+                continue
+            if table == "dtcs" and not normalized.get("code"):
+                continue
+            key = tuple(normalized[f] for f in key_fields)
+            values: dict = {}
+            for col in known_cols:
+                if col in key_fields or col in PROV_COLUMNS or col == "conflicts":
+                    continue
+                values[col] = row.get(col)
+            if "brand" in values:
+                values["brand"] = norm_brand(row.get("brand"))
+            if table == "proxi_coding" and "byte_index" in values:
+                raw_bi = values.get("byte_index")
+                bi: int | None = None
+                if isinstance(raw_bi, bool):
+                    bi = None
+                elif isinstance(raw_bi, int):
+                    bi = raw_bi
+                elif isinstance(raw_bi, str):
+                    try:
+                        bi = int(raw_bi.strip(), 0)
+                    except ValueError:
+                        bi = None
+                if bi is not None and not (0 <= bi <= 255):
+                    bi = None
+                values["byte_index"] = bi
+            confidence = row.get("confidence") or "imported_unverified"
+            if confidence not in CONF_RANK:
+                confidence = "imported_unverified"
+            license_name = clean_text(row.get("license")) or reg.docs[src].get("license") or "unspecified"
+            tier = clean_text(row.get("tier")) or reg.docs[src].get("tier")
+            m.add(
+                key,
+                values,
+                source=src,
+                confidence=confidence,
+                license=license_name,
+                tier=tier,
+                priority=80,
+            )
+            ds = dataset_of_path(src)
+            if ds:
+                ingestor_touch.setdefault(ds, {})
+                ingestor_touch[ds][module] = ingestor_touch[ds].get(module, 0) + 1
+
+
+def load_data_tags_file() -> dict:
+    path = ROOT / "tools" / "data_tags.json"
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    tags = raw.get("tags") if isinstance(raw, dict) else None
+    if not isinstance(tags, dict):
+        return {}
+    out = {}
+    for key, value in tags.items():
+        if isinstance(value, dict):
+            out[key] = value
+    return out
+
+
+def write_dataset_ledger(
+    con: sqlite3.Connection,
+    reg: SourceRegistry,
+    dataset_counts: dict[str, int],
+    ingestor_touch: dict[str, dict[str, int]],
+) -> int:
+    """Populate dataset_ledger with exact disk-dataset reconciliation."""
+    synced_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    disk_keys = discover_dataset_keys(DATA)
+    tags = load_data_tags_file()
+    # Collect known licenses per dataset from ingestor sources + registry docs.
+    ds_licenses: dict[str, str] = {}
+    for rel, doc in reg.docs.items():
+        ds = dataset_of_path(rel)
+        if not ds:
+            continue
+        lic = (doc.get("license") or "").strip()
+        if lic and lic != "unspecified" and ds not in ds_licenses:
+            ds_licenses[ds] = lic
+    rows = []
+    for ds in sorted(disk_keys):
+        file_count, total_bytes, latest = scan_dataset_meta(DATA, ds)
+        sqlite_rows = int(dataset_counts.get(ds, 0))
+        tag = tags.get(ds) or {}
+        tag_name = tag.get("tag") if isinstance(tag, dict) else None
+        tag_reason = (tag.get("reason") if isinstance(tag, dict) else None) or None
+        if ds == "bmw/bmw-unified-db":
+            status = "ATTACHED_SQLITE"
+            ingestor = "bmw_mb+attach"
+            reason = (
+                "External 653 MB bmw.sqlite indexed summary rows in unified DB and "
+                "read-only ATTACHed by UnifiedDb for deep job/coding queries."
+            )
+        elif sqlite_rows > 0:
+            status = "IN_SQLITE"
+            touch = ingestor_touch.get(ds) or {}
+            if touch:
+                ingestor = max(sorted(touch), key=lambda k: touch[k])
+            else:
+                ingestor = "build_unified_sqlite"
+            reason = tag_reason or f"Indexed into openlaunch_unified.sqlite ({sqlite_rows} rows)"
+        elif tag_name == "EXTERNAL_TOOL":
+            status = "EXTERNAL_TOOL"
+            ingestor = "tags:external_tool"
+            reason = tag_reason or "External tool/reference; not runtime vehicle data."
+        elif tag_name == "NO_USABLE_DATA":
+            status = "NO_USABLE_DATA"
+            ingestor = "tags:no_usable_data"
+            reason = tag_reason or "Inspected; no usable diagnostic data."
+        elif ds == "(root)":
+            status = "NO_USABLE_DATA"
+            ingestor = "generated"
+            reason = "Generated unified SQLite output only; not an input dataset."
+        else:
+            status = "UNLINKED_DATA"
+            ingestor = "unlinked"
+            reason = tag_reason or "No rows indexed and no EXTERNAL_TOOL/NO_USABLE_DATA tag reason."
+        license_name = ds_licenses.get(ds) or license_for(f"data/{ds}/x")
+        if not license_name:
+            license_name = "unspecified"
+        rows.append(
+            (
+                ds,
+                status,
+                ingestor,
+                file_count,
+                total_bytes,
+                latest,
+                sqlite_rows,
+                license_name,
+                reason,
+                synced_at,
+            )
+        )
+    con.executemany(
+        """INSERT INTO dataset_ledger
+           (dataset, status, ingestor, file_count, total_bytes, latest_mtime_ns,
+            sqlite_rows, license, reason, synced_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?)""",
+        rows,
+    )
+    status_counts: dict[str, int] = {}
+    for row in rows:
+        status_counts[row[1]] = status_counts.get(row[1], 0) + 1
+    log(
+        "  dataset_ledger "
+        + " ".join(f"{k}={v}" for k, v in sorted(status_counts.items()))
+    )
+    return len(rows)
 
 
 # ---------------------------------------------------------------------------
@@ -4378,7 +4915,16 @@ def insert_rows(con: sqlite3.Connection, table: str, rows: list[dict]) -> None:
     con.executemany(sql, [tuple(row.get(c) for c in cols) for row in rows])
 
 
-def run_table(con: sqlite3.Connection, reg: SourceRegistry, table: str, loader) -> int:
+def run_table(
+    con: sqlite3.Connection,
+    reg: SourceRegistry,
+    table: str,
+    loader,
+    *,
+    ingestor_batches: list[dict] | None = None,
+    dataset_counts: dict[str, int] | None = None,
+    ingestor_touch: dict[str, dict[str, int]] | None = None,
+) -> int:
     start = time.perf_counter()
     if table == "dtcs":
         m = RowMerger(
@@ -4497,7 +5043,21 @@ def run_table(con: sqlite3.Connection, reg: SourceRegistry, table: str, loader) 
         raise BuildError(f"unknown table {table}")
 
     loader(m, reg)
+    if ingestor_batches:
+        merge_ingestor_rows(
+            m,
+            table,
+            ingestor_batches,
+            reg,
+            dataset_counts if dataset_counts is not None else {},
+            ingestor_touch if ingestor_touch is not None else {},
+        )
     rows = m.rows_for_insert()
+    if dataset_counts is not None:
+        for row in rows:
+            ds = dataset_of_path(row.get("source"))
+            if ds:
+                dataset_counts[ds] = dataset_counts.get(ds, 0) + 1
     insert_rows(con, table, rows)
     elapsed = time.perf_counter() - start
     log(
@@ -4526,6 +5086,11 @@ def build() -> dict:
         con.execute("PRAGMA cache_size = -65536")
         create_schema(con)
         con.execute("BEGIN")
+        log("WP18-B ingestors:")
+        ingestor_batches = load_ingestor_batches()
+        register_ingestor_sources(reg, ingestor_batches)
+        dataset_counts: dict[str, int] = {}
+        ingestor_touch: dict[str, dict[str, int]] = {}
         log("Indexing tables:")
         plan = [
             ("dtcs", lambda m, r: (
@@ -4575,7 +5140,16 @@ def build() -> dict:
             ("wmi", lambda m, r: (load_wmi(m, r),)),
         ]
         for table, loader in plan:
-            counts[table] = run_table(con, reg, table, loader)
+            counts[table] = run_table(
+                con,
+                reg,
+                table,
+                loader,
+                ingestor_batches=ingestor_batches,
+                dataset_counts=dataset_counts,
+                ingestor_touch=ingestor_touch,
+            )
+        counts["sources"] = 0  # filled after the source registry is inserted
         # indexes
         for ddl in INDEXES:
             con.execute(ddl)
@@ -4585,9 +5159,12 @@ def build() -> dict:
             d = reg.docs[rel]
             path = ROOT / rel
             try:
-                raw = path.read_bytes()
-                sha = hashlib.sha256(raw).hexdigest()
-                size = len(raw)
+                if path.is_dir():
+                    sha, size = dir_manifest_digest(path)
+                else:
+                    raw = path.read_bytes()
+                    sha = hashlib.sha256(raw).hexdigest()
+                    size = len(raw)
             except Exception:
                 sha = None
                 size = None
@@ -4638,6 +5215,9 @@ def build() -> dict:
         )
         counts["sources"] = len(source_rows)
         log(f"  {'sources':<14} rows={len(source_rows):>7}")
+        counts["dataset_ledger"] = write_dataset_ledger(
+            con, reg, dataset_counts, ingestor_touch
+        )
         # FTS5 external-content tables
         log("Building FTS5 indexes:")
         for fts_name, base, cols in FTS_SPECS:

@@ -146,9 +146,9 @@ flags:\n\
   --oem-dir <dir>        ddt4all OEM data root for brands/identify/health (projects.json + ecu-json/)\n\
   --oem-cache <file>     OEM index cache path (default <dir>/.oem-index.cache.json)\n\
   --no-oem-cache         never write the OEM index cache (still reads an existing cache)\n\
-  --kind <kind>          oem-search scope: all|vehicle|ecu|request|data (default all)\n\
-  --project <code|name>  oem-search project filter\n\
-  --limit <n>            oem-search result limit (default 20)\n\
+  --brand <brand>        brand filter for search (e.g. volkswagen, bmw, fiat)\n\
+  --kind <kind>          oem-search scope: all|vehicle|ecu|request|data (default all); search kind: dtc|did|ecu|coding|can|manual\n\
+  --limit <n>            result limit for oem-search/search (default 20 / 10)\n\
   automotive9 <dir|file> [code [manufacturer]]       summarize or look up Automotive-9 DTC dictionaries\n\
   oem-stats <dir>                                    summarize a ddt4all OEM data root (projects/ECUs/requests/groups)\n\
   oem-search <dir> <query> [--kind all|vehicle|ecu|request|data] [--project code] [--limit N]  search OEM catalog + ECU content\n\
@@ -189,6 +189,9 @@ flags:\n\
   manuals-kb <dir> summary | edc16 [code] | pq25 [filter] | reports [filter] | ssp [filter] | turkey-public [filter]  Fiat EDC16C39 / VAG PQ25 coding / diag reports / SSP / public TR manuals KB\n\
   mqb-extra <dir> summary | mdf [filter] [limit] | j533 [code]  VAG MQB MDF_VW XML + J533 DTC catalog + KW1281 reference inventory\n\
   unified <sqlite_path> stats | search <q> [limit] | dtc <code> [brand] | vehicle <brand> | proxi [byte] | routines [brand] | seedkey <ecu> | wmi <vin>  read-only unified SQLite/FTS5 queries\n\
+  search <query> [--brand <brand>] [--kind <dtc|did|ecu|coding|can|manual>] [--limit N]  WP18-B single-source unified search (all local corpora)\n\
+  data-status                                        WP18-B dataset_ledger reconciliation + 2 ms stale-data freshness check\n\
+  data-sync [--strict]                               run python3 tools/sync_data.py to rebuild unified SQLite + dataset_ledger\n\
   ports                                              list detected serial/USB diagnostic ports with VID/PID\n\
   doctor [brand]                                     probe adapter class + SGW/SFD gate + Turkish cable guide\n\
   rollback <backup.json>                             restore old DID value from backup (sim or --allow-write; RealReadOnly/RealClearDtc blocked)\n\
@@ -1905,6 +1908,225 @@ fn unified_wrap(action: &str, path: &str, result: Json) -> String {
     ]))
 }
 
+/// Resolve the local `data/` root used for the 2 ms stale-data check.
+fn data_dir_for_parsed(parsed: &Parsed) -> std::path::PathBuf {
+    if let Some(value) = std::env::var_os("OPENLAUNCH_DATA_DIR") {
+        if !value.is_empty() {
+            return std::path::PathBuf::from(value);
+        }
+    }
+    if let Some(db) = unified_db_path(parsed) {
+        if let Some(parent) = db.parent() {
+            if parent.file_name().and_then(|n| n.to_str()) == Some("data") && parent.is_dir() {
+                return parent.to_path_buf();
+            }
+        }
+    }
+    let cwd_data = std::path::PathBuf::from("data");
+    if cwd_data.is_dir() {
+        return cwd_data;
+    }
+    unified_db_path(parsed)
+        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+        .unwrap_or(cwd_data)
+}
+
+fn stale_warning_for_db(db: &UnifiedDb, parsed: &Parsed) -> Option<String> {
+    let dir = data_dir_for_parsed(parsed);
+    match db.check_data_freshness(&dir) {
+        Ok(fresh) if fresh.stale => Some(
+            fresh
+                .warning
+                .clone()
+                .unwrap_or_else(|| "new or modified data folders detected; run data-sync".into()),
+        ),
+        _ => None,
+    }
+}
+
+fn stale_warning_for_parsed(parsed: &Parsed) -> Option<String> {
+    let db = open_unified_auto(parsed)?;
+    stale_warning_for_db(&db, parsed)
+}
+
+fn stale_warning_json(parsed: &Parsed) -> String {
+    match stale_warning_for_parsed(parsed) {
+        Some(warning) => json::quote(&warning),
+        None => "null".to_string(),
+    }
+}
+
+fn search_command(parsed: &Parsed, args: &[String]) -> Result<String> {
+    let mut query: Option<String> = None;
+    let mut brand_filter: Option<String> = None;
+    let mut kind_filter: Option<String> = None;
+    let mut limit: Option<usize> = None;
+    let mut i = 1usize;
+    while i < args.len() {
+        let token = &args[i];
+        if token == "--brand" {
+            let val = args.get(i + 1).ok_or_else(|| {
+                Error::Protocol("missing value for --brand".into())
+            })?;
+            brand_filter = Some(val.clone());
+            i += 2;
+        } else if let Some(val) = token.strip_prefix("--brand=") {
+            brand_filter = Some(val.to_string());
+            i += 1;
+        } else if token == "--kind" {
+            let val = args.get(i + 1).ok_or_else(|| {
+                Error::Protocol("missing value for --kind".into())
+            })?;
+            kind_filter = Some(val.clone());
+            i += 2;
+        } else if let Some(val) = token.strip_prefix("--kind=") {
+            kind_filter = Some(val.to_string());
+            i += 1;
+        } else if token == "--limit" {
+            let val = args.get(i + 1).ok_or_else(|| {
+                Error::Protocol("missing value for --limit".into())
+            })?;
+            limit = Some(
+                val.parse::<usize>()
+                    .map_err(|_| Error::Protocol(format!("bad --limit '{val}'")))?,
+            );
+            i += 2;
+        } else if let Some(val) = token.strip_prefix("--limit=") {
+            limit = Some(
+                val.parse::<usize>()
+                    .map_err(|_| Error::Protocol(format!("bad --limit '{val}'")))?,
+            );
+            i += 1;
+        } else if token.starts_with("--") {
+            return Err(Error::Protocol(format!("unknown search flag '{token}'")));
+        } else if query.is_none() {
+            query = Some(token.clone());
+            i += 1;
+        } else {
+            // Allow multi-word unquoted queries.
+            let current = query.take().unwrap_or_default();
+            query = Some(format!("{current} {token}"));
+            i += 1;
+        }
+    }
+    let query = query.ok_or_else(|| Error::Protocol(format!("missing search query\n{USAGE}")))?;
+    let kind_filter = kind_filter.or_else(|| parsed.oem_kind.clone());
+    let limit = limit.or(parsed.oem_limit).unwrap_or(10).clamp(1, 500);
+    let path = unified_db_path(parsed)
+        .ok_or_else(|| Error::Protocol("unified SQLite database not found (set --unified-db or place data/openlaunch_unified.sqlite)".into()))?;
+    let db = UnifiedDb::open_read_only(&path)?;
+    let hits = db.search_unified(&query, brand_filter.as_deref(), kind_filter.as_deref(), limit)?;
+    let rows: Vec<Json> = hits.iter().map(|h| h.to_json()).collect();
+    let count = rows.len();
+    let fresh_json = match db.check_data_freshness(&data_dir_for_parsed(parsed)) {
+        Ok(f) => f.to_json(),
+        Err(e) => Json::Object(vec![
+            ("stale".into(), Json::Bool(false)),
+            ("error".into(), Json::String(e.to_string())),
+        ]),
+    };
+    let warning = stale_warning_for_db(&db, parsed);
+    Ok(json::stringify(&Json::Object(vec![
+        ("command".into(), Json::String("search".into())),
+        ("query".into(), Json::String(query)),
+        (
+            "brand".into(),
+            brand_filter.map(Json::String).unwrap_or(Json::Null),
+        ),
+        (
+            "kind".into(),
+            kind_filter.map(Json::String).unwrap_or(Json::Null),
+        ),
+        ("limit".into(), Json::Number(limit as f64)),
+        ("count".into(), Json::Number(count as f64)),
+        (
+            "stale_data_warning".into(),
+            warning.map(Json::String).unwrap_or(Json::Null),
+        ),
+        ("freshness".into(), fresh_json),
+        ("vehicle_verified".into(), Json::Bool(false)),
+        ("results".into(), Json::Array(rows)),
+    ])))
+}
+
+fn data_status_command(parsed: &Parsed) -> Result<String> {
+    let path = unified_db_path(parsed)
+        .ok_or_else(|| Error::Protocol("unified SQLite database not found (set --unified-db or place data/openlaunch_unified.sqlite)".into()))?;
+    let db = UnifiedDb::open_read_only(&path)?;
+    let ledger = db.ledger_summary()?;
+    let freshness = db.check_data_freshness(&data_dir_for_parsed(parsed))?;
+    let warning = if freshness.stale {
+        Some(
+            freshness
+                .warning
+                .clone()
+                .unwrap_or_else(|| "new or modified data folders detected; run data-sync".into()),
+        )
+    } else {
+        None
+    };
+    Ok(json::stringify(&Json::Object(vec![
+        ("command".into(), Json::String("data-status".into())),
+        (
+            "path".into(),
+            Json::String(path.to_string_lossy().into_owned()),
+        ),
+        ("ledger".into(), ledger.to_json()),
+        ("freshness".into(), freshness.to_json()),
+        (
+            "unlinked_data".into(),
+            Json::Number(ledger.unlinked_data as f64),
+        ),
+        (
+            "stale_data_warning".into(),
+            warning.map(Json::String).unwrap_or(Json::Null),
+        ),
+        ("vehicle_verified".into(), Json::Bool(false)),
+    ])))
+}
+
+fn data_sync_command(parsed: &Parsed, args: &[String]) -> Result<String> {
+    let strict = args.iter().skip(1).any(|a| a == "--strict");
+    let script = if Path::new("tools/sync_data.py").is_file() {
+        std::path::PathBuf::from("tools/sync_data.py")
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/sync_data.py")
+    };
+    let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".to_string());
+    let mut cmd = std::process::Command::new(python);
+    cmd.arg(&script);
+    if strict {
+        cmd.arg("--strict");
+    }
+    let output = cmd
+        .output()
+        .map_err(|e| Error::Io(format!("failed to launch data-sync: {e}")))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    if !output.status.success() {
+        return Err(Error::Protocol(format!(
+            "data-sync failed (exit {:?}): {}{}",
+            output.status.code(),
+            stdout.trim(),
+            if stderr.trim().is_empty() {
+                String::new()
+            } else {
+                format!(" | {}", stderr.trim())
+            }
+        )));
+    }
+    let _ = parsed;
+    Ok(json::stringify(&Json::Object(vec![
+        ("command".into(), Json::String("data-sync".into())),
+        ("strict".into(), Json::Bool(strict)),
+        ("ok".into(), Json::Bool(true)),
+        ("output".into(), Json::String(stdout)),
+        ("stderr".into(), Json::String(stderr)),
+        ("vehicle_verified".into(), Json::Bool(false)),
+    ])))
+}
+
 fn run_unified_cmd(args: &[String]) -> Result<String> {
     let path = args
         .get(1)
@@ -2920,6 +3142,9 @@ fn run(parsed: &Parsed) -> Result<String> {
         "status" | "selfcheck" => status_command(parsed),
         "sessions" => sessions_command(parsed, args),
         "unified" => run_unified_cmd(args),
+        "search" => search_command(parsed, args),
+        "data-status" => data_status_command(parsed),
+        "data-sync" => data_sync_command(parsed, args),
         "auto" => run_auto_cmd(parsed),
         "ports" => run_ports_cmd(),
         "doctor" => run_doctor_cmd(parsed, args),
@@ -7353,8 +7578,9 @@ fn run(parsed: &Parsed) -> Result<String> {
                     )
                 })
                 .collect();
+            let stale_json = stale_warning_json(parsed);
             Ok(format!(
-                "{{\"command\":\"identify\",\"requested_brand\":\"{}\",\"matched\":{},\"brand\":{},\"brand_display\":{},\"vin\":\"{}\",\"wmi\":\"{}\",\"vds\":\"{}\",\"model_year\":{},\"plant\":\"{}\",\"serial\":\"{}\",\"part_number\":{},\"software_version\":{},\"ecu_file\":{},\"ecu_dir_error\":{},\"responders\":[{}],\"oem\":{}}}",
+                "{{\"command\":\"identify\",\"requested_brand\":\"{}\",\"matched\":{},\"brand\":{},\"brand_display\":{},\"vin\":\"{}\",\"wmi\":\"{}\",\"vds\":\"{}\",\"model_year\":{},\"plant\":\"{}\",\"serial\":\"{}\",\"part_number\":{},\"software_version\":{},\"ecu_file\":{},\"ecu_dir_error\":{},\"responders\":[{}],\"oem\":{},\"stale_data_warning\":{}}}",
                 esc(brand.id),
                 matched,
                 brand_id,
@@ -7370,7 +7596,8 @@ fn run(parsed: &Parsed) -> Result<String> {
                 ecu_file_json,
                 ecu_dir_error_json,
                 responders.join(","),
-                oem_json
+                oem_json,
+                stale_json
             ))
         }
         "health" => {
@@ -7484,13 +7711,20 @@ fn run(parsed: &Parsed) -> Result<String> {
                 report.oem = Some(cat.health_for_brand(brand.id));
             }
             let mut text = report.to_json_string();
-            if let Some(db) = open_unified_auto(parsed) {
-                if let Ok(summary) = db.vehicle_summary(brand.id) {
-                    if let Ok(Json::Object(mut obj)) = json::parse(&text) {
+            let stale_warning = stale_warning_for_parsed(parsed);
+            if let Ok(Json::Object(mut obj)) = json::parse(&text) {
+                if let Some(db) = open_unified_auto(parsed) {
+                    if let Ok(summary) = db.vehicle_summary(brand.id) {
                         obj.push(("unified".into(), summary.to_json()));
-                        text = json::stringify(&Json::Object(obj));
                     }
                 }
+                obj.push((
+                    "stale_data_warning".into(),
+                    stale_warning
+                        .map(Json::String)
+                        .unwrap_or(Json::Null),
+                ));
+                text = json::stringify(&Json::Object(obj));
             }
             if let Some(html_path) = &parsed.html {
                 std::fs::write(html_path, render_html_report(&report))
@@ -8135,15 +8369,17 @@ fn run(parsed: &Parsed) -> Result<String> {
                     ("vehicle_verified".into(), Json::Bool(false)),
                 ]))
             };
+            let stale_json = stale_warning_json(parsed);
             Ok(format!(
-                "{{\"command\":\"dtc-code\",\"code\":\"{}\",\"known\":{},\"description\":\"{}\",\"description_tr\":\"{}\",\"dtc_source\":\"{}\",\"auto9_matches\":[{}],\"unified\":{},\"vehicle_verified\":false}}",
+                "{{\"command\":\"dtc-code\",\"code\":\"{}\",\"known\":{},\"description\":\"{}\",\"description_tr\":\"{}\",\"dtc_source\":\"{}\",\"auto9_matches\":[{}],\"unified\":{},\"stale_data_warning\":{},\"vehicle_verified\":false}}",
                 esc(&code),
                 known,
                 esc(&description),
                 esc(&description_tr),
                 esc(&source),
                 matches_json.join(","),
-                unified_json
+                unified_json,
+                stale_json
             ))
         }
         "dtc-info" => {
@@ -11375,6 +11611,8 @@ const MCP_READ_ONLY_COMMANDS: &[&str] = &[
     "manuals-kb",
     "mqb-extra",
     "unified",
+    "search",
+    "data-status",
     "ports",
     "doctor",
 ];
@@ -11806,12 +12044,24 @@ fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
         ("GET", p) if p.starts_with("/api/unified/search") => {
             let raw_query = p.split_once('?').map(|(_, q)| q).unwrap_or("");
             let mut query = String::new();
+            let mut brand_filter: Option<String> = None;
+            let mut kind_filter: Option<String> = None;
             let mut limit = 10usize;
             for part in raw_query.split('&') {
                 if let Some((k, v)) = part.split_once('=') {
                     let decoded = url_decode_query(v);
                     if k == "q" || k == "query" {
                         query = decoded;
+                    } else if k == "brand" {
+                        let trimmed = decoded.trim().to_string();
+                        if !trimmed.is_empty() {
+                            brand_filter = Some(trimmed);
+                        }
+                    } else if k == "kind" {
+                        let trimmed = decoded.trim().to_string();
+                        if !trimmed.is_empty() {
+                            kind_filter = Some(trimmed);
+                        }
                     } else if k == "limit" {
                         if let Ok(v) = decoded.parse::<usize>() {
                             limit = v.clamp(1, 100);
@@ -11843,15 +12093,33 @@ fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
                     )
                 }
             };
-            match db.search_fts(query.trim(), limit) {
+            match db.search_unified(
+                query.trim(),
+                brand_filter.as_deref(),
+                kind_filter.as_deref(),
+                limit,
+            ) {
                 Ok(hits) => {
                     let rows: Vec<Json> = hits.iter().map(|h| h.to_json()).collect();
+                    let warning = stale_warning_for_db(&db, base);
                     (
                         200,
                         json::stringify(&Json::Object(vec![
                             ("ok".into(), Json::Bool(true)),
                             ("query".into(), Json::String(query.trim().to_string())),
+                            (
+                                "brand".into(),
+                                brand_filter.map(Json::String).unwrap_or(Json::Null),
+                            ),
+                            (
+                                "kind".into(),
+                                kind_filter.map(Json::String).unwrap_or(Json::Null),
+                            ),
                             ("count".into(), Json::Number(rows.len() as f64)),
+                            (
+                                "stale_data_warning".into(),
+                                warning.map(Json::String).unwrap_or(Json::Null),
+                            ),
                             ("vehicle_verified".into(), Json::Bool(false)),
                             ("results".into(), Json::Array(rows)),
                         ])),
@@ -16517,7 +16785,16 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
             parsed.unified_db = Some(db.clone());
             parsed.args = vec!["unified".into(), db.clone(), "stats".into()];
             let out = run(&parsed).unwrap();
-            assert!(out.contains("\"total_rows\":203163"), "{out}");
+            assert!(out.contains("\"command\":\"unified\""), "{out}");
+            let stats_json = json::parse(&out).expect("unified stats JSON");
+            assert!(
+                stats_json
+                    .get("result")
+                    .and_then(|v| v.get("total_rows"))
+                    .and_then(Json::as_f64)
+                    .is_some_and(|n| n >= 203_163.0),
+                "{out}"
+            );
             assert!(out.contains("\"all_vehicle_verified_false\":true"), "{out}");
 
             parsed.args = vec![
@@ -16565,6 +16842,33 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
             let out = run(&parsed).unwrap();
             assert!(out.contains("\"found\":true"), "{out}");
             assert!(out.contains("BMW"), "{out}");
+
+            parsed.args = vec![
+                "search".into(),
+                "P0100".into(),
+                "--brand".into(),
+                "bmw".into(),
+                "--kind".into(),
+                "dtc".into(),
+                "--limit".into(),
+                "2".into(),
+            ];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"command\":\"search\""), "{out}");
+            assert!(out.contains("\"stale_data_warning\":"), "{out}");
+            assert!(out.contains("\"brand\":\"bmw\""), "{out}");
+            assert!(out.contains("\"results\":"), "{out}");
+
+            parsed.args = vec!["data-status".into()];
+            let out = run(&parsed).unwrap();
+            assert!(out.contains("\"command\":\"data-status\""), "{out}");
+            assert!(out.contains("\"unlinked_data\":0"), "{out}");
+            assert!(out.contains("\"checked_in_us\":"), "{out}");
+            assert!(MCP_READ_ONLY_COMMANDS.contains(&"search"), "MCP whitelist search");
+            assert!(
+                MCP_READ_ONLY_COMMANDS.contains(&"data-status"),
+                "MCP whitelist data-status"
+            );
 
             parsed.args = vec!["dtc-code".into(), "P0100".into()];
             let out = run(&parsed).unwrap();
