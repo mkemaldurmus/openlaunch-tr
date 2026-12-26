@@ -20,7 +20,7 @@ This skill defines the mandatory, exhaustive workflow for hunting automotive dia
 3. **Hard Ethical & Safety Boundaries:**
    - **Never** bypass paywalls, logins, Cloudflare/Akamai blocks, or CAPTCHAs. Record blocked/login-gated sources honestly in the Dead-End Ledger and move on.
    - **Never** weaken `--mode real` (`SafetyMode::RealReadOnly`) or MCP read-only safety gates.
-   - Respect the mobile-data rule: do not run large unapproved network downloads without explicit user approval.
+   - Unlimited broadband is available: verified diagnostic datasets of any useful size may be downloaded into gitignored `data/` after confirming real payload value (never download raw unparsed junk or LFS stubs).
 4. **Never Say "Yok" Early:**
    - You may **never** conclude that a dataset, format, or extractor (e.g., VAG `.clb`/`.odx`, Fiat PROXI, BMW SGBD/`.prg`, Mercedes `.cbf`/`.smr-d`, Toyota `.ddb`, GM `.xef`, Ford `.vbf`) "doesn't exist" until you have completed **Phases 1 through 4** below.
 
