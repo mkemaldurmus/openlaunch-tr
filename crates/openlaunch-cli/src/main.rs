@@ -30,7 +30,7 @@ use openlaunch_core::session_log::{
 };
 use openlaunch_core::signals::{self as signals, BitSignalDef, SignalDef};
 use std::path::{Path, PathBuf};
-use openlaunch_core::unified_db::UnifiedDb;
+use openlaunch_core::unified_db::{DataFreshness, SearchHit, UnifiedDb};
 use openlaunch_core::sim::{
     routine_name, routine_status_name, sim_key_for_seed, MockTransport, SESSION_EXTENDED,
 };
@@ -1931,17 +1931,24 @@ fn data_dir_for_parsed(parsed: &Parsed) -> std::path::PathBuf {
         .unwrap_or(cwd_data)
 }
 
-fn stale_warning_for_db(db: &UnifiedDb, parsed: &Parsed) -> Option<String> {
-    let dir = data_dir_for_parsed(parsed);
-    match db.check_data_freshness(&dir) {
-        Ok(fresh) if fresh.stale => Some(
+fn stale_warning_from_freshness(fresh: &DataFreshness) -> Option<String> {
+    if fresh.stale {
+        Some(
             fresh
                 .warning
                 .clone()
                 .unwrap_or_else(|| "new or modified data folders detected; run data-sync".into()),
-        ),
-        _ => None,
+        )
+    } else {
+        None
     }
+}
+
+fn stale_warning_for_db(db: &UnifiedDb, parsed: &Parsed) -> Option<String> {
+    let dir = data_dir_for_parsed(parsed);
+    db.check_data_freshness(&dir)
+        .ok()
+        .and_then(|fresh| stale_warning_from_freshness(&fresh))
 }
 
 fn stale_warning_for_parsed(parsed: &Parsed) -> Option<String> {
@@ -2055,16 +2062,7 @@ fn data_status_command(parsed: &Parsed) -> Result<String> {
     let db = UnifiedDb::open_read_only(&path)?;
     let ledger = db.ledger_summary()?;
     let freshness = db.check_data_freshness(&data_dir_for_parsed(parsed))?;
-    let warning = if freshness.stale {
-        Some(
-            freshness
-                .warning
-                .clone()
-                .unwrap_or_else(|| "new or modified data folders detected; run data-sync".into()),
-        )
-    } else {
-        None
-    };
+    let warning = stale_warning_from_freshness(&freshness);
     Ok(json::stringify(&Json::Object(vec![
         ("command".into(), Json::String("data-status".into())),
         (
@@ -11329,6 +11327,20 @@ button:hover{background:#345} select,input{padding:6px;border-radius:6px;backgro
 pre{background:#000;border:1px solid #333;border-radius:8px;padding:12px;white-space:pre-wrap;word-break:break-word;max-height:55vh;overflow:auto}
 #chart{display:block;background:#000;border:1px solid #333;border-radius:8px;margin:8px 0}
 .row{margin:8px 0}
+hr{border:0;border-top:1px solid #333;margin:14px 0}
+h2{font-size:16px;margin:10px 0}
+h3{font-size:14px;margin:12px 0 6px}
+.warn{background:#5a1e1e;border:1px solid #c62828;color:#ffcdd2;padding:8px 10px;border-radius:6px;margin:8px 0;font-weight:600}
+.badge{display:inline-block;font-size:11px;padding:2px 6px;border-radius:4px;border:1px solid #555;background:#222;color:#ccc;margin:0 4px 2px 0}
+.badge.tr{background:#1b3a2b;border-color:#2e7d32;color:#a5d6a7}
+.badge.unverified{background:#4a2c12;border-color:#ef6c00;color:#ffcc80}
+table.ures{width:100%;border-collapse:collapse;margin:8px 0}
+table.ures th,table.ures td{border:1px solid #333;padding:6px;vertical-align:top;text-align:left;font-size:13px}
+table.ures th{background:#1a1a1a;color:#bbb}
+.statusgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:6px;margin:8px 0}
+.stat{background:#000;border:1px solid #333;border-radius:6px;padding:6px 8px}
+.statk{font-size:11px;color:#999}
+.statv{font-size:14px;font-weight:600;word-break:break-word}
 </style></head><body>
 <h1>OpenLaunch-TR</h1>
 <div class="row">Brand <select id="brand"></select>
@@ -11364,6 +11376,55 @@ Request <input id="reqname" size="24" placeholder="request/service name (run-fil
 <button id="btnActuate">Actuate</button>
 <button id="btnHtml">HTML report</button></div>
 <div class="row"><canvas id="chart" width="760" height="220"></canvas></div>
+<hr>
+<h2>Birleşik Arama &amp; Veri Durumu / Unified Search &amp; Data Status</h2>
+<section id="unifiedPanel">
+<div class="row">
+<input id="unifiedQuery" size="36" placeholder="Ara / Search: P0100, oxygen sensor, PROXI...">
+<input id="unifiedBrand" list="unifiedBrandList" size="14" placeholder="marka / brand (vag, fiat, psa, mb...)">
+<datalist id="unifiedBrandList">
+<option value="vag"></option>
+<option value="volkswagen"></option>
+<option value="audi"></option>
+<option value="skoda"></option>
+<option value="seat"></option>
+<option value="cupra"></option>
+<option value="opel"></option>
+<option value="gm"></option>
+<option value="fiat"></option>
+<option value="alfaromeo"></option>
+<option value="psa"></option>
+<option value="peugeot"></option>
+<option value="citroen"></option>
+<option value="mb"></option>
+<option value="mercedes"></option>
+<option value="renault"></option>
+<option value="dacia"></option>
+<option value="bmw"></option>
+<option value="ford"></option>
+<option value="toyota"></option>
+<option value="nissan"></option>
+</datalist>
+<select id="unifiedKind">
+<option value="all">all</option>
+<option value="dtc">dtc</option>
+<option value="did">did</option>
+<option value="ecu">ecu</option>
+<option value="coding">coding</option>
+<option value="can">can</option>
+<option value="manual">manual</option>
+<option value="routine">routine</option>
+<option value="seedkey">seedkey</option>
+</select>
+<button id="btnUnifiedSearch">Ara / Search</button>
+<button id="btnUnifiedRefresh">Yenile / Refresh</button>
+</div>
+<div id="unifiedWarning" class="warn" style="display:none"></div>
+<div class="row" id="unifiedMeta"></div>
+<div id="unifiedResults"></div>
+<h3>Veri Durumu / Data Status <span class="badge unverified">vehicle_verified: false</span></h3>
+<div id="unifiedStatus">Loading data status...</div>
+</section>
 <pre id="out">Loading brands...</pre>
 <script>
 const $=id=>document.getElementById(id);
@@ -11440,6 +11501,132 @@ function renderChart(out){
     ctx.fillText(s.label.slice(0,20)+' '+last,lx+14,ly);
   });
 }
+function clearNode(node){while(node&&node.firstChild)node.removeChild(node.firstChild);}
+function makeNode(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined&&text!==null)n.textContent=String(text);return n;}
+function authGet(url){return fetch(url,{method:'GET',headers:authHeaders()});}
+function renderStaleWarning(warning){
+  const box=$('unifiedWarning'); if(!box)return;
+  if(warning){box.textContent='stale_data_warning: '+String(warning);box.style.display='block';}
+  else{box.textContent='';box.style.display='none';}
+}
+function statCard(label,value){
+  const card=makeNode('div','stat');
+  card.appendChild(makeNode('div','statk',label));
+  card.appendChild(makeNode('div','statv',value===undefined||value===null?'-':value));
+  return card;
+}
+function renderUnifiedStatus(d){
+  const box=$('unifiedStatus'); if(!box)return;
+  clearNode(box);
+  renderStaleWarning(d.stale_data_warning);
+  const meta=makeNode('div','row');
+  meta.appendChild(makeNode('span','badge unverified',d.vehicle_verified===false?'vehicle_verified: false':'vehicle_verified: '+String(d.vehicle_verified)));
+  box.appendChild(meta);
+  const l=d.ledger||{}, f=d.freshness||{};
+  const grid=makeNode('div','statusgrid');
+  const items=[
+    ['total_rows',d.total_rows],
+    ['ledger.total',l.total],
+    ['ledger.in_sqlite',l.in_sqlite],
+    ['ledger.attached_sqlite',l.attached_sqlite],
+    ['ledger.external_tool',l.external_tool],
+    ['ledger.no_usable_data',l.no_usable_data],
+    ['ledger.unlinked_data',l.unlinked_data],
+    ['ledger.all_reconciled',l.all_reconciled],
+    ['freshness.stale',f.stale],
+    ['freshness.disk_dataset_count',f.disk_dataset_count],
+    ['freshness.ledger_dataset_count',f.ledger_dataset_count],
+    ['freshness.new_datasets',Array.isArray(f.new_datasets)?f.new_datasets.length:0],
+    ['freshness.modified_datasets',Array.isArray(f.modified_datasets)?f.modified_datasets.length:0],
+    ['freshness.missing_datasets',Array.isArray(f.missing_datasets)?f.missing_datasets.length:0],
+    ['freshness.has_warning',f.has_warning]
+  ];
+  for(const it of items) grid.appendChild(statCard(it[0],it[1]));
+  box.appendChild(grid);
+  const parts=[];
+  if(Array.isArray(f.new_datasets)&&f.new_datasets.length) parts.push('new: '+f.new_datasets.join(', '));
+  if(Array.isArray(f.modified_datasets)&&f.modified_datasets.length) parts.push('modified: '+f.modified_datasets.join(', '));
+  if(Array.isArray(f.missing_datasets)&&f.missing_datasets.length) parts.push('missing: '+f.missing_datasets.join(', '));
+  if(d.db_path) parts.push('db_path: '+String(d.db_path));
+  if(parts.length) box.appendChild(makeNode('div','row',parts.join(' | ')));
+}
+function renderUnifiedResults(d){
+  const box=$('unifiedResults'); if(!box)return;
+  clearNode(box);
+  const meta=$('unifiedMeta');
+  clearNode(meta);
+  meta.appendChild(makeNode('span','badge',(d.count==null?0:d.count)+' sonuç / results'));
+  meta.appendChild(makeNode('span','badge unverified','vehicle_verified: false'));
+  if(d.kind) meta.appendChild(makeNode('span','badge','kind: '+String(d.kind)));
+  if(d.brand) meta.appendChild(makeNode('span','badge','brand: '+String(d.brand)));
+  if(d.stale_data_warning) renderStaleWarning(d.stale_data_warning);
+  const rows=Array.isArray(d.results)?d.results:[];
+  if(!rows.length){box.appendChild(makeNode('div','row','Sonuç yok / No results'));return;}
+  const table=document.createElement('table'); table.className='ures';
+  const thead=document.createElement('thead'); const hr=document.createElement('tr');
+  for(const h of ['Tür / Kind','Kod / ID','Marka / Brand','Başlık / Title','Açıklama / Description','Türkçe / TR','Kaynak / Güven','Doğrulama']){
+    const th=document.createElement('th'); th.textContent=h; hr.appendChild(th);
+  }
+  thead.appendChild(hr); table.appendChild(thead);
+  const tbody=document.createElement('tbody');
+  for(const r of rows){
+    const tr=document.createElement('tr');
+    tr.appendChild(makeNode('td','',r.kind||''));
+    tr.appendChild(makeNode('td','',r.identifier||''));
+    tr.appendChild(makeNode('td','',r.brand||''));
+    tr.appendChild(makeNode('td','',r.title||''));
+    tr.appendChild(makeNode('td','',r.description||''));
+    const trCell=document.createElement('td');
+    const trDesc=String(r.description_tr||'').trim();
+    const trTitle=String(r.title_tr||'').trim();
+    if(trDesc||trTitle){
+      trCell.appendChild(makeNode('span','badge tr','TR'));
+      if(trTitle) trCell.appendChild(makeNode('div','',trTitle));
+      if(trDesc) trCell.appendChild(makeNode('div','',trDesc));
+    } else {
+      trCell.textContent='-';
+    }
+    tr.appendChild(trCell);
+    tr.appendChild(makeNode('td','',(r.source||'')+(r.confidence?' ['+r.confidence+']':'')));
+    const vCell=document.createElement('td');
+    vCell.appendChild(makeNode('span','badge unverified',r.vehicle_verified===false?'vehicle_verified: false':'vehicle_verified: '+String(r.vehicle_verified)));
+    tr.appendChild(vCell);
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody); box.appendChild(table);
+}
+function unifiedSearchParams(){
+  const p=new URLSearchParams();
+  p.set('q',($('unifiedQuery')?.value||'').trim());
+  const brand=($('unifiedBrand')?.value||'').trim();
+  if(brand) p.set('brand',brand);
+  const kind=($('unifiedKind')?.value||'all').trim();
+  if(kind&&kind!=='all') p.set('kind',kind);
+  p.set('limit','20');
+  return p;
+}
+async function unifiedSearch(){
+  const q=($('unifiedQuery')?.value||'').trim();
+  if(!q){$('unifiedMeta').textContent='Arama sorgusu girin / Enter a search query';clearNode($('unifiedResults'));return;}
+  $('unifiedMeta').textContent='Aranıyor... / Searching...';
+  clearNode($('unifiedResults'));
+  try{
+    const r=await authGet('/api/unified/search?'+unifiedSearchParams().toString());
+    let d; try{d=await r.json();}catch(_){d={ok:false,error:'HTTP '+r.status};}
+    if(!r.ok||!d.ok){$('unifiedMeta').textContent='Hata / Error: '+(d.error||r.status);return;}
+    renderUnifiedResults(d);
+  }catch(e){$('unifiedMeta').textContent='Hata / Error: '+String(e);}
+}
+async function unifiedStatus(){
+  const box=$('unifiedStatus'); if(!box)return;
+  box.textContent='Yükleniyor... / Loading...';
+  try{
+    const r=await authGet('/api/unified/status');
+    let d; try{d=await r.json();}catch(_){d={ok:false,error:'HTTP '+r.status};}
+    if(!r.ok||!d.ok){clearNode(box);box.textContent='Hata / Error: '+(d.error||r.status);return;}
+    renderUnifiedStatus(d);
+  }catch(e){clearNode(box);box.textContent='Hata / Error: '+String(e);}
+}
 async function run(args){
   const payload={args};
   const ef=($('ecufile')&&$('ecufile').value.trim())||'';
@@ -11498,6 +11685,13 @@ async function init(){
     const d=await r.json();
     $('out').textContent=JSON.stringify(d,null,2)+'\n(HTML report written to health-report.html on the server)';
   };
+  const uq=$('unifiedQuery');
+  if(uq){
+    $('btnUnifiedSearch').onclick=()=>unifiedSearch();
+    $('btnUnifiedRefresh').onclick=()=>{unifiedSearch();unifiedStatus();};
+    uq.addEventListener('keydown',e=>{if(e.key==='Enter')unifiedSearch();});
+    unifiedStatus();
+  }
   run(['health',sel()]);
 }
 init();
@@ -12014,12 +12208,141 @@ fn generate_web_token() -> String {
     token
 }
 
+fn http_json_error(status: u16, message: &str) -> (u16, String) {
+    (
+        status,
+        format!("{{\"ok\":false,\"error\":{}}}", json::quote(message)),
+    )
+}
+
+/// Shared authentication / local-origin guard for `/api/run` and the
+/// read-only unified API endpoints. When a per-launch token is configured it
+/// requires exactly one matching `X-OpenLaunch-Token` header, rejects
+/// duplicate `Host`/`Origin` headers, requires a loopback `Host` header when
+/// present and rejects cross-origin `Origin` values (including `null`).
+/// Returns `None` when the request is allowed.
+fn authorize_http_api(head: &str, base: &Parsed) -> Option<(u16, String)> {
+    let token = base.web_token.as_deref()?;
+    let token_values = http_header_values(head, "X-OpenLaunch-Token");
+    if token_values.len() != 1 || token_values[0] != token {
+        return Some(http_json_error(
+            401,
+            "unauthorized: missing or invalid X-OpenLaunch-Token",
+        ));
+    }
+    let origin_values = http_header_values(head, "Origin");
+    let host_values = http_header_values(head, "Host");
+    if origin_values.len() > 1 || host_values.len() > 1 {
+        return Some(http_json_error(403, "duplicate Origin or Host header"));
+    }
+    let host = host_values.first().copied();
+    if let Some(host) = host {
+        if !is_loopback_host_header(host) {
+            return Some(http_json_error(
+                403,
+                "Host header must be a loopback address (127.0.0.1, localhost or [::1])",
+            ));
+        }
+    }
+    if let Some(origin) = origin_values.first().copied() {
+        let Some(host) = host else {
+            return Some(http_json_error(
+                403,
+                "Origin requires a matching Host header",
+            ));
+        };
+        if origin.trim().eq_ignore_ascii_case("null") || !origin_matches_host(origin, host) {
+            return Some(http_json_error(403, "cross-origin request rejected"));
+        }
+    }
+    None
+}
+
+fn open_unified_http(base: &Parsed) -> std::result::Result<(UnifiedDb, PathBuf), (u16, String)> {
+    let Some(path) = unified_db_path(base) else {
+        return Err(http_json_error(404, "unified SQLite database not found"));
+    };
+    if !path.is_file() {
+        return Err(http_json_error(404, "unified SQLite database not found"));
+    }
+    match UnifiedDb::open_read_only(&path) {
+        Ok(db) => Ok((db, path)),
+        Err(e) => Err(http_json_error(500, &e.to_string())),
+    }
+}
+
+/// Map one unified search hit to JSON, enriching DTC hits with the Turkish
+/// `title_tr`/`description_tr` columns from the same read-only DB (the core
+/// `SearchHit` only carries the coalesced English/TR fallback text).
+fn unified_search_row_json(db: &UnifiedDb, hit: &SearchHit) -> Json {
+    let mut fields = match hit.to_json() {
+        Json::Object(fields) => fields,
+        other => vec![("hit".into(), other)],
+    };
+    let mut title_tr: Option<String> = None;
+    let mut description_tr: Option<String> = None;
+    if hit.kind == "dtcs" {
+        let mut rows = db
+            .lookup_dtc(&hit.identifier, Some(&hit.brand))
+            .unwrap_or_default();
+        if rows.is_empty() {
+            rows = db.lookup_dtc(&hit.identifier, None).unwrap_or_default();
+        }
+        if let Some(row) = rows.iter().find(|row| {
+            row.code.eq_ignore_ascii_case(&hit.identifier)
+                && row.brand.eq_ignore_ascii_case(&hit.brand)
+        }) {
+            title_tr = row.title_tr.clone().filter(|v| !v.trim().is_empty());
+            description_tr = row.description_tr.clone().filter(|v| !v.trim().is_empty());
+        }
+    }
+    fields.push((
+        "title_tr".into(),
+        title_tr.map(Json::String).unwrap_or(Json::Null),
+    ));
+    fields.push((
+        "description_tr".into(),
+        description_tr.map(Json::String).unwrap_or(Json::Null),
+    ));
+    Json::Object(fields)
+}
+
+fn unified_status_json(db: &UnifiedDb, base: &Parsed, path: &Path) -> Result<Json> {
+    let ledger = db.ledger_summary()?;
+    let data_dir = data_dir_for_parsed(base);
+    let freshness = db.check_data_freshness(&data_dir)?;
+    let warning = stale_warning_from_freshness(&freshness);
+    let stats = db.stats()?;
+    let total_rows = stats.total_rows;
+    Ok(Json::Object(vec![
+        ("ok".into(), Json::Bool(true)),
+        ("vehicle_verified".into(), Json::Bool(false)),
+        (
+            "db_path".into(),
+            Json::String(path.to_string_lossy().into_owned()),
+        ),
+        (
+            "data_dir".into(),
+            Json::String(data_dir.to_string_lossy().into_owned()),
+        ),
+        ("ledger".into(), ledger.to_json()),
+        ("freshness".into(), freshness.to_json()),
+        (
+            "stale_data_warning".into(),
+            warning.map(Json::String).unwrap_or(Json::Null),
+        ),
+        ("total_rows".into(), Json::Number(total_rows as f64)),
+        ("stats".into(), stats.to_json()),
+    ]))
+}
+
 /// Pure HTTP request handling: returns `(status, body)`. `GET /` serves
 /// the embedded UI with the per-launch token and server mode injected;
 /// `POST /api/run` dispatches `{args}` through the normal command runner
 /// on top of the launch-time base flags (request bodies can never change
 /// the server mode tier); `POST /mcp` serves the read-only MCP JSON-RPC
-/// endpoint.
+/// endpoint; `GET /api/unified/search` and `GET /api/unified/status` are
+/// read-only unified SQLite endpoints with the same token/Host/Origin guard.
 fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
     let text = String::from_utf8_lossy(request);
     let mut split = text.splitn(2, "\r\n\r\n");
@@ -12041,7 +12364,10 @@ fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
                 .replace("__OPENLAUNCH_MODE__", &esc(base.mode.as_str()));
             (200, html)
         }
-        ("GET", p) if p.starts_with("/api/unified/search") => {
+        ("GET", p) if p == "/api/unified/search" || p.starts_with("/api/unified/search?") => {
+            if let Some(err) = authorize_http_api(head, base) {
+                return err;
+            }
             let raw_query = p.split_once('?').map(|(_, q)| q).unwrap_or("");
             let mut query = String::new();
             let mut brand_filter: Option<String> = None;
@@ -12070,28 +12396,11 @@ fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
                 }
             }
             if query.trim().is_empty() {
-                return (
-                    400,
-                    "{\"ok\":false,\"error\":\"missing q query parameter\"}".to_string(),
-                );
+                return http_json_error(400, "missing q query parameter");
             }
-            let Some(path) = unified_db_path(base) else {
-                return (
-                    404,
-                    "{\"ok\":false,\"error\":\"unified SQLite database not found\"}".to_string(),
-                );
-            };
-            let db = match UnifiedDb::open_read_only(&path) {
-                Ok(db) => db,
-                Err(e) => {
-                    return (
-                        500,
-                        format!(
-                            "{{\"ok\":false,\"error\":\"{}\"}}",
-                            esc(&e.to_string())
-                        ),
-                    )
-                }
+            let (db, _path) = match open_unified_http(base) {
+                Ok(opened) => opened,
+                Err(err) => return err,
             };
             match db.search_unified(
                 query.trim(),
@@ -12100,7 +12409,10 @@ fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
                 limit,
             ) {
                 Ok(hits) => {
-                    let rows: Vec<Json> = hits.iter().map(|h| h.to_json()).collect();
+                    let rows: Vec<Json> = hits
+                        .iter()
+                        .map(|h| unified_search_row_json(&db, h))
+                        .collect();
                     let warning = stale_warning_for_db(&db, base);
                     (
                         200,
@@ -12125,68 +12437,34 @@ fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
                         ])),
                     )
                 }
-                Err(e) => (
-                    500,
-                    format!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&e.to_string())),
-                ),
+                Err(e) => http_json_error(500, &e.to_string()),
+            }
+        }
+        ("GET", p) if p == "/api/unified/status" || p.starts_with("/api/unified/status?") => {
+            if let Some(err) = authorize_http_api(head, base) {
+                return err;
+            }
+            let (db, path) = match open_unified_http(base) {
+                Ok(opened) => opened,
+                Err(err) => return err,
+            };
+            match unified_status_json(&db, base, &path) {
+                Ok(value) => (200, json::stringify(&value)),
+                Err(e) => http_json_error(500, &e.to_string()),
             }
         }
         ("POST", "/api/run") => {
-            if let Some(token) = base.web_token.as_deref() {
-                let token_values = http_header_values(head, "X-OpenLaunch-Token");
-                if token_values.len() != 1 || token_values[0] != token {
-                    return (
-                        401,
-                        "{\"ok\":false,\"error\":\"unauthorized: missing or invalid X-OpenLaunch-Token\"}".to_string(),
-                    );
-                }
+            if let Some(err) = authorize_http_api(head, base) {
+                return err;
+            }
+            if base.web_token.is_some() {
                 let content_types = http_header_values(head, "Content-Type");
                 if content_types.len() != 1
                     || !content_types[0]
                         .to_ascii_lowercase()
                         .contains("application/json")
                 {
-                    return (
-                        415,
-                        "{\"ok\":false,\"error\":\"Content-Type must be application/json\"}"
-                            .to_string(),
-                    );
-                }
-                let origin_values = http_header_values(head, "Origin");
-                let host_values = http_header_values(head, "Host");
-                if origin_values.len() > 1 || host_values.len() > 1 {
-                    return (
-                        403,
-                        "{\"ok\":false,\"error\":\"duplicate Origin or Host header\"}"
-                            .to_string(),
-                    );
-                }
-                let host = host_values.first().copied();
-                if let Some(host) = host {
-                    if !is_loopback_host_header(host) {
-                        return (
-                            403,
-                            "{\"ok\":false,\"error\":\"Host header must be a loopback address (127.0.0.1, localhost or [::1])\"}".to_string(),
-                        );
-                    }
-                }
-                if let Some(origin) = origin_values.first().copied() {
-                    let Some(host) = host else {
-                        return (
-                            403,
-                            "{\"ok\":false,\"error\":\"Origin requires a matching Host header\"}"
-                                .to_string(),
-                        );
-                    };
-                    if origin.trim().eq_ignore_ascii_case("null")
-                        || !origin_matches_host(origin, host)
-                    {
-                        return (
-                            403,
-                            "{\"ok\":false,\"error\":\"cross-origin request rejected\"}"
-                                .to_string(),
-                        );
-                    }
+                    return http_json_error(415, "Content-Type must be application/json");
                 }
             }
             let value = match openlaunch_core::json::parse(body) {
@@ -12640,7 +12918,87 @@ mod tests {
             !WEB_HTML.contains("mode:$('mode').value"),
             "UI must not send a request-level mode override"
         );
-        assert_eq!(WEB_HTML.matches("headers:authHeaders()").count(), 2);
+        assert_eq!(WEB_HTML.matches("headers:authHeaders()").count(), 3);
+        assert_eq!(
+            WEB_HTML.matches("fetch(").count(),
+            WEB_HTML.matches("headers:authHeaders()").count(),
+            "every fetch in the UI must send authHeaders()"
+        );
+    }
+
+    #[test]
+    fn web_html_has_unified_search_and_status_panel() {
+        for marker in [
+            "Birleşik Arama",
+            "Unified Search",
+            "Unified Search &amp; Data Status",
+            "id=\"unifiedPanel\"",
+            "id=\"unifiedQuery\"",
+            "id=\"unifiedBrand\"",
+            "id=\"unifiedBrandList\"",
+            "id=\"unifiedKind\"",
+            "id=\"btnUnifiedSearch\"",
+            "id=\"btnUnifiedRefresh\"",
+            "id=\"unifiedWarning\"",
+            "id=\"unifiedMeta\"",
+            "id=\"unifiedResults\"",
+            "id=\"unifiedStatus\"",
+            "function unifiedSearch",
+            "function unifiedStatus",
+            "function renderUnifiedResults",
+            "function renderUnifiedStatus",
+            "function renderStaleWarning",
+            "function authGet",
+            "/api/unified/search",
+            "/api/unified/status",
+            "stale_data_warning",
+            "description_tr",
+            "title_tr",
+            "vehicle_verified",
+        ] {
+            assert!(
+                WEB_HTML.contains(marker),
+                "UI missing unified panel marker: {marker}"
+            );
+        }
+        for brand in ["vag", "fiat", "psa", "mb", "renault", "opel"] {
+            assert!(
+                WEB_HTML.contains(&format!("<option value=\"{brand}\"></option>")),
+                "UI missing unified brand alias option: {brand}"
+            );
+        }
+        for kind in [
+            "all", "dtc", "did", "ecu", "coding", "can", "manual", "routine", "seedkey",
+        ] {
+            assert!(
+                WEB_HTML.contains(&format!("<option value=\"{kind}\">{kind}</option>")),
+                "UI missing unified kind option: {kind}"
+            );
+        }
+        assert!(
+            WEB_HTML.contains("authGet('/api/unified/search?'"),
+            "search panel must fetch /api/unified/search"
+        );
+        assert!(
+            WEB_HTML.contains("authGet('/api/unified/status')"),
+            "status panel must fetch /api/unified/status"
+        );
+        assert!(
+            WEB_HTML.contains("method:'GET'"),
+            "unified panel fetches must be read-only GET requests"
+        );
+        assert!(
+            !WEB_HTML.contains("innerHTML+="),
+            "UI must not append untrusted data via innerHTML"
+        );
+        assert!(
+            !WEB_HTML.contains("innerHTML=String"),
+            "UI must not inject strings via innerHTML"
+        );
+        assert!(
+            !WEB_HTML.contains("innerHTML=r."),
+            "UI must not inject result rows via innerHTML"
+        );
     }
 
     #[test]
@@ -13707,6 +14065,337 @@ mod tests {
             let (status, resp) = handle_http_request(req.as_bytes(), &base);
             assert_eq!(status, 400, "{body}: {resp}");
             assert!(resp.contains("\"ok\":false"), "{resp}");
+        }
+    }
+
+    fn unified_fixture_for_web(label: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = unique_tmp_dir(label);
+        let data_dir = dir.join("data");
+        std::fs::create_dir_all(&data_dir).expect("create temp data dir");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../openlaunch-core/tests/fixtures/unified_mini.sqlite");
+        let db_path = data_dir.join("openlaunch_unified.sqlite");
+        std::fs::copy(&fixture, &db_path).expect("copy unified_mini.sqlite fixture");
+        (dir, db_path)
+    }
+
+    fn http_get_with_headers(base: &Parsed, path: &str, headers: &str) -> (u16, String) {
+        let req = format!("GET {path} HTTP/1.1\r\n{headers}\r\n");
+        handle_http_request(req.as_bytes(), base)
+    }
+
+    #[test]
+    fn web_unified_search_and_status_fixture_shape() {
+        let (dir, db_path) = unified_fixture_for_web("unified-web-fixture");
+        let mut base = test_parsed(SafetyMode::Simulation);
+        base.unified_db = Some(db_path.to_string_lossy().into_owned());
+        base.web_token = Some("test-token".into());
+        let headers = "Host: 127.0.0.1:8080\r\nX-OpenLaunch-Token: test-token\r\n";
+
+        let (status, body) = http_get_with_headers(&base, "/api/unified/status", headers);
+        assert_eq!(status, 200, "{body}");
+        let value = json::parse(&body).expect("status JSON");
+        assert_eq!(value.get("ok"), Some(&Json::Bool(true)));
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        let ledger = value.get("ledger").expect("ledger object");
+        for key in [
+            "total",
+            "in_sqlite",
+            "attached_sqlite",
+            "external_tool",
+            "no_usable_data",
+            "unlinked_data",
+            "all_reconciled",
+            "rows",
+        ] {
+            assert!(ledger.get(key).is_some(), "ledger missing {key}: {body}");
+        }
+        assert_eq!(ledger.get("all_reconciled"), Some(&Json::Bool(false)));
+        let freshness = value.get("freshness").expect("freshness object");
+        for key in [
+            "stale",
+            "disk_dataset_count",
+            "ledger_dataset_count",
+            "new_datasets",
+            "modified_datasets",
+            "missing_datasets",
+            "checked_in_us",
+            "warning",
+            "has_warning",
+        ] {
+            assert!(freshness.get(key).is_some(), "freshness missing {key}: {body}");
+        }
+        // The mini fixture has no dataset_ledger rows, so freshness must be
+        // stale and the warning must propagate to the top-level field.
+        assert_eq!(freshness.get("stale"), Some(&Json::Bool(true)));
+        assert_eq!(freshness.get("has_warning"), Some(&Json::Bool(true)));
+        let warning = value
+            .get("stale_data_warning")
+            .and_then(Json::as_str)
+            .unwrap_or_else(|| panic!("missing stale_data_warning: {body}"));
+        assert_eq!(
+            Some(warning),
+            freshness.get("warning").and_then(Json::as_str)
+        );
+        assert!(value.get("db_path").and_then(Json::as_str).is_some());
+        let stats_total = value
+            .get("stats")
+            .and_then(|stats| stats.get("total_rows"))
+            .and_then(Json::as_f64)
+            .expect("stats.total_rows");
+        assert!(stats_total >= 1.0, "{body}");
+        assert_eq!(value.get("total_rows").and_then(Json::as_f64), Some(stats_total));
+
+        let (status, body) = http_get_with_headers(
+            &base,
+            "/api/unified/search?q=P0100&limit=5",
+            headers,
+        );
+        assert_eq!(status, 200, "{body}");
+        let value = json::parse(&body).expect("search JSON");
+        assert_eq!(value.get("ok"), Some(&Json::Bool(true)));
+        assert_eq!(value.get("query").and_then(Json::as_str), Some("P0100"));
+        assert_eq!(value.get("brand"), Some(&Json::Null));
+        assert_eq!(value.get("kind"), Some(&Json::Null));
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert!(value
+            .get("stale_data_warning")
+            .and_then(Json::as_str)
+            .is_some());
+        let results = value.get("results").and_then(Json::as_array).expect("results");
+        assert_eq!(
+            value.get("count").and_then(Json::as_f64),
+            Some(results.len() as f64)
+        );
+        let hit = results
+            .iter()
+            .find(|r| {
+                r.get("kind").and_then(Json::as_str) == Some("dtcs")
+                    && r.get("identifier").and_then(Json::as_str) == Some("P0100")
+            })
+            .unwrap_or_else(|| panic!("missing P0100 dtcs hit: {body}"));
+        assert_eq!(hit.get("brand").and_then(Json::as_str), Some("renault"));
+        assert_eq!(hit.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(
+            hit.get("title_tr").and_then(Json::as_str),
+            Some("Hava akış ölçer devresi arızası")
+        );
+        assert_eq!(
+            hit.get("description_tr").and_then(Json::as_str),
+            Some("Hava kütle ölçer devresi arızası")
+        );
+
+        // `query`, `brand`, `kind` aliases are supported and filter results.
+        let (status, body) = http_get_with_headers(
+            &base,
+            "/api/unified/search?query=P0100&brand=renault&kind=dtc&limit=3",
+            headers,
+        );
+        assert_eq!(status, 200, "{body}");
+        let value = json::parse(&body).expect("filtered search JSON");
+        assert_eq!(value.get("brand").and_then(Json::as_str), Some("renault"));
+        assert_eq!(value.get("kind").and_then(Json::as_str), Some("dtc"));
+        let results = value.get("results").and_then(Json::as_array).expect("results");
+        assert!(!results.is_empty(), "{body}");
+        for hit in results {
+            assert_eq!(hit.get("kind").and_then(Json::as_str), Some("dtcs"));
+            assert_eq!(hit.get("brand").and_then(Json::as_str), Some("renault"));
+            assert_eq!(hit.get("vehicle_verified"), Some(&Json::Bool(false)));
+        }
+
+        // Unknown kinds return an empty 200 result; missing q is 400.
+        let (status, body) = http_get_with_headers(
+            &base,
+            "/api/unified/search?q=P0100&kind=nope",
+            headers,
+        );
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("\"count\":0"), "{body}");
+        let (status, body) =
+            http_get_with_headers(&base, "/api/unified/search", headers);
+        assert_eq!(status, 400, "{body}");
+        assert!(body.contains("\"ok\":false"), "{body}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_unified_missing_db_returns_404_and_invalid_db_500() {
+        let dir = unique_tmp_dir("unified-web-missing");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut base = test_parsed(SafetyMode::Simulation);
+        let missing = dir.join("does-not-exist.sqlite");
+        base.unified_db = Some(missing.to_string_lossy().into_owned());
+        base.web_token = Some("test-token".into());
+        let headers = "Host: 127.0.0.1:8080\r\nX-OpenLaunch-Token: test-token\r\n";
+        for path in ["/api/unified/status", "/api/unified/search?q=P0100"] {
+            let (status, body) = http_get_with_headers(&base, path, headers);
+            assert_eq!(status, 404, "{path}: {body}");
+            let value = json::parse(&body).expect("404 JSON");
+            assert_eq!(value.get("ok"), Some(&Json::Bool(false)));
+            assert!(value.get("error").and_then(Json::as_str).is_some());
+        }
+        let invalid = dir.join("invalid.sqlite");
+        std::fs::write(&invalid, b"not a sqlite database").unwrap();
+        base.unified_db = Some(invalid.to_string_lossy().into_owned());
+        for path in ["/api/unified/status", "/api/unified/search?q=P0100"] {
+            let (status, body) = http_get_with_headers(&base, path, headers);
+            assert_eq!(status, 500, "{path}: {body}");
+            let value = json::parse(&body).expect("500 JSON");
+            assert_eq!(value.get("ok"), Some(&Json::Bool(false)));
+            assert!(value.get("error").and_then(Json::as_str).is_some());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_unified_endpoints_enforce_token_host_and_origin() {
+        let (dir, db_path) = unified_fixture_for_web("unified-web-auth");
+        let mut base = test_parsed(SafetyMode::Simulation);
+        base.unified_db = Some(db_path.to_string_lossy().into_owned());
+        base.web_token = Some("test-token".into());
+        let paths = ["/api/unified/status", "/api/unified/search?q=P0100&limit=2"];
+        for path in paths {
+            // Missing, wrong and duplicate token headers -> 401.
+            for headers in [
+                "Host: 127.0.0.1:8080\r\n",
+                "Host: 127.0.0.1:8080\r\nX-OpenLaunch-Token: wrong\r\n",
+                "Host: 127.0.0.1:8080\r\nX-OpenLaunch-Token: test-token\r\nX-OpenLaunch-Token: test-token\r\n",
+            ] {
+                let (status, body) = http_get_with_headers(&base, path, headers);
+                assert_eq!(status, 401, "{path} {headers}: {body}");
+                assert!(body.contains("\"ok\":false"), "{body}");
+            }
+            // Non-loopback or duplicate Host -> 403.
+            for headers in [
+                "Host: 192.168.1.5:8080\r\nX-OpenLaunch-Token: test-token\r\n",
+                "Host: 127.0.0.1.evil:80\r\nX-OpenLaunch-Token: test-token\r\n",
+                "Host: 127.0.0.1:8080\r\nHost: 127.0.0.1:8080\r\nX-OpenLaunch-Token: test-token\r\n",
+            ] {
+                let (status, body) = http_get_with_headers(&base, path, headers);
+                assert_eq!(status, 403, "{path} {headers}: {body}");
+                assert!(body.contains("\"ok\":false"), "{body}");
+            }
+            // Cross-origin, null-origin, port mismatch and origin without Host -> 403.
+            for headers in [
+                "Host: 127.0.0.1:8080\r\nX-OpenLaunch-Token: test-token\r\nOrigin: http://evil.example\r\n",
+                "Host: 127.0.0.1:8080\r\nX-OpenLaunch-Token: test-token\r\nOrigin: null\r\n",
+                "Host: 127.0.0.1:8080\r\nX-OpenLaunch-Token: test-token\r\nOrigin: http://127.0.0.1:9999\r\n",
+                "X-OpenLaunch-Token: test-token\r\nOrigin: http://127.0.0.1:8080\r\n",
+            ] {
+                let (status, body) = http_get_with_headers(&base, path, headers);
+                assert_eq!(status, 403, "{path} {headers}: {body}");
+                assert!(body.contains("\"ok\":false"), "{body}");
+            }
+            // Matching same-origin loopback Host+Origin and case-insensitive headers -> 200.
+            for headers in [
+                "Host: 127.0.0.1:8080\r\nx-openlaunch-token: test-token\r\nOrigin: http://127.0.0.1:8080\r\n",
+                "Host: localhost:8443\r\nX-OpenLaunch-Token: test-token\r\nOrigin: https://localhost:8443\r\n",
+                "Host: [::1]:8080\r\nX-OpenLaunch-Token: test-token\r\nOrigin: http://[::1]:8080\r\n",
+                "Host: 127.0.0.1:8080\r\nX-OpenLaunch-Token: test-token\r\n",
+            ] {
+                let (status, body) = http_get_with_headers(&base, path, headers);
+                assert_eq!(status, 200, "{path} {headers}: {body}");
+                assert!(body.contains("\"ok\":true"), "{body}");
+                assert!(body.contains("\"vehicle_verified\":false"), "{body}");
+            }
+        }
+        // No web_token configured keeps the same skip semantics as /api/run.
+        base.web_token = None;
+        let (status, body) =
+            http_get_with_headers(&base, paths[0], "Host: 127.0.0.1:8080\r\n");
+        assert_eq!(status, 200, "{body}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_unified_real_db_ledger_and_brand_groups() {
+        let Some(db_path) = ["../../data/openlaunch_unified.sqlite", "data/openlaunch_unified.sqlite"]
+            .iter()
+            .map(std::path::Path::new)
+            .find(|path| path.is_file())
+        else {
+            return;
+        };
+        let mut base = test_parsed(SafetyMode::Simulation);
+        base.unified_db = Some(db_path.to_string_lossy().into_owned());
+        base.web_token = Some("test-token".into());
+        let headers = "Host: 127.0.0.1:8080\r\nX-OpenLaunch-Token: test-token\r\n";
+
+        let (status, body) = http_get_with_headers(&base, "/api/unified/status", headers);
+        assert_eq!(status, 200, "{body}");
+        let value = json::parse(&body).expect("status JSON");
+        assert_eq!(value.get("ok"), Some(&Json::Bool(true)));
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        let ledger = value.get("ledger").expect("ledger");
+        assert_eq!(ledger.get("all_reconciled"), Some(&Json::Bool(true)), "{body}");
+        assert_eq!(ledger.get("unlinked_data"), Some(&Json::Number(0.0)), "{body}");
+        assert!(
+            ledger.get("total").and_then(Json::as_f64).unwrap_or(0.0) >= 1.0,
+            "{body}"
+        );
+        assert!(
+            ledger.get("in_sqlite").and_then(Json::as_f64).unwrap_or(0.0) >= 1.0,
+            "{body}"
+        );
+        assert!(ledger.get("attached_sqlite").is_some(), "{body}");
+        assert!(ledger.get("external_tool").is_some(), "{body}");
+        assert!(ledger.get("no_usable_data").is_some(), "{body}");
+        assert!(ledger.get("rows").and_then(Json::as_array).is_some(), "{body}");
+        let freshness = value.get("freshness").expect("freshness");
+        assert!(freshness.get("stale").is_some(), "{body}");
+        assert!(freshness.get("has_warning").is_some(), "{body}");
+        assert!(freshness.get("new_datasets").and_then(Json::as_array).is_some());
+        assert!(freshness.get("modified_datasets").and_then(Json::as_array).is_some());
+        assert!(freshness.get("missing_datasets").and_then(Json::as_array).is_some());
+        let stats_total = value
+            .get("stats")
+            .and_then(|stats| stats.get("total_rows"))
+            .and_then(Json::as_f64)
+            .unwrap_or(0.0);
+        assert!(stats_total >= 203_163.0, "{body}");
+        assert_eq!(value.get("total_rows").and_then(Json::as_f64), Some(stats_total));
+
+        // Group alias `vag` returns VAG-branded hits only.
+        let vag_brands = ["volkswagen", "audi", "skoda", "seat", "cupra", "porsche"];
+        let (status, body) = http_get_with_headers(
+            &base,
+            "/api/unified/search?q=P0100&brand=vag&kind=dtc&limit=10",
+            headers,
+        );
+        assert_eq!(status, 200, "{body}");
+        let value = json::parse(&body).expect("vag search JSON");
+        assert_eq!(value.get("brand").and_then(Json::as_str), Some("vag"));
+        let results = value.get("results").and_then(Json::as_array).expect("results");
+        assert!(!results.is_empty(), "expected vag hits: {body}");
+        for hit in results {
+            let brand = hit.get("brand").and_then(Json::as_str).unwrap_or("");
+            assert!(
+                vag_brands.contains(&brand),
+                "unexpected vag brand {brand}: {body}"
+            );
+            assert_eq!(hit.get("vehicle_verified"), Some(&Json::Bool(false)));
+            assert!(hit.get("title_tr").is_some(), "{body}");
+            assert!(hit.get("description_tr").is_some(), "{body}");
+        }
+
+        // Group alias `fiat` returns Fiat/Stellantis-group branded hits only.
+        let fiat_brands = ["fiat", "alfaromeo", "alfa", "lancia", "stellantis"];
+        let (status, body) = http_get_with_headers(
+            &base,
+            "/api/unified/search?q=P0100&brand=fiat&kind=dtc&limit=10",
+            headers,
+        );
+        assert_eq!(status, 200, "{body}");
+        let value = json::parse(&body).expect("fiat search JSON");
+        let results = value.get("results").and_then(Json::as_array).expect("results");
+        assert!(!results.is_empty(), "expected fiat hits: {body}");
+        for hit in results {
+            let brand = hit.get("brand").and_then(Json::as_str).unwrap_or("");
+            assert!(
+                fiat_brands.contains(&brand),
+                "unexpected fiat brand {brand}: {body}"
+            );
+            assert_eq!(hit.get("vehicle_verified"), Some(&Json::Bool(false)));
         }
     }
 
@@ -16880,7 +17569,8 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
             assert!(out.contains("\"unified\":{\"brand\":\"renault\""), "{out}");
             assert!(out.contains("\"vehicle_verified\":false"), "{out}");
 
-            let req = "GET /api/unified/search?q=P0100&limit=2 HTTP/1.1\r\nHost: x\r\n\r\n";
+            parsed.web_token = Some("test-token".into());
+            let req = "GET /api/unified/search?q=P0100&limit=2 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nX-OpenLaunch-Token: test-token\r\n\r\n";
             let (status, body) = handle_http_request(req.as_bytes(), &parsed);
             assert_eq!(status, 200, "{body}");
             assert!(body.contains("\"ok\":true"), "{body}");
@@ -16888,7 +17578,7 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
             assert!(body.contains("\"vehicle_verified\":false"), "{body}");
 
             let (status, body) = handle_http_request(
-                b"GET /api/unified/search HTTP/1.1\r\nHost: x\r\n\r\n",
+                b"GET /api/unified/search HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nX-OpenLaunch-Token: test-token\r\n\r\n",
                 &parsed,
             );
             assert_eq!(status, 400, "{body}");
