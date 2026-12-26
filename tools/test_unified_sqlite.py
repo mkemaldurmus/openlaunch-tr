@@ -10,9 +10,13 @@ gitignored/untracked.
 
 from __future__ import annotations
 
+import http.client
+import importlib.util
 import json
 import os
+import re
 import shutil
+import socket
 import sqlite3
 import statistics
 import subprocess
@@ -22,6 +26,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+DATA_DIR = ROOT / "data"
 DB_PATH = ROOT / "data" / "openlaunch_unified.sqlite"
 BUILD_SCRIPT = ROOT / "tools" / "build_unified_sqlite.py"
 
@@ -30,6 +35,7 @@ ALLOWED_CONFIDENCE = {
     "multi_source_confirmed",
     "forum_reported",
     "imported_unverified",
+    "auto_glossary_tr",
 }
 
 COMMON_PROV = {"source", "sources", "license", "tier", "confidence", "vehicle_verified"}
@@ -467,23 +473,50 @@ def verify_dataset_ledger(con: sqlite3.Connection, ck: Checker) -> None:
 
 
 def _find_cli_binary() -> Path | None:
-    candidates = [
-        c for c in (
-            ROOT / "target" / "release" / "openlaunch-cli",
-            ROOT / "target" / "debug" / "openlaunch-cli",
-        )
-        if c.is_file()
-    ]
+    roots: list[Path] = []
+    env_target = os.environ.get("CARGO_TARGET_DIR")
+    if env_target:
+        roots.append(Path(env_target))
+    roots.append(ROOT / "target")
+    candidates = []
+    for target_root in roots:
+        for profile in ("release", "debug"):
+            candidate = target_root / profile / "openlaunch-cli"
+            if candidate.is_file():
+                candidates.append(candidate)
     if not candidates:
         return None
     return max(candidates, key=lambda p: p.stat().st_mtime_ns)
 
 
+def _cli_source_mtime_ns() -> int:
+    newest = 0
+    for path in [ROOT / "Cargo.toml", ROOT / "Cargo.lock", *ROOT.glob("crates/**/*.rs"), *ROOT.glob("crates/**/Cargo.toml")]:
+        try:
+            newest = max(newest, path.stat().st_mtime_ns)
+        except OSError:
+            continue
+    return newest
+
+
+_CLI_BINARY_CACHE: dict[str, Path | None] = {}
+
+
 def _ensure_cli_binary(ck: Checker) -> Path | None:
+    if "binary" in _CLI_BINARY_CACHE:
+        return _CLI_BINARY_CACHE["binary"]
     binary = _find_cli_binary()
+    source_mtime = _cli_source_mtime_ns()
     if binary is not None:
-        return binary
-    print("openlaunch-cli binary missing; building debug binary for live freshness regression ...")
+        try:
+            if source_mtime <= binary.stat().st_mtime_ns:
+                _CLI_BINARY_CACHE["binary"] = binary
+                return binary
+        except OSError:
+            pass
+        print("openlaunch-cli binary is older than Rust sources; rebuilding debug binary ...")
+    else:
+        print("openlaunch-cli binary missing; building debug binary for live/WP19 regressions ...")
     proc = subprocess.run(
         ["cargo", "build", "--offline", "--locked", "-p", "openlaunch-cli"],
         cwd=str(ROOT),
@@ -491,12 +524,16 @@ def _ensure_cli_binary(ck: Checker) -> Path | None:
         capture_output=True,
     )
     binary = _find_cli_binary()
+    if proc.returncode == 0 and binary is not None and _cli_source_mtime_ns() <= binary.stat().st_mtime_ns:
+        _CLI_BINARY_CACHE["binary"] = binary
+        return binary
+    _CLI_BINARY_CACHE["binary"] = None
     ck.check(
-        "openlaunch-cli binary available for live freshness regression",
-        proc.returncode == 0 and binary is not None,
-        f"rc={proc.returncode} stderr={proc.stderr.strip()[-300:]}",
+        "openlaunch-cli binary available for live/WP19 regressions",
+        False,
+        f"rc={proc.returncode} binary={binary} stderr={proc.stderr.strip()[-300:]}",
     )
-    return binary
+    return None
 
 
 def _run_cli_json(binary: Path, args: list[str], data_dir: Path) -> dict:
@@ -514,6 +551,629 @@ def _run_cli_json(binary: Path, args: list[str], data_dir: Path) -> dict:
             f"CLI failed rc={proc.returncode}: {' '.join(args)}\n{proc.stdout}\n{proc.stderr}"
         )
     return json.loads(proc.stdout)
+
+
+def _load_ingestor_module(name: str):
+    """Import one tools/ingestors/<name>.py module without running its CLI."""
+    path = ROOT / "tools" / "ingestors" / f"{name}.py"
+    if not path.is_file():
+        return None, f"missing {path.relative_to(ROOT).as_posix()}"
+    ingestors_dir = str(ROOT / "tools" / "ingestors")
+    if ingestors_dir not in sys.path:
+        sys.path.insert(0, ingestors_dir)
+    spec = importlib.util.spec_from_file_location(f"openlaunch_test_ingestor_{name}", path)
+    if spec is None or spec.loader is None:
+        return None, f"cannot create import spec for {path}"
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as exc:  # noqa: BLE001
+        return None, f"import failed: {type(exc).__name__}: {exc}"
+    if not callable(getattr(module, "ingest", None)):
+        return None, f"{path.relative_to(ROOT).as_posix()} does not expose callable ingest()"
+    return module, None
+
+
+def _looks_turkish(text: str) -> bool:
+    if not text:
+        return False
+    if re.search(r"[çğıöşüÇĞİÖŞÜ]", text):
+        return True
+    low = text.lower()
+    return any(
+        word in low
+        for word in (
+            "arıza", "hata", "devre", "sistem", "sensör", "sıcaklık", "yetersiz",
+            "katalizör", "silindir", "motor", "hava", "yakıt", "ateşleme", "sinyal",
+        )
+    )
+
+
+def verify_wp19_bmw_index(con: sqlite3.Connection, ck: Checker) -> None:
+    """WP19 lane 1: BMW SGBD/.prg + ediabasx docs read-only index rows exist."""
+    ck.section("WP19 BMW SGBD/.prg index regression")
+    _module, module_err = _load_ingestor_module("bmw_prg_index")
+    ck.check(
+        "tools/ingestors/bmw_prg_index.py exists and exposes ingest()",
+        module_err is None,
+        module_err or "ok",
+    )
+    bmw_match = (
+        "("
+        "source IN ('data/bmw/bmw-advanced-tools','data/bmw/ediabasx-docs-sgbd') "
+        "OR source LIKE 'data/bmw/bmw-advanced-tools/%' "
+        "OR source LIKE 'data/bmw/ediabasx-docs-sgbd/%'"
+        ")"
+    )
+    where = bmw_match
+    for table, minimum in (("ecus", 100), ("routines", 1000), ("manuals", 10)):
+        try:
+            n = scalar(con, f"SELECT COUNT(*) FROM {table} WHERE {where}") or 0
+            bad_vv = scalar(
+                con,
+                f"SELECT COUNT(*) FROM {table} WHERE {where} AND vehicle_verified <> 0",
+            ) or 0
+            bad_prov = scalar(
+                con,
+                f"SELECT COUNT(*) FROM {table} WHERE {where} "
+                "AND (source IS NULL OR trim(source) = '' OR license IS NULL OR trim(license) = '')",
+            ) or 0
+        except sqlite3.Error as exc:
+            ck.check(f"BMW index {table} query", False, str(exc))
+            continue
+        ck.check(
+            f"WP19 BMW index {table} rows >= {minimum} (source prefixes bmw-advanced-tools/ediabasx-docs-sgbd)",
+            n >= minimum,
+            f"rows={n}",
+        )
+        ck.check(
+            f"WP19 BMW index {table} provenance vehicle_verified == 0, source/license non-empty",
+            bad_vv == 0 and bad_prov == 0 and n > 0,
+            f"rows={n} bad_vehicle_verified={bad_vv} bad_provenance={bad_prov}",
+        )
+    breakdown = {}
+    for table in ("ecus", "routines", "manuals"):
+        try:
+            adv = scalar(
+                con,
+                f"SELECT COUNT(*) FROM {table} WHERE "
+                "source IN ('data/bmw/bmw-advanced-tools') "
+                "OR source LIKE 'data/bmw/bmw-advanced-tools/%'",
+            ) or 0
+            docs = scalar(
+                con,
+                f"SELECT COUNT(*) FROM {table} WHERE "
+                "source IN ('data/bmw/ediabasx-docs-sgbd') "
+                "OR source LIKE 'data/bmw/ediabasx-docs-sgbd/%'",
+            ) or 0
+            breakdown[table] = f"advanced-tools={adv} ediabasx-docs={docs}"
+        except sqlite3.Error as exc:
+            breakdown[table] = f"error={exc}"
+    print("  BMW index prefix breakdown: " + "; ".join(
+        f"{table}({detail})" for table, detail in breakdown.items()
+    ))
+
+
+def verify_wp19_tr_dtc(con: sqlite3.Connection, ck: Checker) -> None:
+    """WP19 lane 2: Turkish DTC glossary spread, confidence tier and text."""
+    ck.section("WP19 Turkish DTC enrichment regression (auto_glossary_tr)")
+    _module, module_err = _load_ingestor_module("tr_dtc_glossary")
+    ck.check(
+        "tools/ingestors/tr_dtc_glossary.py exists and exposes ingest()",
+        module_err is None,
+        module_err or "ok",
+    )
+    try:
+        tr_desc = scalar(
+            con,
+            "SELECT COUNT(*) FROM dtcs WHERE length(trim(COALESCE(description_tr, ''))) > 0",
+        ) or 0
+        tr_auto = scalar(
+            con,
+            "SELECT COUNT(*) FROM translations "
+            "WHERE locale='tr' AND confidence IN ('auto_glossary_tr','multi_source_confirmed')",
+        ) or 0
+        tr_auto_bad_vv = scalar(
+            con,
+            "SELECT COUNT(*) FROM translations "
+            "WHERE locale='tr' AND confidence IN ('auto_glossary_tr','multi_source_confirmed') "
+            "AND vehicle_verified <> 0",
+        ) or 0
+    except sqlite3.Error as exc:
+        ck.check("WP19 TR DTC SQL queries", False, str(exc))
+        return
+    ck.check(
+        "WP19 dtcs non-empty description_tr > 17,756 baseline and >= 25,000",
+        tr_desc > 17756 and tr_desc >= 25000,
+        f"rows={tr_desc} (baseline=17756)",
+    )
+    ck.check(
+        "WP19 translations locale=tr auto_glossary_tr/multi_source_confirmed count > 0",
+        tr_auto > 0,
+        f"rows={tr_auto}",
+    )
+    ck.check(
+        "WP19 TR glossary translation rows vehicle_verified == 0",
+        tr_auto_bad_vv == 0,
+        f"violations={tr_auto_bad_vv}",
+    )
+    # Sample SAE codes: Turkish text present in dtcs.description_tr.
+    for code in ("P0100", "P0301", "P0420"):
+        rows = con.execute(
+            "SELECT brand, description_tr FROM dtcs "
+            "WHERE code=? AND length(trim(COALESCE(description_tr, ''))) > 0",
+            (code,),
+        ).fetchall()
+        turkish = [r for r in rows if _looks_turkish(r[1] or "")]
+        ck.check(
+            f"WP19 dtcs {code} has Turkish description_tr text",
+            bool(rows) and bool(turkish),
+            f"rows={len(rows)} turkish_rows={len(turkish)} sample="
+            + str(turkish[0] if turkish else (rows[0] if rows else None))[:120],
+        )
+    # Builtin glossary spread beyond the baseline generic row / Suzuki-only rows.
+    try:
+        p0100_brands = sorted(
+            {
+                r[0]
+                for r in con.execute(
+                    "SELECT DISTINCT brand FROM dtcs "
+                    "WHERE code='P0100' AND length(trim(COALESCE(description_tr, ''))) > 0"
+                )
+            }
+        )
+    except sqlite3.Error:
+        p0100_brands = []
+    non_baseline_brands = [b for b in p0100_brands if b not in ("generic", "suzuki")]
+    ck.check(
+        "WP19 builtin glossary spreads to matching brand row(s) outside generic/suzuki (P0100)",
+        bool(p0100_brands) and bool(non_baseline_brands),
+        f"brands={p0100_brands} outside_baseline={non_baseline_brands}",
+    )
+    # New-confidence translation values should also contain Turkish text.
+    try:
+        sample_values = [
+            r[0]
+            for r in con.execute(
+                "SELECT value FROM translations "
+                "WHERE locale='tr' AND confidence IN ('auto_glossary_tr','multi_source_confirmed') "
+                "LIMIT 500"
+            )
+        ]
+    except sqlite3.Error:
+        sample_values = []
+    ck.check(
+        "WP19 auto_glossary_tr/multi_source_confirmed TR translation values contain Turkish text",
+        any(_looks_turkish(v or "") for v in sample_values),
+        f"sampled={len(sample_values)} turkish="
+        f"{sum(1 for v in sample_values if _looks_turkish(v or ''))}",
+    )
+
+
+def verify_wp19_quality_audit(ck: Checker) -> None:
+    """WP19 lane 5: quality_audit selftest, techstream audit and skipped report."""
+    ck.section("WP19 quality_audit regression (techstream + skipped-row diagnosis)")
+    script = ROOT / "tools" / "ingestors" / "quality_audit.py"
+    ck.check("tools/ingestors/quality_audit.py exists", script.is_file(), str(script))
+    module, module_err = _load_ingestor_module("quality_audit")
+    ck.check(
+        "quality_audit imports and exposes ingest() stub",
+        module is not None and module_err is None,
+        module_err or "ok",
+    )
+    if module is None:
+        return
+    try:
+        stub = module.ingest()
+        stub_counts = stub.counts() if hasattr(stub, "counts") else None
+        ok_stub = (
+            getattr(stub, "module", None) == "quality_audit"
+            and stub_counts == {}
+            and not getattr(stub, "sources", None)
+            and not getattr(stub, "quarantined", None)
+        )
+        ck.check(
+            "quality_audit.ingest() benign stub returns empty NormalizedBatch (no rows/sources)",
+            ok_stub,
+            f"module={getattr(stub, 'module', None)} counts={stub_counts}",
+        )
+    except Exception as exc:  # noqa: BLE001
+        ck.check("quality_audit.ingest() stub callable", False, f"{type(exc).__name__}: {exc}")
+    if script.is_file():
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-B", str(script), "--selftest"],
+                cwd=str(ROOT),
+                text=True,
+                capture_output=True,
+                timeout=120,
+            )
+            ck.check(
+                "quality_audit.py --selftest passes",
+                proc.returncode == 0 and "selftest OK" in proc.stdout,
+                f"rc={proc.returncode} out={proc.stdout.strip()[-200:]} err={proc.stderr.strip()[-200:]}",
+            )
+        except Exception as exc:  # noqa: BLE001
+            ck.check("quality_audit.py --selftest passes", False, f"{type(exc).__name__}: {exc}")
+    try:
+        ts = module.audit_techstream(DATA_DIR)
+        evidence = ts.get("evidence") or []
+        license_info = ts.get("license") or {}
+        ck.check(
+            "audit_techstream() structured report: files > 0, bytes > 100MB",
+            ts.get("exists") is True
+            and int(ts.get("file_count") or 0) > 0
+            and int(ts.get("total_bytes") or 0) > 100 * 1024 * 1024,
+            f"files={ts.get('file_count')} bytes={ts.get('total_bytes')}",
+        )
+        ck.check(
+            "audit_techstream() detects MIT LICENSE file/license",
+            bool(ts.get("license_detected"))
+            and ts.get("license_spdx") == "MIT"
+            and license_info.get("detected") is True,
+            f"spdx={ts.get('license_spdx')} license={license_info}",
+        )
+        ck.check(
+            "audit_techstream() reports clear usable_structured_data boolean + evidence",
+            isinstance(ts.get("usable_structured_data"), bool)
+            and ts.get("usable_structured_data") is False
+            and ts.get("classification") in ("EXTERNAL_TOOL", "NO_USABLE_DATA")
+            and isinstance(evidence, list)
+            and len(evidence) > 0,
+            f"usable={ts.get('usable_structured_data')} classification={ts.get('classification')} "
+            f"evidence={len(evidence)}",
+        )
+    except Exception as exc:  # noqa: BLE001
+        ck.check("audit_techstream() runs on data/toyota/gon7187-techstream", False, f"{type(exc).__name__}: {exc}")
+    try:
+        skipped = module.audit_skipped(DATA_DIR)
+        baseline = skipped.get("baseline_reported") or {}
+        tables = skipped.get("tables") or {}
+        ck.check(
+            "audit_skipped() report documents baseline keys dtcs=7/dids_pids=104/ecus=1",
+            baseline.get("dtcs") == 7
+            and baseline.get("dids_pids") == 104
+            and baseline.get("ecus") == 1
+            and all(t in tables for t in ("dtcs", "dids_pids", "ecus")),
+            f"baseline={baseline} tables={sorted(tables)}",
+        )
+        counts_ok = True
+        detail_parts = []
+        for table in ("dtcs", "dids_pids", "ecus"):
+            info = tables.get(table) or {}
+            reproduced = info.get("reproduced_skipped")
+            by_source = info.get("by_source") or []
+            grouped = sum(int(g.get("count") or 0) for g in by_source)
+            if not isinstance(reproduced, int) or reproduced != grouped:
+                counts_ok = False
+            if reproduced and not by_source:
+                counts_ok = False
+            if by_source and not all(str(g.get("source") or "").strip() for g in by_source):
+                counts_ok = False
+            detail_parts.append(f"{table}={reproduced}(baseline={info.get('baseline_reported')})")
+        ck.check(
+            "audit_skipped() reports consistent per-table/source counts and baseline comparison",
+            counts_ok,
+            ", ".join(detail_parts),
+        )
+        ck.check(
+            "audit_skipped() reproduces documented baseline (dtcs=7, dids_pids=104, ecus=1)",
+            skipped.get("matches_baseline") is True,
+            f"matches_baseline={skipped.get('matches_baseline')} "
+            f"total_reproduced={skipped.get('total_reproduced')}",
+        )
+    except Exception as exc:  # noqa: BLE001
+        ck.check("audit_skipped() runs read-only on data/", False, f"{type(exc).__name__}: {exc}")
+
+
+WP19_BRAND_GROUPS = (
+    ("vag", {"volkswagen", "audi", "skoda", "seat", "cupra", "porsche"}, True, "P0100"),
+    ("fiat", {"fiat", "alfaromeo", "alfa", "lancia", "stellantis"}, True, "P0100"),
+    ("opel", {"opel", "gm", "vauxhall"}, False, "P0100"),
+    ("psa", {"peugeot", "citroen", "ds", "psa"}, False, "P0100"),
+    ("mb", {"mercedes", "mb"}, False, "P0100"),
+    ("renault", {"renault", "dacia"}, False, "P0100"),
+)
+
+
+def _wp19_pick_group_code(con: sqlite3.Connection, allowed: set[str]) -> tuple[str | None, int]:
+    brands = sorted(allowed)
+    placeholders = ",".join("?" for _ in brands)
+    row = con.execute(
+        f"SELECT code, COUNT(DISTINCT brand) c, COUNT(*) n FROM dtcs "
+        f"WHERE brand IN ({placeholders}) AND code IS NOT NULL "
+        "AND code <> '' AND code GLOB '[A-Z0-9]*' AND code NOT GLOB '*[^A-Z0-9]*' "
+        "GROUP BY code ORDER BY c DESC, n ASC, code ASC LIMIT 1",
+        tuple(brands),
+    ).fetchone()
+    if not row:
+        return None, 0
+    return str(row[0]), int(row[2] or 0)
+
+
+def verify_wp19_brand_aliases(ck: Checker) -> None:
+    """WP19 lane 3: CLI search --brand alias groups return union of group brands."""
+    ck.section("WP19 brand alias search regression")
+    binary = _ensure_cli_binary(ck)
+    ck.check("CLI binary for WP19 brand alias regression", binary is not None, str(binary))
+    if binary is None:
+        return
+    tmp_root = Path(tempfile.mkdtemp(
+        prefix="openlaunch_wp19_alias_",
+        dir="/tmp/opencode" if Path("/tmp/opencode").is_dir() else None,
+    ))
+    tmp_data = tmp_root / "data"
+    tmp_data.mkdir(parents=True)
+    con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+    try:
+        for alias, allowed, require_p0100_hit, preferred_query in WP19_BRAND_GROUPS:
+            # 1) Requested P0100 --brand <alias> query: any returned brands must be
+            #    inside the group (empty is acceptable for groups with no P0100 row,
+            #    e.g. opel/renault, hence the data-driven query below).
+            try:
+                p0100 = _run_cli_json(
+                    binary,
+                    [
+                        "search", preferred_query, "--kind", "dtc",
+                        "--brand", alias, "--limit", "50",
+                        "--unified-db", str(DB_PATH),
+                    ],
+                    tmp_data,
+                )
+                p0100_results = p0100.get("results") or []
+                p0100_brands = {
+                    str(r.get("brand") or "").strip().lower() for r in p0100_results
+                }
+                subset = p0100_brands <= allowed
+                nonempty_ok = bool(p0100_results) if require_p0100_hit else True
+                ck.check(
+                    f"search {preferred_query} --brand {alias} returns only group brands"
+                    + (" and is non-empty" if require_p0100_hit else ""),
+                    subset and nonempty_ok and p0100.get("count") == len(p0100_results),
+                    f"count={p0100.get('count')} brands={sorted(p0100_brands)} allowed={sorted(allowed)}",
+                )
+            except Exception as exc:  # noqa: BLE001
+                ck.check(
+                    f"search {preferred_query} --brand {alias} CLI query",
+                    False,
+                    f"{type(exc).__name__}: {exc}",
+                )
+            # 2) Data-driven exact DTC code that exists in the most brands of the
+            #    group, so the alias must return the group union (not just one brand).
+            selected, total_rows = _wp19_pick_group_code(con, allowed)
+            if not selected:
+                ck.check(
+                    f"WP19 brand alias {alias}: DB has a group DTC code to exercise",
+                    False,
+                    f"no dtcs rows for brands {sorted(allowed)}",
+                )
+                continue
+            limit = min(500, max(50, total_rows + 5))
+            expected_brands = {
+                str(r[0]).strip().lower()
+                for r in con.execute(
+                    f"SELECT DISTINCT brand FROM dtcs WHERE code=? AND brand IN ({','.join('?' for _ in allowed)})",
+                    (selected, *sorted(allowed)),
+                )
+            }
+            try:
+                res = _run_cli_json(
+                    binary,
+                    [
+                        "search", selected, "--kind", "dtc",
+                        "--brand", alias, "--limit", str(limit),
+                        "--unified-db", str(DB_PATH),
+                    ],
+                    tmp_data,
+                )
+            except Exception as exc:  # noqa: BLE001
+                ck.check(
+                    f"search {selected} --brand {alias} data-driven query",
+                    False,
+                    f"{type(exc).__name__}: {exc}",
+                )
+                continue
+            results = res.get("results") or []
+            found_brands = {
+                str(r.get("brand") or "").strip().lower() for r in results
+            }
+            all_unverified = all(r.get("vehicle_verified") is False for r in results)
+            expected_visible = expected_brands if total_rows <= 500 else expected_brands & found_brands
+            ck.check(
+                f"search {selected} --brand {alias} returns group brands {sorted(expected_brands)}",
+                bool(results)
+                and found_brands <= allowed
+                and expected_visible <= found_brands
+                and all_unverified
+                and res.get("count") == len(results),
+                f"count={res.get('count')} found={sorted(found_brands)} "
+                f"expected={sorted(expected_brands)} allowed={sorted(allowed)} "
+                f"vehicle_verified_false={all_unverified}",
+            )
+        # 3) Unknown brand must return zero rows, not an unfiltered/fallback set.
+        try:
+            unknown = _run_cli_json(
+                binary,
+                [
+                    "search", "P0100", "--kind", "dtc",
+                    "--brand", "wp19_unknown_brand_xyz", "--limit", "10",
+                    "--unified-db", str(DB_PATH),
+                ],
+                tmp_data,
+            )
+            ck.check(
+                "search --brand unknown invalid brand returns 0 results",
+                unknown.get("count") == 0 and not (unknown.get("results") or []),
+                f"count={unknown.get('count')}",
+            )
+        except Exception as exc:  # noqa: BLE001
+            ck.check("search --brand unknown invalid brand query", False, f"{type(exc).__name__}: {exc}")
+    finally:
+        con.close()
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+
+def _http_get(port: int, path: str, *, host: str, token: str | None = None) -> tuple[int, str]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    headers = {"Host": host}
+    if token is not None:
+        headers["X-OpenLaunch-Token"] = token
+    try:
+        conn.request("GET", path, headers=headers)
+        resp = conn.getresponse()
+        body = resp.read().decode("utf-8", errors="replace")
+        return resp.status, body
+    finally:
+        conn.close()
+
+
+def _free_loopback_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def verify_wp19_web_unified_status(ck: Checker) -> None:
+    """WP19 lane 4: Web GET /api/unified/status auth, Host and JSON contract."""
+    ck.section("WP19 Web /api/unified/status regression")
+    binary = _ensure_cli_binary(ck)
+    ck.check("CLI binary for WP19 Web status regression", binary is not None, str(binary))
+    if binary is None:
+        return
+    tmp_root = Path(tempfile.mkdtemp(
+        prefix="openlaunch_wp19_web_",
+        dir="/tmp/opencode" if Path("/tmp/opencode").is_dir() else None,
+    ))
+    tmp_data = tmp_root / "data"
+    tmp_data.mkdir(parents=True)
+    tmp_sessions = tmp_root / "sessions"
+    tmp_sessions.mkdir()
+    port = _free_loopback_port()
+    origin_host = f"127.0.0.1:{port}"
+    env = dict(os.environ)
+    env["OPENLAUNCH_DATA_DIR"] = str(tmp_data)
+    env["OPENLAUNCH_SESSION_DIR"] = str(tmp_sessions)
+    proc: subprocess.Popen | None = None
+    try:
+        proc = subprocess.Popen(
+            [
+                str(binary), "web", origin_host,
+                "--unified-db", str(DB_PATH),
+            ],
+            cwd=str(ROOT),
+            env=env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        ready = False
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                break
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                    ready = True
+                break
+            except OSError:
+                time.sleep(0.05)
+        if not ready:
+            out = err = ""
+            if proc.poll() is not None:
+                out, err = proc.communicate(timeout=2)
+            ck.check(
+                "WP19 web server starts on loopback port",
+                False,
+                f"ready={ready} rc={proc.poll()} stdout={str(out)[:200]} stderr={str(err)[:300]}",
+            )
+            return
+        ck.check("WP19 web server starts on loopback port", True, origin_host)
+
+        # GET / must inject the per-launch token into the HTML.
+        status, html = _http_get(port, "/", host=origin_host)
+        match = re.search(r'AUTH_TOKEN\s*=\s*["\']([^"\']*)["\']', html)
+        token = match.group(1) if match else ""
+        ck.check(
+            "GET / serves HTML with injected AUTH_TOKEN value",
+            status == 200
+            and bool(token)
+            and token != "__OPENLAUNCH_TOKEN__"
+            and len(token) >= 8,
+            f"status={status} html_bytes={len(html)} token_len={len(token)}",
+        )
+
+        # Missing/wrong token -> 401.
+        st_missing, body_missing = _http_get(port, "/api/unified/status", host=origin_host)
+        ck.check(
+            "GET /api/unified/status without token returns 401",
+            st_missing == 401,
+            f"status={st_missing} body={body_missing[:160]}",
+        )
+        st_wrong, body_wrong = _http_get(
+            port, "/api/unified/status", host=origin_host, token="definitely-wrong-token"
+        )
+        ck.check(
+            "GET /api/unified/status with wrong token returns 401",
+            st_wrong == 401,
+            f"status={st_wrong} body={body_wrong[:160]}",
+        )
+        # Non-loopback Host -> 403.
+        st_host, body_host = _http_get(
+            port, "/api/unified/status", host="evil.example:8080", token=token
+        )
+        ck.check(
+            "GET /api/unified/status with non-loopback Host returns 403",
+            st_host == 403,
+            f"status={st_host} body={body_host[:160]}",
+        )
+        # Valid token + loopback Host -> 200 JSON contract.
+        st_ok, body_ok = _http_get(
+            port, "/api/unified/status", host=origin_host, token=token
+        )
+        payload: dict = {}
+        try:
+            payload = json.loads(body_ok) if body_ok else {}
+        except Exception as exc:  # noqa: BLE001
+            payload = {}
+            parse_err = f"{type(exc).__name__}: {exc}"
+        else:
+            parse_err = ""
+        ledger = payload.get("ledger") if isinstance(payload, dict) else None
+        freshness = payload.get("freshness") if isinstance(payload, dict) else None
+        ck.check(
+            "GET /api/unified/status valid token returns 200 JSON contract",
+            st_ok == 200
+            and not parse_err
+            and payload.get("ok") is True
+            and payload.get("vehicle_verified") is False
+            and isinstance(ledger, dict)
+            and int(ledger.get("total") or 0) > 0
+            and isinstance(freshness, dict)
+            and isinstance(freshness.get("stale"), bool)
+            and "stale_data_warning" in payload,
+            f"status={st_ok} parse_err={parse_err} body={body_ok[:400]}",
+        )
+    except Exception as exc:  # noqa: BLE001
+        ck.check("WP19 web /api/unified/status test execution", False, f"{type(exc).__name__}: {exc}")
+    finally:
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=3)
+            except Exception:  # noqa: BLE001
+                pass
+            for stream in (proc.stdout, proc.stderr):
+                try:
+                    if stream is not None:
+                        stream.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        shutil.rmtree(tmp_root, ignore_errors=True)
 
 
 def verify_live_new_dataset_regression(ck: Checker) -> None:
@@ -1536,12 +2196,17 @@ def main() -> int:
         verify_dedup(con, ck)
         verify_distributions(con, ck)
         verify_samples(con, ck)
+        verify_wp19_bmw_index(con, ck)
+        verify_wp19_tr_dtc(con, ck)
         verify_dataset_ledger(con, ck)
         verify_fts(con, ck)
         verify_latency(con, ck)
         verify_git_status(ck)
     finally:
         con.close()
+    verify_wp19_quality_audit(ck)
+    verify_wp19_brand_aliases(ck)
+    verify_wp19_web_unified_status(ck)
     verify_live_new_dataset_regression(ck)
     elapsed = time.perf_counter() - t_start
     ck.section("Summary")
