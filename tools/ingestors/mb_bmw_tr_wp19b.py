@@ -184,7 +184,7 @@ def _load_unlockecu(batch: NormalizedBatch, data_root: Path) -> dict[str, Any]:
             "parameter_count": parameter_count,
             "note": SEED_KEY_NOTE,
         }
-        identifier = f"{name}#{idx:04d}"
+        identifier = name
         seedkey_rows.append(
             {
                 "kind": "unlockecu_ref",
@@ -195,7 +195,7 @@ def _load_unlockecu(batch: NormalizedBatch, data_root: Path) -> dict[str, Any]:
                 "seed_length": seed_length,
                 "key_length": key_length,
                 "brand": "mercedes",
-                "scope": "unlockecu_mercedes_ref",
+                "scope": f"unlockecu_mercedes_ref:{idx:04d}",
                 "keys": {
                     "seed_length": seed_length,
                     "key_length": key_length,
@@ -636,7 +636,7 @@ def selftest() -> int:
     for row in seed_rows:
         assert row["brand"] == "mercedes"
         assert row["kind"] == "unlockecu_ref"
-        assert row["scope"] == "unlockecu_mercedes_ref"
+        assert str(row["scope"]).startswith("unlockecu_mercedes_ref:")
         assert row["source"] == DB_REL
         assert row["license"] == LIC_UNLOCKECU
         assert str(row.get("name") or "").strip()

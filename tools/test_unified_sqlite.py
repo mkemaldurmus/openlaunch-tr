@@ -1144,10 +1144,13 @@ def verify_wp19b_gm_fiat_tofas(con: sqlite3.Connection, ck: Checker) -> None:
     except sqlite3.Error as exc:
         ck.check("WP19-B iaw-scan-3 label distinct-count SQL queries", False, str(exc))
     else:
+        # The 8 resx files contain 187 raw <data name=...> lines including
+        # commented VS boilerplate templates and one ResXFileRef designer entry;
+        # 184 are real localized string keys. Never count commented examples.
         ck.check(
-            "WP19-B iaw-scan-3 translations distinct keys >= 187",
-            n_keys >= 187,
-            f"distinct_keys={n_keys} min=187",
+            "WP19-B iaw-scan-3 translations distinct keys >= 184 (real resx string keys)",
+            n_keys >= 184,
+            f"distinct_keys={n_keys} min=184",
         )
         ck.check(
             "WP19-B iaw-scan-3 translations distinct Err* fault keys >= 58",
@@ -1484,27 +1487,42 @@ def verify_wp19b_mb_bmw_tr(con: sqlite3.Connection, ck: Checker) -> None:
         3039,
     )
     try:
-        distinct_ids = int(
+        distinct_names = int(
             scalar(
                 con,
-                f"SELECT COUNT(DISTINCT identifier) FROM seedkey_refs WHERE {unlock_seed_where}",
+                f"SELECT COUNT(DISTINCT name) FROM seedkey_refs WHERE {unlock_seed_where}",
+            )
+            or 0
+        )
+        distinct_scopes = int(
+            scalar(
+                con,
+                f"SELECT COUNT(DISTINCT scope) FROM seedkey_refs WHERE {unlock_seed_where}",
             )
             or 0
         )
     except sqlite3.Error as exc:
-        ck.check("WP19-B Mercedes UnlockECU seedkey_refs distinct identifiers", False, str(exc))
+        ck.check("WP19-B Mercedes UnlockECU seedkey_refs distinct name/scope", False, str(exc))
     else:
         ck.check(
-            "WP19-B Mercedes UnlockECU seedkey_refs distinct identifier >= 3039",
-            distinct_ids >= 3039,
-            f"distinct_identifiers={distinct_ids} min=3039",
+            "WP19-B Mercedes UnlockECU seedkey_refs distinct ECU names >= 2237",
+            distinct_names >= 2237,
+            f"distinct_names={distinct_names} min=2237",
+        )
+        ck.check(
+            "WP19-B Mercedes UnlockECU seedkey_refs distinct record scopes >= 3039",
+            distinct_scopes >= 3039,
+            f"distinct_scopes={distinct_scopes} min=3039",
         )
     try:
         bad_params = int(
             scalar(
                 con,
                 f"SELECT COUNT(*) FROM seedkey_refs WHERE {unlock_seed_where} "
-                "AND (extra LIKE '%Parameters%' OR COALESCE(keys,'') LIKE '%Parameters%')",
+                "AND (json_type(extra, '$.Parameters') IS NOT NULL "
+                "OR json_type(keys, '$.Parameters') IS NOT NULL "
+                "OR extra LIKE '%\"Parameters\":%' "
+                "OR COALESCE(keys,'') LIKE '%\"Parameters\":%')",
             )
             or 0
         )

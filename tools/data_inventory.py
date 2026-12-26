@@ -646,6 +646,42 @@ def consumer_for(rel: str):
         and basename_of(low).endswith(("_dtcs.csv", "_ecus.csv", "_fields.csv", "_frames.csv"))
     ):
         return "oem_renault/canze"
+    # WP19-B single-source-of-truth ingestors (offline build-time metadata).
+    if low in {
+        "vag/ross-tech/procedures_and_coding.json",
+        "vag/community_coding/carscanner_coding_guides.json",
+    } or low.startswith("vag/wp18_deep_hunt/kanaduchi-vwcoding/"):
+        return "vag_wp19b"
+    if (
+        low.startswith("vag/wp19_deep_hunt/sgo-reader/")
+        or low.startswith("vag/wp19_deep_hunt/unpacksgo/")
+        or low.startswith("vag/wp19_deep_hunt/ergissvag-can-esp32/")
+        or low.startswith("vag/wp19_deep_hunt/dq250-mqb-bench-flash/")
+    ):
+        return "vag_wp19b"
+    if (
+        low.startswith("gm/wp19_deep_hunt/gm-ecu-simulator/")
+        or low.startswith("gm/wp19_deep_hunt/opencom/")
+        or low.startswith("stellantis/wp19_deep_hunt/iaw-scan-3/")
+    ):
+        return "gm_fiat_wp19b"
+    if (
+        low.startswith("renault/wp19_deep_hunt/zoeweb/")
+        or low.startswith("renault/wp19_deep_hunt/renault_studio/")
+        or low.startswith("ford/wp19_deep_hunt/openrs_/")
+        or low.startswith("ford/wp19_deep_hunt/focusipctrl/")
+        or low.startswith("nissan/wp19_deep_hunt/openconsult/")
+        or low.startswith("nissan/wp19_deep_hunt/piconsult/")
+        or low.startswith("nissan/wp19_deep_hunt/nissan-qashqai-can-info/")
+        or low.startswith("nissan/wp19_deep_hunt/arduino-nissan-consult-library/")
+    ):
+        return "ren_ford_nissan_wp19b"
+    if (
+        low.startswith("mercedes/wp19_deep_hunt/unlockecu/")
+        or low.startswith("bmw/wp19_bmw_esys_cheat_sheet/")
+        or low.startswith("global/wp19_deep_hunt_tr/nebigoktug/")
+    ):
+        return "mb_bmw_tr_wp19b"
     return None
 
 
