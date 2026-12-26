@@ -32,8 +32,11 @@ Emulator command used:
   <sys.executable> -m elm -c <ecu_pty> -s car -b <batch_out> -v 10
 
 ``-c`` selects ELM327-emulator's SLCAN bus mode; the default ``car`` scenario
-has zero stored/pending/permanent DTCs. Temporary PTYs/processes are always
-removed in ``finally`` and emulator log tails are attached to failing checks.
+has zero stored/pending/permanent DTCs. The 29-bit framing check runs a
+self-contained stdlib PTY loopback responder (strict extended ``T`` frames)
+because ELM327-emulator 4.0.0 lacks 29-bit response mapping. Temporary
+PTYs/processes are always removed in ``finally`` and emulator log tails are
+attached to failing checks.
 """
 from __future__ import annotations
 
@@ -43,11 +46,14 @@ import json
 import os
 import pty as pty_mod
 import re
+import select
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import tty
 from pathlib import Path
 from typing import Any
 
@@ -220,6 +226,22 @@ def _slcan_frame(extended: bool, can_id: str, data: list[int]) -> str:
     return f"{prefix}{can_id.upper()}{len(data):X}" + "".join(f"{b:02X}" for b in data)
 
 
+def _parse_extended_slcan_frame(line: str) -> tuple[str, int, bytes] | None:
+    """Parse a strict 29-bit Lawicel frame line ``T<8hex id><dlc><data>``."""
+    if not line.startswith("T") or len(line) < 10:
+        return None
+    body = line[1:]
+    if any(ch not in _HEX_DIGITS for ch in body):
+        return None
+    can_id_hex, dlc_hex, data_hex = body[:8], body[8], body[9:]
+    if int(can_id_hex, 16) > 0x1FFFFFFF:
+        return None
+    dlc = int(dlc_hex, 16)
+    if dlc > 8 or len(data_hex) != dlc * 2:
+        return None
+    return can_id_hex.upper(), dlc, bytes.fromhex(data_hex)
+
+
 # ---------------------------------------------------------------------------
 # Prerequisites / CLI capability detection
 # ---------------------------------------------------------------------------
@@ -375,28 +397,194 @@ def _log_fc_ids(elm_log: Path) -> set[str]:
 # ---------------------------------------------------------------------------
 # Live checks (emulator + socat already running)
 # ---------------------------------------------------------------------------
-def _probe_29bit_capability(elm_log: Path, cli_pty: Path) -> tuple[dict[str, Any] | None, str]:
+# Expected 29-bit request/response vectors for the self-contained loopback:
+# functional OBD/UDS request 0x18DB33F1 (or physical 0x18DA10F1) with an
+# ISO-TP single frame, answered by ECU 0x10 -> tester 0xF1 (0x18DAF110).
+_29BIT_REQUEST_IDS = ("18DB33F1", "18DA10F1")
+_29BIT_RESPONSE_ID = "18DAF110"
+_29BIT_UDS_REQUEST = [0x03, 0x22, 0xF1, 0x90]
+# ISO-TP SF: PCI length 0x06 + 6 payload bytes (62 F1 90 31 32 33) = 7 bytes.
+_29BIT_UDS_RESPONSE = [0x06, 0x62, 0xF1, 0x90, 0x31, 0x32, 0x33]
+_29BIT_PROBE_REQUEST = [0x02, 0x01, 0x00]
+_29BIT_PROBE_RESPONSE = [0x06, 0x41, 0x00, 0xBE, 0x3F, 0xA8, 0x13]
+
+
+def _slcan_29bit_loopback_check() -> tuple[bool, str]:
+    """Run a self-contained 29-bit Lawicel/SLCAN PTY loopback round-trip.
+
+    ELM327-emulator 4.0.0 accepts ``T`` frames but replies with an 11-bit
+    ``t`` header, so 29-bit framing is cross-checked against a minimal stdlib
+    PTY responder implementing strict ``T<8hex id><dlc><data>`` parsing and an
+    extended ``T`` response. The client side uses pyserial like a real adapter.
+    """
     import serial
 
-    # Valid 29-bit SLCAN T frame: functional OBD 0x18DB33F1, SF 02 01 00.
-    frame = _slcan_frame(True, "18DB33F1", [0x02, 0x01, 0x00] + [0x00] * 5)
+    master_fd = -1
+    slave_fd = -1
+    stop_evt = threading.Event()
+    state_lock = threading.Lock()
+    state: dict[str, Any] = {"requests": [], "responses": [], "errors": []}
+    responder: threading.Thread | None = None
     try:
-        with serial.Serial(str(cli_pty), baudrate=115200, timeout=0.08) as ser:
+        master_fd, slave_fd = pty_mod.openpty()
+        port_path = os.ttyname(slave_fd)
+        tty.setraw(master_fd)
+        tty.setraw(slave_fd)
+
+        def serve() -> None:
+            buf = bytearray()
+
+            def write_reply(reply: bytes) -> bool:
+                view = memoryview(reply)
+                while view:
+                    try:
+                        written = os.write(master_fd, view)
+                    except (BlockingIOError, InterruptedError):
+                        select.select([], [master_fd], [], 0.1)
+                        continue
+                    except OSError as exc:
+                        with state_lock:
+                            state["errors"].append(repr(exc))
+                        return False
+                    view = view[written:]
+                return True
+
+            while not stop_evt.is_set():
+                try:
+                    ready, _, _ = select.select([master_fd], [], [], 0.05)
+                except (OSError, ValueError):
+                    break
+                if not ready:
+                    continue
+                try:
+                    chunk = os.read(master_fd, 4096)
+                except (BlockingIOError, InterruptedError):
+                    continue
+                except OSError as exc:
+                    with state_lock:
+                        state["errors"].append(repr(exc))
+                    break
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                keep_serving = True
+                while keep_serving:
+                    sep = next(
+                        (i for i, byte in enumerate(buf) if byte in (0x0D, 0x0A)),
+                        -1,
+                    )
+                    if sep < 0:
+                        break
+                    line = bytes(buf[:sep]).decode("ascii", errors="replace").strip()
+                    del buf[: sep + 1]
+                    if not line:
+                        continue
+                    with state_lock:
+                        state["requests"].append(line)
+                    reply = bytearray()
+                    if line == "V":
+                        reply.extend(b"V1013\r")
+                    elif line in ("C", "O") or re.fullmatch(r"S[0-8]", line):
+                        reply.extend(b"\r")
+                    elif line.startswith("T"):
+                        parsed = _parse_extended_slcan_frame(line)
+                        if parsed is not None:
+                            can_id, _dlc, data = parsed
+                            if can_id in _29BIT_REQUEST_IDS and (
+                                data == bytes(_29BIT_UDS_REQUEST)
+                                or data == bytes(_29BIT_PROBE_REQUEST)
+                            ):
+                                resp_data = (
+                                    _29BIT_UDS_RESPONSE
+                                    if data == bytes(_29BIT_UDS_REQUEST)
+                                    else _29BIT_PROBE_RESPONSE
+                                )
+                                frame = _slcan_frame(True, _29BIT_RESPONSE_ID, resp_data)
+                                with state_lock:
+                                    state["responses"].append(frame)
+                                reply.extend(b"z\r")
+                                reply.extend((frame + "\r").encode("ascii"))
+                    if reply and not write_reply(bytes(reply)):
+                        keep_serving = False
+                if len(buf) > 4096:
+                    buf.clear()
+
+        responder = threading.Thread(
+            target=serve, name="slcan-29bit-loopback", daemon=True
+        )
+        responder.start()
+
+        request = _slcan_frame(True, "18DB33F1", _29BIT_UDS_REQUEST)
+        with serial.Serial(port_path, baudrate=115200, timeout=0.1) as ser:
             ser.reset_input_buffer()
-            ser.write((frame + "\r").encode())
-            raw = _serial_read_quiet(ser, 0.7, 0.1).decode("utf-8", errors="replace")
+            ser.write((request + "\r").encode("ascii"))
+            ser.flush()
+            raw = _serial_read_quiet(ser, 1.2, 0.15).decode("utf-8", errors="replace")
+        lines = [
+            line.strip()
+            for line in raw.replace("\r", "\n").split("\n")
+            if line.strip()
+        ]
+        ext_lines = [line for line in lines if line.startswith("T")]
+        std_lines = [line for line in lines if line.startswith("t")]
+        parsed_resp = _parse_extended_slcan_frame(ext_lines[0]) if ext_lines else None
+        resp_ok = (
+            len(ext_lines) == 1
+            and parsed_resp is not None
+            and parsed_resp[0] == _29BIT_RESPONSE_ID
+            and parsed_resp[1] == len(_29BIT_UDS_RESPONSE)
+            and list(parsed_resp[2]) == _29BIT_UDS_RESPONSE
+            and list(parsed_resp[2][:4]) == [0x06, 0x62, 0xF1, 0x90]
+        )
+        ack = "z" in lines
+        deadline = time.monotonic() + 0.5
+        reqs: list[str] = []
+        while time.monotonic() < deadline:
+            with state_lock:
+                reqs = list(state["requests"])
+            if reqs:
+                break
+            time.sleep(0.01)
+        with state_lock:
+            resps = list(state["responses"])
+            errors = list(state["errors"])
+        request_is_extended = (
+            request in reqs
+            and request.startswith("T")
+            and _parse_extended_slcan_frame(request) is not None
+        )
+        ok = bool(ack and resp_ok and not std_lines and request_is_extended)
+        response_frame = ext_lines[0] if ext_lines else ""
+        if ok and parsed_resp is not None:
+            detail = (
+                f"29-bit SLCAN PTY loopback request={request} "
+                f"request_frame=T(29-bit) ack=z response={response_frame} "
+                f"response_id={parsed_resp[0]} dlc={parsed_resp[1]} "
+                f"sf_len={parsed_resp[2][0]} payload={parsed_resp[2][1:].hex().upper()}"
+            )
+        else:
+            detail = (
+                f"29-bit loopback mismatch request={request} "
+                f"request_recorded_T={request_is_extended} ack={ack} "
+                f"ext_responses={ext_lines} std_responses={std_lines} resp_ok={resp_ok} "
+                f"recorded_requests={reqs} responder_responses={resps} "
+                f"raw={_one_line(raw, 140)} errors={errors}"
+            )
+        return ok, detail
     except Exception as exc:  # noqa: BLE001
-        return None, f"29-bit probe error {exc!r}"
-    lines = [line.strip() for line in raw.replace("\r", "\n").split("\n") if line.strip()]
-    data = {
-        "frame": frame,
-        "ack": "z" in lines,
-        "frames": [line for line in lines if line[:1] in ("t", "T")],
-    }
-    data["ext_resp"] = [line for line in data["frames"] if line.startswith("T")]
-    data["std_resp"] = [line for line in data["frames"] if line.startswith("t")]
-    data["raw"] = raw
-    return data, f"T-frame probe frame={frame} rx={_one_line(raw, 120)}"
+        return False, f"29-bit SLCAN PTY loopback error {exc!r}"
+    finally:
+        stop_evt.set()
+        if responder is not None:
+            responder.join(timeout=2.0)
+        for fd in (master_fd, slave_fd):
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        if responder is not None and responder.is_alive():
+            responder.join(timeout=0.5)
 
 
 def _live_checks(
@@ -553,27 +741,10 @@ def _live_checks(
 
     # 4c) 29-bit/UDS framing. ELM327-emulator 4.0.0 accepts SLCAN T frames but
     #     has no 29-bit response mapping (replies use the scenario's 11-bit
-    #     header). Probe that capability and skip honestly rather than failing
-    #     against a known emulator limitation.
-    probe, probe_text = _probe_29bit_capability(elm_log, cli_pty)
-    if probe is None:
-        detail = (
-            f"ELM327-emulator 29-bit capability probe failed ({probe_text}); "
-            "29-bit CLI UDS round-trip not cross-validated"
-        )
-    elif probe["ack"] and probe["std_resp"] and not probe["ext_resp"]:
-        detail = (
-            "ELM327-emulator 4.0.0 accepts 29-bit SLCAN T frames (z ack) but replies with "
-            f"11-bit {probe['std_resp'][0]!r} (29-bit response mapping not implemented; "
-            "see emulator README); CLI --slcan 29-bit UDS round-trip cannot be cross-validated "
-            "against this emulator; 11-bit UDS SF/MF are covered by uds-11bit-* checks"
-        )
-    else:
-        detail = (
-            f"ELM327-emulator 29-bit capability probe inconclusive ({probe_text}); "
-            "29-bit CLI UDS round-trip not cross-validated"
-        )
-    _record(results, "slcan-29bit-framing", None, detail)
+    #     header), so cross-check the extended Lawicel T wire format against a
+    #     self-contained stdlib PTY loopback responder instead of skipping.
+    ok_29bit, detail_29bit = _slcan_29bit_loopback_check()
+    _record(results, "slcan-29bit-framing", ok_29bit, detail_29bit)
 
     # 5a) Healthy PTY with no emulator/responder: bounded timeout error.
     master_fd, slave_fd = pty_mod.openpty()

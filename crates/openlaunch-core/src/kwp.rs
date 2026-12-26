@@ -590,6 +590,15 @@ impl<S: std::io::Read + std::io::Write> KwpLink for ElmKwpLink<S> {
 /// frame. `clear_receive_buffer` is a best-effort no-op because the
 /// [`crate::serial::SerialPort`] wrapper does not expose a buffer-drain call.
 ///
+/// Fast-init pulse timing is validated non-strictly by default: the
+/// `FastInitConfig::default()` ±1 ms gate around 25 ms is meant for
+/// deterministic `SimClock` tests, while real `std::thread::sleep` / OS
+/// scheduling jitter can exceed it and must not abort a real KWP session.
+/// Strict validation is preserved as an explicit opt-in via
+/// [`SerialKwpLink::set_strict_timing`]`(true)` (deterministic tests/bench);
+/// it rejects an out-of-spec pulse with `Error::Protocol` before any request
+/// bytes are written. Safety gates are unaffected.
+///
 /// **`vehicle_verified: false`**: exercised only against a pseudo-terminal
 /// simulator with an injected [`KLineClock`]; no physical KKL/adapter or
 /// vehicle ECU was used.
@@ -597,6 +606,9 @@ pub struct SerialKwpLink<C: KLineClock = SystemClock> {
     line: SerialKLine,
     clock: C,
     pulsed: bool,
+    /// Opt-in strict 25 ms ± 1 ms fast-init pulse validation (default false
+    /// for real serial links to tolerate OS sleep/scheduling jitter).
+    strict_timing: bool,
     /// Request frame just written, used to strip its exact half-duplex echo
     /// before parsing the ECU response. Cleared after one receive attempt.
     pending_echo: Option<Vec<u8>>,
@@ -617,6 +629,7 @@ impl<C: KLineClock> SerialKwpLink<C> {
             line,
             clock,
             pulsed: false,
+            strict_timing: false,
             pending_echo: None,
         })
     }
@@ -624,6 +637,19 @@ impl<C: KLineClock> SerialKwpLink<C> {
     /// Whether the one-time fast-init pulse has already been emitted.
     pub fn is_pulsed(&self) -> bool {
         self.pulsed
+    }
+
+    /// Enable or disable strict 25 ms ± 1 ms validation of the fast-init
+    /// pulse. Defaults to `false` so real serial links tolerate OS sleep and
+    /// scheduling jitter; opt in to `true` for deterministic tests/bench runs.
+    pub fn set_strict_timing(&mut self, strict: bool) {
+        self.strict_timing = strict;
+    }
+
+    /// Whether the fast-init pulse enforces the strict ±1 ms timing gate
+    /// (default `false`).
+    pub fn strict_timing(&self) -> bool {
+        self.strict_timing
     }
 
     pub fn line(&self) -> &SerialKLine {
@@ -644,11 +670,11 @@ impl<C: KLineClock> KwpLink for SerialKwpLink<C> {
     fn send_bytes(&mut self, bytes: &[u8]) -> Result<()> {
         let (_, _, payload) = decode_kwp_frame(bytes)?;
         if !self.pulsed && payload.starts_with(&[0x81]) {
-            kline_hal::fast_init_pulse(
-                &mut self.line,
-                &mut self.clock,
-                &kline_hal::FastInitConfig::default(),
-            )?;
+            let config = kline_hal::FastInitConfig {
+                strict_timing: self.strict_timing,
+                ..kline_hal::FastInitConfig::default()
+            };
+            kline_hal::fast_init_pulse(&mut self.line, &mut self.clock, &config)?;
             self.pulsed = true;
         }
         self.pending_echo = Some(bytes.to_vec());
@@ -1127,6 +1153,36 @@ mod tests {
         frame
     }
 
+    /// Clock whose every sleep advances simulated time by a fixed step that is
+    /// deliberately outside the strict 25 ms ± 1 ms fast-init window (30 ms),
+    /// modelling real OS sleep/scheduling jitter deterministically.
+    #[cfg(unix)]
+    struct JitterClock {
+        now: Duration,
+        step: Duration,
+    }
+
+    #[cfg(unix)]
+    impl JitterClock {
+        fn new(step_ms: u64) -> Self {
+            Self {
+                now: Duration::ZERO,
+                step: Duration::from_millis(step_ms),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    impl KLineClock for JitterClock {
+        fn now(&self) -> Duration {
+            self.now
+        }
+
+        fn sleep(&mut self, _duration: Duration) {
+            self.now += self.step;
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn serial_kwp_link_fast_init_and_services_over_pty() {
@@ -1377,5 +1433,123 @@ mod tests {
         assert!(link.is_pulsed());
         done_tx.send(()).unwrap();
         server.join().expect("KWP failure PTY server thread");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn serial_kwp_default_non_strict_tolerates_jittered_clock_over_pty() {
+        let Some(pty) = pty_pair() else {
+            eprintln!("skipping KWP jitter PTY test: no pseudo-terminal available");
+            return;
+        };
+        let PtyPair {
+            master,
+            _slave,
+            path,
+        } = pty;
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let mut master = master;
+            // StartCommunication still arrives after the jittered pulse and
+            // the default (non-strict) link proceeds to write the request.
+            let frame = pty_read_frame(&mut master);
+            let (target, source, payload) =
+                decode_kwp_frame(&frame).expect("decode StartCommunication");
+            assert_eq!(target, DEFAULT_ECU_ADDRESS);
+            assert_eq!(source, TESTER_ADDRESS);
+            assert_eq!(payload, vec![0x81]);
+            let response =
+                encode_kwp_frame(TESTER_ADDRESS, DEFAULT_ECU_ADDRESS, &[0xC1, 0x04, 0x86]).unwrap();
+            pty_write_all(&mut master, &response);
+            let _ = done_rx.recv();
+        });
+
+        // 30 ms per sleep: measured low/high phases fail strict 25 ms ± 1 ms
+        // validation, proving the default link does not enforce it.
+        let mut link =
+            SerialKwpLink::open_with_clock(&path, Duration::from_millis(800), JitterClock::new(30))
+                .expect("open serial KWP PTY link");
+        assert!(
+            !link.strict_timing(),
+            "default SerialKwpLink must be non-strict"
+        );
+        {
+            let mut client = KwpClient::new(&mut link, SafetyMode::RealReadOnly);
+            let session = client
+                .start_communication()
+                .expect("StartCommunication with default non-strict timing over PTY");
+            assert_eq!(
+                session,
+                KwpSession {
+                    kb1: 0x04,
+                    kb2: 0x86
+                }
+            );
+        }
+        assert!(link.is_pulsed());
+        done_tx.send(()).unwrap();
+        server.join().expect("KWP jitter PTY server thread");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn serial_kwp_strict_timing_opt_in_rejects_jittered_pulse_before_write() {
+        use serialport::SerialPort as _;
+        use std::io::Read as _;
+
+        let Some(pty) = pty_pair() else {
+            eprintln!("skipping KWP strict-timing PTY test: no pseudo-terminal available");
+            return;
+        };
+        let PtyPair {
+            mut master,
+            _slave,
+            path,
+        } = pty;
+        let mut link =
+            SerialKwpLink::open_with_clock(&path, Duration::from_millis(800), JitterClock::new(30))
+                .expect("open serial KWP PTY link");
+        link.set_strict_timing(true);
+        assert!(link.strict_timing());
+
+        {
+            let mut client = KwpClient::new(&mut link, SafetyMode::RealReadOnly);
+            let err = client.start_communication().unwrap_err();
+            assert!(
+                matches!(err, Error::Protocol(ref msg) if msg.contains("fast-init timing")),
+                "expected strict fast-init timing protocol error, got {err:?}"
+            );
+        }
+        assert!(
+            !link.is_pulsed(),
+            "strict timing failure must not mark the link pulsed"
+        );
+
+        // The strict gate aborts inside fast_init_pulse, before any request
+        // byte is written: the PTY peer must observe no StartCommunication
+        // frame (only, at most, break/signal artifacts from the pulse itself).
+        master.set_timeout(Duration::from_millis(250)).unwrap();
+        let mut received = Vec::new();
+        let mut buf = [0u8; 16];
+        loop {
+            match master.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => received.extend_from_slice(&buf[..n]),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    break
+                }
+                Err(e) => panic!("PTY master read after strict timing failure: {e}"),
+            }
+        }
+        let request = encode_kwp_frame(DEFAULT_ECU_ADDRESS, TESTER_ADDRESS, &[0x81]).unwrap();
+        assert!(
+            !received.windows(request.len()).any(|w| w == request.as_slice()),
+            "StartCommunication frame must not be written after strict timing rejection: {received:02X?}"
+        );
     }
 }
