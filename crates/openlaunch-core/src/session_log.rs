@@ -16,14 +16,16 @@
 //! Writes are flushed per frame so an unexpected cable pull does not lose
 //! the frames captured before it.
 
+use crate::brands::BRANDS;
 use crate::isotp::Reassembler;
 use crate::json::Json;
 use crate::transport::{Error, Frame, Result, Transport};
 use crate::uds::UdsClient;
-use crate::vin::{find_vin_in_bytes, validate_vin};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use crate::vin::{brand_for_wmi, find_vin_in_bytes, validate_vin};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -136,6 +138,21 @@ pub struct SessionFrame {
     pub id: String,
     pub extended: bool,
     pub data: String,
+}
+
+/// Real-vs-simulator metadata collected from session event/frame lines.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionMetadata {
+    /// Lowercased `mode` values seen on any event/frame line.
+    pub modes: BTreeSet<String>,
+    /// `iface` / `interface` / `transport` labels seen on event/frame lines.
+    pub interfaces: Vec<String>,
+    pub os: Option<String>,
+    pub adapter: Option<String>,
+    pub brand: Option<String>,
+    pub vin: Option<String>,
+    pub ecu_part_number: Option<String>,
+    pub simulator_flag: bool,
 }
 
 /// List session logs under `dir`, grouped by stem `<date>_<vin>` from
@@ -334,6 +351,27 @@ impl<T: Transport> LoggingTransport<T> {
         vin: Option<&str>,
         iface: impl Into<String>,
     ) -> Result<Self> {
+        Self::open(inner, dir, vin, iface, None)
+    }
+
+    /// Start a real-vehicle session log with an explicit `mode:"real"`
+    /// metadata header line (used by the CLI for real-mode connections).
+    pub fn new_real(
+        inner: T,
+        dir: impl AsRef<Path>,
+        vin: Option<&str>,
+        iface: impl Into<String>,
+    ) -> Result<Self> {
+        Self::open(inner, dir, vin, iface, Some("real"))
+    }
+
+    fn open(
+        inner: T,
+        dir: impl AsRef<Path>,
+        vin: Option<&str>,
+        iface: impl Into<String>,
+        header_mode: Option<&str>,
+    ) -> Result<Self> {
         let dir = dir.as_ref().to_path_buf();
         create_private_session_dir(&dir)?;
         let (date, started_utc_ms) = utc_date_and_millis();
@@ -342,7 +380,7 @@ impl<T: Transport> LoggingTransport<T> {
         let (jsonl_path, candump_path) = session_paths(&dir, &date, &vin);
         let jsonl_file = open_append(&jsonl_path)?;
         let candump_file = open_append(&candump_path)?;
-        Ok(LoggingTransport {
+        let mut logged = LoggingTransport {
             inner,
             dir,
             date,
@@ -354,7 +392,31 @@ impl<T: Transport> LoggingTransport<T> {
             candump_file,
             sniffer: HashMap::new(),
             started_utc_ms,
-        })
+        };
+        if let Some(mode) = header_mode {
+            logged.log_session_header(mode);
+        }
+        Ok(logged)
+    }
+
+    fn log_session_header(&mut self, mode: &str) {
+        let (secs, micros, millis) = now_parts();
+        let line = Json::Object(vec![
+            ("ts_ms".into(), Json::Number(millis as f64)),
+            ("ts".into(), Json::String(format!("{secs}.{micros:06}"))),
+            ("event".into(), Json::String("session".into())),
+            ("mode".into(), Json::String(mode.to_string())),
+            ("iface".into(), Json::String(self.iface.clone())),
+            (
+                "os".into(),
+                Json::String(std::env::consts::OS.to_string()),
+            ),
+            ("vehicle_verified".into(), Json::Bool(false)),
+        ]);
+        let mut json_line = crate::json::stringify(&line);
+        json_line.push('\n');
+        let _ = self.jsonl_file.write_all(json_line.as_bytes());
+        let _ = self.jsonl_file.flush();
     }
 
     pub fn inner(&self) -> &T {
@@ -1800,20 +1862,730 @@ pub fn analyze_session_frames(
     analyzer.finish(db_path)
 }
 
-/// Read a session `.jsonl` file and produce a read-only verification report.
-/// Never writes to the session log or the unified SQLite database.
-pub fn verify_session_file(path: &Path, db_path: Option<&Path>) -> Result<SessionVerification> {
-    let (frames, total, malformed, events) = read_session_frames(path, None)?;
+/// Parsed session `.jsonl` contents plus metadata extracted from event and
+/// frame lines, used by both read-only verification and `--promote`.
+#[derive(Clone, Debug, Default)]
+struct SessionDetails {
+    frames: Vec<SessionFrame>,
+    total: usize,
+    malformed: usize,
+    events: usize,
+    metadata: SessionMetadata,
+}
+
+fn set_first_metadata_string(slot: &mut Option<String>, value: &Json) {
+    if slot.is_none() {
+        if let Some(raw) = value.as_str() {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                *slot = Some(trimmed.to_string());
+            }
+        }
+    }
+}
+
+fn collect_session_metadata(value: &Json, meta: &mut SessionMetadata) {
+    let Json::Object(entries) = value else {
+        return;
+    };
+    for (key, val) in entries {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "mode" => {
+                if let Some(raw) = val.as_str() {
+                    let norm = raw.trim().to_ascii_lowercase();
+                    if !norm.is_empty() {
+                        meta.modes.insert(norm);
+                    }
+                }
+            }
+            "iface" | "interface" | "transport" => {
+                if let Some(raw) = val.as_str() {
+                    let label = raw.trim();
+                    if !label.is_empty()
+                        && !meta.interfaces.iter().any(|existing| existing == label)
+                    {
+                        meta.interfaces.push(label.to_string());
+                    }
+                }
+            }
+            "os" | "platform" => set_first_metadata_string(&mut meta.os, val),
+            "adapter" => set_first_metadata_string(&mut meta.adapter, val),
+            "brand" => set_first_metadata_string(&mut meta.brand, val),
+            "vin" => set_first_metadata_string(&mut meta.vin, val),
+            "ecu_part_number" | "part_number" => {
+                set_first_metadata_string(&mut meta.ecu_part_number, val)
+            }
+            "simulator" => {
+                let flag = match val {
+                    Json::Bool(flag) => *flag,
+                    Json::String(raw) => raw.trim().eq_ignore_ascii_case("true"),
+                    _ => false,
+                };
+                if flag {
+                    meta.simulator_flag = true;
+                }
+            }
+            "metadata" | "meta" | "header" | "session" if val.as_object().is_some() => {
+                collect_session_metadata(val, meta);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn read_session_details(path: &Path) -> Result<SessionDetails> {
+    let file = File::open(path)
+        .map_err(|err| Error::Io(format!("open session log {}: {err}", path.display())))?;
+    let reader = BufReader::new(file);
+    let mut details = SessionDetails::default();
+    for line in reader.lines() {
+        let line =
+            line.map_err(|err| Error::Io(format!("read session log {}: {err}", path.display())))?;
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(value) = crate::json::parse(line) else {
+            details.malformed += 1;
+            continue;
+        };
+        if value.as_object().is_some() {
+            collect_session_metadata(&value, &mut details.metadata);
+        }
+        if value.get("event").and_then(|v| v.as_str()).is_some() {
+            details.events += 1;
+            continue;
+        }
+        let Some(frame) = parse_session_frame(&value) else {
+            details.malformed += 1;
+            continue;
+        };
+        details.total += 1;
+        details.frames.push(frame);
+    }
+    Ok(details)
+}
+
+fn verify_details(
+    path: &Path,
+    details: &SessionDetails,
+    db_path: Option<&Path>,
+) -> SessionVerification {
     let mut analyzer = Analyzer::new();
-    for frame in &frames {
+    for frame in &details.frames {
         analyzer.v.frames += 1;
         analyzer.push_frame(frame);
     }
-    analyzer.v.malformed_lines = malformed;
-    analyzer.v.event_lines = events;
+    analyzer.v.malformed_lines = details.malformed;
+    analyzer.v.event_lines = details.events;
     let mut report = analyzer.finish(db_path);
     report.path = Some(path.to_string_lossy().into_owned());
-    report.frames = total;
+    report.frames = details.total;
+    report
+}
+
+/// Read a session `.jsonl` file and produce a read-only verification report.
+/// Never writes to the session log or the unified SQLite database.
+pub fn verify_session_file(path: &Path, db_path: Option<&Path>) -> Result<SessionVerification> {
+    let details = read_session_details(path)?;
+    Ok(verify_details(path, &details, db_path))
+}
+
+// ---------------------------------------------------------------------------
+// WP27 real-vehicle promotion (`verify-session --promote`)
+// ---------------------------------------------------------------------------
+
+/// Whether `vin` exactly matches any built-in brand-pack simulator VIN.
+pub fn is_known_simulator_vin(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    BRANDS
+        .iter()
+        .any(|brand| brand.vin.eq_ignore_ascii_case(trimmed))
+}
+
+/// Validate a VIN for real-vehicle promotion: 17 valid ISO-3779 characters,
+/// not a brand-pack simulator VIN, not a `VINAAA`/`XXX` placeholder, not a
+/// repeated-character or all-zero-serial placeholder.
+pub fn validate_real_vehicle_vin(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(Error::Protocol("missing VIN".into()));
+    }
+    if is_known_simulator_vin(trimmed) {
+        return Err(Error::Blocked(format!(
+            "simulator brand-pack VIN {trimmed} cannot be promoted"
+        )));
+    }
+    let upper_raw = trimmed.to_ascii_uppercase();
+    if upper_raw.starts_with("VIN")
+        || upper_raw.contains("VINAAA")
+        || upper_raw.contains("XXX")
+        || upper_raw.contains("AAA")
+    {
+        return Err(Error::Blocked(format!(
+            "placeholder VIN {upper_raw} cannot be promoted"
+        )));
+    }
+    let vin = validate_vin(trimmed)?;
+    let unique: BTreeSet<char> = vin.chars().collect();
+    if unique.len() <= 3 {
+        return Err(Error::Blocked(format!(
+            "repeated-character placeholder VIN {vin} cannot be promoted"
+        )));
+    }
+    let serial: Vec<char> = vin.chars().skip(11).collect();
+    if serial.windows(2).all(|pair| pair[0] == pair[1]) {
+        return Err(Error::Blocked(format!(
+            "placeholder serial VIN {vin} cannot be promoted"
+        )));
+    }
+    Ok(vin)
+}
+
+fn is_simulator_interface_label(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    if matches!(lower.as_str(), "sim" | "mock" | "simulator" | "simulation") {
+        return true;
+    }
+    lower
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .any(|token| token.starts_with("sim") || token.starts_with("mock"))
+}
+
+fn validate_real_session_metadata(meta: &SessionMetadata) -> std::result::Result<(), String> {
+    if meta.simulator_flag {
+        return Err("simulator session metadata flag rejected; only real-vehicle sessions can be promoted".into());
+    }
+    if meta.modes.is_empty() {
+        return Err(
+            "missing session mode metadata (expected explicit mode=\"real\"); cannot promote"
+                .into(),
+        );
+    }
+    let modes: Vec<&str> = meta.modes.iter().map(String::as_str).collect();
+    if modes
+        .iter()
+        .any(|mode| matches!(*mode, "sim" | "simulation" | "mock" | "simulator"))
+    {
+        return Err(format!(
+            "simulator session mode rejected (modes: {}); only mode=\"real\" can be promoted",
+            modes.join(", ")
+        ));
+    }
+    if modes.iter().any(|mode| *mode != "real") {
+        return Err(format!(
+            "non-real session mode rejected (modes: {}); only mode=\"real\" can be promoted",
+            modes.join(", ")
+        ));
+    }
+    for label in &meta.interfaces {
+        if is_simulator_interface_label(label) {
+            return Err(format!(
+                "simulator interface/transport '{label}' rejected; only real-vehicle sessions can be promoted"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn frame_vin_evidence(verification: &SessionVerification) -> Option<String> {
+    for did in &verification.positive_dids {
+        let raw = did.id.trim();
+        let norm = raw
+            .strip_prefix("0x")
+            .or_else(|| raw.strip_prefix("0X"))
+            .unwrap_or(raw);
+        if norm.eq_ignore_ascii_case("F190") {
+            if let Some(bytes) = parse_hex_payload(&did.data_hex) {
+                if let Some(vin) = find_vin_in_bytes(&bytes) {
+                    return Some(vin);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn frame_ecu_part_number_evidence(verification: &SessionVerification) -> Option<String> {
+    for did in &verification.positive_dids {
+        let raw = did.id.trim();
+        let norm = raw
+            .strip_prefix("0x")
+            .or_else(|| raw.strip_prefix("0X"))
+            .unwrap_or(raw);
+        if norm.eq_ignore_ascii_case("F187") {
+            let Some(bytes) = parse_hex_payload(&did.data_hex) else {
+                continue;
+            };
+            let trimmed: Vec<u8> = bytes
+                .into_iter()
+                .skip_while(|byte| *byte == 0 || *byte == b' ')
+                .collect();
+            let text: String = trimmed
+                .into_iter()
+                .take_while(|byte| *byte != 0 && *byte != b'\r' && *byte != b'\n')
+                .filter(|byte| byte.is_ascii_graphic() || *byte == b' ')
+                .map(char::from)
+                .collect();
+            let text = text.trim().to_string();
+            if !text.is_empty() {
+                return Some(text);
+            }
+            if !did.data_hex.is_empty() {
+                return Some(did.data_hex.clone());
+            }
+        }
+    }
+    None
+}
+
+fn filename_vin_evidence(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_str()?;
+    let (_, vin) = stem.split_once('_')?;
+    let trimmed = vin.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("unknown") {
+        return None;
+    }
+    if trimmed.len() == 17 {
+        Some(trimmed.to_ascii_uppercase())
+    } else {
+        None
+    }
+}
+
+fn resolve_session_vin(
+    meta: &SessionMetadata,
+    path: &Path,
+    verification: &SessionVerification,
+) -> std::result::Result<String, String> {
+    let mut candidates: Vec<(&str, String)> = Vec::new();
+    if let Some(vin) = &meta.vin {
+        candidates.push(("metadata", vin.clone()));
+    }
+    if let Some(vin) = frame_vin_evidence(verification) {
+        candidates.push(("frame", vin));
+    }
+    if let Some(vin) = filename_vin_evidence(path) {
+        candidates.push(("filename", vin));
+    }
+    if candidates.is_empty() {
+        return Err(
+            "missing valid 17-character VIN in session metadata, filename or frame evidence"
+                .into(),
+        );
+    }
+    let mut chosen: Option<String> = None;
+    for (source, raw) in candidates {
+        match validate_real_vehicle_vin(&raw) {
+            Ok(vin) => {
+                if let Some(previous) = &chosen {
+                    if previous != &vin {
+                        return Err(format!(
+                            "conflicting VIN evidence: {previous} vs {vin} ({source})"
+                        ));
+                    }
+                } else {
+                    chosen = Some(vin);
+                }
+            }
+            Err(err) => return Err(format!("{source} VIN rejected: {err}")),
+        }
+    }
+    chosen.ok_or_else(|| "missing valid 17-character VIN".into())
+}
+
+fn session_brand_for(vin: &str, meta: &SessionMetadata) -> String {
+    if let Some(profile) = brand_for_wmi(&vin[..3]) {
+        return profile.id.to_string();
+    }
+    meta.brand
+        .as_deref()
+        .map(|brand| brand.trim().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+fn opt_str_json(value: Option<&str>) -> Json {
+    value
+        .map(|text| Json::String(text.to_string()))
+        .unwrap_or(Json::Null)
+}
+
+fn sha256_file_hex(path: &Path) -> Result<String> {
+    let mut file = File::open(path)
+        .map_err(|err| Error::Io(format!("open session log {}: {err}", path.display())))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|err| Error::Io(format!("read session log {}: {err}", path.display())))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    Ok(out)
+}
+
+fn utc_iso_now() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let days = secs.div_euclid(86_400);
+    let seconds_of_day = secs.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let hour = seconds_of_day / 3600;
+    let minute = (seconds_of_day % 3600) / 60;
+    let second = seconds_of_day % 60;
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+#[derive(Clone, Debug)]
+struct PromotedOverlayRecord {
+    kind: String,
+    identifier: String,
+    brand: String,
+    data_hex: String,
+    evidence_json: String,
+}
+
+fn create_private_overlay_file(path: &Path) -> Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    match options.open(path) {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(err) => {
+            return Err(Error::Io(format!(
+                "create verified overlay {}: {err}",
+                path.display()
+            )))
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_verified_overlay(
+    overlay_path: &Path,
+    source_path: &str,
+    session_sha256: &str,
+    vin: &str,
+    verified_at: &str,
+    iface: Option<&str>,
+    os: Option<&str>,
+    adapter: Option<&str>,
+    records: &[PromotedOverlayRecord],
+) -> Result<()> {
+    if let Some(parent) = overlay_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|err| {
+                Error::Io(format!(
+                    "create verified overlay dir {}: {err}",
+                    parent.display()
+                ))
+            })?;
+        }
+    }
+    create_private_overlay_file(overlay_path)?;
+    let mut conn = rusqlite::Connection::open(overlay_path).map_err(|err| {
+        Error::Io(format!(
+            "open verified overlay {}: {err}",
+            overlay_path.display()
+        ))
+    })?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    crate::unified_db::init_verified_overlay_schema(&conn)?;
+    let tx = conn.transaction()?;
+    tx.execute(
+        "INSERT OR REPLACE INTO verified_sessions \
+         (session_sha256, source_path, vin, verified_at, iface, os, adapter, \
+          records_promoted, vehicle_verified) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)",
+        rusqlite::params![
+            session_sha256,
+            source_path,
+            vin,
+            verified_at,
+            iface,
+            os,
+            adapter,
+            records.len() as i64,
+        ],
+    )?;
+    for record in records {
+        tx.execute(
+            "INSERT OR REPLACE INTO verified_records \
+             (kind, identifier, brand, vin, verified_at, session_sha256, \
+              evidence_json, data_hex) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![
+                record.kind,
+                record.identifier,
+                record.brand,
+                vin,
+                verified_at,
+                session_sha256,
+                record.evidence_json,
+                record.data_hex,
+            ],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Structured result of `verify-session --promote`. Rejections are returned
+/// as `promoted: false` with an explicit `reason` and never create an overlay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromotionReport {
+    pub path: String,
+    pub overlay_path: String,
+    pub promoted: bool,
+    pub vehicle_verified: bool,
+    pub reason: Option<String>,
+    pub session_sha256: Option<String>,
+    pub vin: Option<String>,
+    pub verified_at: Option<String>,
+    pub iface: Option<String>,
+    pub os: Option<String>,
+    pub adapter: Option<String>,
+    pub records_promoted: usize,
+    pub did_records: usize,
+    pub dtc_records: usize,
+    pub verification: SessionVerification,
+}
+
+impl PromotionReport {
+    pub fn to_json(&self) -> Json {
+        let mut entries: Vec<(String, Json)> = vec![
+            ("command".into(), Json::String("verify-session".into())),
+            ("path".into(), Json::String(self.path.clone())),
+            ("read_only".into(), Json::Bool(false)),
+            ("promoted".into(), Json::Bool(self.promoted)),
+            ("vehicle_verified".into(), Json::Bool(self.vehicle_verified)),
+            ("overlay_path".into(), Json::String(self.overlay_path.clone())),
+            (
+                "records_promoted".into(),
+                Json::Number(self.records_promoted as f64),
+            ),
+            ("did_records".into(), Json::Number(self.did_records as f64)),
+            ("dtc_records".into(), Json::Number(self.dtc_records as f64)),
+            ("session_sha256".into(), opt_json(&self.session_sha256)),
+            ("vin".into(), opt_json(&self.vin)),
+            ("verified_at".into(), opt_json(&self.verified_at)),
+            ("iface".into(), opt_json(&self.iface)),
+            ("os".into(), opt_json(&self.os)),
+            ("adapter".into(), opt_json(&self.adapter)),
+            ("rejected".into(), Json::Bool(!self.promoted)),
+            ("rejected_reason".into(), opt_json(&self.reason)),
+            ("reason".into(), opt_json(&self.reason)),
+        ];
+        if let Json::Object(verification_entries) = self.verification.to_json() {
+            for (key, value) in verification_entries {
+                if matches!(key.as_str(), "path" | "read_only" | "vehicle_verified") {
+                    continue;
+                }
+                entries.push((key, value));
+            }
+        }
+        Json::Object(entries)
+    }
+}
+
+/// Verify a recorded session and promote only proven positive `0x62` DID and
+/// `0x59`/`0x58` DTC responses from an explicit `mode:"real"` session with a
+/// valid non-simulator VIN into the runtime verified overlay SQLite DB.
+/// Never modifies the session log or the base unified SQLite database.
+pub fn promote_session_file(
+    path: &Path,
+    db_path: Option<&Path>,
+    overlay_path: &Path,
+) -> Result<PromotionReport> {
+    let details = read_session_details(path)?;
+    let verification = verify_details(path, &details, db_path);
+    let session_sha256 = sha256_file_hex(path)?;
+    let verified_at = utc_iso_now();
+    let source_path = path.to_string_lossy().into_owned();
+    let iface = details.metadata.interfaces.first().cloned();
+    let os = details.metadata.os.clone();
+    let adapter = details.metadata.adapter.clone();
+    let mut report = PromotionReport {
+        path: source_path.clone(),
+        overlay_path: overlay_path.to_string_lossy().into_owned(),
+        promoted: false,
+        vehicle_verified: false,
+        reason: None,
+        session_sha256: Some(session_sha256.clone()),
+        vin: None,
+        verified_at: Some(verified_at.clone()),
+        iface: iface.clone(),
+        os: os.clone(),
+        adapter: adapter.clone(),
+        records_promoted: 0,
+        did_records: 0,
+        dtc_records: 0,
+        verification: verification.clone(),
+    };
+    let reject = |mut report: PromotionReport, reason: String| {
+        report.promoted = false;
+        report.vehicle_verified = false;
+        report.reason = Some(reason);
+        Ok(report)
+    };
+    if let Err(reason) = validate_real_session_metadata(&details.metadata) {
+        return reject(report, reason);
+    }
+    let vin = match resolve_session_vin(&details.metadata, path, &verification) {
+        Ok(vin) => vin,
+        Err(reason) => return reject(report, reason),
+    };
+    report.vin = Some(vin.clone());
+    let brand = session_brand_for(&vin, &details.metadata);
+    let ecu_part_number_owned = details
+        .metadata
+        .ecu_part_number
+        .clone()
+        .or_else(|| frame_ecu_part_number_evidence(&verification));
+    let ecu_part_number = ecu_part_number_owned.as_deref();
+    let mut records: BTreeMap<(String, String), PromotedOverlayRecord> = BTreeMap::new();
+
+    for did in &verification.positive_dids {
+        let identifier = did.id.trim().to_ascii_uppercase();
+        if identifier.is_empty() {
+            continue;
+        }
+        let evidence = Json::Object(vec![
+            ("type".into(), Json::String("did".into())),
+            ("kind".into(), Json::String("did".into())),
+            ("identifier".into(), Json::String(identifier.clone())),
+            ("data_hex".into(), Json::String(did.data_hex.clone())),
+            ("request_id".into(), opt_json(&did.request_id)),
+            ("response_id".into(), Json::String(did.response_id.clone())),
+            ("matched_request".into(), Json::Bool(did.matched_request)),
+            ("sqlite_known".into(), Json::Bool(did.db.known)),
+            ("sqlite_name".into(), opt_json(&did.db.name)),
+            ("source_path".into(), Json::String(source_path.clone())),
+            ("session_sha256".into(), Json::String(session_sha256.clone())),
+            ("vin".into(), Json::String(vin.clone())),
+            ("verified_at".into(), Json::String(verified_at.clone())),
+            ("mode".into(), Json::String("real".into())),
+            ("iface".into(), opt_str_json(iface.as_deref())),
+            ("os".into(), opt_str_json(os.as_deref())),
+            ("adapter".into(), opt_str_json(adapter.as_deref())),
+            ("ecu_part_number".into(), opt_str_json(ecu_part_number)),
+            ("vehicle_verified".into(), Json::Bool(true)),
+        ]);
+        records.insert(
+            ("did".to_string(), identifier.clone()),
+            PromotedOverlayRecord {
+                kind: "did".to_string(),
+                identifier,
+                brand: brand.clone(),
+                data_hex: did.data_hex.clone(),
+                evidence_json: crate::json::stringify(&evidence),
+            },
+        );
+    }
+
+    for dtc in &verification.positive_dtcs {
+        let identifier = dtc.base_code.trim().to_ascii_uppercase();
+        if identifier.is_empty() {
+            continue;
+        }
+        let evidence = Json::Object(vec![
+            ("type".into(), Json::String("dtc".into())),
+            ("kind".into(), Json::String("dtc".into())),
+            ("identifier".into(), Json::String(identifier.clone())),
+            ("base_code".into(), Json::String(dtc.base_code.clone())),
+            ("full_code".into(), Json::String(dtc.full_code.clone())),
+            (
+                "failure_type".into(),
+                match dtc.failure_type {
+                    Some(value) => Json::String(format!("0x{value:02X}")),
+                    None => Json::Null,
+                },
+            ),
+            (
+                "status".into(),
+                Json::String(format!("0x{:02X}", dtc.status)),
+            ),
+            (
+                "response_id".into(),
+                Json::String(dtc.response_id.clone()),
+            ),
+            ("matched_request".into(), Json::Bool(dtc.matched_request)),
+            ("sqlite_known".into(), Json::Bool(dtc.db.known)),
+            ("sqlite_name".into(), opt_json(&dtc.db.name)),
+            ("source_path".into(), Json::String(source_path.clone())),
+            ("session_sha256".into(), Json::String(session_sha256.clone())),
+            ("vin".into(), Json::String(vin.clone())),
+            ("verified_at".into(), Json::String(verified_at.clone())),
+            ("mode".into(), Json::String("real".into())),
+            ("iface".into(), opt_str_json(iface.as_deref())),
+            ("os".into(), opt_str_json(os.as_deref())),
+            ("adapter".into(), opt_str_json(adapter.as_deref())),
+            ("ecu_part_number".into(), opt_str_json(ecu_part_number)),
+            ("vehicle_verified".into(), Json::Bool(true)),
+        ]);
+        records.insert(
+            ("dtc".to_string(), identifier.clone()),
+            PromotedOverlayRecord {
+                kind: "dtc".to_string(),
+                identifier,
+                brand: brand.clone(),
+                data_hex: format!("{:02X}", dtc.status),
+                evidence_json: crate::json::stringify(&evidence),
+            },
+        );
+    }
+
+    if records.is_empty() {
+        return reject(
+            report,
+            "no positive 0x62 DID or 0x59/0x58 DTC responses found; nothing to promote".into(),
+        );
+    }
+    let did_records = records.values().filter(|r| r.kind == "did").count();
+    let dtc_records = records.values().filter(|r| r.kind == "dtc").count();
+    let ordered: Vec<PromotedOverlayRecord> = records.into_values().collect();
+    write_verified_overlay(
+        overlay_path,
+        &source_path,
+        &session_sha256,
+        &vin,
+        &verified_at,
+        iface.as_deref(),
+        os.as_deref(),
+        adapter.as_deref(),
+        &ordered,
+    )?;
+    report.promoted = true;
+    report.vehicle_verified = true;
+    report.reason = None;
+    report.records_promoted = ordered.len();
+    report.did_records = did_records;
+    report.dtc_records = dtc_records;
     Ok(report)
 }
 
@@ -3926,6 +4698,345 @@ mod tests {
         assert_eq!(capture.stop_reason, FlightStopReason::Timeout);
         assert!(capture.samples_taken < 100);
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    const REAL_VIN: &str = "VF1ABC123DE456789";
+    const REAL_FRAMES: &[(&str, &str, &str)] = &[
+        ("tx", "0x7E0", "03 22 01 0C"),
+        ("rx", "0x7E8", "05 62 01 0C 0B B8"),
+        ("tx", "0x7E0", "03 19 02 FF"),
+        ("rx", "0x7E8", "07 59 02 FB 01 00 00 24"),
+    ];
+
+    fn write_session_lines(
+        path: &Path,
+        header: Option<&str>,
+        frames: &[(&str, &str, &str)],
+        frame_mode: Option<&str>,
+    ) {
+        let mut lines: Vec<String> = Vec::new();
+        if let Some(header) = header {
+            lines.push(header.to_string());
+        }
+        for (index, (dir, id, data)) in frames.iter().enumerate() {
+            let ts_ms = 100 + index as u64 * 10;
+            let mut fields = vec![
+                format!("\"ts_ms\":{ts_ms}"),
+                format!("\"ts\":\"1.{ts_ms:06}\""),
+                format!("\"dir\":\"{dir}\""),
+                format!("\"id\":\"{id}\""),
+                "\"extended\":false".to_string(),
+                format!("\"dlc\":{}", data.split_whitespace().count()),
+                format!("\"data\":\"{data}\""),
+                "\"vehicle_verified\":false".to_string(),
+            ];
+            if let Some(mode) = frame_mode {
+                fields.push(format!("\"mode\":\"{mode}\""));
+            }
+            lines.push(format!("{{{}}}", fields.join(",")));
+        }
+        fs::write(path, format!("{}\n", lines.join("\n"))).unwrap();
+    }
+
+    fn real_header(mode: &str, iface: &str, vin: &str) -> String {
+        format!(
+            "{{\"ts_ms\":1,\"ts\":\"1.000001\",\"event\":\"session\",\"mode\":\"{mode}\",\"iface\":\"{iface}\",\"os\":\"linux\",\"vin\":\"{vin}\",\"vehicle_verified\":false}}"
+        )
+    }
+
+    #[test]
+    fn validate_real_vehicle_vin_rejects_brand_simulator_and_placeholders() {
+        for brand in BRANDS {
+            assert!(
+                validate_real_vehicle_vin(brand.vin).is_err(),
+                "brand simulator VIN {} must be rejected",
+                brand.vin
+            );
+        }
+        for bad in [
+            "VIN00000000000000",
+            "VINAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAAA",
+            "11111111111111111",
+            "VF1ABC123DE45678",  // 16 chars
+            "VF1ABC123DE45678I", // forbidden I
+            "VF1ABC123DE4567890",
+        ] {
+            assert!(
+                validate_real_vehicle_vin(bad).is_err(),
+                "placeholder VIN {bad} must be rejected"
+            );
+        }
+        assert_eq!(
+            validate_real_vehicle_vin(" vf1abc123de456789 ").unwrap(),
+            REAL_VIN
+        );
+    }
+
+    #[test]
+    fn promote_real_session_writes_overlay_rows_and_keeps_sources_untouched() {
+        let dir = tmp_dir("promote-real");
+        let db_path = temp_verify_db("promote");
+        let overlay_path = dir.join("verified_overlay.sqlite");
+        let session_path = dir.join(format!("2026-12-27_{REAL_VIN}.jsonl"));
+        let header = real_header("real", "can0", REAL_VIN);
+        write_session_lines(&session_path, Some(&header), REAL_FRAMES, None);
+        let db_before = fs::read(&db_path).unwrap();
+        let session_before = fs::read(&session_path).unwrap();
+
+        let report = promote_session_file(&session_path, Some(&db_path), &overlay_path)
+            .expect("promote real session");
+        assert!(report.promoted, "{report:?}");
+        assert!(report.vehicle_verified);
+        assert_eq!(report.reason, None);
+        assert_eq!(report.records_promoted, 2);
+        assert_eq!(report.did_records, 1);
+        assert_eq!(report.dtc_records, 1);
+        assert_eq!(report.vin.as_deref(), Some(REAL_VIN));
+        assert_eq!(report.iface.as_deref(), Some("can0"));
+        assert_eq!(report.os.as_deref(), Some("linux"));
+        let verified_at = report.verified_at.as_deref().unwrap();
+        assert!(verified_at.ends_with('Z') && verified_at.contains('T'), "{verified_at}");
+        let expected_sha = format!("{:x}", Sha256::digest(&session_before));
+        assert_eq!(report.session_sha256.as_deref(), Some(expected_sha.as_str()));
+        let json = report.to_json();
+        assert_eq!(json.get("command").and_then(Json::as_str), Some("verify-session"));
+        assert_eq!(json.get("promoted"), Some(&Json::Bool(true)));
+        assert_eq!(json.get("vehicle_verified"), Some(&Json::Bool(true)));
+        assert_eq!(
+            json.get("overlay_path").and_then(Json::as_str),
+            Some(overlay_path.to_string_lossy().as_ref())
+        );
+        assert_eq!(json.get("records_promoted").and_then(Json::as_f64), Some(2.0));
+        assert_eq!(
+            json.get("counts")
+                .and_then(|counts| counts.get("positive_dids"))
+                .and_then(Json::as_f64),
+            Some(1.0)
+        );
+
+        assert!(overlay_path.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&overlay_path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        {
+            let conn = rusqlite::Connection::open_with_flags(
+                &overlay_path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            let (sha, vin, at, count, verified): (String, String, String, i64, i64) = conn
+                .query_row(
+                    "SELECT session_sha256, vin, verified_at, records_promoted, vehicle_verified \
+                     FROM verified_sessions",
+                    [],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                        ))
+                    },
+                )
+                .unwrap();
+            assert_eq!(sha, expected_sha);
+            assert_eq!(vin, REAL_VIN);
+            assert_eq!(at, verified_at);
+            assert_eq!(count, 2);
+            assert_eq!(verified, 1);
+            let mut stmt = conn
+                .prepare(
+                    "SELECT kind, identifier, brand, vin, verified_at, session_sha256, \
+                            evidence_json, data_hex \
+                     FROM verified_records ORDER BY kind, identifier",
+                )
+                .unwrap();
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, String>(6)?,
+                        row.get::<_, String>(7)?,
+                    ))
+                })
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            assert_eq!(rows.len(), 2);
+            let did = &rows[0];
+            assert_eq!(did.0, "did");
+            assert_eq!(did.1, "010C");
+            assert_eq!(did.2, "renault");
+            assert_eq!(did.3, REAL_VIN);
+            assert_eq!(did.4, verified_at);
+            assert_eq!(did.5, expected_sha);
+            assert_eq!(did.7, "0BB8");
+            assert!(did.6.contains("\"mode\":\"real\""), "{}", did.6);
+            assert!(did.6.contains("\"session_sha256\":\""), "{}", did.6);
+            let dtc = &rows[1];
+            assert_eq!(dtc.0, "dtc");
+            assert_eq!(dtc.1, "P0100");
+            assert_eq!(dtc.2, "renault");
+            assert_eq!(dtc.7, "24");
+            assert!(dtc.6.contains("\"full_code\":\"P010000\""), "{}", dtc.6);
+        }
+        // Reopen from disk and verify rows persisted.
+        {
+            let conn = rusqlite::Connection::open_with_flags(
+                &overlay_path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            let count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM verified_records", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(count, 2);
+        }
+        assert_eq!(fs::read(&session_path).unwrap(), session_before);
+        assert_eq!(fs::read(&db_path).unwrap(), db_before);
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn promote_rejects_simulator_missing_mode_bad_iface_and_placeholder_vins() {
+        let dir = tmp_dir("promote-reject");
+        let db_path = temp_verify_db("promote-reject");
+        let cases: Vec<(&str, String, String, &str)> = vec![
+            (
+                "sim-mode",
+                real_header("sim", "can0", REAL_VIN),
+                format!("2026-12-27_{REAL_VIN}.jsonl"),
+                "simulator",
+            ),
+            (
+                "missing-mode",
+                format!(
+                    "{{\"event\":\"session\",\"iface\":\"can0\",\"vin\":\"{REAL_VIN}\"}}"
+                ),
+                format!("2026-12-27_{REAL_VIN}.jsonl"),
+                "missing session mode",
+            ),
+            (
+                "sim-iface",
+                real_header("real", "openlaunch-sim", REAL_VIN),
+                format!("2026-12-27_{REAL_VIN}.jsonl"),
+                "simulator interface",
+            ),
+            (
+                "sim-vin",
+                real_header("real", "can0", "ZFA356000A0000001"),
+                "2026-12-27_ZFA356000A0000001.jsonl".to_string(),
+                "simulator",
+            ),
+            (
+                "placeholder-vin",
+                real_header("real", "can0", "VIN00000000000000"),
+                "2026-12-27_unknown.jsonl".to_string(),
+                "placeholder",
+            ),
+            (
+                "repeated-vin",
+                real_header("real", "can0", "AAAAAAAAAAAAAAAAA"),
+                "2026-12-27_unknown.jsonl".to_string(),
+                "placeholder",
+            ),
+        ];
+        let mut previous_overlay = None;
+        for (tag, header, filename, expected_reason) in cases {
+            let session_path = dir.join(filename);
+            write_session_lines(&session_path, Some(&header), REAL_FRAMES, None);
+            let overlay_path = dir.join(format!("{tag}.sqlite"));
+            assert!(!overlay_path.exists());
+            let report = promote_session_file(&session_path, Some(&db_path), &overlay_path)
+                .unwrap_or_else(|err| panic!("{tag} should return rejected report: {err}"));
+            assert!(!report.promoted, "{tag}: {report:?}");
+            assert!(!report.vehicle_verified, "{tag}");
+            assert_eq!(report.records_promoted, 0, "{tag}");
+            let reason = report.reason.as_deref().unwrap_or("");
+            assert!(
+                reason.contains(expected_reason),
+                "{tag}: reason {reason:?} missing {expected_reason:?}"
+            );
+            let json = report.to_json();
+            assert_eq!(json.get("promoted"), Some(&Json::Bool(false)), "{tag}");
+            assert_eq!(json.get("rejected"), Some(&Json::Bool(true)), "{tag}");
+            assert_eq!(
+                json.get("rejected_reason").and_then(Json::as_str),
+                Some(reason),
+                "{tag}"
+            );
+            assert!(!overlay_path.exists(), "{tag}: overlay must not be created");
+            previous_overlay = Some(overlay_path);
+        }
+        if let Some(path) = previous_overlay {
+            assert!(!path.exists());
+        }
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn promote_accepts_per_frame_mode_and_frame_vin_evidence() {
+        let dir = tmp_dir("promote-frame");
+        let db_path = temp_verify_db("promote-frame");
+        let overlay_path = dir.join("frame_overlay.sqlite");
+        let session_path = dir.join("real_session.jsonl");
+        let frames = [
+            ("tx", "0x7E0", "03 22 F1 90"),
+            ("rx", "0x7E8", "10 14 62 F1 90 56 46 31"),
+            ("rx", "0x7E8", "21 41 42 43 31 32 33 44 45"),
+            ("rx", "0x7E8", "22 34 35 36 37 38 39"),
+            ("tx", "0x7E0", "03 22 01 0C"),
+            ("rx", "0x7E8", "05 62 01 0C 0B B8"),
+            ("tx", "0x7E0", "03 19 02 FF"),
+            ("rx", "0x7E8", "07 59 02 FB 01 00 00 24"),
+        ];
+        write_session_lines(&session_path, None, &frames, Some("real"));
+        let report = promote_session_file(&session_path, Some(&db_path), &overlay_path)
+            .expect("promote per-frame real session");
+        assert!(report.promoted, "{report:?}");
+        assert_eq!(report.vin.as_deref(), Some(REAL_VIN));
+        assert_eq!(report.iface, None);
+        assert_eq!(report.records_promoted, 3);
+        assert_eq!(report.did_records, 2);
+        assert_eq!(report.dtc_records, 1);
+        assert!(overlay_path.is_file());
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn logging_transport_new_real_writes_real_session_header() {
+        let dir = tmp_dir("real-header");
+        let brand = by_id("renault").unwrap();
+        let logged =
+            LoggingTransport::new_real(MockTransport::new(brand), &dir, None, "can0").unwrap();
+        let paths = logged.paths();
+        let jsonl = fs::read_to_string(&paths.jsonl).unwrap();
+        let first = crate::json::parse(jsonl.lines().next().unwrap()).unwrap();
+        assert_eq!(first.get("event").and_then(Json::as_str), Some("session"));
+        assert_eq!(first.get("mode").and_then(Json::as_str), Some("real"));
+        assert_eq!(first.get("iface").and_then(Json::as_str), Some("can0"));
+        assert!(first.get("os").and_then(Json::as_str).is_some());
+        assert_eq!(first.get("vehicle_verified"), Some(&Json::Bool(false)));
+        let (_, total, malformed, events) = read_session_frames(&paths.jsonl, None).unwrap();
+        assert_eq!(total, 0);
+        assert_eq!(malformed, 0);
+        assert_eq!(events, 1);
+        let _ = fs::remove_dir_all(&dir);
     }
 
 }

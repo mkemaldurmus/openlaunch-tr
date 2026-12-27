@@ -369,7 +369,14 @@ def index_dataset_incremental(
 
 def validate_file_ledger(db_path: Path = DB_PATH, data_root: Path = DATA) -> dict:
     """Disk-vs-file_ledger reconciliation report (WP22-B file-level gate)."""
-    disk_files = builder.iter_structured_data_files(data_root, refresh=True)
+    # `verified_overlay.sqlite` (+ -wal/-shm/-journal) is runtime real-vehicle
+    # verification state, not a dataset input; never treat it as unaccounted
+    # and never delete/rebuild it here.
+    disk_files = [
+        (rel, full)
+        for rel, full in builder.iter_structured_data_files(data_root, refresh=True)
+        if not builder.is_runtime_overlay_filename(rel)
+    ]
     total_files = len(disk_files)
     rows = read_file_ledger(db_path)
     file_problems: list[str] = []

@@ -221,7 +221,7 @@ flags:\n\
   data-status                                        WP18-B dataset_ledger reconciliation + 2 ms stale-data freshness check\n\
   data-sync [--strict]                               run python3 tools/sync_data.py to rebuild unified SQLite + dataset_ledger\n\
   byo-import <file|dir> [--db <path>] [--selftest]   index local user-supplied .odx/.pdx/.cbf/.ddb/.lbl into unified SQLite (vehicle_verified:false)\n\
-  verify-session <session.jsonl>                     read-only ISO-TP/UDS evidence replay + unified SQLite DID/DTC lookup\n\
+  verify-session <session.jsonl> [--promote] [--overlay-db <path>]  read-only ISO-TP/UDS replay + DID/DTC lookup; --promote persists proven real-vehicle 0x62/0x59/0x58 evidence into verified_overlay.sqlite\n\
   ports                                              list detected serial/USB diagnostic ports with VID/PID\n\
   doctor [brand]                                     probe adapter class + SGW/SFD gate + Turkish cable guide\n\
   rollback <backup.json>                             restore old DID value from backup (sim or --allow-write; RealReadOnly/RealClearDtc blocked)\n\
@@ -245,6 +245,8 @@ flags:\n\
   --timeout-ms <n>       flight-record wall-clock timeout in ms (default 60000; 0 disables)\n\
   --backup-dir <dir>     read-before-write JSON backup dir for write-did/rollback (default backups)\n\
   --unified-db <path>    override the unified SQLite DB path (default data/openlaunch_unified.sqlite)\n\
+  --promote              verify-session: promote real-vehicle positive 0x62/0x59/0x58 evidence into the verified overlay\n\
+  --overlay-db <path>    verify-session --promote: override verified overlay SQLite path (default $OPENLAUNCH_VERIFIED_OVERLAY or sibling verified_overlay.sqlite next to --unified-db)\n\
   --version, -V          print the CLI version and exit 0";
 
 #[derive(Clone)]
@@ -299,6 +301,8 @@ struct Parsed {
     keepalive: bool,
     tp20: bool,
     from_db: bool,
+    promote: bool,
+    overlay_db: Option<String>,
     args: Vec<String>,
 }
 
@@ -453,6 +457,8 @@ where
     let mut keepalive = false;
     let mut tp20 = false;
     let mut from_db = false;
+    let mut promote = false;
+    let mut overlay_db: Option<String> = None;
     let mut args = Vec::new();
     let mut it = raw_args.into_iter().peekable();
     while let Some(a) = it.next() {
@@ -550,6 +556,16 @@ where
             }
             "--tp20" => tp20 = true,
             "--from-db" => from_db = true,
+            "--promote" => promote = true,
+            "--overlay-db" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --overlay-db".into()))?;
+                if v.trim().is_empty() {
+                    return Err(Error::Protocol("missing value for --overlay-db".into()));
+                }
+                overlay_db = Some(v);
+            }
             "--keepalive" => keepalive = true,
             "--fd" => fd = true,
             "--iso9141" => iso9141 = true,
@@ -780,7 +796,7 @@ where
     } else {
         SafetyMode::Simulation
     };
-    Ok(Parsed { mode, elm, can, slcan, slcan_bitrate, doip, enet, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, trigger_dtc, trigger_gt, pre_samples, post_samples, max_samples, timeout_ms, watch_pending, backup_dir, unified_db, session_dir, no_session_log, web_token: None, report_dir: "reports".to_string(), request_id, response_id, ecu_tx, ecu_rx, ecu_name, ecu_index_flag, kline, keepalive, tp20, from_db, args })
+    Ok(Parsed { mode, elm, can, slcan, slcan_bitrate, doip, enet, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, trigger_dtc, trigger_gt, pre_samples, post_samples, max_samples, timeout_ms, watch_pending, backup_dir, unified_db, session_dir, no_session_log, web_token: None, report_dir: "reports".to_string(), request_id, response_id, ecu_tx, ecu_rx, ecu_name, ecu_index_flag, kline, keepalive, tp20, from_db, promote, overlay_db, args })
 }
 
 /// Brand simulator bridged onto foreign CAN request/response ids.
@@ -1523,7 +1539,7 @@ fn wrap_session_log(parsed: &Parsed, transport: CliTransport) -> Result<CliTrans
     if !parsed.mode.is_real() || parsed.no_session_log {
         return Ok(transport);
     }
-    let logged = LoggingTransport::new(
+    let logged = LoggingTransport::new_real(
         transport,
         &parsed.session_dir,
         None,
@@ -3288,6 +3304,36 @@ fn verify_session_command(parsed: &Parsed, args: &[String]) -> Result<String> {
         return Err(Error::Io(format!("session log not found: {path}")));
     }
     let db_path = unified_db_path(parsed);
+    if parsed.promote {
+        let overlay_path = match parsed.overlay_db.as_deref() {
+            Some(raw) => PathBuf::from(raw),
+            None => openlaunch_core::unified_db::verified_overlay_write_path(db_path.as_deref()),
+        };
+        let report = openlaunch_core::session_log::promote_session_file(
+            session_path,
+            db_path.as_deref(),
+            &overlay_path,
+        )?;
+        if !report.promoted {
+            let reason = report
+                .reason
+                .clone()
+                .unwrap_or_else(|| "session rejected for promotion".into());
+            return Err(Error::Blocked(format!(
+                "verify-session --promote rejected: {reason} (overlay not written)"
+            )));
+        }
+        let mut value = report.to_json();
+        if let Json::Object(entries) = &mut value {
+            if !entries.iter().any(|(key, _)| key == "mode") {
+                entries.insert(
+                    0,
+                    ("mode".into(), Json::String(parsed.mode.as_str().into())),
+                );
+            }
+        }
+        return Ok(json::stringify(&value));
+    }
     let report =
         openlaunch_core::session_log::verify_session_file(session_path, db_path.as_deref())?;
     let mut fields: Vec<(String, Json)> = vec![
@@ -16184,6 +16230,8 @@ mod tests {
             keepalive: false,
             tp20: false,
             from_db: false,
+            promote: false,
+            overlay_db: None,
             args: Vec::new(),
         }
     }
@@ -24354,6 +24402,143 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
         assert!(!dir.exists(), "blocked MCP flight-record must not write");
     }
 
+    #[test]
+    fn verify_session_promote_cli_writes_overlay_and_blocks_simulator() {
+        let dir = unique_tmp_dir("verify-session-promote-cli");
+        std::fs::create_dir_all(&dir).unwrap();
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../openlaunch-core/tests/fixtures/unified_mini.sqlite");
+        let db_path = dir.join("unified_mini.sqlite");
+        std::fs::copy(&fixture, &db_path).expect("copy unified_mini.sqlite fixture");
+        let overlay_path = dir.join("verified_overlay.sqlite");
+        let session_path = dir.join("2026-12-27_VF1ABC123DE456789.jsonl");
+        let lines = [
+            r#"{"ts_ms":1,"ts":"1.000001","event":"session","mode":"real","iface":"can0","os":"linux","vin":"VF1ABC123DE456789","vehicle_verified":false}"#,
+            r#"{"ts_ms":100,"ts":"1.000100","dir":"tx","id":"0x7E0","extended":false,"dlc":4,"data":"03 22 01 0C","vehicle_verified":false}"#,
+            r#"{"ts_ms":110,"ts":"1.000110","dir":"rx","id":"0x7E8","extended":false,"dlc":6,"data":"05 62 01 0C 0B B8","vehicle_verified":false}"#,
+            r#"{"ts_ms":200,"ts":"1.000200","dir":"tx","id":"0x7E0","extended":false,"dlc":4,"data":"03 19 02 FF","vehicle_verified":false}"#,
+            r#"{"ts_ms":210,"ts":"1.000210","dir":"rx","id":"0x7E8","extended":false,"dlc":8,"data":"07 59 02 FB 01 00 00 24","vehicle_verified":false}"#,
+        ];
+        std::fs::write(&session_path, format!("{}\n", lines.join("\n"))).unwrap();
+        let db_before = std::fs::read(&db_path).unwrap();
+        let session_before = std::fs::read(&session_path).unwrap();
+
+        let mut parsed = test_parsed(SafetyMode::RealReadOnly);
+        parsed.unified_db = Some(db_path.to_string_lossy().into_owned());
+        parsed.promote = true;
+        parsed.overlay_db = Some(overlay_path.to_string_lossy().into_owned());
+        parsed.args = vec![
+            "verify-session".into(),
+            session_path.to_string_lossy().into_owned(),
+        ];
+        let out = run(&parsed).expect("verify-session --promote");
+        let value = json::parse(&out).expect("promote JSON");
+        assert_eq!(
+            value.get("command").and_then(Json::as_str),
+            Some("verify-session")
+        );
+        assert_eq!(value.get("mode").and_then(Json::as_str), Some("real"));
+        assert_eq!(value.get("promoted"), Some(&Json::Bool(true)));
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(true)));
+        assert_eq!(
+            value.get("overlay_path").and_then(Json::as_str),
+            Some(overlay_path.to_string_lossy().as_ref())
+        );
+        assert_eq!(value.get("records_promoted").and_then(Json::as_f64), Some(2.0));
+        assert_eq!(value.get("did_records").and_then(Json::as_f64), Some(1.0));
+        assert_eq!(value.get("dtc_records").and_then(Json::as_f64), Some(1.0));
+        assert_eq!(
+            value.get("vin").and_then(Json::as_str),
+            Some("VF1ABC123DE456789")
+        );
+        let sha = value
+            .get("session_sha256")
+            .and_then(Json::as_str)
+            .expect("session sha");
+        assert_eq!(sha.len(), 64);
+        assert!(value
+            .get("verified_at")
+            .and_then(Json::as_str)
+            .is_some_and(|at| at.ends_with('Z') && at.contains('T')));
+        assert_eq!(
+            value
+                .get("counts")
+                .and_then(|counts| counts.get("positive_dids"))
+                .and_then(Json::as_f64),
+            Some(1.0)
+        );
+        assert_eq!(
+            value
+                .get("counts")
+                .and_then(|counts| counts.get("positive_dtcs"))
+                .and_then(Json::as_f64),
+            Some(1.0)
+        );
+        assert!(overlay_path.is_file());
+
+        // The overlay is attached read-only on the next UnifiedDb open.
+        let db = UnifiedDb::open_read_only(&db_path).expect("open db with overlay");
+        assert!(db.verified_overlay_attached());
+        assert_eq!(db.verified_records_count().unwrap(), 2);
+        let dids = db
+            .live_dids_for_brand("renault", "010C", 25)
+            .expect("010C");
+        assert!(dids[0].vehicle_verified);
+        assert_eq!(
+            dids[0].to_json().get("vin").and_then(Json::as_str),
+            Some("VF1ABC123DE456789")
+        );
+        let dtcs = db.lookup_dtc("P0100", None).expect("P0100");
+        assert!(dtcs[0].vehicle_verified);
+        drop(db);
+        assert_eq!(std::fs::read(&db_path).unwrap(), db_before);
+        assert_eq!(std::fs::read(&session_path).unwrap(), session_before);
+
+        // Simulator mode is rejected with Error::Blocked and creates no overlay.
+        let sim_session = dir.join("sim_session.jsonl");
+        std::fs::write(
+            &sim_session,
+            format!(
+                "{}\n",
+                lines
+                    .iter()
+                    .map(|line| line.replace("\"mode\":\"real\"", "\"mode\":\"sim\""))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ),
+        )
+        .unwrap();
+        let rejected_overlay = dir.join("rejected_overlay.sqlite");
+        parsed.overlay_db = Some(rejected_overlay.to_string_lossy().into_owned());
+        parsed.args = vec![
+            "verify-session".into(),
+            sim_session.to_string_lossy().into_owned(),
+        ];
+        let err = run(&parsed).unwrap_err();
+        assert!(matches!(err, Error::Blocked(_)), "{err:?}");
+        assert!(err.to_string().contains("simulator"), "{err}");
+        assert!(!rejected_overlay.exists());
+
+        // CLI flags parse into Parsed without disturbing positional args.
+        let session_arg = session_path.to_string_lossy().into_owned();
+        let overlay_arg = overlay_path.to_string_lossy().into_owned();
+        let flags = parse_cli(&[
+            "verify-session",
+            &session_arg,
+            "--promote",
+            "--overlay-db",
+            &overlay_arg,
+        ])
+        .unwrap();
+        assert!(flags.promote);
+        assert_eq!(flags.overlay_db.as_deref(), Some(overlay_arg.as_str()));
+        assert_eq!(
+            flags.args,
+            vec!["verify-session".to_string(), session_arg]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn mini_unified_fixture() -> String {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../openlaunch-core/tests/fixtures/unified_mini.sqlite")
@@ -25065,6 +25250,7 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
             license: "unspecified".into(),
             confidence: "imported_unverified".into(),
             vehicle_verified: false,
+            verification: None,
         };
         let kwp_request = build_live_db_request("61", &kwp_row).expect("kwp request");
         assert_eq!(kwp_request.protocol, "KWP");

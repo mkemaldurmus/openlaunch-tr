@@ -4662,6 +4662,7 @@ mod tests {
             license: "CC0-1.0".into(),
             confidence: "imported_unverified".into(),
             vehicle_verified: false,
+            verification: None,
         }
     }
 
