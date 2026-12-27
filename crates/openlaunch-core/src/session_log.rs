@@ -670,6 +670,1153 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m as u32, d as u32)
 }
 
+
+// ---------------------------------------------------------------------------
+// Read-only session verification / ISO-TP evidence analyzer (`verify-session`)
+// ---------------------------------------------------------------------------
+
+/// One row matched in the unified SQLite index (read-only).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DbMatch {
+    pub table: String,
+    pub identifier: String,
+    pub kind: Option<String>,
+    pub name: Option<String>,
+    pub brand: Option<String>,
+    pub source: Option<String>,
+}
+
+impl DbMatch {
+    fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("table".into(), Json::String(self.table.clone())),
+            ("identifier".into(), Json::String(self.identifier.clone())),
+            ("kind".into(), opt_json(&self.kind)),
+            ("name".into(), opt_json(&self.name)),
+            ("brand".into(), opt_json(&self.brand)),
+            ("source".into(), opt_json(&self.source)),
+        ])
+    }
+}
+
+/// Read-only unified-DB lookup summary attached to a DID / DTC / NRC event.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct DbLookup {
+    pub known: bool,
+    pub rows: usize,
+    pub name: Option<String>,
+    pub source: Option<String>,
+    pub matches: Vec<DbMatch>,
+}
+
+impl DbLookup {
+    fn from_matches(matches: Vec<DbMatch>) -> Self {
+        let rows = matches.len();
+        let name = matches
+            .first()
+            .and_then(|m| m.name.clone().or_else(|| Some(m.identifier.clone())));
+        let source = matches.first().and_then(|m| m.source.clone());
+        DbLookup {
+            known: rows > 0,
+            rows,
+            name,
+            source,
+            matches,
+        }
+    }
+
+    fn matches_json(&self) -> Json {
+        Json::Array(self.matches.iter().map(DbMatch::to_json).collect())
+    }
+}
+
+/// Positive `0x62` DID response extracted from an ISO-TP reassembled payload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PositiveDid {
+    /// 4-hex uppercase DID (e.g. `F190`).
+    pub id: String,
+    /// Response data bytes after SID + DID, contiguous uppercase hex.
+    pub data_hex: String,
+    pub request_id: Option<String>,
+    pub response_id: String,
+    pub matched_request: bool,
+    pub db: DbLookup,
+}
+
+impl PositiveDid {
+    fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("id".into(), Json::String(self.id.clone())),
+            ("data_hex".into(), Json::String(self.data_hex.clone())),
+            ("request_id".into(), opt_json(&self.request_id)),
+            ("response_id".into(), Json::String(self.response_id.clone())),
+            ("matched_request".into(), Json::Bool(self.matched_request)),
+            ("sqlite_known".into(), Json::Bool(self.db.known)),
+            ("sqlite_rows".into(), Json::Number(self.db.rows as f64)),
+            ("sqlite_name".into(), opt_json(&self.db.name)),
+            ("sqlite_source".into(), opt_json(&self.db.source)),
+            ("sqlite_matches".into(), self.db.matches_json()),
+        ])
+    }
+}
+
+/// Positive `0x59` (UDS) / `0x58` (KWP) DTC response record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PositiveDtc {
+    /// 5-character SAE/J2012 base code (e.g. `P0301`).
+    pub code: String,
+    pub base_code: String,
+    /// UDS 7-character code (`base_code` + failure type byte hex); equals
+    /// `base_code` for 2-byte KWP records.
+    pub full_code: String,
+    pub failure_type: Option<u8>,
+    pub status: u8,
+    pub response_id: String,
+    pub matched_request: bool,
+    pub db: DbLookup,
+}
+
+impl PositiveDtc {
+    fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("code".into(), Json::String(self.code.clone())),
+            ("base_code".into(), Json::String(self.base_code.clone())),
+            ("full_code".into(), Json::String(self.full_code.clone())),
+            (
+                "failure_type".into(),
+                match self.failure_type {
+                    Some(ft) => Json::String(format!("0x{ft:02X}")),
+                    None => Json::Null,
+                },
+            ),
+            ("status".into(), Json::String(format!("0x{:02X}", self.status))),
+            ("status_byte".into(), Json::Number(self.status as f64)),
+            ("response_id".into(), Json::String(self.response_id.clone())),
+            ("matched_request".into(), Json::Bool(self.matched_request)),
+            ("sqlite_known".into(), Json::Bool(self.db.known)),
+            ("sqlite_rows".into(), Json::Number(self.db.rows as f64)),
+            ("sqlite_title".into(), opt_json(&self.db.name)),
+            ("sqlite_name".into(), opt_json(&self.db.name)),
+            ("sqlite_source".into(), opt_json(&self.db.source)),
+            ("sqlite_matches".into(), self.db.matches_json()),
+        ])
+    }
+}
+
+/// Negative response `0x7F` event (service + NRC) with optional DID context.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NrcEvent {
+    pub service: u8,
+    pub code: u8,
+    pub did: Option<String>,
+    pub request_id: Option<String>,
+    pub response_id: String,
+    pub matched_request: bool,
+    pub db: Option<DbLookup>,
+}
+
+impl NrcEvent {
+    fn to_json(&self) -> Json {
+        let db = self.db.as_ref();
+        let did_known = db.map(|d| d.known).unwrap_or(false);
+        let did_rows = db.map(|d| d.rows).unwrap_or(0);
+        Json::Object(vec![
+            ("service".into(), Json::String(format!("0x{:02X}", self.service))),
+            ("service_byte".into(), Json::Number(self.service as f64)),
+            ("code".into(), Json::String(format!("0x{:02X}", self.code))),
+            ("nrc".into(), Json::String(format!("0x{:02X}", self.code))),
+            ("nrc_byte".into(), Json::Number(self.code as f64)),
+            (
+                "nrc_name".into(),
+                nrc_name(self.code)
+                    .map(|n| Json::String(n.to_string()))
+                    .unwrap_or(Json::Null),
+            ),
+            ("did".into(), opt_json(&self.did)),
+            ("request_id".into(), opt_json(&self.request_id)),
+            ("response_id".into(), Json::String(self.response_id.clone())),
+            ("matched_request".into(), Json::Bool(self.matched_request)),
+            ("sqlite_known".into(), Json::Bool(did_known)),
+            ("sqlite_rows".into(), Json::Number(did_rows as f64)),
+            ("sqlite_name".into(), opt_json(&db.and_then(|d| d.name.clone()))),
+            ("sqlite_source".into(), opt_json(&db.and_then(|d| d.source.clone()))),
+            ("did_sqlite_known".into(), Json::Bool(did_known)),
+            ("did_sqlite_rows".into(), Json::Number(did_rows as f64)),
+            (
+                "did_sqlite_name".into(),
+                opt_json(&db.and_then(|d| d.name.clone())),
+            ),
+            (
+                "did_sqlite_source".into(),
+                opt_json(&db.and_then(|d| d.source.clone())),
+            ),
+            (
+                "sqlite_matches".into(),
+                db.map(DbLookup::matches_json).unwrap_or_else(|| Json::Array(Vec::new())),
+            ),
+        ])
+    }
+}
+
+/// Response that could not be associated with a pending request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnmatchedResponse {
+    pub id: String,
+    pub direction: String,
+    pub service: u8,
+    pub payload_hex: String,
+    pub reason: String,
+}
+
+impl UnmatchedResponse {
+    fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("id".into(), Json::String(self.id.clone())),
+            ("direction".into(), Json::String(self.direction.clone())),
+            ("service".into(), Json::String(format!("0x{:02X}", self.service))),
+            ("payload_hex".into(), Json::String(self.payload_hex.clone())),
+            ("reason".into(), Json::String(self.reason.clone())),
+        ])
+    }
+}
+
+/// Unclassified / malformed payload evidence record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownPayload {
+    pub id: String,
+    pub direction: String,
+    pub data_hex: String,
+    pub reason: String,
+}
+
+impl UnknownPayload {
+    fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("id".into(), Json::String(self.id.clone())),
+            ("direction".into(), Json::String(self.direction.clone())),
+            ("data_hex".into(), Json::String(self.data_hex.clone())),
+            ("reason".into(), Json::String(self.reason.clone())),
+        ])
+    }
+}
+
+/// Read-only result of analyzing a recorded session `.jsonl` log.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct SessionVerification {
+    pub path: Option<String>,
+    pub frames: usize,
+    pub tx_frames: usize,
+    pub rx_frames: usize,
+    pub malformed_lines: usize,
+    pub event_lines: usize,
+    pub malformed_frames: usize,
+    pub malformed_payloads: usize,
+    pub unknown_payloads: usize,
+    pub incomplete_iso_tp: usize,
+    pub did_requests: usize,
+    pub dtc_requests: usize,
+    pub harmless_requests: usize,
+    pub other_requests: usize,
+    pub positive_dids: Vec<PositiveDid>,
+    pub positive_dtcs: Vec<PositiveDtc>,
+    pub nrc: Vec<NrcEvent>,
+    pub unmatched: Vec<UnmatchedResponse>,
+    pub unknown: Vec<UnknownPayload>,
+    pub sqlite_path: Option<String>,
+    pub sqlite_available: bool,
+    pub sqlite_error: Option<String>,
+}
+
+
+impl SessionVerification {
+    /// Compact report JSON (CLI adds `command`, `mode`, `path`).
+    pub fn to_json(&self) -> Json {
+        let malformed_total = self.malformed_lines
+            + self.malformed_frames
+            + self.malformed_payloads;
+        Json::Object(vec![
+            ("path".into(), opt_json(&self.path)),
+            ("read_only".into(), Json::Bool(true)),
+            ("vehicle_verified".into(), Json::Bool(false)),
+            (
+                "counts".into(),
+                Json::Object(vec![
+                    ("frames".into(), Json::Number(self.frames as f64)),
+                    ("tx".into(), Json::Number(self.tx_frames as f64)),
+                    ("rx".into(), Json::Number(self.rx_frames as f64)),
+                    ("malformed".into(), Json::Number(malformed_total as f64)),
+                    (
+                        "malformed_lines".into(),
+                        Json::Number(self.malformed_lines as f64),
+                    ),
+                    (
+                        "malformed_frames".into(),
+                        Json::Number(self.malformed_frames as f64),
+                    ),
+                    (
+                        "malformed_payloads".into(),
+                        Json::Number(self.malformed_payloads as f64),
+                    ),
+                    ("events".into(), Json::Number(self.event_lines as f64)),
+                    ("did_requests".into(), Json::Number(self.did_requests as f64)),
+                    ("dtc_requests".into(), Json::Number(self.dtc_requests as f64)),
+                    (
+                        "harmless_requests".into(),
+                        Json::Number(self.harmless_requests as f64),
+                    ),
+                    (
+                        "other_requests".into(),
+                        Json::Number(self.other_requests as f64),
+                    ),
+                    (
+                        "positive_dids".into(),
+                        Json::Number(self.positive_dids.len() as f64),
+                    ),
+                    (
+                        "positive_dtcs".into(),
+                        Json::Number(self.positive_dtcs.len() as f64),
+                    ),
+                    ("nrc".into(), Json::Number(self.nrc.len() as f64)),
+                    ("unmatched".into(), Json::Number(self.unmatched.len() as f64)),
+                    ("unknown".into(), Json::Number(self.unknown.len() as f64)),
+                    (
+                        "incomplete_iso_tp".into(),
+                        Json::Number(self.incomplete_iso_tp as f64),
+                    ),
+                ]),
+            ),
+            (
+                "malformed".into(),
+                Json::Object(vec![
+                    ("lines".into(), Json::Number(self.malformed_lines as f64)),
+                    ("frames".into(), Json::Number(self.malformed_frames as f64)),
+                    (
+                        "payloads".into(),
+                        Json::Number(self.malformed_payloads as f64),
+                    ),
+                    ("total".into(), Json::Number(malformed_total as f64)),
+                ]),
+            ),
+            (
+                "sqlite".into(),
+                Json::Object(vec![
+                    ("path".into(), opt_json(&self.sqlite_path)),
+                    ("available".into(), Json::Bool(self.sqlite_available)),
+                    ("read_only".into(), Json::Bool(true)),
+                    ("error".into(), opt_json(&self.sqlite_error)),
+                ]),
+            ),
+            (
+                "positive_dids".into(),
+                Json::Array(self.positive_dids.iter().map(PositiveDid::to_json).collect()),
+            ),
+            (
+                "positive_dtcs".into(),
+                Json::Array(self.positive_dtcs.iter().map(PositiveDtc::to_json).collect()),
+            ),
+            (
+                "nrc".into(),
+                Json::Array(self.nrc.iter().map(NrcEvent::to_json).collect()),
+            ),
+            (
+                "unmatched".into(),
+                Json::Array(self.unmatched.iter().map(UnmatchedResponse::to_json).collect()),
+            ),
+            (
+                "unknown".into(),
+                Json::Array(self.unknown.iter().map(UnknownPayload::to_json).collect()),
+            ),
+        ])
+    }
+}
+
+fn opt_json(value: &Option<String>) -> Json {
+    value
+        .as_ref()
+        .map(|s| Json::String(s.clone()))
+        .unwrap_or(Json::Null)
+}
+
+fn hex_compact(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push_str(&format!("{b:02X}"));
+    }
+    out
+}
+
+fn parse_hex_payload(raw: &str) -> Option<Vec<u8>> {
+    let mut cleaned = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_whitespace() || ch == ':' || ch == '-' || ch == '_' {
+            continue;
+        }
+        if !ch.is_ascii_hexdigit() {
+            return None;
+        }
+        cleaned.push(ch);
+    }
+    if cleaned.is_empty() || !cleaned.len().is_multiple_of(2) {
+        return None;
+    }
+    let bytes = cleaned.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for i in (0..bytes.len()).step_by(2) {
+        let pair = std::str::from_utf8(&bytes[i..i + 2]).ok()?;
+        out.push(u8::from_str_radix(pair, 16).ok()?);
+    }
+    Some(out)
+}
+
+fn parse_can_id(raw: &str) -> Option<u32> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        return u32::from_str_radix(hex, 16).ok();
+    }
+    if s.chars().all(|c| c.is_ascii_hexdigit()) {
+        return u32::from_str_radix(s, 16).ok();
+    }
+    s.parse::<u32>().ok()
+}
+
+fn response_id_matches_request_id(request_id: u32, response_id: u32) -> bool {
+    if request_id == response_id {
+        return true;
+    }
+    if request_id == 0x7DF {
+        return (0x7E8..=0x7EF).contains(&response_id);
+    }
+    if request_id <= 0x7F7 {
+        return request_id.wrapping_add(8) == response_id;
+    }
+    if request_id & 0xFFFF_0000 == 0x18DA_0000 && response_id & 0xFFFF_0000 == 0x18DA_0000 {
+        let req_ta = (request_id >> 8) & 0xFF;
+        let req_sa = request_id & 0xFF;
+        let resp_ta = (response_id >> 8) & 0xFF;
+        let resp_sa = response_id & 0xFF;
+        return req_ta == resp_sa && req_sa == resp_ta;
+    }
+    false
+}
+
+fn decode_sae_dtc(a: u8, b: u8) -> String {
+    let prefix = match a >> 6 {
+        0 => 'P',
+        1 => 'C',
+        2 => 'B',
+        _ => 'U',
+    };
+    let d0 = (a >> 4) & 0x03;
+    let d1 = a & 0x0F;
+    let d2 = b >> 4;
+    let d3 = b & 0x0F;
+    format!("{prefix}{d0}{d1:X}{d2:X}{d3:X}")
+}
+
+fn nrc_name(code: u8) -> Option<&'static str> {
+    Some(match code {
+        0x11 => "serviceNotSupported",
+        0x12 => "subFunctionNotSupported",
+        0x13 => "incorrectMessageLengthOrInvalidFormat",
+        0x21 => "busyRepeatRequest",
+        0x22 => "conditionsNotCorrect",
+        0x24 => "requestSequenceError",
+        0x31 => "requestOutOfRange",
+        0x33 => "securityAccessDenied",
+        0x35 => "invalidKey",
+        0x36 => "exceedNumberOfAttempts",
+        0x37 => "requiredTimeDelayNotExpired",
+        0x70 => "uploadDownloadNotAccepted",
+        0x71 => "transferDataSuspended",
+        0x72 => "generalProgrammingFailure",
+        0x73 => "wrongBlockSequenceCounter",
+        0x78 => "requestCorrectlyReceivedResponsePending",
+        0x7E => "subFunctionNotSupportedInActiveSession",
+        0x7F => "serviceNotSupportedInActiveSession",
+        _ => return None,
+    })
+}
+
+fn is_other_request_service(service: u8) -> bool {
+    matches!(
+        service,
+        0x11 | 0x14 | 0x21 | 0x23 | 0x27 | 0x28 | 0x2E | 0x2F | 0x31 | 0x34 | 0x36 | 0x37 | 0x85
+            | 0x86
+            | 0x87
+    )
+}
+
+#[derive(Clone, Debug)]
+struct PendingRequest {
+    service: u8,
+    did: Option<String>,
+    req_id_num: u32,
+    req_id_label: String,
+}
+
+#[derive(Clone, Debug)]
+struct ReassemblyState {
+    expected: usize,
+    data: Vec<u8>,
+    next_seq: u8,
+}
+
+#[derive(Clone, Debug)]
+struct ParsedDtcRecord {
+    base_code: String,
+    full_code: String,
+    failure_type: Option<u8>,
+    status: u8,
+}
+
+struct Analyzer {
+    v: SessionVerification,
+    pending: Vec<PendingRequest>,
+    states: HashMap<(u32, bool), ReassemblyState>,
+}
+
+impl Analyzer {
+    fn new() -> Self {
+        Analyzer {
+            v: SessionVerification::default(),
+            pending: Vec::new(),
+            states: HashMap::new(),
+        }
+    }
+
+    fn push_unknown(&mut self, id: &str, direction: &str, data_hex: String, reason: &str) {
+        self.v.unknown_payloads += 1;
+        self.v.unknown.push(UnknownPayload {
+            id: id.to_string(),
+            direction: direction.to_string(),
+            data_hex,
+            reason: reason.to_string(),
+        });
+    }
+
+    fn push_pending(&mut self, service: u8, did: Option<String>, id: u32, id_label: &str) {
+        self.pending.push(PendingRequest {
+            service,
+            did,
+            req_id_num: id,
+            req_id_label: id_label.to_string(),
+        });
+    }
+
+    fn take_pending_service(&mut self, service: u8, resp_id: u32) -> Option<PendingRequest> {
+        if let Some(pos) = self.pending.iter().rposition(|p| {
+            p.service == service && response_id_matches_request_id(p.req_id_num, resp_id)
+        }) {
+            return Some(self.pending.remove(pos));
+        }
+        self.pending
+            .iter()
+            .rposition(|p| p.service == service)
+            .map(|pos| self.pending.remove(pos))
+    }
+
+    fn take_pending_did(&mut self, resp_id: u32, did: &str) -> Option<PendingRequest> {
+        if let Some(pos) = self.pending.iter().rposition(|p| {
+            p.service == 0x22
+                && p.did.as_deref() == Some(did)
+                && response_id_matches_request_id(p.req_id_num, resp_id)
+        }) {
+            return Some(self.pending.remove(pos));
+        }
+        if let Some(pos) = self.pending.iter().rposition(|p| {
+            p.service == 0x22 && response_id_matches_request_id(p.req_id_num, resp_id)
+        }) {
+            return Some(self.pending.remove(pos));
+        }
+        if let Some(pos) = self
+            .pending
+            .iter()
+            .rposition(|p| p.service == 0x22 && p.did.as_deref() == Some(did))
+        {
+            return Some(self.pending.remove(pos));
+        }
+        self.take_pending_service(0x22, resp_id)
+    }
+
+    fn push_frame(&mut self, frame: &SessionFrame) {
+        let is_tx = frame.dir == "tx";
+        if is_tx {
+            self.v.tx_frames += 1;
+        } else {
+            self.v.rx_frames += 1;
+        }
+        let Some(id_num) = parse_can_id(&frame.id) else {
+            self.v.malformed_frames += 1;
+            self.push_unknown(
+                &frame.id,
+                &frame.dir,
+                frame.data.clone(),
+                "invalid_can_id",
+            );
+            return;
+        };
+        let Some(bytes) = parse_hex_payload(&frame.data) else {
+            self.v.malformed_frames += 1;
+            self.push_unknown(&frame.id, &frame.dir, frame.data.clone(), "invalid_hex_data");
+            return;
+        };
+        if bytes.is_empty() {
+            self.v.malformed_frames += 1;
+            self.push_unknown(&frame.id, &frame.dir, String::new(), "empty_payload");
+            return;
+        }
+        let pci = bytes[0] >> 4;
+        match pci {
+            0x0 => {
+                let len = (bytes[0] & 0x0F) as usize;
+                if len == 0 || len + 1 > bytes.len() {
+                    self.v.malformed_frames += 1;
+                    self.push_unknown(
+                        &frame.id,
+                        &frame.dir,
+                        hex_compact(&bytes),
+                        "invalid_single_frame_length",
+                    );
+                    return;
+                }
+                let payload = bytes[1..1 + len].to_vec();
+                self.handle_payload(id_num, &frame.id, &frame.dir, &payload);
+            }
+            0x1 => {
+                if bytes.len() < 2 {
+                    self.v.malformed_frames += 1;
+                    self.push_unknown(
+                        &frame.id,
+                        &frame.dir,
+                        hex_compact(&bytes),
+                        "truncated_first_frame",
+                    );
+                    return;
+                }
+                let total = (((bytes[0] & 0x0F) as usize) << 8) | bytes[1] as usize;
+                if total == 0 {
+                    self.v.malformed_frames += 1;
+                    self.push_unknown(
+                        &frame.id,
+                        &frame.dir,
+                        hex_compact(&bytes),
+                        "zero_first_frame_length",
+                    );
+                    return;
+                }
+                let start = 2.min(bytes.len());
+                let mut data = bytes[start..].to_vec();
+                if data.len() >= total {
+                    data.truncate(total);
+                    self.handle_payload(id_num, &frame.id, &frame.dir, &data);
+                } else {
+                    self.states.insert(
+                        (id_num, is_tx),
+                        ReassemblyState {
+                            expected: total,
+                            data,
+                            next_seq: 1,
+                        },
+                    );
+                }
+            }
+            0x2 => {
+                let seq = bytes[0] & 0x0F;
+                let key = (id_num, is_tx);
+                let mut completed: Option<Vec<u8>> = None;
+                let mut failure: Option<&'static str> = None;
+                if let Some(state) = self.states.get_mut(&key) {
+                    if seq != state.next_seq {
+                        failure = Some("iso_tp_sequence_error");
+                        self.states.remove(&key);
+                    } else {
+                        state.data.extend_from_slice(&bytes[1..]);
+                        state.next_seq = (seq + 1) & 0x0F;
+                        if state.data.len() >= state.expected {
+                            let mut payload = std::mem::take(&mut state.data);
+                            payload.truncate(state.expected);
+                            self.states.remove(&key);
+                            completed = Some(payload);
+                        }
+                    }
+                } else {
+                    failure = Some("orphan_consecutive_frame");
+                }
+                if let Some(reason) = failure {
+                    self.v.malformed_frames += 1;
+                    self.push_unknown(&frame.id, &frame.dir, hex_compact(&bytes), reason);
+                } else if let Some(payload) = completed {
+                    self.handle_payload(id_num, &frame.id, &frame.dir, &payload);
+                }
+            }
+            0x3 => {
+                // Flow control frame: not an application payload.
+            }
+            _ => {
+                self.v.malformed_frames += 1;
+                self.push_unknown(
+                    &frame.id,
+                    &frame.dir,
+                    hex_compact(&bytes),
+                    "invalid_isotp_pci",
+                );
+            }
+        }
+    }
+
+    fn handle_payload(&mut self, id_num: u32, id_label: &str, direction: &str, payload: &[u8]) {
+        let Some(&sid) = payload.first() else {
+            return;
+        };
+        match sid {
+            0x22 => {
+                if payload.len() < 3 {
+                    self.v.malformed_payloads += 1;
+                    self.push_unknown(id_label, direction, hex_compact(payload), "truncated_0x22");
+                    return;
+                }
+                let did = format!("{:04X}", ((payload[1] as u16) << 8) | payload[2] as u16);
+                self.v.did_requests += 1;
+                self.push_pending(0x22, Some(did), id_num, id_label);
+            }
+            0x19 | 0x18 => {
+                self.v.dtc_requests += 1;
+                self.push_pending(sid, None, id_num, id_label);
+            }
+            0x10 | 0x3E => {
+                self.v.harmless_requests += 1;
+                self.push_pending(sid, None, id_num, id_label);
+            }
+            service if is_other_request_service(service) => {
+                self.v.other_requests += 1;
+                self.push_pending(service, None, id_num, id_label);
+            }
+            0x62 => self.handle_did_response(id_num, id_label, direction, payload),
+            0x59 => self.handle_dtc_response(id_num, id_label, direction, payload, false),
+            0x58 => self.handle_dtc_response(id_num, id_label, direction, payload, true),
+            0x7F => self.handle_nrc(id_num, id_label, direction, payload),
+            service if (0x40..=0x7E).contains(&service) => {
+                let expected = service - 0x40;
+                let matched = self.take_pending_service(expected, id_num);
+                if matched.is_none() {
+                    self.v.unmatched.push(UnmatchedResponse {
+                        id: id_label.to_string(),
+                        direction: direction.to_string(),
+                        service,
+                        payload_hex: hex_compact(payload),
+                        reason: format!("no_matching_0x{expected:02X}_request"),
+                    });
+                }
+            }
+            _ => {
+                self.push_unknown(
+                    id_label,
+                    direction,
+                    hex_compact(payload),
+                    "unrecognized_service",
+                );
+            }
+        }
+    }
+
+    fn handle_did_response(&mut self, id_num: u32, id_label: &str, direction: &str, payload: &[u8]) {
+        if payload.len() < 3 {
+            self.v.malformed_payloads += 1;
+            self.push_unknown(id_label, direction, hex_compact(payload), "truncated_0x62");
+            return;
+        }
+        let did = format!("{:04X}", ((payload[1] as u16) << 8) | payload[2] as u16);
+        let matched = self.take_pending_did(id_num, &did);
+        let request_id = matched.as_ref().map(|p| p.req_id_label.clone());
+        if matched.is_none() {
+            self.v.unmatched.push(UnmatchedResponse {
+                id: id_label.to_string(),
+                direction: direction.to_string(),
+                service: 0x62,
+                payload_hex: hex_compact(payload),
+                reason: "no_matching_0x22_request".to_string(),
+            });
+        }
+        self.v.positive_dids.push(PositiveDid {
+            id: did,
+            data_hex: hex_compact(&payload[3..]),
+            request_id,
+            response_id: id_label.to_string(),
+            matched_request: matched.is_some(),
+            db: DbLookup::default(),
+        });
+    }
+
+    fn handle_dtc_response(
+        &mut self,
+        id_num: u32,
+        id_label: &str,
+        direction: &str,
+        payload: &[u8],
+        kwp: bool,
+    ) {
+        let expected_service = if kwp { 0x18 } else { 0x19 };
+        let matched = self.take_pending_service(expected_service, id_num);
+        let parsed = if kwp {
+            parse_kwp_58(payload)
+        } else {
+            parse_uds_59(payload)
+        };
+        match parsed {
+            Ok(records) => {
+                if matched.is_none() {
+                    self.v.unmatched.push(UnmatchedResponse {
+                        id: id_label.to_string(),
+                        direction: direction.to_string(),
+                        service: payload[0],
+                        payload_hex: hex_compact(payload),
+                        reason: format!("no_matching_0x{expected_service:02X}_request"),
+                    });
+                }
+                for rec in records {
+                    self.v.positive_dtcs.push(PositiveDtc {
+                        code: rec.base_code.clone(),
+                        base_code: rec.base_code,
+                        full_code: rec.full_code,
+                        failure_type: rec.failure_type,
+                        status: rec.status,
+                        response_id: id_label.to_string(),
+                        matched_request: matched.is_some(),
+                        db: DbLookup::default(),
+                    });
+                }
+            }
+            Err(reason) => {
+                self.v.malformed_payloads += 1;
+                self.push_unknown(id_label, direction, hex_compact(payload), reason);
+                if matched.is_none() {
+                    self.v.unmatched.push(UnmatchedResponse {
+                        id: id_label.to_string(),
+                        direction: direction.to_string(),
+                        service: payload[0],
+                        payload_hex: hex_compact(payload),
+                        reason: format!("no_matching_0x{expected_service:02X}_request"),
+                    });
+                }
+            }
+        }
+    }
+
+    fn handle_nrc(&mut self, id_num: u32, id_label: &str, direction: &str, payload: &[u8]) {
+        if payload.len() < 3 {
+            self.v.malformed_payloads += 1;
+            self.push_unknown(id_label, direction, hex_compact(payload), "truncated_0x7F");
+            return;
+        }
+        let service = payload[1];
+        let code = payload[2];
+        let matched = self.take_pending_service(service, id_num);
+        let did = matched.as_ref().and_then(|p| p.did.clone());
+        let request_id = matched.as_ref().map(|p| p.req_id_label.clone());
+        if matched.is_none() {
+            self.v.unmatched.push(UnmatchedResponse {
+                id: id_label.to_string(),
+                direction: direction.to_string(),
+                service: 0x7F,
+                payload_hex: hex_compact(payload),
+                reason: format!("no_matching_0x{service:02X}_request"),
+            });
+        }
+        self.v.nrc.push(NrcEvent {
+            service,
+            code,
+            did,
+            request_id,
+            response_id: id_label.to_string(),
+            matched_request: matched.is_some(),
+            db: None,
+        });
+    }
+
+    fn finish(mut self, db_path: Option<&Path>) -> SessionVerification {
+        if !self.states.is_empty() {
+            let leftovers: Vec<(u32, bool, ReassemblyState)> = self
+                .states
+                .drain()
+                .map(|((id, is_tx), state)| (id, is_tx, state))
+                .collect();
+            for (id, is_tx, state) in leftovers {
+                self.v.incomplete_iso_tp += 1;
+                let label = format!("0x{id:X}");
+                self.push_unknown(
+                    &label,
+                    if is_tx { "tx" } else { "rx" },
+                    hex_compact(&state.data),
+                    "incomplete_isotp_message",
+                );
+            }
+        }
+        enrich_with_sqlite(&mut self.v, db_path);
+        self.v
+    }
+}
+
+fn parse_dtc_record(rec: &[u8], uds: bool) -> ParsedDtcRecord {
+    let base_code = decode_sae_dtc(rec[0], rec[1]);
+    let (failure_type, full_code) = if uds {
+        let ft = rec[2];
+        (Some(ft), format!("{base_code}{ft:02X}"))
+    } else {
+        (None, base_code.clone())
+    };
+    ParsedDtcRecord {
+        base_code,
+        full_code,
+        failure_type,
+        status: if uds { rec[3] } else { rec[2] },
+    }
+}
+
+fn parse_uds_59(payload: &[u8]) -> std::result::Result<Vec<ParsedDtcRecord>, &'static str> {
+    if payload.len() < 2 {
+        return Err("truncated_0x59");
+    }
+    let sub = payload[1];
+    if matches!(sub, 0x01 | 0x03) {
+        return Ok(Vec::new());
+    }
+    let body = &payload[2..];
+    if matches!(sub, 0x04 | 0x06 | 0x08) {
+        if payload.len() < 6 {
+            return Err("truncated_0x59_snapshot");
+        }
+        return Ok(vec![parse_dtc_record(&payload[2..6], true)]);
+    }
+    let records = if matches!(sub, 0x02 | 0x0A | 0x0B) {
+        if body.len() >= 4 && body.len().is_multiple_of(4) {
+            // Tolerate synthetic flows without the availability mask byte.
+            body
+        } else if body.is_empty() {
+            return Err("truncated_0x59");
+        } else if (body.len() - 1).is_multiple_of(4) {
+            &body[1..]
+        } else {
+            return Err("truncated_0x59_dtc_records");
+        }
+    } else if body.len().is_multiple_of(4) {
+        body
+    } else if !body.is_empty() && (body.len() - 1).is_multiple_of(4) {
+        &body[1..]
+    } else {
+        return Ok(Vec::new());
+    };
+    if !records.len().is_multiple_of(4) {
+        return Err("truncated_0x59_dtc_records");
+    }
+    Ok(records
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| parse_dtc_record(c, true))
+        .collect())
+}
+
+fn parse_kwp_58(payload: &[u8]) -> std::result::Result<Vec<ParsedDtcRecord>, &'static str> {
+    if payload.len() < 2 {
+        return Err("truncated_0x58");
+    }
+    let count = payload[1] as usize;
+    let records: &[u8] = if payload.len() == 2 + count * 3 {
+        &payload[2..]
+    } else if payload.len() >= 3 && (payload.len() - 1).is_multiple_of(3) && count > 0 {
+        // Tolerate synthetic KWP flows without an explicit count byte.
+        &payload[1..]
+    } else if payload.len() == 2 && count == 0 {
+        &[]
+    } else {
+        return Err("truncated_0x58_dtc_records");
+    };
+    if !records.len().is_multiple_of(3) {
+        return Err("truncated_0x58_dtc_records");
+    }
+    Ok(records
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|c| parse_dtc_record(c, false))
+        .collect())
+}
+
+fn build_lookup(matches: Vec<DbMatch>) -> DbLookup {
+    DbLookup::from_matches(matches)
+}
+
+fn lookup_did(conn: &rusqlite::Connection, did: &str) -> DbLookup {
+    let norm = did.trim().to_ascii_uppercase();
+    let pref = format!("0X{norm}");
+    let mut matches = Vec::new();
+    let full_sql = "SELECT kind, identifier, name, brand, source FROM dids_pids \
+                    WHERE UPPER(TRIM(identifier)) = ?1 OR UPPER(TRIM(identifier)) = ?2 \
+                    ORDER BY kind, brand, identifier LIMIT 100";
+    if let Ok(mut stmt) = conn.prepare(full_sql) {
+        if let Ok(rows) = stmt.query_map(rusqlite::params![norm, pref], |row| {
+            Ok(DbMatch {
+                table: "dids_pids".to_string(),
+                kind: row.get::<_, Option<String>>(0)?,
+                identifier: row.get::<_, String>(1)?,
+                name: row.get::<_, Option<String>>(2)?,
+                brand: row.get::<_, Option<String>>(3)?,
+                source: row.get::<_, Option<String>>(4)?,
+            })
+        }) {
+            for row in rows.flatten() {
+                matches.push(row);
+            }
+        }
+        return build_lookup(matches);
+    }
+    // Fallback for minimal test databases lacking optional columns.
+    let fallback_sql = "SELECT identifier, name, source FROM dids_pids \
+                        WHERE UPPER(TRIM(identifier)) = ?1 OR UPPER(TRIM(identifier)) = ?2 LIMIT 100";
+    if let Ok(mut stmt) = conn.prepare(fallback_sql) {
+        if let Ok(rows) = stmt.query_map(rusqlite::params![norm, pref], |row| {
+            Ok(DbMatch {
+                table: "dids_pids".to_string(),
+                identifier: row.get::<_, String>(0)?,
+                kind: None,
+                name: row.get::<_, Option<String>>(1)?,
+                brand: None,
+                source: row.get::<_, Option<String>>(2)?,
+            })
+        }) {
+            for row in rows.flatten() {
+                matches.push(row);
+            }
+        }
+    }
+    build_lookup(matches)
+}
+
+fn lookup_dtc(conn: &rusqlite::Connection, full_code: &str, base_code: &str) -> DbLookup {
+    let full = full_code.trim().to_ascii_uppercase();
+    let base = base_code.trim().to_ascii_uppercase();
+    let mut matches = Vec::new();
+    let full_sql = "SELECT code, brand, title, source FROM dtcs \
+                    WHERE UPPER(TRIM(code)) = ?1 OR UPPER(TRIM(code)) = ?2 \
+                    ORDER BY brand, code LIMIT 100";
+    if let Ok(mut stmt) = conn.prepare(full_sql) {
+        if let Ok(rows) = stmt.query_map(rusqlite::params![full, base], |row| {
+            Ok(DbMatch {
+                table: "dtcs".to_string(),
+                identifier: row.get::<_, String>(0)?,
+                kind: None,
+                name: row.get::<_, Option<String>>(2)?,
+                brand: row.get::<_, Option<String>>(1)?,
+                source: row.get::<_, Option<String>>(3)?,
+            })
+        }) {
+            for row in rows.flatten() {
+                matches.push(row);
+            }
+        }
+        return build_lookup(matches);
+    }
+    let fallback_sql = "SELECT code, title, source FROM dtcs \
+                        WHERE UPPER(TRIM(code)) = ?1 OR UPPER(TRIM(code)) = ?2 LIMIT 100";
+    if let Ok(mut stmt) = conn.prepare(fallback_sql) {
+        if let Ok(rows) = stmt.query_map(rusqlite::params![full, base], |row| {
+            Ok(DbMatch {
+                table: "dtcs".to_string(),
+                identifier: row.get::<_, String>(0)?,
+                kind: None,
+                name: row.get::<_, Option<String>>(1)?,
+                brand: None,
+                source: row.get::<_, Option<String>>(2)?,
+            })
+        }) {
+            for row in rows.flatten() {
+                matches.push(row);
+            }
+        }
+    }
+    build_lookup(matches)
+}
+
+fn open_sqlite_read_only(path: &Path) -> std::result::Result<rusqlite::Connection, String> {
+    if !path.is_file() {
+        return Err(format!("database not found: {}", path.display()));
+    }
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+        | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = rusqlite::Connection::open_with_flags(path, flags)
+        .map_err(|err| format!("open read-only {}: {err}", path.display()))?;
+    conn.query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| {
+        row.get::<_, i64>(0)
+    })
+    .map_err(|err| format!("validate {}: {err}", path.display()))?;
+    Ok(conn)
+}
+
+fn enrich_with_sqlite(v: &mut SessionVerification, db_path: Option<&Path>) {
+    let Some(path) = db_path else {
+        v.sqlite_path = None;
+        v.sqlite_available = false;
+        return;
+    };
+    v.sqlite_path = Some(path.to_string_lossy().into_owned());
+    let conn = match open_sqlite_read_only(path) {
+        Ok(conn) => conn,
+        Err(err) => {
+            v.sqlite_available = false;
+            v.sqlite_error = Some(err);
+            return;
+        }
+    };
+    v.sqlite_available = true;
+    v.sqlite_error = None;
+    for pd in &mut v.positive_dids {
+        pd.db = lookup_did(&conn, &pd.id);
+    }
+    for dt in &mut v.positive_dtcs {
+        dt.db = lookup_dtc(&conn, &dt.full_code, &dt.base_code);
+    }
+    for nrc in &mut v.nrc {
+        if let Some(did) = nrc.did.clone() {
+            nrc.db = Some(lookup_did(&conn, &did));
+        }
+    }
+}
+
+/// Analyze raw session frames (reassembling ISO-TP and optionally matching
+/// DIDs/DTCs against a read-only unified SQLite index).
+pub fn analyze_session_frames(
+    frames: &[SessionFrame],
+    db_path: Option<&Path>,
+) -> SessionVerification {
+    let mut analyzer = Analyzer::new();
+    for frame in frames {
+        analyzer.v.frames += 1;
+        analyzer.push_frame(frame);
+    }
+    analyzer.finish(db_path)
+}
+
+/// Read a session `.jsonl` file and produce a read-only verification report.
+/// Never writes to the session log or the unified SQLite database.
+pub fn verify_session_file(path: &Path, db_path: Option<&Path>) -> Result<SessionVerification> {
+    let (frames, total, malformed, events) = read_session_frames(path, None)?;
+    let mut analyzer = Analyzer::new();
+    for frame in &frames {
+        analyzer.v.frames += 1;
+        analyzer.push_frame(frame);
+    }
+    analyzer.v.malformed_lines = malformed;
+    analyzer.v.event_lines = events;
+    let mut report = analyzer.finish(db_path);
+    report.path = Some(path.to_string_lossy().into_owned());
+    report.frames = total;
+    Ok(report)
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1139,4 +2286,212 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&dir);
     }
+    fn frame(ts_ms: u64, dir: &str, id: &str, data: &str) -> SessionFrame {
+        SessionFrame {
+            ts_ms,
+            dir: dir.into(),
+            id: id.into(),
+            extended: id.trim_start_matches("0x").len() > 3,
+            data: data.into(),
+        }
+    }
+
+    fn temp_verify_db(tag: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "openlaunch-verify-session-{tag}-{}-{}.sqlite",
+            std::process::id(),
+            now_parts().2
+        ));
+        let _ = fs::remove_file(&path);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE dids_pids (
+                kind TEXT NOT NULL, identifier TEXT NOT NULL, name TEXT,
+                brand TEXT, source TEXT NOT NULL
+             );
+             CREATE TABLE dtcs (
+                code TEXT NOT NULL, brand TEXT, title TEXT, source TEXT NOT NULL
+             );
+             INSERT INTO dids_pids VALUES ('obd_pid','F190','Vehicle Identification Number','generic','fixture/dids.json');
+             INSERT INTO dids_pids VALUES ('obd_pid','010C','Engine speed','renault','fixture/dids.json');
+             INSERT INTO dtcs VALUES ('P0100','renault','Mass air flow sensor A','fixture/dtcs.json');
+             INSERT INTO dtcs VALUES ('P123456','generic','UDS DTC with failure type','fixture/uds_dtcs.json');",
+        )
+        .unwrap();
+        path
+    }
+
+    #[test]
+    fn analyzer_reassembles_isotp_single_multi_and_29bit_flows() {
+        let frames = vec![
+            // 11-bit single-frame request + multi-frame DID response (0x7E0/0x7E8).
+            frame(1, "tx", "0x7E0", "03 22 F1 90"),
+            frame(2, "rx", "0x7E8", "10 0B 62 F1 90 56 46 31"),
+            frame(3, "rx", "0x7E8", "21 32 33 34 35 36"),
+            // 29-bit ISO-TP normal fixed addressing pair.
+            frame(4, "tx", "0x18DA10F1", "03 22 12 34"),
+            frame(5, "rx", "0x18DAF110", "06 62 12 34 01 02 03"),
+            // Harmless TesterPresent request + positive response.
+            frame(6, "tx", "0x7E0", "02 3E 00"),
+            frame(7, "rx", "0x7E8", "02 7E 00"),
+        ];
+        let report = analyze_session_frames(&frames, None);
+        assert_eq!(report.frames, 7);
+        assert_eq!(report.tx_frames, 3);
+        assert_eq!(report.rx_frames, 4);
+        assert_eq!(report.malformed_frames, 0);
+        assert_eq!(report.did_requests, 2);
+        assert_eq!(report.positive_dids.len(), 2);
+        assert_eq!(report.positive_dids[0].id, "F190");
+        assert_eq!(report.positive_dids[0].data_hex, "5646313233343536");
+        assert_eq!(report.positive_dids[0].request_id.as_deref(), Some("0x7E0"));
+        assert_eq!(report.positive_dids[0].response_id, "0x7E8");
+        assert!(report.positive_dids[0].matched_request);
+        assert_eq!(report.positive_dids[1].id, "1234");
+        assert_eq!(report.positive_dids[1].data_hex, "010203");
+        assert_eq!(report.positive_dids[1].request_id.as_deref(), Some("0x18DA10F1"));
+        assert_eq!(report.positive_dids[1].response_id, "0x18DAF110");
+        assert_eq!(report.harmless_requests, 1);
+        assert!(report.unmatched.is_empty(), "{:?}", report.unmatched);
+        assert_eq!(report.nrc.len(), 0);
+        assert_eq!(report.positive_dtcs.len(), 0);
+    }
+
+    #[test]
+    fn analyzer_matches_positive_did_and_unknown_did_against_sqlite() {
+        let db_path = temp_verify_db("did");
+        let frames = vec![
+            frame(1, "tx", "0x7E0", "03 22 F1 90"),
+            frame(2, "rx", "0x7E8", "06 62 F1 90 41 42 43"),
+            frame(3, "tx", "0x7E0", "03 22 99 99"),
+            frame(4, "rx", "0x7E8", "05 62 99 99 01 02"),
+        ];
+        let report = verify_session_file_for_frames(&frames, Some(&db_path));
+        assert!(report.sqlite_available, "{:?}", report.sqlite_error);
+        assert_eq!(report.positive_dids.len(), 2);
+        let known = &report.positive_dids[0];
+        assert_eq!(known.id, "F190");
+        assert_eq!(known.data_hex, "414243");
+        assert!(known.db.known);
+        assert_eq!(known.db.rows, 1);
+        assert_eq!(known.db.name.as_deref(), Some("Vehicle Identification Number"));
+        assert_eq!(known.db.source.as_deref(), Some("fixture/dids.json"));
+        let unknown = &report.positive_dids[1];
+        assert_eq!(unknown.id, "9999");
+        assert!(!unknown.db.known);
+        assert_eq!(unknown.db.rows, 0);
+        let json_text = crate::json::stringify(&report.to_json());
+        assert!(json_text.contains("\"sqlite_known\":true"), "{json_text}");
+        assert!(json_text.contains("\"sqlite_known\":false"), "{json_text}");
+        assert!(json_text.contains("\"read_only\":true"), "{json_text}");
+        assert!(json_text.contains("\"vehicle_verified\":false"), "{json_text}");
+        let _ = fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn analyzer_parses_0x59_and_kwp_0x58_positive_dtcs_with_sqlite() {
+        let db_path = temp_verify_db("dtc");
+        let frames = vec![
+            // UDS 19 02 FF -> 59 02 FB + 4-byte record [01 00 00 24] = P0100 FT 00 status 0x24.
+            frame(1, "tx", "0x7E0", "03 19 02 FF"),
+            frame(2, "rx", "0x7E8", "07 59 02 FB 01 00 00 24"),
+            // UDS record matching the 7-char full code P123456.
+            frame(3, "tx", "0x7E0", "03 19 02 FF"),
+            frame(4, "rx", "0x7E8", "07 59 02 FB 12 34 56 20"),
+            // KWP 18 02 -> 58 01 [01 00][24] = 2-byte DTC P0100 status 0x24.
+            frame(5, "tx", "0x7E0", "02 18 02"),
+            frame(6, "rx", "0x7E8", "05 58 01 01 00 24"),
+        ];
+        let report = verify_session_file_for_frames(&frames, Some(&db_path));
+        assert_eq!(report.dtc_requests, 3);
+        assert_eq!(report.positive_dtcs.len(), 3);
+        let uds0 = &report.positive_dtcs[0];
+        assert_eq!(uds0.code, "P0100");
+        assert_eq!(uds0.full_code, "P010000");
+        assert_eq!(uds0.failure_type, Some(0x00));
+        assert_eq!(uds0.status, 0x24);
+        assert!(uds0.matched_request);
+        assert!(uds0.db.known);
+        assert_eq!(uds0.db.rows, 1);
+        assert_eq!(uds0.db.source.as_deref(), Some("fixture/dtcs.json"));
+        let uds1 = &report.positive_dtcs[1];
+        assert_eq!(uds1.code, "P1234");
+        assert_eq!(uds1.full_code, "P123456");
+        assert_eq!(uds1.failure_type, Some(0x56));
+        assert_eq!(uds1.status, 0x20);
+        assert!(uds1.db.known);
+        assert_eq!(uds1.db.rows, 1);
+        assert_eq!(uds1.db.source.as_deref(), Some("fixture/uds_dtcs.json"));
+        let kwp = &report.positive_dtcs[2];
+        assert_eq!(kwp.code, "P0100");
+        assert_eq!(kwp.full_code, "P0100");
+        assert_eq!(kwp.failure_type, None);
+        assert_eq!(kwp.status, 0x24);
+        assert!(kwp.db.known);
+        assert!(report.unmatched.is_empty(), "{:?}", report.unmatched);
+        let _ = fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn analyzer_reports_nrc_with_service_code_did_and_sqlite_context() {
+        let db_path = temp_verify_db("nrc");
+        let frames = vec![
+            frame(1, "tx", "0x7E0", "03 22 F1 90"),
+            frame(2, "rx", "0x7E8", "03 7F 22 31"),
+        ];
+        let report = verify_session_file_for_frames(&frames, Some(&db_path));
+        assert_eq!(report.did_requests, 1);
+        assert_eq!(report.nrc.len(), 1);
+        let nrc = &report.nrc[0];
+        assert_eq!(nrc.service, 0x22);
+        assert_eq!(nrc.code, 0x31);
+        assert_eq!(nrc.did.as_deref(), Some("F190"));
+        assert_eq!(nrc.request_id.as_deref(), Some("0x7E0"));
+        assert_eq!(nrc.response_id, "0x7E8");
+        assert!(nrc.matched_request);
+        let db = nrc.db.as_ref().expect("did sqlite context");
+        assert!(db.known);
+        assert_eq!(db.rows, 1);
+        assert_eq!(db.name.as_deref(), Some("Vehicle Identification Number"));
+        let json_text = crate::json::stringify(&report.to_json());
+        assert!(json_text.contains("\"nrc\":\"0x31\""), "{json_text}");
+        assert!(json_text.contains("\"nrc_name\":\"requestOutOfRange\""), "{json_text}");
+        assert!(json_text.contains("\"did_sqlite_known\":true"), "{json_text}");
+        let _ = fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn analyzer_handles_malformed_and_unknown_frames_without_failing() {
+        let frames = vec![
+            frame(1, "tx", "0x7E0", "07 22 F1 90"), // malformed hex? actually valid SF len7 truncated
+            frame(2, "tx", "0x7E0", "ZZ"),
+            frame(3, "tx", "not-a-can-id", "02 3E 00"),
+            frame(4, "rx", "0x7E8", "21 00"), // orphan consecutive frame
+            frame(5, "tx", "0x7E0", "10 0B 62 F1 90 56 46 31"),
+            frame(6, "rx", "0x7E8", "22 32 33 34 35 36"), // wrong sequence (expected 21)
+            frame(7, "rx", "0x7E8", "01 99"), // unknown service 0x99
+        ];
+        let report = analyze_session_frames(&frames, None);
+        assert_eq!(report.frames, 7);
+        assert!(report.malformed_frames >= 4, "{report:?}");
+        assert!(!report.unknown.is_empty());
+        assert!(report.positive_dids.is_empty());
+        assert!(report.positive_dtcs.is_empty());
+        let json_text = crate::json::stringify(&report.to_json());
+        assert!(json_text.contains("\"unknown\""), "{json_text}");
+        assert!(json_text.contains("\"malformed\""), "{json_text}");
+    }
+
+    fn verify_session_file_for_frames(
+        frames: &[SessionFrame],
+        db_path: Option<&Path>,
+    ) -> SessionVerification {
+        let mut analyzer = Analyzer::new();
+        for frame in frames {
+            analyzer.v.frames += 1;
+            analyzer.push_frame(frame);
+        }
+        analyzer.finish(db_path)
+    }
+
 }
