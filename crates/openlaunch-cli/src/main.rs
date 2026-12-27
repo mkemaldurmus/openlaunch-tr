@@ -16,8 +16,8 @@ use openlaunch_core::dtc::{
 use openlaunch_core::elm327::{CanBus, Elm327Stream, Elm327Transport};
 use openlaunch_core::functions::{self as functions, FunctionAction};
 use openlaunch_core::health::{
-    build_health_report_full_with_dtc_sources, build_topology_health_report, dtc_record_json,
-    render_html_report, render_topology_html_report,
+    build_health_report_full_with_dtc_sources, build_report_diff, build_topology_health_report,
+    dtc_record_json, render_diff_html_report, render_html_report, render_topology_html_report,
 };
 use openlaunch_core::imported_ids::{self, IdOverrides, ResolvedIds};
 use openlaunch_core::json::{self, Json};
@@ -79,6 +79,7 @@ commands:\n\
   seedkeys                                           list SecurityAccess seed-key algorithms (UnlockECU ports)\n\
   seedkey <algo> <seed_hex> [param_hex]              derive a SecurityAccess key from a seed\n\
   health <brand> [out.json]                          read-only full vehicle health report\n\
+  report-diff <before.json> <after.json> <out.html>  Türkçe ön/son tarama karşılaştırma HTML raporu (çözülen/kalan DTC'ler, vehicle_verified:false)\n\
   raw <brand> <ecu_index> <hex_payload>              raw UDS request via ISO-TP (mode-gated)\n\
   obd-raw <brand> <hex_payload>                      raw OBD-II request via functional 0x7DF\n\
   functions <brand>                                  guided service functions offered for brand\n\
@@ -1603,6 +1604,81 @@ fn health_from_db(parsed: &Parsed, args: &[String]) -> Result<String> {
             .map_err(|e| Error::Io(format!("write {path}: {e}")))?;
     }
     Ok(text)
+}
+
+fn report_diff_command(args: &[String]) -> Result<String> {
+    if args.len() != 4 {
+        return Err(Error::Protocol(format!(
+            "report-diff requires exactly 3 paths: <before.json> <after.json> <out.html>\n{USAGE}"
+        )));
+    }
+    let before_path = &args[1];
+    let after_path = &args[2];
+    let out_path = &args[3];
+    let before = std::fs::read_to_string(before_path)
+        .map_err(|e| Error::Io(format!("read {before_path}: {e}")))?;
+    let after = std::fs::read_to_string(after_path)
+        .map_err(|e| Error::Io(format!("read {after_path}: {e}")))?;
+    let diff = build_report_diff(&before, &after)
+        .map_err(|e| Error::Protocol(format!("report-diff: {e}")))?;
+    let html = render_diff_html_report(&diff);
+    std::fs::write(out_path, html)
+        .map_err(|e| Error::Io(format!("write {out_path}: {e}")))?;
+    let resolved_dtcs: Vec<Json> = diff
+        .resolved_codes()
+        .into_iter()
+        .map(Json::String)
+        .collect();
+    let remaining_dtcs: Vec<Json> = diff
+        .remaining_codes()
+        .into_iter()
+        .map(Json::String)
+        .collect();
+    let value = Json::Object(vec![
+        ("command".into(), Json::String("report-diff".into())),
+        ("before".into(), Json::String(before_path.clone())),
+        ("after".into(), Json::String(after_path.clone())),
+        ("out".into(), Json::String(out_path.clone())),
+        (
+            "resolved".into(),
+            Json::Number(diff.summary.resolved as f64),
+        ),
+        (
+            "remaining".into(),
+            Json::Number(diff.summary.remaining as f64),
+        ),
+        ("resolved_dtcs".into(), Json::Array(resolved_dtcs)),
+        ("remaining_dtcs".into(), Json::Array(remaining_dtcs)),
+        ("vin".into(), Json::String(diff.vin.clone())),
+        ("brand".into(), Json::String(diff.brand.clone())),
+        (
+            "before_total".into(),
+            Json::Number(diff.summary.before_total as f64),
+        ),
+        (
+            "after_total".into(),
+            Json::Number(diff.summary.after_total as f64),
+        ),
+        (
+            "persistent".into(),
+            Json::Number(diff.summary.persistent as f64),
+        ),
+        ("new".into(), Json::Number(diff.summary.new as f64)),
+        (
+            "before_overall".into(),
+            opt_json_string(diff.before_overall.as_deref()),
+        ),
+        (
+            "after_overall".into(),
+            opt_json_string(diff.after_overall.as_deref()),
+        ),
+        (
+            "report_generated_at_ms".into(),
+            Json::Number(diff.report_generated_at_ms as f64),
+        ),
+        ("vehicle_verified".into(), Json::Bool(false)),
+    ]);
+    Ok(json::stringify(&value))
 }
 
 fn ecu_at(brand: &'static BrandProfile, args: &[String]) -> Result<&'static EcuProfile> {
@@ -4965,17 +5041,20 @@ fn run(parsed: &Parsed) -> Result<String> {
         .first()
         .ok_or_else(|| Error::Protocol(USAGE.into()))?
         .as_str();
-    if parsed.kline.is_some() && !kline_command_allowed(cmd) {
-        return Err(Error::Protocol(format!(
-            "--kline is only supported with kwp-* and kwp1281-* commands (not '{cmd}')"
-        )));
-    }
-    if parsed.kline.is_some() && parsed.iso9141 {
-        return Err(Error::Protocol(
-            "--kline cannot be combined with --iso9141".into(),
-        ));
+    if cmd != "report-diff" {
+        if parsed.kline.is_some() && !kline_command_allowed(cmd) {
+            return Err(Error::Protocol(format!(
+                "--kline is only supported with kwp-* and kwp1281-* commands (not '{cmd}')"
+            )));
+        }
+        if parsed.kline.is_some() && parsed.iso9141 {
+            return Err(Error::Protocol(
+                "--kline cannot be combined with --iso9141".into(),
+            ));
+        }
     }
     match cmd {
+        "report-diff" => report_diff_command(args),
         "brands" => {
             let ids: Vec<Json> = BRANDS
                 .iter()
@@ -14462,7 +14541,7 @@ fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
                     "{\"ok\":false,\"error\":\"missing args array\"}".to_string(),
                 );
             };
-            let args: Vec<String> = args_json
+            let mut args: Vec<String> = args_json
                 .iter()
                 .filter_map(|a| a.as_str().map(|s| s.to_string()))
                 .collect();
@@ -14471,6 +14550,27 @@ fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
                     400,
                     "{\"ok\":false,\"error\":\"empty args\"}".to_string(),
                 );
+            }
+            if args.first().map(String::as_str) == Some("report-diff") {
+                if let Some(out_name) = args.get(3) {
+                    if !is_safe_html_report_name(out_name) {
+                        return (
+                            400,
+                            "{\"ok\":false,\"error\":\"invalid report-diff output: must be a plain .html filename inside the reports directory (no path separators or '..')\"}".to_string(),
+                        );
+                    }
+                    let report_dir = std::path::Path::new(&base.report_dir);
+                    if let Err(e) = std::fs::create_dir_all(report_dir) {
+                        return (
+                            500,
+                            format!(
+                                "{{\"ok\":false,\"error\":\"cannot create report directory: {}\"}}",
+                                esc(&e.to_string())
+                            ),
+                        );
+                    }
+                    args[3] = report_dir.join(out_name).to_string_lossy().into_owned();
+                }
             }
             let mut line_parsed = base.clone();
             line_parsed.args = args;
@@ -15997,6 +16097,355 @@ mod tests {
         assert!(!reports.join("evil.html").exists());
         assert!(!reports.join("sub").exists());
         assert!(!reports.exists(), "invalid request must not create reports dir");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const REPORT_DIFF_BEFORE_FIXTURE: &str = r#"{
+      "command":"health",
+      "brand":"renault",
+      "brand_display":"Renault / Dacia",
+      "vin":"VF1REPORTDIFF00001",
+      "generated_at_ms":1700000000000,
+      "overall":"faults",
+      "modules":[
+        {"name":"Motor","dtcs":[
+          {"code":"P0301","description_tr":"Silindir 1 ateşleme hatası","description":"Cylinder 1 misfire detected","status":"0x2F"},
+          {"code":"P0171","description_tr":"Karışım çok fakir","description":"System too lean"}
+        ]},
+        {"name":"ABS","dtcs":[
+          {"code":"C0035","description_tr":"Sol ön teker hız sensörü"}
+        ]}
+      ]
+    }"#;
+
+    const REPORT_DIFF_AFTER_FIXTURE: &str = r#"{
+      "command":"health",
+      "brand":"renault",
+      "brand_display":"Renault / Dacia",
+      "vin":"VF1REPORTDIFF00001",
+      "generated_at_ms":1700003600000,
+      "overall":"attention",
+      "modules":[
+        {"name":"Motor","dtcs":[
+          {"code":"P0301","description_tr":"Silindir 1 ateşleme hatası","description":"Cylinder 1 misfire detected"}
+        ]},
+        {"name":"ABS","dtcs":[
+          {"code":"C0035","description_tr":"Sol ön teker hız sensörü"},
+          {"code":"P0420","description_tr":"Katalizör verimi düşük","description":"Catalyst efficiency below threshold"}
+        ]}
+      ]
+    }"#;
+
+    fn write_report_diff_fixtures(dir: &std::path::Path) -> (String, String) {
+        let before_path = dir.join("before.json");
+        let after_path = dir.join("after.json");
+        std::fs::write(&before_path, REPORT_DIFF_BEFORE_FIXTURE).unwrap();
+        std::fs::write(&after_path, REPORT_DIFF_AFTER_FIXTURE).unwrap();
+        (
+            before_path.to_string_lossy().into_owned(),
+            after_path.to_string_lossy().into_owned(),
+        )
+    }
+
+    fn report_diff_http_run(base: &Parsed, args: &[&str], headers: &str) -> (u16, String) {
+        let body = json::stringify(&Json::Object(vec![(
+            "args".into(),
+            Json::Array(args.iter().map(|a| Json::String((*a).to_string())).collect()),
+        )]));
+        let req = format!(
+            "POST /api/run HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n{headers}Content-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        handle_http_request(req.as_bytes(), base)
+    }
+
+    #[test]
+    fn report_diff_cli_writes_turkish_html_and_summary_json() {
+        let dir = unique_tmp_dir("report-diff-cli");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (before, after) = write_report_diff_fixtures(&dir);
+        let out_path = dir.join("diff.html");
+        let out_str = out_path.to_string_lossy().into_owned();
+        let parsed = parse_cli(&["report-diff", &before, &after, &out_str]).unwrap();
+        let out = run(&parsed).expect("report-diff runs");
+        let value = json::parse(&out).expect("report-diff summary JSON");
+        assert_eq!(
+            value.get("command").and_then(Json::as_str),
+            Some("report-diff")
+        );
+        assert_eq!(value.get("before").and_then(Json::as_str), Some(before.as_str()));
+        assert_eq!(value.get("after").and_then(Json::as_str), Some(after.as_str()));
+        assert_eq!(value.get("out").and_then(Json::as_str), Some(out_str.as_str()));
+        assert_eq!(value.get("resolved").and_then(Json::as_f64), Some(1.0));
+        assert_eq!(value.get("remaining").and_then(Json::as_f64), Some(3.0));
+        let resolved_dtcs: Vec<&str> = value
+            .get("resolved_dtcs")
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(resolved_dtcs, vec!["P0171"]);
+        let remaining_dtcs: Vec<&str> = value
+            .get("remaining_dtcs")
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(remaining_dtcs, vec!["P0301", "C0035", "P0420"]);
+        assert_eq!(value.get("vin").and_then(Json::as_str), Some("VF1REPORTDIFF00001"));
+        assert_eq!(value.get("brand").and_then(Json::as_str), Some("Renault / Dacia"));
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(value.get("persistent").and_then(Json::as_f64), Some(2.0));
+        assert_eq!(value.get("new").and_then(Json::as_f64), Some(1.0));
+
+        let html = std::fs::read_to_string(&out_path).expect("html written");
+        assert!(html.starts_with("<!DOCTYPE html>"));
+        assert!(html.contains("Ön Tarama / Son Tarama Karşılaştırma Raporu"));
+        assert!(html.contains("Ön Tarama vs. Son Tarama"));
+        assert!(html.contains("Çözülen DTC'ler"));
+        assert!(html.contains("Kalan DTC'ler"));
+        assert!(html.contains("Doğrulanmamış"));
+        assert!(html.contains("vehicle_verified: false"));
+        assert!(html.contains("P0171"));
+        assert!(html.contains("P0420"));
+        assert!(html.contains("Silindir 1 ateşleme hatası"));
+        assert!(html.contains("Katalizör verimi düşük"));
+        assert!(html.contains("@media print"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn report_diff_cli_errors_are_clean() {
+        let dir = unique_tmp_dir("report-diff-cli-errors");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (before, after) = write_report_diff_fixtures(&dir);
+        let out_path = dir.join("diff.html");
+        let out_str = out_path.to_string_lossy().into_owned();
+
+        // Wrong number of positional paths.
+        for args in [
+            vec!["report-diff"],
+            vec!["report-diff", before.as_str()],
+            vec!["report-diff", before.as_str(), after.as_str()],
+            vec!["report-diff", before.as_str(), after.as_str(), out_str.as_str(), "extra"],
+        ] {
+            let parsed = parse_cli(&args).unwrap();
+            let err = run(&parsed).expect_err("wrong arg count must error");
+            assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+            let msg = err.to_string();
+            assert!(msg.contains("report-diff"), "{msg}");
+            assert!(msg.contains("exactly 3 paths"), "{msg}");
+            assert!(msg.contains("usage:"), "{msg}");
+        }
+        assert!(!out_path.exists());
+
+        // Missing input file.
+        let missing = dir.join("missing.json").to_string_lossy().into_owned();
+        let parsed = parse_cli(&["report-diff", &missing, &after, &out_str]).unwrap();
+        let err = run(&parsed).expect_err("missing before file must error");
+        assert!(matches!(err, Error::Io(_)), "{err:?}");
+        assert!(err.to_string().contains("read"), "{err}");
+
+        // Invalid JSON before/after.
+        let bad = dir.join("bad.json");
+        std::fs::write(&bad, "{not json").unwrap();
+        let bad_str = bad.to_string_lossy().into_owned();
+        let parsed = parse_cli(&["report-diff", &bad_str, &after, &out_str]).unwrap();
+        let err = run(&parsed).expect_err("invalid before JSON must error");
+        assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+        assert!(err.to_string().contains("invalid before JSON"), "{err}");
+        let parsed = parse_cli(&["report-diff", &before, &bad_str, &out_str]).unwrap();
+        let err = run(&parsed).expect_err("invalid after JSON must error");
+        assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+        assert!(err.to_string().contains("invalid after JSON"), "{err}");
+
+        // Output path whose parent directory does not exist.
+        let bad_out = dir.join("missing-dir").join("report.html");
+        let parsed = parse_cli(&[
+            "report-diff",
+            &before,
+            &after,
+            &bad_out.to_string_lossy(),
+        ])
+        .unwrap();
+        let err = run(&parsed).expect_err("unwritable out path must error");
+        assert!(matches!(err, Error::Io(_)), "{err:?}");
+        assert!(err.to_string().contains("write"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_api_report_diff_writes_confined_html_report() {
+        let dir = unique_tmp_dir("web-report-diff");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (before, after) = write_report_diff_fixtures(&dir);
+        let reports = dir.join("reports");
+        let mut base = test_parsed(SafetyMode::Simulation);
+        base.report_dir = reports.to_string_lossy().to_string();
+        base.web_token = Some("test-token".into());
+        let headers = "Content-Type: application/json\r\nX-OpenLaunch-Token: test-token\r\nOrigin: http://127.0.0.1:8080\r\n";
+        let (status, resp) = report_diff_http_run(
+            &base,
+            &["report-diff", &before, &after, "diff-report.html"],
+            headers,
+        );
+        assert_eq!(status, 200, "{resp}");
+        let envelope = json::parse(&resp).expect("API envelope JSON");
+        assert_eq!(envelope.get("ok"), Some(&Json::Bool(true)), "{resp}");
+        let summary = envelope.get("output").expect("output JSON object");
+        assert!(summary.as_object().is_some(), "{resp}");
+        assert_eq!(
+            summary.get("command").and_then(Json::as_str),
+            Some("report-diff")
+        );
+        assert_eq!(summary.get("resolved").and_then(Json::as_f64), Some(1.0));
+        assert_eq!(summary.get("remaining").and_then(Json::as_f64), Some(3.0));
+        assert_eq!(
+            summary.get("vin").and_then(Json::as_str),
+            Some("VF1REPORTDIFF00001")
+        );
+        assert_eq!(
+            summary.get("brand").and_then(Json::as_str),
+            Some("Renault / Dacia")
+        );
+        assert_eq!(
+            summary.get("vehicle_verified"),
+            Some(&Json::Bool(false))
+        );
+        let expected_out = reports.join("diff-report.html");
+        assert_eq!(
+            summary.get("out").and_then(Json::as_str),
+            Some(expected_out.to_string_lossy().as_ref())
+        );
+        let html = std::fs::read_to_string(&expected_out).expect("report written under reports dir");
+        assert!(html.contains("<!DOCTYPE html>"));
+        assert!(html.contains("Ön Tarama / Son Tarama Karşılaştırma Raporu"));
+        assert!(html.contains("Doğrulanmamış"));
+        assert!(html.contains("vehicle_verified: false"));
+        assert!(html.contains("P0171"));
+        assert!(html.contains("P0420"));
+        assert!(!dir.join("diff-report.html").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_api_rejects_report_diff_output_traversal() {
+        let dir = unique_tmp_dir("web-report-diff-traversal");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (before, after) = write_report_diff_fixtures(&dir);
+        let reports = dir.join("reports");
+        let mut base = test_parsed(SafetyMode::Simulation);
+        base.report_dir = reports.to_string_lossy().to_string();
+        base.web_token = Some("test-token".into());
+        let headers = "Content-Type: application/json\r\nX-OpenLaunch-Token: test-token\r\n";
+        for bad in [
+            "../evil.html",
+            "sub/x.html",
+            "..\\evil.html",
+            "sub\\x.html",
+            "/tmp/evil.html",
+            "C:evil.html",
+            "evil.htm",
+            ".html",
+            "",
+            "evil\u{0}.html",
+        ] {
+            let (status, resp) = report_diff_http_run(
+                &base,
+                &["report-diff", &before, &after, bad],
+                headers,
+            );
+            assert_eq!(status, 400, "bad report-diff out {bad:?}: {resp}");
+            assert!(resp.contains("\"ok\":false"), "{resp}");
+            assert!(resp.contains("report-diff"), "{resp}");
+        }
+        assert!(!dir.join("evil.html").exists());
+        assert!(!reports.join("evil.html").exists());
+        assert!(!reports.join("sub").exists());
+        assert!(!reports.exists(), "invalid report-diff output must not create reports dir");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_api_report_diff_requires_token_and_validates_inputs() {
+        let dir = unique_tmp_dir("web-report-diff-auth");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (before, after) = write_report_diff_fixtures(&dir);
+        let reports = dir.join("reports");
+        let mut base = test_parsed(SafetyMode::Simulation);
+        base.report_dir = reports.to_string_lossy().to_string();
+        base.web_token = Some("test-token".into());
+        for headers in [
+            "Content-Type: application/json\r\n",
+            "Content-Type: application/json\r\nX-OpenLaunch-Token: wrong\r\n",
+        ] {
+            let (status, resp) = report_diff_http_run(
+                &base,
+                &["report-diff", &before, &after, "blocked.html"],
+                headers,
+            );
+            assert_eq!(status, 401, "{resp}");
+            assert!(resp.contains("\"ok\":false"), "{resp}");
+        }
+        assert!(!reports.exists());
+        assert!(!dir.join("blocked.html").exists());
+        base.web_token = None;
+
+        // Missing / invalid input JSON and wrong arg count fail cleanly (ok:false).
+        let bad = dir.join("bad.json");
+        std::fs::write(&bad, "{not json").unwrap();
+        let bad_str = bad.to_string_lossy().into_owned();
+        let missing = dir.join("missing.json").to_string_lossy().into_owned();
+        let cases: Vec<Vec<&str>> = vec![
+            vec!["report-diff", &missing, &after, "err1.html"],
+            vec!["report-diff", &before, &missing, "err2.html"],
+            vec!["report-diff", &bad_str, &after, "err3.html"],
+            vec!["report-diff", &before, &bad_str, "err4.html"],
+            vec!["report-diff", &before, &after],
+            vec!["report-diff", &before, &after, "err5.html", "extra"],
+        ];
+        for args in cases {
+            let (status, resp) = report_diff_http_run(&base, &args, "");
+            assert_eq!(status, 200, "args {args:?}: {resp}");
+            assert!(resp.contains("\"ok\":false"), "args {args:?}: {resp}");
+        }
+        for name in ["err1.html", "err2.html", "err3.html", "err4.html", "err5.html"] {
+            assert!(!reports.join(name).exists(), "{name} must not be written");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_blocks_report_diff_command_and_writes_nothing() {
+        assert!(!MCP_READ_ONLY_COMMANDS.contains(&"report-diff"));
+        let dir = unique_tmp_dir("mcp-report-diff");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (before, after) = write_report_diff_fixtures(&dir);
+        let out = dir.join("mcp-diff.html");
+        let mut base = test_parsed(SafetyMode::Simulation);
+        base.report_dir = dir.to_string_lossy().to_string();
+        let args_json = json::stringify(&Json::Array(vec![
+            Json::String("report-diff".into()),
+            Json::String(before),
+            Json::String(after),
+            Json::String(out.to_string_lossy().into_owned()),
+        ]));
+        let body = format!(
+            r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"openlaunch","arguments":{{"args":{args_json}}}}}}}"#
+        );
+        let req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let (status, resp) = handle_http_request(req.as_bytes(), &base);
+        assert_eq!(status, 200, "{resp}");
+        assert!(resp.contains("\"isError\":true"), "{resp}");
+        assert!(resp.contains("not allowed in read-only MCP mode"), "{resp}");
+        assert!(!out.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
