@@ -706,6 +706,66 @@ impl VehicleSummary {
     }
 }
 
+
+/// One ECU diagnostic address pair from the WP25 `ecu_topology` table.
+///
+/// All rows carry `vehicle_verified = false` (imported/unconfirmed until a
+/// bench/real-vehicle check). `addressing` is one of `11bit`, `29bit` or
+/// `bmw_ext` (BMW D-CAN 0x6F1 extended addressing).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EcuTopologyRow {
+    pub brand: String,
+    pub ecu_name: String,
+    pub protocol: String,
+    pub tx_id: u32,
+    pub rx_id: u32,
+    pub addressing: String,
+    pub bus: String,
+    pub scope: String,
+    pub source: String,
+    pub license: String,
+    pub confidence: String,
+    pub vehicle_verified: bool,
+}
+
+impl EcuTopologyRow {
+    pub fn tx_hex(&self) -> String {
+        if self.addressing == "11bit" {
+            format!("0x{:03X}", self.tx_id)
+        } else {
+            format!("0x{:08X}", self.tx_id)
+        }
+    }
+
+    pub fn rx_hex(&self) -> String {
+        if self.addressing == "11bit" {
+            format!("0x{:03X}", self.rx_id)
+        } else {
+            format!("0x{:08X}", self.rx_id)
+        }
+    }
+
+    pub fn to_json(&self) -> Json {
+        jobj(vec![
+            ("brand", jstr(&self.brand)),
+            ("ecu_name", jstr(&self.ecu_name)),
+            ("name", jstr(&self.ecu_name)),
+            ("protocol", jstr(&self.protocol)),
+            ("tx_id", Json::Number(f64::from(self.tx_id))),
+            ("rx_id", Json::Number(f64::from(self.rx_id))),
+            ("tx_id_hex", jstr(&self.tx_hex())),
+            ("rx_id_hex", jstr(&self.rx_hex())),
+            ("addressing", jstr(&self.addressing)),
+            ("bus", jstr(&self.bus)),
+            ("scope", jstr(&self.scope)),
+            ("source", jstr(&self.source)),
+            ("license", jstr(&self.license)),
+            ("confidence", jstr(&self.confidence)),
+            ("vehicle_verified", Json::Bool(false)),
+        ])
+    }
+}
+
 // ---------------------------------------------------------------------------
 // UnifiedDb
 // ---------------------------------------------------------------------------
@@ -1593,6 +1653,86 @@ impl UnifiedDb {
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
             out.push(map_routine_row(row)?);
+        }
+        Ok(out)
+    }
+
+    /// Real ECU TX/RX topology for a brand (alias/group aware).
+    ///
+    /// Reads the WP25 `ecu_topology` table using the same brand alias/group
+    /// expansion as [`UnifiedDb::search_unified`] (e.g. `vag`/`vw` ->
+    /// volkswagen group, `alfa` -> alfaromeo, `mb` -> mercedes, `dacia` ->
+    /// renault/dacia). Returns an empty vector when the brand is blank or the
+    /// optional `ecu_topology` table is absent (older DB builds). Invalid /
+    /// out-of-range CAN IDs are skipped defensively.
+    pub fn ecu_topology_for_brand(&self, brand: &str) -> Result<Vec<EcuTopologyRow>> {
+        let Some(filter) = brand_filter_from(brand) else {
+            return Ok(Vec::new());
+        };
+        let table_exists: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+             WHERE type = 'table' AND name = 'ecu_topology')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !table_exists {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "SELECT COALESCE(CAST(brand AS TEXT), ''), \
+                    COALESCE(CAST(ecu_name AS TEXT), ''), \
+                    COALESCE(CAST(protocol AS TEXT), ''), \
+                    COALESCE(CAST(tx_id AS INTEGER), 0), \
+                    COALESCE(CAST(rx_id AS INTEGER), 0), \
+                    COALESCE(CAST(addressing AS TEXT), ''), \
+                    COALESCE(CAST(bus AS TEXT), ''), \
+                    COALESCE(CAST(scope AS TEXT), ''), \
+                    COALESCE(CAST(source AS TEXT), ''), \
+                    COALESCE(CAST(license AS TEXT), ''), \
+                    COALESCE(CAST(confidence AS TEXT), ''), \
+                    vehicle_verified \
+             FROM ecu_topology WHERE {} \
+             ORDER BY CASE WHEN brand = ? THEN 0 ELSE 1 END, \
+                      brand ASC, ecu_name ASC, tx_id ASC, rx_id ASC",
+            brand_in_clause(&filter)
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut params = brand_params(&filter);
+        params.push(rusqlite::types::Value::Text(filter.primary.clone()));
+        let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            let tx_raw: i64 = row.get(3)?;
+            let rx_raw: i64 = row.get(4)?;
+            if tx_raw <= 0 || rx_raw <= 0 {
+                continue;
+            }
+            let Ok(tx_id) = u32::try_from(tx_raw) else { continue };
+            let Ok(rx_id) = u32::try_from(rx_raw) else { continue };
+            let addressing: String = row.get(5)?;
+            let limit = match addressing.as_str() {
+                "11bit" => 0x7FF,
+                "29bit" | "bmw_ext" => 0x1FFF_FFFF,
+                _ => continue,
+            };
+            if tx_id > limit || rx_id > limit {
+                continue;
+            }
+            let vehicle_verified = read_vehicle_verified(row, 11)?;
+            out.push(EcuTopologyRow {
+                brand: row.get(0)?,
+                ecu_name: row.get(1)?,
+                protocol: row.get(2)?,
+                tx_id,
+                rx_id,
+                addressing,
+                bus: row.get(6)?,
+                scope: row.get(7)?,
+                source: row.get(8)?,
+                license: row.get(9)?,
+                confidence: row.get(10)?,
+                vehicle_verified,
+            });
         }
         Ok(out)
     }
@@ -5228,5 +5368,60 @@ mod tests {
             BRAND_GROUP_FIAT.contains(&hit.brand.as_str())
         }));
     }
-}
 
+    #[test]
+    fn ecu_topology_for_brand_reads_fixture_and_expands_aliases() {
+        let db_path = copy_mini_fixture("ecu_topology");
+        let db = UnifiedDb::open_read_only(&db_path).expect("open topology fixture");
+
+        let vag = db.ecu_topology_for_brand("vag").expect("vag topology");
+        assert_eq!(vag.len(), 1);
+        assert_eq!(vag[0].brand, "volkswagen");
+        assert_eq!(vag[0].ecu_name, "Gateway");
+        assert_eq!((vag[0].tx_id, vag[0].rx_id), (0x710, 0x77A));
+        assert_eq!(vag[0].addressing, "11bit");
+        assert!(!vag[0].vehicle_verified);
+        assert_eq!(vag[0].tx_hex(), "0x710");
+        // vw alias resolves to volkswagen as well.
+        assert_eq!(db.ecu_topology_for_brand("vw").expect("vw").len(), 1);
+
+        // renault group includes renault + dacia rows; fixture has 2 renault rows.
+        let renault = db.ecu_topology_for_brand("renault").expect("renault");
+        assert_eq!(renault.len(), 2);
+        assert!(renault.iter().all(|r| r.brand == "renault"));
+        assert_eq!(db.ecu_topology_for_brand("dacia").expect("dacia").len(), 0);
+
+        // fiat group includes alfaromeo 29-bit rows; both addressings intact.
+        let fiat = db.ecu_topology_for_brand("fiat").expect("fiat group");
+        assert_eq!(fiat.len(), 2);
+        assert!(fiat.iter().all(|r| r.addressing == "29bit"));
+        assert!(fiat.iter().all(|r| r.tx_id == 0x18DA10F1 && r.rx_id == 0x18DAF110));
+        assert!(fiat.iter().all(|r| r.tx_hex() == "0x18DA10F1"));
+        let alfa = db.ecu_topology_for_brand("alfa").expect("alfa alias");
+        assert_eq!(alfa.len(), 1);
+        assert_eq!(alfa[0].brand, "alfaromeo");
+
+        // BMW extended addressing and JSON serialization proof.
+        let bmw = db.ecu_topology_for_brand("bimmer").expect("bmw alias");
+        assert_eq!(bmw.len(), 1);
+        assert_eq!(bmw[0].addressing, "bmw_ext");
+        assert_eq!((bmw[0].tx_id, bmw[0].rx_id), (0x6F1, 0x612));
+        assert_json_roundtrip(&bmw[0].to_json());
+
+        // blank/unknown brand returns empty, never errors.
+        assert!(db.ecu_topology_for_brand("  ").expect("blank").is_empty());
+        assert!(db.ecu_topology_for_brand("unknownbrand").expect("unknown").is_empty());
+
+        // Real DB (when present) must carry the curated topology.
+        if let Some(real) = real_db() {
+            if let Ok(vag_real) = real.ecu_topology_for_brand("vag") {
+                if !vag_real.is_empty() {
+                    assert!(vag_real.len() >= 90, "vag rows {}", vag_real.len());
+                    assert!(vag_real.iter().all(|r| !r.vehicle_verified));
+                    assert!(vag_real.iter().any(|r| r.tx_id == 0x710 && r.rx_id == 0x77A));
+                }
+            }
+        }
+        let _ = fs::remove_file(&db_path);
+    }
+}

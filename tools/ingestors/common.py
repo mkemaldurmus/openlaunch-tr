@@ -57,6 +57,7 @@ TABLE_NAMES = (
     "manuals",
     "translations",
     "wmi",
+    "ecu_topology",
 )
 
 PROVENANCE_FIELDS = ("source", "sources", "license", "tier", "confidence", "vehicle_verified")
@@ -72,6 +73,7 @@ JSON_DEFAULT_FIELDS = {
     "manuals": {"keywords": "{}", "extra": "{}", "conflicts": "[]"},
     "translations": {"extra": "{}", "conflicts": "[]"},
     "wmi": {"extra": "{}", "conflicts": "[]"},
+    "ecu_topology": {"extra": "{}", "conflicts": "[]"},
 }
 
 
@@ -141,7 +143,7 @@ def normalize_row(table: str, row: dict, *, default_source: str | None = None,
             out[field] = str(out[field])
     # Scalar cleanup: keep ints (e.g. byte_index/seed_length) as ints, trim str.
     for key, value in list(out.items()):
-        if key in ("byte_index", "seed_length", "key_length", "chars"):
+        if key in ("byte_index", "seed_length", "key_length", "chars", "tx_id", "rx_id"):
             if value is None:
                 continue
             if isinstance(value, str):

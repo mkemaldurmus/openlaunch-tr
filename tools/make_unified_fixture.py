@@ -142,6 +142,28 @@ def insert_rows(con: sqlite3.Connection) -> None:
     )
 
 
+def insert_topology_rows(con: sqlite3.Connection) -> None:
+    rows = [
+        ("volkswagen", "Gateway", "UDS", 0x710, 0x77A, "11bit", "CAN", "fixture"),
+        ("renault", "Engine", "UDS", 0x7E0, 0x7E8, "11bit", "CAN", "fixture"),
+        ("renault", "UCH", "UDS", 0x745, 0x765, "11bit", "CAN", "fixture"),
+        ("fiat", "Engine", "UDS", 0x18DA10F1, 0x18DAF110, "29bit", "CAN", "fixture"),
+        ("alfaromeo", "Engine", "UDS", 0x18DA10F1, 0x18DAF110, "29bit", "CAN", "fixture"),
+        ("bmw", "DME", "UDS", 0x6F1, 0x612, "bmw_ext", "D-CAN", "fixture"),
+    ]
+    for brand, name, protocol, tx, rx, addressing, bus, scope in rows:
+        con.execute(
+            """INSERT INTO ecu_topology
+               (brand, ecu_name, protocol, tx_id, rx_id, addressing, bus, scope,
+                extra, source, sources, license, tier, confidence, vehicle_verified)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, 0)""",
+            (
+                brand, name, protocol, tx, rx, addressing, bus, scope,
+                SOURCE_KEY, SOURCES_JSON, LICENSE, TIER, CONFIDENCE,
+            ),
+        )
+
+
 def build_fts(con: sqlite3.Connection) -> None:
     for fts_name, base, cols in unified.FTS_SPECS:
         if fts_name == "dids_pids_fts":
@@ -165,6 +187,7 @@ def build() -> dict[str, int]:
         con.execute("PRAGMA temp_store = MEMORY")
         unified.create_schema(con)
         insert_rows(con)
+        insert_topology_rows(con)
         for ddl in unified.INDEXES:
             con.execute(ddl)
         build_fts(con)

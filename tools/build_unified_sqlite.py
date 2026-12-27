@@ -690,6 +690,23 @@ SCHEMA: dict[str, str] = {
             sources TEXT NOT NULL DEFAULT '[]'
         )
     """,
+    "ecu_topology": f"""
+        CREATE TABLE ecu_topology (
+            id INTEGER PRIMARY KEY,
+            brand TEXT NOT NULL,
+            ecu_name TEXT NOT NULL,
+            protocol TEXT NOT NULL,
+            tx_id INTEGER NOT NULL,
+            rx_id INTEGER NOT NULL,
+            addressing TEXT NOT NULL CHECK (addressing IN ('11bit','29bit','bmw_ext')),
+            bus TEXT NOT NULL DEFAULT '',
+            scope TEXT NOT NULL DEFAULT '',
+            extra TEXT NOT NULL DEFAULT '{{}}',
+            conflicts TEXT NOT NULL DEFAULT '[]',
+            {PROV_DDL},
+            UNIQUE (brand, ecu_name, addressing, tx_id, rx_id)
+        )
+    """,
     "dataset_ledger": """
         CREATE TABLE dataset_ledger (
             dataset TEXT PRIMARY KEY,
@@ -866,6 +883,19 @@ TABLE_COLUMNS: dict[str, list[str]] = {
     ]
     + PROV_COLUMNS,
     "wmi": ["kind", "code", "name", "scope", "extra"] + PROV_COLUMNS,
+    "ecu_topology": [
+        "brand",
+        "ecu_name",
+        "protocol",
+        "tx_id",
+        "rx_id",
+        "addressing",
+        "bus",
+        "scope",
+        "extra",
+        "conflicts",
+    ]
+    + PROV_COLUMNS,
 }
 
 FTS_SPECS = [
@@ -923,6 +953,8 @@ INDEXES = [
     "CREATE INDEX idx_manuals_identifier ON manuals(identifier)",
     "CREATE INDEX idx_translations_key ON translations(key)",
     "CREATE INDEX idx_wmi_code ON wmi(code)",
+    "CREATE INDEX idx_ecu_topology_brand ON ecu_topology(brand)",
+    "CREATE INDEX idx_ecu_topology_tx ON ecu_topology(tx_id)",
     "CREATE INDEX idx_dataset_ledger_status ON dataset_ledger(status)",
     "CREATE INDEX idx_file_ledger_dataset ON file_ledger(dataset)",
     "CREATE INDEX idx_file_ledger_status ON file_ledger(status)",
@@ -953,6 +985,7 @@ INGESTOR_KEY_FIELDS: dict[str, tuple[str, ...]] = {
     "manuals": ("kind", "identifier"),
     "translations": ("locale", "context", "key", "scope"),
     "wmi": ("kind", "code", "scope"),
+    "ecu_topology": ("brand", "ecu_name", "addressing", "tx_id", "rx_id"),
 }
 
 UPPERCASE_IDENTIFIER_TABLES = {
@@ -1249,7 +1282,21 @@ def merge_ingestor_rows(
             for field in key_fields:
                 val = clean_text(row.get(field))
                 normalized[field] = val or ""
-            if table == "dtcs":
+            if table == "ecu_topology":
+                normalized["brand"] = norm_brand(normalized.get("brand"))
+                normalized["ecu_name"] = (normalized.get("ecu_name") or "").strip()
+                normalized["addressing"] = (normalized.get("addressing") or "").strip().lower()
+                for int_field in ("tx_id", "rx_id"):
+                    raw_val = normalized.get(int_field) or "0"
+                    try:
+                        parsed_int = int(str(raw_val), 0)
+                    except ValueError:
+                        try:
+                            parsed_int = int(str(raw_val), 16)
+                        except ValueError:
+                            parsed_int = 0
+                    normalized[int_field] = parsed_int
+            elif table == "dtcs":
                 normalized["code"] = canonical_code(normalized.get("code"))
                 normalized["brand"] = norm_brand(normalized.get("brand"))
                 normalized["scope"] = normalized.get("scope") or ""
@@ -1281,6 +1328,12 @@ def merge_ingestor_rows(
                 if table == "seedkey_refs":
                     normalized["provider"] = normalized.get("provider") or ""
             if ident_col and not normalized.get(ident_col):
+                continue
+            if table == "ecu_topology" and (
+                not normalized.get("ecu_name")
+                or not normalized.get("tx_id")
+                or not normalized.get("rx_id")
+            ):
                 continue
             if table == "dtcs" and not normalized.get("code"):
                 continue
@@ -6385,6 +6438,13 @@ def run_table(
             ("name", "extra"),
             conflict_fields=("name",),
         )
+    elif table == "ecu_topology":
+        m = RowMerger(
+            table,
+            ("brand", "ecu_name", "addressing", "tx_id", "rx_id"),
+            ("protocol", "bus", "scope", "extra"),
+            conflict_fields=("protocol", "bus"),
+        )
     else:
         raise BuildError(f"unknown table {table}")
 
@@ -6500,6 +6560,7 @@ def build() -> dict:
             ("manuals", lambda m, r: (load_manuals(m, r),)),
             ("translations", lambda m, r: (load_translations(m, r),)),
             ("wmi", lambda m, r: (load_wmi(m, r),)),
+            ("ecu_topology", lambda m, r: ()),
         ]
         for table, loader in plan:
             counts[table] = run_table(
