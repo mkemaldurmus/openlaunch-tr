@@ -80,9 +80,11 @@ pub trait Transport {
 ///
 /// * [`SafetyMode::RealReadOnly`] (default for `--mode real`): read-class
 ///   services only, plus harmless UDS DiagnosticSessionControl `0x10 0x01`
-///   (default) and `0x10 0x03` (extended) reading sessions. The dangerous
-///   `0x10 0x02` programming/bootloader session stays blocked in every real
-///   tier.
+///   (default) and `0x10 0x03` (extended) reading sessions, and the
+///   ISO 14229-1:2020 AuthenticationConfiguration capability probe
+///   `0x29 0x08` (no mutation). Other `0x29` subfunctions stay blocked. The
+///   dangerous `0x10 0x02` programming/bootloader session stays blocked in
+///   every real tier.
 /// * [`SafetyMode::RealClearDtc`] (`--allow-clear-dtc`): read + DTC clearing
 ///   only (UDS/KWP `0x14`, OBD Mode `04`, KWP1281 delete block `0x05`). Write
 ///   services remain blocked; the CLI saves current DTCs to a JSON backup
@@ -122,6 +124,7 @@ impl SafetyMode {
                     | 0x19
                     | 0x21
                     | 0x22
+                    | 0x29
                     | 0x3E
             ),
             SafetyMode::RealClearDtc => {
@@ -145,8 +148,21 @@ impl SafetyMode {
         }
     }
 
-    /// Full UDS request gate including `0x10` subfunction checks. Empty
-    /// payloads are rejected.
+    /// ISO 14229-1:2020 Authentication (`0x29`) subfunction gate for real
+    /// vehicles: only `0x08` (`authenticationConfiguration`, a read-only
+    /// capability/configuration probe) is allowed. Every other `0x29`
+    /// subfunction remains blocked in all real tiers until an ODX-resolved
+    /// user-supplied token binding is explicitly implemented (fail-closed).
+    pub fn allows_authentication(self, subfunction: u8) -> bool {
+        match self {
+            SafetyMode::Simulation => true,
+            _ => subfunction == 0x08,
+        }
+    }
+
+    /// Full UDS request gate including `0x10` and `0x29` subfunction checks.
+    /// Empty payloads are rejected. In real tiers `0x29` must be exactly the
+    /// two-byte `29 08` AuthenticationConfiguration probe.
     pub fn allows_request(self, payload: &[u8]) -> bool {
         let Some(&sid) = payload.first() else {
             return false;
@@ -158,6 +174,17 @@ impl SafetyMode {
             return payload
                 .get(1)
                 .is_some_and(|sub| self.allows_session(*sub));
+        }
+        if sid == 0x29 {
+            return match self {
+                SafetyMode::Simulation => true,
+                _ => {
+                    payload.len() == 2
+                        && payload
+                            .get(1)
+                            .is_some_and(|sub| self.allows_authentication(*sub))
+                }
+            };
         }
         true
     }
@@ -217,7 +244,29 @@ mod tests {
             assert!(!mode.allows_request(&[0x10, 0x04]));
             assert!(!mode.allows_request(&[0x10]));
             assert!(!mode.allows_request(&[]));
+            // Only the exact 0x29 0x08 capability probe is read-only.
+            assert!(mode.allows(0x29));
+            assert!(mode.allows_request(&[0x29, 0x08]));
+            for blocked in [
+                vec![0x29],
+                vec![0x29, 0x00],
+                vec![0x29, 0x01],
+                vec![0x29, 0x02],
+                vec![0x29, 0x03],
+                vec![0x29, 0x04],
+                vec![0x29, 0x08, 0x00],
+            ] {
+                assert!(
+                    !mode.allows_request(&blocked),
+                    "{mode:?} must block {blocked:02X?}"
+                );
+            }
+            assert!(mode.allows_authentication(0x08));
+            assert!(!mode.allows_authentication(0x01));
         }
+        // Simulation keeps allowing every service/subfunction for tests.
+        assert!(SafetyMode::Simulation.allows_request(&[0x29, 0x01]));
+        assert!(SafetyMode::Simulation.allows_request(&[0x29, 0x08, 0x00]));
         assert!(!SafetyMode::RealReadOnly.allows(0x14));
         assert!(!SafetyMode::RealReadOnly.allows(0x2E));
         assert!(SafetyMode::RealClearDtc.allows(0x14));

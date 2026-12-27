@@ -209,7 +209,7 @@ impl<'a, T: Transport> UdsClient<'a, T> {
                 )));
             }
             return Err(Error::Blocked(format!(
-                "service 0x{sid:02X} is blocked in {:?} mode ({}; RealReadOnly permits UDS 0x01/02/03/06/07/09/0A/10(01,03)/19/21/22/3E, --allow-clear-dtc adds 0x14/OBD 04, and RealWrite only permits reads/clear, explicit SecurityAccess 0x27 and backup-guarded 0x2E (other write/control services blocked until snapshot/rollback exists))",
+                "service 0x{sid:02X} is blocked in {:?} mode ({}; RealReadOnly permits UDS 0x01/02/03/06/07/09/0A/10(01,03)/19/21/22/29(08)/3E, --allow-clear-dtc adds 0x14/OBD 04, and RealWrite only permits reads/clear, explicit SecurityAccess 0x27 and backup-guarded 0x2E (other write/control services blocked until snapshot/rollback exists))",
                 self.mode,
                 self.mode.as_str()
             )));
@@ -763,6 +763,63 @@ impl<'a, T: Transport> UdsClient<'a, T> {
         Err(Error::Protocol(format!(
             "routine 0x{routine_id:04X} did not complete after {max_polls} poll(s) (last result {last:02X?})"
         )))
+    }
+
+    /// Crate-private RealWrite-only path for the legitimate SFD user-token
+    /// helper ([`crate::sfd::submit_user_sfd_token`]).
+    ///
+    /// RoutineControl (`0x31`) remains blocked for ordinary callers in every
+    /// real tier. This method accepts only a pre-built
+    /// `31 01 <resolved_rid>` start-routine payload carrying non-empty
+    /// caller-supplied user token bytes, enforces [`SafetyMode::RealWrite`]
+    /// and the KOEO write preflight, and handles NRC 0x78 / multi-frame
+    /// requests through [`Self::request_once`]. It never generates tokens.
+    pub(crate) fn submit_explicit_sfd_routine_start(
+        &mut self,
+        request_id: u32,
+        resolved_rid: u16,
+        request_payload: &[u8],
+    ) -> Result<Vec<u8>> {
+        if self.mode != SafetyMode::RealWrite {
+            return Err(Error::Blocked(format!(
+                "SFD user token submission requires SafetyMode::RealWrite (--allow-write); current mode {:?}",
+                self.mode
+            )));
+        }
+        let [hi, lo] = resolved_rid.to_be_bytes();
+        if request_payload.len() <= 4
+            || request_payload.len() > 0xFFF
+            || request_payload[0] != 0x31
+            || request_payload[1] != 0x01
+            || request_payload[2] != hi
+            || request_payload[3] != lo
+        {
+            return Err(Error::Protocol(format!(
+                "SFD token request must be a 5..=4095-byte RoutineControl startRoutine payload (31 01 {hi:02X} {lo:02X}) with non-empty user token bytes"
+            )));
+        }
+        self.enforce_write_preflight()?;
+        let (_, data) = match self.request_once(request_id, request_payload) {
+            Err(Error::Nrc { service, code }) if matches!(code, 0x7F | 0x33) => {
+                if self.restore_state(request_id)? {
+                    self.request_once(request_id, request_payload)?
+                } else {
+                    return Err(Error::Nrc { service, code });
+                }
+            }
+            other => other?,
+        };
+        if data.len() < 4
+            || data[0] != 0x71
+            || data[1] != 0x01
+            || data[2] != hi
+            || data[3] != lo
+        {
+            return Err(Error::Protocol(format!(
+                "unexpected SFD token routine response for resolved RID 0x{resolved_rid:04X}"
+            )));
+        }
+        Ok(data[4..].to_vec())
     }
 
     /// Read DTCs (0x19 0x02) with their status bytes (ISO 14229 layout:

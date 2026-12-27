@@ -10,6 +10,14 @@
 //!
 //! Wire these into the UDS flow via
 //! `UdsClient::security_access(id, level, |seed| unlock(algo, seed, params))`.
+//!
+//! WP28 additions (all `vehicle_verified: false`, no key forging):
+//! * `fca-mm10ja` — FCA Magneti Marelli MM10JA Level 1 `0x27`
+//!   (`S1_FGA_ORIGINAL_ECU_Sup0002`, provenance `gaucho1978/BACCAble`), with
+//!   the documented real-CAN vector `0x90987E36 -> 0x4CA446E7`.
+//! * `ford-legacy` — Ford legacy 3-byte/40-bit Galois LFSR (`sid206-toolkit`,
+//!   MIT) with vectors derived from the staged Python implementation and the
+//!   published F-150 IPC / 2010 Escape pairs.
 
 /// One seed/key algorithm in the catalog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,7 +180,43 @@ pub static SEEDKEY_ALGOS: &[SeedKeyAlgo] = &[
         param_desc: "SA2 bytecode tape from the FRF/ODX flash container",
         description: "VW/Audi SA2 seed-key VM: runs the bytecode script on the 32-bit seed",
     },
+    SeedKeyAlgo {
+        id: "fca-mm10ja",
+        name: "S1_FGA_ORIGINAL_ECU_Sup0002 (FCA MM10JA Level 1)",
+        seed_len: 4,
+        key_len: 4,
+        param_desc: "none",
+        description: "FCA Magneti Marelli MM10JA Level 1 0x27 (gaucho1978/BACCAble, vehicle_verified: false)",
+    },
+    SeedKeyAlgo {
+        id: "ford-legacy",
+        name: "Ford legacy 24-bit Galois LFSR (sid206-toolkit)",
+        seed_len: 3,
+        key_len: 3,
+        param_desc: "5-byte 40-bit secret in sid206 wire order",
+        description: "Ford legacy 3-byte 0x27 LFSR (MIT provenance, vehicle_verified: false)",
+    },
 ];
+
+/// Provenance for the FCA MM10JA Level 1 algorithm (`security_access_mm10ja.c`/`.h`).
+pub const FCA_MM10JA_SOURCE: &str = "gaucho1978/BACCAble";
+/// Algorithm identifier from the source comment.
+pub const FCA_MM10JA_ALGORITHM: &str = "S1_FGA_ORIGINAL_ECU_Sup0002";
+/// Internal 32-bit constant split into two 16-bit halves for hi/lo seed words.
+pub const FCA_MM10JA_INTERNAL_KEY: u32 = 0x1759_1215;
+/// Always `false`: source/vector verified only, never confirmed on our bench.
+pub const FCA_MM10JA_VEHICLE_VERIFIED: bool = false;
+
+/// Ford legacy LFSR initial state (`0xC541A9` from `sid206_toolkit/seedkey.py`).
+pub const FORD_LEGACY_LFSR_INIT: u32 = 0x00C5_41A9;
+/// Ford legacy LFSR tap mask (`0x109028`; forced bit 23 makes `0x909028`).
+pub const FORD_LEGACY_LFSR_TAPS: u32 = 0x0010_9028;
+/// Published sid206 default secret (DC0027 "L319_PCM_DV6", wire order).
+pub const FORD_LEGACY_DEFAULT_SECRET: [u8; 5] = [0xAA, 0x55, 0x61, 0x30, 0x08];
+/// Provenance for the Ford legacy LFSR helper (`sid206-toolkit`, MIT).
+pub const FORD_LEGACY_SOURCE: &str = "sid206-toolkit (MIT) / Van den Herrewegen & Garcia";
+/// Always `false`: published vectors only, never confirmed on our bench.
+pub const FORD_LEGACY_VEHICLE_VERIFIED: bool = false;
 
 // Per-ECU PSA application keys (see `psa_keys.inc` for provenance).
 include!("psa_keys.inc");
@@ -350,6 +394,86 @@ pub fn edc15_lvl41_key(auth_key: u32, control_word: u32, seed: &[u8; 4]) -> [u8;
         low_word as u8,
         (high_word >> 8) as u8,
         high_word as u8,
+    ]
+}
+
+/// FCA Magneti Marelli MM10JA Level 1 `0x27` key derivation
+/// (`S1_FGA_ORIGINAL_ECU_Sup0002`, provenance `gaucho1978/BACCAble`).
+///
+/// Port of `security_access_mm10ja.c` (`mm10ja_compute_key`): split the
+/// 4-byte big-endian seed into two 16-bit words, run the signed 16-bit
+/// WF1/WF2 cascade against the two halves of [`FCA_MM10JA_INTERNAL_KEY`], and
+/// reassemble big-endian. The source's signed 16-bit division truncates
+/// toward zero (same as Rust `/`). `vehicle_verified: false`.
+pub fn fca_mm10ja_level1_key(seed: &[u8; 4]) -> [u8; 4] {
+    fn wf1(input: u32) -> i32 {
+        let s = (input & 0xFFFF) as u16 as i16 as i32;
+        let q = s / 0xB2;
+        let r = s - q * 0xB2;
+        let res = (-0x3F) * q + 0xAA * r;
+        let v = res as u32;
+        if v & 0x8000_0000 != 0 {
+            v.wrapping_add(0x7673) as i32
+        } else {
+            res
+        }
+    }
+
+    fn wf2(input: u32) -> i32 {
+        let s = (input & 0xFFFF) as u16 as i16 as i32;
+        let q = s / 0xB1;
+        let r = s - q * 0xB1;
+        let res = (-2) * q + 0xAB * r;
+        let v = res as u32;
+        if v & 0x8000_0000 != 0 {
+            v.wrapping_add(0x763D) as i32
+        } else {
+            res
+        }
+    }
+
+    fn ecu_dbl_key(seed: u32, key: u32) -> i32 {
+        let inner = wf1(key).wrapping_add(wf2(seed)) as u32;
+        wf1(seed).wrapping_add(wf2(inner))
+    }
+
+    let hi_seed = u32::from_be_bytes([0, 0, seed[0], seed[1]]);
+    let lo_seed = u32::from_be_bytes([0, 0, seed[2], seed[3]]);
+    let hi_key = (ecu_dbl_key(hi_seed, FCA_MM10JA_INTERNAL_KEY >> 16) & 0xFFFF) as u32;
+    let lo_key = (ecu_dbl_key(lo_seed, FCA_MM10JA_INTERNAL_KEY & 0xFFFF) & 0xFFFF) as u32;
+    let k = (hi_key << 16) | lo_key;
+    k.to_be_bytes()
+}
+
+/// Ford legacy 24-bit Galois LFSR seed-key algorithm
+/// (`sid206_toolkit/seedkey.py` `ford_legacy`, MIT).
+///
+/// `seed` is the 3-byte big-endian challenge. `secret` is the 40-bit secret
+/// in sid206 wire order (e.g. table row `08 30 61 55 AA` is passed as
+/// `AA 55 61 30 08`). `vehicle_verified: false`.
+pub fn ford_legacy_key(seed: &[u8; 3], secret: &[u8; 5]) -> [u8; 3] {
+    let mut cc = [0u8; 8];
+    cc[..5].copy_from_slice(secret);
+    cc[5] = seed[2];
+    cc[6] = seed[1];
+    cc[7] = seed[0];
+    let mut state = FORD_LEGACY_LFSR_INIT;
+    for _ in 0..64 {
+        let bbit = (state & 1) ^ u32::from(cc[7] & 1);
+        state = (state >> 1) + bbit * 0x0080_0000;
+        if bbit != 0 {
+            state ^= FORD_LEGACY_LFSR_TAPS;
+        }
+        cc[7] >>= 1;
+        for a in (1..=7).rev() {
+            cc[a] = ((u16::from(cc[a]) + u16::from(cc[a - 1] & 1) * 128) & 0xFF) as u8;
+            cc[a - 1] >>= 1;
+        }
+    }
+    [
+        ((state >> 4) & 0xFF) as u8,
+        ((((state >> 12) & 0xF) << 4) + ((state >> 20) & 0xF)) as u8,
+        (((state >> 16) & 0xF) + ((state & 0xF) << 4)) as u8,
     ]
 }
 
@@ -635,6 +759,15 @@ pub fn unlock(algo: &str, seed: &[u8], params: &[u8]) -> Option<Vec<u8>> {
             }
             crate::sa2::execute(params, be32(seed)).map(|key| key.to_be_bytes().to_vec())
         }
+        "fca-mm10ja" => {
+            let seed: [u8; 4] = seed.try_into().ok()?;
+            Some(fca_mm10ja_level1_key(&seed).to_vec())
+        }
+        "ford-legacy" => {
+            let seed: [u8; 3] = seed.try_into().ok()?;
+            let secret: [u8; 5] = params.try_into().ok()?;
+            Some(ford_legacy_key(&seed, &secret).to_vec())
+        }
         _ => None,
     }
 }
@@ -817,6 +950,94 @@ mod tests {
         assert!(sid803.contains(&0xD210));
         assert!(sid803.len() >= 10);
         assert!(by_id("psa").is_some());
+    }
+
+    #[test]
+    fn fca_mm10ja_matches_documented_real_can_vector() {
+        // gaucho1978/BACCAble security_access_mm10ja.c/.h documented vector
+        // (sniffed on a real Alfa Romeo Giulia CAN bus).
+        assert_eq!(FCA_MM10JA_SOURCE, "gaucho1978/BACCAble");
+        assert_eq!(FCA_MM10JA_ALGORITHM, "S1_FGA_ORIGINAL_ECU_Sup0002");
+        assert_eq!(FCA_MM10JA_INTERNAL_KEY, 0x1759_1215);
+        const {
+            assert!(!FCA_MM10JA_VEHICLE_VERIFIED);
+        }
+        let seed = [0x90, 0x98, 0x7E, 0x36];
+        assert_eq!(fca_mm10ja_level1_key(&seed), [0x4C, 0xA4, 0x46, 0xE7]);
+        assert_eq!(
+            unlock("fca-mm10ja", &hex("90987E36"), &[]).unwrap(),
+            hex("4CA446E7")
+        );
+        assert!(by_id("fca-mm10ja").is_some());
+        // Negative: wrong seed lengths are rejected, and changing the seed
+        // changes the derived key.
+        assert!(unlock("fca-mm10ja", &hex("90987E"), &[]).is_none());
+        assert!(unlock("fca-mm10ja", &hex("90987E3600"), &[]).is_none());
+        assert_ne!(
+            fca_mm10ja_level1_key(&[0x90, 0x98, 0x7E, 0x37]),
+            [0x4C, 0xA4, 0x46, 0xE7]
+        );
+    }
+
+    #[test]
+    fn ford_legacy_matches_sid206_and_f150_vectors() {
+        assert_eq!(FORD_LEGACY_LFSR_INIT, 0x00C5_41A9);
+        assert_eq!(FORD_LEGACY_LFSR_TAPS, 0x0010_9028);
+        const {
+            assert!(!FORD_LEGACY_VEHICLE_VERIFIED);
+        }
+
+        // sid206-toolkit/seedkey.py docstring example: DC0027 secret wire
+        // order AA55613008, seed 597692 -> E640BC.
+        let dc0027 = FORD_LEGACY_DEFAULT_SECRET;
+        assert_eq!(
+            ford_legacy_key(&[0x59, 0x76, 0x92], &dc0027),
+            [0xE6, 0x40, 0xBC]
+        );
+        assert_eq!(
+            unlock("ford-legacy", &hex("597692"), &dc0027).unwrap(),
+            hex("E640BC")
+        );
+        // Genuine 2010 Escape PAM pair recorded in the same docstring
+        // (seed 0x112233 -> 0xCBBF91 with the same secret).
+        assert_eq!(
+            ford_legacy_key(&[0x11, 0x22, 0x33], &dc0027),
+            [0xCB, 0xBF, 0x91]
+        );
+        // selftest vector: seed 597692, secret 0102030405 -> 8B9D50.
+        assert_eq!(
+            ford_legacy_key(&[0x59, 0x76, 0x92], &[1, 2, 3, 4, 5]),
+            [0x8B, 0x9D, 0x50]
+        );
+        // Remaining vectors computed with the staged Python
+        // sid206_toolkit/seedkey.py reference.
+        assert_eq!(
+            ford_legacy_key(&[0xFF, 0xFF, 0xFF], &[0xFF; 5]),
+            [0x6D, 0x07, 0x49]
+        );
+        assert_eq!(
+            ford_legacy_key(&[0x12, 0x34, 0x56], &[0x01, 0x23, 0x45, 0x67, 0x89]),
+            [0xFD, 0xE4, 0x2B]
+        );
+        // Zero seed + zero secret reproduces the f150 README constant
+        // C = 0x293F78.
+        assert_eq!(
+            ford_legacy_key(&[0, 0, 0], &[0, 0, 0, 0, 0]),
+            [0x29, 0x3F, 0x78]
+        );
+        // f150_ipc_security README vector: table/little-endian secret
+        // 00 00 FA 5F C0 corresponds to wire-order C0 5F FA 00 00, seed
+        // 1F 7C 69 -> 9A 64 CE.
+        assert_eq!(
+            ford_legacy_key(&[0x1F, 0x7C, 0x69], &[0xC0, 0x5F, 0xFA, 0x00, 0x00]),
+            [0x9A, 0x64, 0xCE]
+        );
+
+        assert!(by_id("ford-legacy").is_some());
+        // Negative: wrong seed / missing or wrong-length secret params.
+        assert!(unlock("ford-legacy", &hex("5976"), &dc0027).is_none());
+        assert!(unlock("ford-legacy", &hex("597692"), &[]).is_none());
+        assert!(unlock("ford-legacy", &hex("597692"), &hex("AA556130")).is_none());
     }
 
     #[test]
