@@ -31,8 +31,10 @@ use openlaunch_core::obd::{
 use openlaunch_core::oem::{OemCatalog, OemGroup, OemProject, OemSearchKind};
 use openlaunch_core::serial;
 use openlaunch_core::session_log::{
-    default_session_dir, list_sessions, read_session_frames, LoggingTransport,
-    SessionFrame, SessionLogPaths,
+    default_session_dir, list_sessions, read_session_frames, run_flight_recorder, FlightConfig,
+    FlightTrigger, LoggingTransport, SessionFrame, SessionLogPaths, DEFAULT_FLIGHT_POST,
+    DEFAULT_FLIGHT_PRE, DEFAULT_FLIGHT_TIMEOUT_MS, MAX_FLIGHT_SAMPLES, MAX_FLIGHT_TIMEOUT_MS,
+    MAX_FLIGHT_WINDOW,
 };
 use openlaunch_core::signals::{self as signals, BitSignalDef, SignalDef};
 use std::path::{Path, PathBuf};
@@ -108,6 +110,7 @@ commands:\n\
   did-scan <brand> <ecu_index> <start_hex> <end_hex> (0x22 read-class DID discovery)\n\
   signals                                          live-data signal catalog (DID + scale/offset)\n\
   live <brand> <ecu_index> [did_csv|all] [samples] batch-read live signals (0x22 multi-DID)\n\
+  flight-record <brand> <did_csv> [--trigger-dtc|--trigger-gt <did>:<val>] read-only ring-buffer capture to CSV+JSONL in session dir (no trigger => stops at --max-samples/--timeout-ms, triggered:false)\n\
   obd-pids <brand>                                   supported OBD-II Mode 01 PIDs\n\
   obd-status <brand>                                 MIL, DTC count and readiness monitors\n\
   obd-read <brand> <pid_hex>                         read/decode one OBD-II PID\n\
@@ -227,7 +230,13 @@ flags:\n\
   --ecu-file <path>      imported ddt4all ECU file merged into functions/function catalogs\n\
   --ecu-dir <dir>        ddt4all data directory for identify auto-matching\n\
   --watch-pending        poll pending DTCs (Mode 07) during obd-live/obd-log samples\n\
-  --interval-ms <n>      delay between obd-live samples (default 200)\n\
+  --interval-ms <n>      delay between live/flight samples (default 200)\n\
+  --trigger-dtc          flight-record trigger: any DTC from read-only 0x19 0x02 poll\n\
+  --trigger-gt <did>:<val> flight-record trigger: catalog DID numeric value > val (e.g. 2001:800)\n\
+  --pre <n>              flight-record pre-trigger ring-buffer samples (default 30)\n\
+  --post <n>             flight-record post-trigger samples (default 30)\n\
+  --max-samples <n>      flight-record pre-trigger sample cap (default pre+post+1)\n\
+  --timeout-ms <n>       flight-record wall-clock timeout in ms (default 60000; 0 disables)\n\
   --backup-dir <dir>     read-before-write JSON backup dir for write-did/rollback (default backups)\n\
   --unified-db <path>    override the unified SQLite DB path (default data/openlaunch_unified.sqlite)\n\
   --version, -V          print the CLI version and exit 0";
@@ -260,6 +269,12 @@ struct Parsed {
     bus: CanBus,
     bus_auto: bool,
     interval_ms: u64,
+    trigger_dtc: bool,
+    trigger_gt: Option<(u16, f64)>,
+    pre_samples: usize,
+    post_samples: usize,
+    max_samples: Option<usize>,
+    timeout_ms: Option<u64>,
     watch_pending: bool,
     backup_dir: String,
     unified_db: Option<String>,
@@ -316,6 +331,59 @@ fn parse_slcan_bitrate(raw: &str) -> Result<u32> {
     }
 }
 
+/// Parse `--trigger-gt <did_hex>:<value>` (e.g. `2001:800`).
+fn parse_trigger_gt(raw: &str) -> Result<(u16, f64)> {
+    let (did_raw, value_raw) = raw.split_once(':').ok_or_else(|| {
+        Error::Protocol(format!(
+            "bad --trigger-gt '{raw}' (expected <did_hex>:<value>, e.g. 2001:800)"
+        ))
+    })?;
+    let did_trimmed = did_raw.trim();
+    let hex = did_trimmed
+        .strip_prefix("0x")
+        .or_else(|| did_trimmed.strip_prefix("0X"))
+        .unwrap_or(did_trimmed);
+    if hex.is_empty()
+        || hex.len() > 4
+        || !hex.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        return Err(Error::Protocol(format!(
+            "bad --trigger-gt DID '{did_raw}' (expected 4-digit hex DID, e.g. 2001)"
+        )));
+    }
+    let did = u16::from_str_radix(hex, 16).map_err(|_| {
+        Error::Protocol(format!(
+            "bad --trigger-gt DID '{did_raw}' (expected 4-digit hex DID, e.g. 2001)"
+        ))
+    })?;
+    let value: f64 = value_raw.trim().parse().map_err(|_| {
+        Error::Protocol(format!(
+            "bad --trigger-gt value '{value_raw}' (expected a finite number)"
+        ))
+    })?;
+    if !value.is_finite() {
+        return Err(Error::Protocol(format!(
+            "bad --trigger-gt value '{value_raw}' (expected a finite number)"
+        )));
+    }
+    Ok((did, value))
+}
+
+/// Parse an unsigned flight-recorder bound flag with an inclusive range.
+fn parse_flight_bound(flag: &str, raw: &str, min: u64, max: u64) -> Result<u64> {
+    let value: u64 = raw.trim().parse().map_err(|_| {
+        Error::Protocol(format!(
+            "bad {flag} '{raw}' (expected an integer {min}..={max})"
+        ))
+    })?;
+    if value < min || value > max {
+        return Err(Error::Protocol(format!(
+            "bad {flag} '{raw}' (expected {min}..={max})"
+        )));
+    }
+    Ok(value)
+}
+
 fn parse_args() -> Result<Parsed> {
     parse_args_from(std::env::args().skip(1))
 }
@@ -353,6 +421,12 @@ where
     let mut bus = CanBus::HighSpeed;
     let mut bus_auto = false;
     let mut interval_ms = 200u64;
+    let mut trigger_dtc = false;
+    let mut trigger_gt: Option<(u16, f64)> = None;
+    let mut pre_samples = DEFAULT_FLIGHT_PRE;
+    let mut post_samples = DEFAULT_FLIGHT_POST;
+    let mut max_samples: Option<usize> = None;
+    let mut timeout_ms: Option<u64> = None;
     let mut watch_pending = false;
     let mut backup_dir = "backups".to_string();
     let mut unified_db: Option<String> = None;
@@ -601,6 +675,47 @@ where
                     .parse::<u64>()
                     .map_err(|_| Error::Protocol(format!("bad interval_ms '{v}'")))?;
             }
+            "--trigger-dtc" => trigger_dtc = true,
+            "--trigger-gt" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --trigger-gt".into()))?;
+                trigger_gt = Some(parse_trigger_gt(&v)?);
+            }
+            "--pre" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --pre".into()))?;
+                pre_samples = parse_flight_bound("--pre", &v, 0, MAX_FLIGHT_WINDOW as u64)?
+                    as usize;
+            }
+            "--post" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --post".into()))?;
+                post_samples = parse_flight_bound("--post", &v, 0, MAX_FLIGHT_WINDOW as u64)?
+                    as usize;
+            }
+            "--max-samples" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --max-samples".into()))?;
+                max_samples = Some(
+                    parse_flight_bound("--max-samples", &v, 1, MAX_FLIGHT_SAMPLES as u64)?
+                        as usize,
+                );
+            }
+            "--timeout-ms" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --timeout-ms".into()))?;
+                timeout_ms = Some(parse_flight_bound(
+                    "--timeout-ms",
+                    &v,
+                    0,
+                    MAX_FLIGHT_TIMEOUT_MS,
+                )?);
+            }
             "-h" | "--help" | "help" => return Err(Error::Protocol(USAGE.into())),
             other => args.push(other.to_string()),
         }
@@ -626,6 +741,11 @@ where
             "--kline cannot be combined with --iso9141".into(),
         ));
     }
+    if trigger_dtc && trigger_gt.is_some() {
+        return Err(Error::Protocol(
+            "choose only one trigger: --trigger-dtc or --trigger-gt <did>:<val>".into(),
+        ));
+    }
     let explicit_sim = mode_arg.as_deref() == Some("sim");
     if explicit_sim && (allow_clear_dtc || allow_write || real_flag) {
         return Err(Error::Protocol(
@@ -644,7 +764,7 @@ where
     } else {
         SafetyMode::Simulation
     };
-    Ok(Parsed { mode, elm, can, slcan, slcan_bitrate, doip, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, backup_dir, unified_db, session_dir, no_session_log, web_token: None, report_dir: "reports".to_string(), request_id, response_id, ecu_tx, ecu_rx, ecu_name, ecu_index_flag, kline, keepalive, tp20, from_db, args })
+    Ok(Parsed { mode, elm, can, slcan, slcan_bitrate, doip, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, trigger_dtc, trigger_gt, pre_samples, post_samples, max_samples, timeout_ms, watch_pending, backup_dir, unified_db, session_dir, no_session_log, web_token: None, report_dir: "reports".to_string(), request_id, response_id, ecu_tx, ecu_rx, ecu_name, ecu_index_flag, kline, keepalive, tp20, from_db, args })
 }
 
 /// Brand simulator bridged onto foreign CAN request/response ids.
@@ -2728,6 +2848,176 @@ fn verify_session_command(parsed: &Parsed, args: &[String]) -> Result<String> {
             fields.push((key, value));
         }
     }
+    Ok(json::stringify(&Json::Object(fields)))
+}
+
+/// Parse `<did_csv>` for flight-record: comma-separated 2-byte hex DIDs,
+/// de-duplicated in request order.
+fn parse_flight_dids(raw: &str) -> Result<Vec<u16>> {
+    let mut dids = Vec::new();
+    for part in raw.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            return Err(Error::Protocol(format!(
+                "bad DID list '{raw}' (empty entry; expected comma-separated hex DIDs, e.g. 2001,2002)"
+            )));
+        }
+        let hex = strip_hex(trimmed);
+        if hex.is_empty()
+            || hex.len() > 4
+            || !hex.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            return Err(Error::Protocol(format!(
+                "bad DID '{trimmed}' (expected 2-byte hex DID, e.g. 2001)"
+            )));
+        }
+        let did = u16::from_str_radix(hex, 16).map_err(|_| {
+            Error::Protocol(format!(
+                "bad DID '{trimmed}' (expected 2-byte hex DID, e.g. 2001)"
+            ))
+        })?;
+        if !dids.contains(&did) {
+            dids.push(did);
+        }
+    }
+    if dids.is_empty() {
+        return Err(Error::Protocol(format!("missing DID list\n{USAGE}")));
+    }
+    Ok(dids)
+}
+
+fn flight_record_command(parsed: &Parsed, args: &[String]) -> Result<String> {
+    if args.len() > 3 {
+        return Err(Error::Protocol(format!(
+            "flight-record takes <brand> <did_csv> (unexpected argument '{}')\n{USAGE}",
+            args[3]
+        )));
+    }
+    let brand = brand(args.get(1))?;
+    let raw_dids = args
+        .get(2)
+        .ok_or_else(|| Error::Protocol(format!("missing DID list\n{USAGE}")))?;
+    let dids = parse_flight_dids(raw_dids)?;
+    let trigger = if parsed.trigger_dtc {
+        FlightTrigger::Dtc
+    } else if let Some((did, threshold)) = parsed.trigger_gt {
+        FlightTrigger::Gt { did, threshold }
+    } else {
+        return Err(Error::Protocol(
+            "missing trigger: pass --trigger-dtc or --trigger-gt <did>:<val>".into(),
+        ));
+    };
+    let (_, ecu) = select_imported_ecu(brand, None, parsed)?;
+    let ids = resolve_pack_ids(ecu, parsed);
+    let mut config = FlightConfig::new(brand.id, dids, trigger);
+    config.pre = parsed.pre_samples;
+    config.post = parsed.post_samples;
+    config.interval_ms = parsed.interval_ms;
+    config.max_samples = parsed.max_samples.unwrap_or(0);
+    config.timeout_ms = parsed.timeout_ms.unwrap_or(DEFAULT_FLIGHT_TIMEOUT_MS);
+    config.validate()?;
+
+    let mut transport = open_transport_with_ids(parsed, brand, ids)?;
+    let mut client = make_client(&mut transport, parsed);
+    apply_resolved_ids(&mut client, ids);
+    let dir = PathBuf::from(&parsed.session_dir);
+    let run = run_flight_recorder(
+        &mut client,
+        ids.request_id,
+        &dir,
+        &config,
+        parsed.mode.as_str(),
+    )?;
+    let capture = &run.capture;
+    let files = &run.files;
+    let format_id = |id: u32| -> String {
+        if id <= 0x7FF {
+            format!("0x{id:03X}")
+        } else {
+            format!("0x{id:08X}")
+        }
+    };
+    let response_id_json = ids
+        .response_id
+        .map(|id| Json::String(format_id(id)))
+        .unwrap_or(Json::Null);
+    let dids_json: Vec<Json> = config
+        .dids
+        .iter()
+        .map(|did| Json::String(format!("0x{did:04X}")))
+        .collect();
+    let counts = Json::Object(vec![
+        ("pre".into(), Json::Number(capture.pre_samples as f64)),
+        (
+            "trigger".into(),
+            Json::Number(capture.trigger_samples as f64),
+        ),
+        ("post".into(), Json::Number(capture.post_samples as f64)),
+        ("total".into(), Json::Number(capture.total_samples as f64)),
+        ("taken".into(), Json::Number(capture.samples_taken as f64)),
+    ]);
+    let csv_path = files.csv.to_string_lossy().into_owned();
+    let jsonl_path = files.jsonl.to_string_lossy().into_owned();
+    let meta_path = files.meta.to_string_lossy().into_owned();
+    let fields: Vec<(String, Json)> = vec![
+        ("command".into(), Json::String("flight-record".into())),
+        ("brand".into(), Json::String(brand.id.into())),
+        ("mode".into(), Json::String(parsed.mode.as_str().into())),
+        ("ecu".into(), Json::String(ecu.name.into())),
+        (
+            "request_id".into(),
+            Json::String(format_id(ids.request_id)),
+        ),
+        ("response_id".into(), response_id_json),
+        ("dids".into(), Json::Array(dids_json)),
+        ("trigger".into(), config.trigger.to_json()),
+        ("pre".into(), Json::Number(config.pre as f64)),
+        ("post".into(), Json::Number(config.post as f64)),
+        ("interval_ms".into(), Json::Number(config.interval_ms as f64)),
+        (
+            "max_samples".into(),
+            Json::Number(config.effective_max_samples() as f64),
+        ),
+        ("timeout_ms".into(), Json::Number(config.timeout_ms as f64)),
+        ("triggered".into(), Json::Bool(capture.triggered)),
+        (
+            "stop_reason".into(),
+            Json::String(capture.stop_reason.as_str().into()),
+        ),
+        (
+            "pre_samples".into(),
+            Json::Number(capture.pre_samples as f64),
+        ),
+        (
+            "trigger_samples".into(),
+            Json::Number(capture.trigger_samples as f64),
+        ),
+        (
+            "post_samples".into(),
+            Json::Number(capture.post_samples as f64),
+        ),
+        (
+            "total_samples".into(),
+            Json::Number(capture.total_samples as f64),
+        ),
+        (
+            "samples_taken".into(),
+            Json::Number(capture.samples_taken as f64),
+        ),
+        ("counts".into(), counts),
+        (
+            "elapsed_ms".into(),
+            Json::Number(capture.elapsed_ms as f64),
+        ),
+        ("csv".into(), Json::String(csv_path.clone())),
+        ("jsonl".into(), Json::String(jsonl_path.clone())),
+        ("meta".into(), Json::String(meta_path.clone())),
+        ("csv_path".into(), Json::String(csv_path)),
+        ("jsonl_path".into(), Json::String(jsonl_path)),
+        ("meta_path".into(), Json::String(meta_path)),
+        ("read_only".into(), Json::Bool(true)),
+        ("vehicle_verified".into(), Json::Bool(false)),
+    ];
     Ok(json::stringify(&Json::Object(fields)))
 }
 
@@ -5535,6 +5825,7 @@ fn run(parsed: &Parsed) -> Result<String> {
         "data-sync" => data_sync_command(parsed, args),
         "byo-import" => byo_import_command(parsed, args),
         "verify-session" => verify_session_command(parsed, args),
+        "flight-record" => flight_record_command(parsed, args),
         "auto" => run_auto_cmd(parsed),
         "auto-connect" => run_auto_connect_cmd(parsed),
         "ports" => run_ports_cmd(),
@@ -15914,6 +16205,12 @@ mod tests {
             bus: CanBus::HighSpeed,
             bus_auto: false,
             interval_ms: 200,
+            trigger_dtc: false,
+            trigger_gt: None,
+            pre_samples: DEFAULT_FLIGHT_PRE,
+            post_samples: DEFAULT_FLIGHT_POST,
+            max_samples: None,
+            timeout_ms: None,
             watch_pending: false,
             backup_dir: "backups".to_string(),
             unified_db: None,
@@ -23604,6 +23901,501 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
         let err = run(&parsed).unwrap_err();
         assert!(matches!(err, Error::Io(_)), "{err:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flight_record_flags_parse_and_validate() {
+        let parsed = parse_cli(&[
+            "flight-record",
+            "renault",
+            "2001,2002",
+            "--trigger-gt",
+            "2001:800",
+            "--pre",
+            "4",
+            "--post",
+            "3",
+            "--interval-ms",
+            "0",
+            "--session-dir",
+            "/tmp/opencode-flight-parse",
+        ])
+        .unwrap();
+        assert_eq!(
+            parsed.args,
+            vec![
+                "flight-record".to_string(),
+                "renault".to_string(),
+                "2001,2002".to_string()
+            ]
+        );
+        assert!(!parsed.trigger_dtc);
+        assert_eq!(parsed.trigger_gt, Some((0x2001, 800.0)));
+        assert_eq!(parsed.pre_samples, 4);
+        assert_eq!(parsed.post_samples, 3);
+        assert_eq!(parsed.interval_ms, 0);
+        assert_eq!(parsed.session_dir, "/tmp/opencode-flight-parse");
+        assert_eq!(parsed.max_samples, None);
+        assert_eq!(parsed.timeout_ms, None);
+        assert_eq!(parsed.mode, SafetyMode::Simulation);
+
+        let parsed = parse_cli(&["flight-record", "renault", "2001", "--trigger-dtc"]).unwrap();
+        assert!(parsed.trigger_dtc);
+        assert_eq!(parsed.trigger_gt, None);
+        assert_eq!(parsed.pre_samples, 30);
+        assert_eq!(parsed.post_samples, 30);
+
+        let parsed = parse_cli(&[
+            "flight-record",
+            "renault",
+            "2001",
+            "--trigger-dtc",
+            "--max-samples",
+            "12",
+            "--timeout-ms",
+            "2500",
+        ])
+        .unwrap();
+        assert_eq!(parsed.max_samples, Some(12));
+        assert_eq!(parsed.timeout_ms, Some(2500));
+
+        let bad_cases: Vec<Vec<&str>> = vec![
+            vec!["flight-record", "renault", "2001", "--trigger-gt", "2001"],
+            vec!["flight-record", "renault", "2001", "--trigger-gt", "ZZZZ:1"],
+            vec!["flight-record", "renault", "2001", "--trigger-gt", "2001:abc"],
+            vec!["flight-record", "renault", "2001", "--trigger-gt", "2001:NaN"],
+            vec!["flight-record", "renault", "2001", "--trigger-gt", "12345:1"],
+            vec![
+                "flight-record",
+                "renault",
+                "2001",
+                "--trigger-gt",
+                "2001:1",
+                "--trigger-dtc",
+            ],
+            vec!["flight-record", "renault", "2001", "--pre", "-1"],
+            vec!["flight-record", "renault", "2001", "--post", "x"],
+            vec!["flight-record", "renault", "2001", "--max-samples", "0"],
+            vec!["flight-record", "renault", "2001", "--max-samples"],
+            vec!["flight-record", "renault", "2001", "--timeout-ms", "1x"],
+        ];
+        for bad in bad_cases {
+            let err = parse_cli(&bad)
+                .err()
+                .unwrap_or_else(|| panic!("{bad:?} must be rejected"));
+            assert!(matches!(err, Error::Protocol(_)), "{bad:?}: {err:?}");
+        }
+    }
+
+    #[test]
+    fn flight_record_cli_gt_triggers_and_writes_private_csv_jsonl() {
+        let dir = unique_tmp_dir("flight-gt");
+        std::fs::create_dir_all(&dir).unwrap();
+        let repo_sessions = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sessions");
+        let repo_sessions_existed = repo_sessions.exists();
+        let session_arg = dir.to_string_lossy().into_owned();
+        let parsed = parse_cli(&[
+            "flight-record",
+            "renault",
+            "2001,2002",
+            "--trigger-gt",
+            "2001:800",
+            "--pre",
+            "4",
+            "--post",
+            "3",
+            "--interval-ms",
+            "0",
+            "--session-dir",
+            &session_arg,
+        ])
+        .unwrap();
+        let out = run(&parsed).expect("flight-record gt");
+        let value = json::parse(&out).expect("flight-record JSON");
+        assert_eq!(
+            value.get("command").and_then(Json::as_str),
+            Some("flight-record")
+        );
+        assert_eq!(value.get("brand").and_then(Json::as_str), Some("renault"));
+        assert_eq!(value.get("mode").and_then(Json::as_str), Some("sim"));
+        assert_eq!(
+            value.get("request_id").and_then(Json::as_str),
+            Some("0x7E0")
+        );
+        assert_eq!(
+            value.get("response_id").and_then(Json::as_str),
+            Some("0x7E8")
+        );
+        assert_eq!(value.get("read_only"), Some(&Json::Bool(true)));
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(value.get("triggered"), Some(&Json::Bool(true)));
+        assert_eq!(
+            value.get("stop_reason").and_then(Json::as_str),
+            Some("triggered")
+        );
+        let dids = value.get("dids").and_then(Json::as_array).expect("dids");
+        assert_eq!(dids.len(), 2);
+        assert_eq!(dids[0].as_str(), Some("0x2001"));
+        assert_eq!(dids[1].as_str(), Some("0x2002"));
+        let trigger = value.get("trigger").expect("trigger");
+        assert_eq!(trigger.get("type").and_then(Json::as_str), Some("gt"));
+        assert_eq!(trigger.get("did").and_then(Json::as_str), Some("0x2001"));
+        assert_eq!(
+            trigger.get("threshold").and_then(Json::as_f64),
+            Some(800.0)
+        );
+        let pre_samples = value
+            .get("pre_samples")
+            .and_then(Json::as_f64)
+            .unwrap() as usize;
+        let trigger_samples = value
+            .get("trigger_samples")
+            .and_then(Json::as_f64)
+            .unwrap() as usize;
+        let post_samples = value
+            .get("post_samples")
+            .and_then(Json::as_f64)
+            .unwrap() as usize;
+        let total_samples = value
+            .get("total_samples")
+            .and_then(Json::as_f64)
+            .unwrap() as usize;
+        assert!((1..=4).contains(&pre_samples), "pre_samples={pre_samples}");
+        assert_eq!(trigger_samples, 1);
+        assert_eq!(post_samples, 3);
+        assert_eq!(total_samples, pre_samples + 1 + post_samples);
+        let counts = value.get("counts").expect("counts");
+        assert_eq!(
+            counts.get("pre").and_then(Json::as_f64),
+            Some(pre_samples as f64)
+        );
+        assert_eq!(
+            counts.get("post").and_then(Json::as_f64),
+            Some(post_samples as f64)
+        );
+        assert_eq!(
+            counts.get("total").and_then(Json::as_f64),
+            Some(total_samples as f64)
+        );
+
+        let csv_path = value
+            .get("csv")
+            .and_then(Json::as_str)
+            .expect("csv path")
+            .to_string();
+        let jsonl_path = value
+            .get("jsonl")
+            .and_then(Json::as_str)
+            .expect("jsonl path")
+            .to_string();
+        let meta_path = value
+            .get("meta")
+            .and_then(Json::as_str)
+            .expect("meta path")
+            .to_string();
+        for path in [&csv_path, &jsonl_path, &meta_path] {
+            assert!(std::path::Path::new(path).is_file(), "{path}");
+            assert!(path.starts_with(&session_arg), "{path}");
+        }
+        assert_eq!(
+            value.get("csv_path").and_then(Json::as_str),
+            Some(csv_path.as_str())
+        );
+        assert_eq!(
+            value.get("jsonl_path").and_then(Json::as_str),
+            Some(jsonl_path.as_str())
+        );
+
+        let csv = std::fs::read_to_string(&csv_path).unwrap();
+        let csv_lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(csv_lines.len(), total_samples + 1);
+        assert_eq!(
+            csv_lines[0],
+            "t_ms,phase,triggered,dtcs,0x2001_value,0x2001_unit,0x2001_raw,0x2002_value,0x2002_unit,0x2002_raw"
+        );
+        let csv_phases: Vec<&str> = csv_lines[1..]
+            .iter()
+            .map(|line| line.split(',').nth(1).unwrap())
+            .collect();
+        assert_eq!(csv_phases[0], "pre");
+        assert_eq!(
+            csv_phases.iter().filter(|p| **p == "trigger").count(),
+            1
+        );
+        assert_eq!(
+            csv_phases
+                .iter()
+                .rev()
+                .take(post_samples)
+                .filter(|p| **p == "post")
+                .count(),
+            post_samples
+        );
+        assert_eq!(
+            csv_phases
+                .iter()
+                .position(|p| *p == "trigger")
+                .map(|i| i + 1),
+            Some(pre_samples + 1)
+        );
+
+        let jsonl = std::fs::read_to_string(&jsonl_path).unwrap();
+        let json_lines: Vec<&str> = jsonl.lines().collect();
+        assert_eq!(json_lines.len(), total_samples);
+        let mut jsonl_phases = Vec::new();
+        let mut saw_gt_value = false;
+        for (index, line) in json_lines.iter().enumerate() {
+            let sample = json::parse(line).expect("valid flight JSONL line");
+            assert_eq!(sample.get("brand").and_then(Json::as_str), Some("renault"));
+            assert_eq!(sample.get("mode").and_then(Json::as_str), Some("sim"));
+            assert_eq!(
+                sample.get("vehicle_verified"),
+                Some(&Json::Bool(false))
+            );
+            let sample_trigger = sample.get("trigger").expect("trigger");
+            assert_eq!(
+                sample_trigger.get("type").and_then(Json::as_str),
+                Some("gt")
+            );
+            assert_eq!(
+                sample_trigger.get("did").and_then(Json::as_str),
+                Some("0x2001")
+            );
+            let phase = sample.get("phase").and_then(Json::as_str).unwrap();
+            assert_eq!(
+                sample.get("triggered"),
+                Some(&Json::Bool(phase != "pre")),
+                "line {index}: {line}"
+            );
+            let readings = sample
+                .get("readings")
+                .and_then(Json::as_array)
+                .expect("readings");
+            assert_eq!(readings.len(), 2);
+            for (reading, expected_did) in readings.iter().zip(["0x2001", "0x2002"]) {
+                assert_eq!(
+                    reading.get("did").and_then(Json::as_str),
+                    Some(expected_did)
+                );
+                assert!(reading.get("name").and_then(Json::as_str).is_some());
+                assert!(reading.get("unit").and_then(Json::as_str).is_some());
+                assert!(reading.get("raw").and_then(Json::as_str).is_some());
+                assert!(reading.get("value").and_then(Json::as_f64).is_some());
+                assert!(reading
+                    .get("raw_value")
+                    .and_then(Json::as_f64)
+                    .is_some());
+            }
+            if readings[0]
+                .get("value")
+                .and_then(Json::as_f64)
+                .is_some_and(|v| v > 800.0)
+            {
+                saw_gt_value = true;
+            }
+            jsonl_phases.push(phase.to_string());
+        }
+        assert!(saw_gt_value, "expected trigger-gt reading > 800 rpm");
+        assert_eq!(jsonl_phases, csv_phases);
+        assert!(jsonl_phases.contains(&"pre".to_string()));
+        assert!(jsonl_phases.contains(&"trigger".to_string()));
+        assert!(jsonl_phases.contains(&"post".to_string()));
+
+        let meta = json::parse(&std::fs::read_to_string(&meta_path).unwrap()).unwrap();
+        assert_eq!(
+            meta.get("command").and_then(Json::as_str),
+            Some("flight-record")
+        );
+        assert_eq!(meta.get("triggered"), Some(&Json::Bool(true)));
+        assert_eq!(meta.get("read_only"), Some(&Json::Bool(true)));
+        assert_eq!(meta.get("vehicle_verified"), Some(&Json::Bool(false)));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [&csv_path, &jsonl_path, &meta_path] {
+                assert_eq!(
+                    std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                    0o600,
+                    "{path} must be 0600"
+                );
+            }
+        }
+        if !repo_sessions_existed {
+            assert!(
+                !repo_sessions.exists(),
+                "flight-record must not touch the repo sessions/ directory"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flight_record_cli_dtc_trigger_real_readonly_and_bounded_no_trigger() {
+        // --trigger-dtc fires immediately in the brand simulator.
+        let dir = unique_tmp_dir("flight-dtc");
+        std::fs::create_dir_all(&dir).unwrap();
+        let session_arg = dir.to_string_lossy().into_owned();
+        let parsed = parse_cli(&[
+            "flight-record",
+            "renault",
+            "2001",
+            "--trigger-dtc",
+            "--pre",
+            "2",
+            "--post",
+            "1",
+            "--interval-ms",
+            "0",
+            "--session-dir",
+            &session_arg,
+        ])
+        .unwrap();
+        let out = run(&parsed).expect("flight-record dtc");
+        let value = json::parse(&out).expect("flight-record dtc JSON");
+        assert_eq!(value.get("triggered"), Some(&Json::Bool(true)));
+        assert_eq!(
+            value.get("trigger").and_then(|t| t.get("type")).and_then(Json::as_str),
+            Some("dtc")
+        );
+        assert_eq!(value.get("pre_samples").and_then(Json::as_f64), Some(0.0));
+        assert_eq!(
+            value.get("trigger_samples").and_then(Json::as_f64),
+            Some(1.0)
+        );
+        assert_eq!(value.get("post_samples").and_then(Json::as_f64), Some(1.0));
+        assert_eq!(value.get("total_samples").and_then(Json::as_f64), Some(2.0));
+        let jsonl_path = value
+            .get("jsonl")
+            .and_then(Json::as_str)
+            .unwrap()
+            .to_string();
+        let jsonl = std::fs::read_to_string(&jsonl_path).unwrap();
+        let lines: Vec<&str> = jsonl.lines().collect();
+        assert_eq!(lines.len(), 2);
+        let first = json::parse(lines[0]).unwrap();
+        assert_eq!(first.get("phase").and_then(Json::as_str), Some("trigger"));
+        let dtcs = first.get("dtcs").and_then(Json::as_array).expect("dtcs");
+        assert!(!dtcs.is_empty());
+        assert!(dtcs.iter().any(|code| code.as_str() == Some("P0301")));
+        let second = json::parse(lines[1]).unwrap();
+        assert_eq!(second.get("phase").and_then(Json::as_str), Some("post"));
+        assert_eq!(second.get("triggered"), Some(&Json::Bool(true)));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // RealReadOnly pipeline also works (read-only 0x22/0x19 only) and
+        // --no-session-log avoids raw frame logs; flight files still written.
+        let dir = unique_tmp_dir("flight-real");
+        std::fs::create_dir_all(&dir).unwrap();
+        let session_arg = dir.to_string_lossy().into_owned();
+        let parsed = parse_cli(&[
+            "flight-record",
+            "renault",
+            "2001,2002",
+            "--trigger-gt",
+            "2001:800",
+            "--pre",
+            "2",
+            "--post",
+            "1",
+            "--interval-ms",
+            "0",
+            "--mode",
+            "real",
+            "--no-session-log",
+            "--session-dir",
+            &session_arg,
+        ])
+        .unwrap();
+        let out = run(&parsed).expect("flight-record real");
+        let value = json::parse(&out).expect("flight-record real JSON");
+        assert_eq!(value.get("mode").and_then(Json::as_str), Some("real"));
+        assert_eq!(value.get("read_only"), Some(&Json::Bool(true)));
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(value.get("triggered"), Some(&Json::Bool(true)));
+        assert_eq!(value.get("post_samples").and_then(Json::as_f64), Some(1.0));
+        assert!(std::path::Path::new(value.get("csv").and_then(Json::as_str).unwrap()).is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // No trigger: bounded by --max-samples, success with triggered:false.
+        let dir = unique_tmp_dir("flight-bounded");
+        std::fs::create_dir_all(&dir).unwrap();
+        let session_arg = dir.to_string_lossy().into_owned();
+        let parsed = parse_cli(&[
+            "flight-record",
+            "renault",
+            "2001",
+            "--trigger-gt",
+            "2001:2000",
+            "--pre",
+            "2",
+            "--post",
+            "2",
+            "--max-samples",
+            "5",
+            "--interval-ms",
+            "0",
+            "--session-dir",
+            &session_arg,
+        ])
+        .unwrap();
+        let out = run(&parsed).expect("flight-record bounded no trigger");
+        let value = json::parse(&out).expect("flight-record bounded JSON");
+        assert_eq!(value.get("triggered"), Some(&Json::Bool(false)));
+        assert_eq!(
+            value.get("stop_reason").and_then(Json::as_str),
+            Some("max_samples")
+        );
+        assert_eq!(value.get("samples_taken").and_then(Json::as_f64), Some(5.0));
+        assert_eq!(value.get("pre_samples").and_then(Json::as_f64), Some(2.0));
+        assert_eq!(value.get("post_samples").and_then(Json::as_f64), Some(0.0));
+        assert_eq!(value.get("total_samples").and_then(Json::as_f64), Some(2.0));
+        let jsonl = std::fs::read_to_string(
+            value.get("jsonl").and_then(Json::as_str).unwrap(),
+        )
+        .unwrap();
+        let lines: Vec<&str> = jsonl.lines().collect();
+        assert_eq!(lines.len(), 2);
+        for line in lines {
+            let sample = json::parse(line).unwrap();
+            assert_eq!(sample.get("phase").and_then(Json::as_str), Some("pre"));
+            assert_eq!(sample.get("triggered"), Some(&Json::Bool(false)));
+            assert_eq!(sample.get("vehicle_verified"), Some(&Json::Bool(false)));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flight_record_cli_invalid_args_errors_and_mcp_not_exposed() {
+        let cases: Vec<Vec<&str>> = vec![
+            vec!["flight-record"],
+            vec!["flight-record", "renault"],
+            vec!["flight-record", "nope", "2001", "--trigger-dtc"],
+            vec!["flight-record", "renault", "ZZZZ", "--trigger-dtc"],
+            vec!["flight-record", "renault", "2001,,2002", "--trigger-dtc"],
+            vec!["flight-record", "renault", "2001"],
+            vec![
+                "flight-record",
+                "renault",
+                "2001",
+                "--trigger-dtc",
+                "unexpected-extra",
+            ],
+        ];
+        for args in cases {
+            let parsed = parse_cli(&args).expect("parse succeeds for run-time error test");
+            let err = run(&parsed).unwrap_err();
+            assert!(matches!(err, Error::Protocol(_)), "{args:?}: {err:?}");
+        }
+        assert!(!MCP_READ_ONLY_COMMANDS.contains(&"flight-record"));
+        let dir = unique_tmp_dir("flight-mcp");
+        let mut base = test_parsed(SafetyMode::Simulation);
+        base.session_dir = dir.to_string_lossy().into_owned();
+        let body = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"openlaunch","arguments":{"args":["flight-record","renault","2001","--trigger-dtc"]}}}"#;
+        let (status, resp) = mcp_handle(body, &base);
+        assert_eq!(status, 200);
+        assert!(resp.contains("not allowed"), "{resp}");
+        assert!(!dir.exists(), "blocked MCP flight-record must not write");
     }
 
     fn mini_unified_fixture() -> String {
