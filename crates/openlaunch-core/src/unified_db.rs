@@ -2934,7 +2934,8 @@ mod tests {
     fn install_ledger(db_path: &Path, rows: &[TestLedgerRow]) {
         let conn = rusqlite::Connection::open(db_path).expect("open temp fixture for ledger");
         conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS dataset_ledger (\
+            "DROP TABLE IF EXISTS dataset_ledger; \
+             CREATE TABLE dataset_ledger (\
                 dataset TEXT PRIMARY KEY, \
                 status TEXT NOT NULL, \
                 ingestor TEXT, \
@@ -2945,8 +2946,7 @@ mod tests {
                 license TEXT, \
                 reason TEXT, \
                 synced_at TEXT\
-             ); \
-             DELETE FROM dataset_ledger;",
+             );",
         )
         .expect("create dataset_ledger");
         for row in rows {
