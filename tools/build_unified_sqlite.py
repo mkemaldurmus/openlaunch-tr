@@ -2699,6 +2699,23 @@ def classify_file_ledger_path(
             "structured dataset present but not wired into unified SQLite importer "
             "(file-level deferred evidence)",
         )
+    if (
+        rel.startswith("data/staged/wp28_write_routines/")
+        or rel.startswith("data/stellantis/wp28_proxi_hunt/")
+        or rel.startswith("data/vag/wp28_sfd_ref/")
+        or rel.startswith("data/vag/wp28_odx_hunt/")
+    ):
+        return quarantine(
+            "wp28_hunt_deferred",
+            "WP28 hunt research data present but not wired into unified SQLite importer "
+            "(file-level deferred evidence; runtime consumer not implemented in WP27)",
+        )
+    if "/wp29_" in rel or rel.startswith("data/staged/wp29_"):
+        return quarantine(
+            "wp29_hunt_deferred",
+            "WP29 hunt research data present but not wired into unified SQLite importer "
+            "(file-level deferred evidence; runtime consumer not implemented in WP27)",
+        )
     return None
 
 

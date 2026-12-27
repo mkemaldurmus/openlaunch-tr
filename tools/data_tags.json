@@ -1,7 +1,7 @@
 {
   "schema": "openlaunch.data_tags.v1",
   "generated": "2026-12-27",
-  "updated_by": "wp23-wp24-integration",
+  "updated_by": "wp27-integration",
   "allowed_tags": [
     "INTEGRATED",
     "UNLINKED_DATA",
@@ -1960,6 +1960,48 @@
       "date": "2026-12-27",
       "records": 27,
       "updated_by": "wp25-integration"
+    },
+    "staged/wp28_write_routines": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "WP28 write-service deep-hunt referans/araç kaynakları (Ford/PSA örnekleri + manifest); WP28 ingest/uygulama kapsamı dışında, runtime tüketicisi yok; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 16,
+      "updated_by": "wp27-integration"
+    },
+    "stellantis/wp28_proxi_hunt": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "WP28 Stellantis BAcCable/PROXI araştırma kaynakları (C kod, xlsx, JSON haritalar); henüz runtime tüketicisi yok, WP27 kapsamı dışında; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 16,
+      "updated_by": "wp27-integration"
+    },
+    "vag/wp28_sfd_ref": {
+      "tag": "INTEGRATED",
+      "reason": "global_ev_auto auto-sniffer tarafından 4 satır indekslendi (VAG SFD açık dokümantasyon/referans HTML-MD + manifest); runtime tüketicisi yok, yapısal teşhis verisi olarak yalnız otomatik tarama; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 4,
+      "updated_by": "wp27-integration"
+    },
+    "vag/wp28_odx_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "global_ev_auto Auto-Sniffer mcd-diag-rs-full test fixture .odx dosyalarını (legacy/modern) 29 satır olarak indeksledi; diğer kaynak/araç dosyaları referans; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 29,
+      "updated_by": "wp27-integration"
+    },
+    "staged/wp29_asian_ford_years": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "WP29 Asya/Ford/yıl derin-avış araştırma verileri (VBF parser, opendbc yıl haritası, Mondeo DPF/DID CSV); WP27 kapsamı dışında, runtime tüketicisi henüz yok; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 0,
+      "updated_by": "wp27-integration"
+    },
+    "staged/wp29_euro_lcv": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "WP29 Avrupa LCV/EOBD1260/GMLAN/A2L/Marelli K-Line araştırma referansları; WP27 kapsamı dışında, runtime tüketicisi henüz yok; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 0,
+      "updated_by": "wp27-integration"
     }
   }
 }

@@ -166,6 +166,20 @@ def _uds_response(payload: bytes) -> list[bytes] | None:
     if sid == 0x19 and len(payload) >= 3 and payload[1] == 0x02:
         # 0x59 0x02 0xFF + one record P0301 (03 01 2F) status 0x2F (7 bytes)
         return [bytes([0x59, 0x02, 0xFF, 0x03, 0x01, 0x2F, 0x2F])]
+    if sid == 0x19 and len(payload) >= 6 and payload[1] in (0x04, 0x06):
+        # WP27: answer 0x19 0x04 snapshot and 0x19 0x06 extended data for the
+        # same P0301 record so health --from-db finishes quickly over loopback.
+        dtc = bytes(payload[2:5])
+        record = bytes([payload[5]])
+        if dtc != bytes([0x03, 0x01, 0x2F]):
+            return [bytes([0x7F, 0x19, 0x31])]
+        if payload[1] == 0x04:
+            # count=1, DID 0x0104 (OBD PID 04 engine load), value 0x2D (45 %)
+            snap = bytes([0x01, 0x01, 0x04, 0x2D])
+            return [bytes([0x59, 0x04]) + dtc + bytes([0x2F]) + record + snap]
+        # occurrence=1, aging=2, odometer=123456 km, battery=14100 mV
+        ext = bytes([0x01, 0x02, 0x00, 0x01, 0xE2, 0x40, 0x37, 0x14])
+        return [bytes([0x59, 0x06]) + dtc + bytes([0x2F]) + record + ext]
     if sid == 0x3E:
         return [bytes([0x7E, 0x00])]
     if sid == 0x22 and len(payload) >= 3:
