@@ -476,7 +476,12 @@ def _expect_scan(data: dict | None, brand: str, addressing: str, expected_count_
         and data.get("vehicle_verified") is False
         and len(ecus) >= expected_count_min
         and all(isinstance(e, dict) and e.get("vehicle_verified") is False for e in ecus)
-        and all(e.get("addressing") == addressing for e in ecus)
+        # WP26 adds valid mixed-addressing rows for some brand groups (e.g.
+        # Fiat has 29-bit FCA modules plus 11-bit PSA-EMP2/legacy rows); the
+        # requested primary addressing must still be present and every row
+        # must declare a supported addressing mode.
+        and all(e.get("addressing") in ("11bit", "29bit", "bmw_ext") for e in ecus)
+        and any(e.get("addressing") == addressing for e in ecus)
     )
     online = [e for e in ecus if e.get("online")]
     has_tr = any(
@@ -510,7 +515,13 @@ def _expect_health(data: dict | None, brand: str, addressing: str, expected_coun
         and summary.get("modules_online") == len(online)
         and bool(online)
         and has_tr
-        and all(m.get("addressing") == addressing for m in modules if m.get("addressing"))
+        # WP26 Fiat group includes both 29-bit and 11-bit valid topology rows.
+        and all(
+            m.get("addressing") in ("11bit", "29bit", "bmw_ext")
+            for m in modules
+            if m.get("addressing")
+        )
+        and any(m.get("addressing") == addressing for m in modules)
     )
     return ok, f"modules={len(modules)} online={len(online)} tr_dtc={has_tr} overall={data.get('overall')}"
 
