@@ -1571,6 +1571,7 @@ mod tests {
                         | 0x19
                         | 0x21
                         | 0x22
+                        | 0x29
                         | 0x3E
                 );
                 assert_eq!(client.mode().allows(sid), allowed, "SID 0x{sid:02X}");
@@ -1595,6 +1596,26 @@ mod tests {
                 matches!(result, Err(Error::Blocked(_))),
                 "0x10 0x02 programming session must be Blocked, got {result:?}"
             );
+            // 0x29 is allowed in RealReadOnly only for the exact 0x29 0x08
+            // AuthenticationConfiguration probe; every other subfunction is
+            // blocked before send.
+            assert!(client.mode().allows_request(&[0x29, 0x08]));
+            for payload in [
+                vec![0x29],
+                vec![0x29, 0x00],
+                vec![0x29, 0x01],
+                vec![0x29, 0x02],
+                vec![0x29, 0x03],
+                vec![0x29, 0x04],
+                vec![0x29, 0x07],
+                vec![0x29, 0x08, 0x00],
+            ] {
+                let result = client.request_with_id(0x7E0, &payload);
+                assert!(
+                    matches!(result, Err(Error::Blocked(_))),
+                    "payload {payload:02X?} must be Blocked before send, got {result:?}"
+                );
+            }
         }
         assert!(sim.attempted().is_empty());
         assert!(sim.wire().is_empty());
