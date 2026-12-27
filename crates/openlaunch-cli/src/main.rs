@@ -20,14 +20,13 @@ use openlaunch_core::elm327::{CanBus, Elm327Stream, Elm327Transport};
 use openlaunch_core::functions::{self as functions, FunctionAction};
 use openlaunch_core::health::{
     build_health_report_full_with_dtc_sources, build_report_diff, build_topology_health_report,
-    dtc_record_json, render_diff_html_report, render_html_report, render_topology_html_report,
+    decode_extended_did_entries, decode_freeze_frame_entries, dtc_record_json, read_fault_vs_live,
+    render_diff_html_report, render_html_report, render_topology_html_report, FreezeFrameEntry,
 };
 use openlaunch_core::imported_ids::{self, IdOverrides, ResolvedIds};
 use openlaunch_core::json::{self, Json};
 use openlaunch_core::macro_runner::{run_macro, Macro, MacroRun};
-use openlaunch_core::obd::{
-    decode_pid, pid_meta, snapshot_entries, ObdClient, PidReading,
-};
+use openlaunch_core::obd::{pid_meta, ObdClient, PidReading};
 use openlaunch_core::oem::{OemCatalog, OemGroup, OemProject, OemSearchKind};
 use openlaunch_core::serial;
 use openlaunch_core::session_log::{
@@ -47,7 +46,10 @@ use openlaunch_core::tp20::{
 use openlaunch_core::socketcan::SocketCanTransport;
 use openlaunch_core::transport::{Error, Frame, Result, SafetyMode, Transport};
 use openlaunch_core::vin::{brand_for_manufacturer, decode_vin, identify_vehicle};
-use openlaunch_core::uds::{autoscan, scan_dids, sweep, UdsClient, STANDARD_SWEEP_RANGES};
+use openlaunch_core::uds::{
+    autoscan, scan_dids, sweep, DtcExtendedDataRecord, DtcSnapshotRecord, UdsClient,
+    STANDARD_SWEEP_RANGES,
+};
 
 /// Version banner printed by `--version` / `-V`.
 fn version_string() -> String {
@@ -95,7 +97,8 @@ commands:\n\
   control-dtc <brand> <ecu_index> <on|off>           ControlDTCSetting (0x85)\n\
   dtc-info <brand> <ecu_index> [status_mask_hex]     DTC count + supported DTC list\n\
   dtc-code <code>                                    builtin EN/TR DTC description lookup (e.g. P0313)\n\
-  dtc-detail <brand> <ecu_index> <dtc_code>          snapshot + extended data records\n\
+  dtc-detail <brand> <ecu_index> <dtc_code>          snapshot + extended data records (--from-db decodes OEM DIDs via unified DB)\n\
+  fault-vs-live <brand> <ecu_index> <dtc_code>       Arıza Anı vs. Şu Anki Canlı Veri: 0x19 04 snapshot vs live 0x22 delta (alias: fault_vs_live)\n\
   scan <brand>\n\
   sweep <brand>\n\
   session <brand> <ecu_index> <session_hex>          (e.g. 03 extended)\n\
@@ -1608,6 +1611,409 @@ fn health_from_db(parsed: &Parsed, args: &[String]) -> Result<String> {
             .map_err(|e| Error::Io(format!("write {path}: {e}")))?;
     }
     Ok(text)
+}
+
+fn freeze_frame_entries_json(entries: &[FreezeFrameEntry]) -> Json {
+    Json::Array(entries.iter().map(FreezeFrameEntry::to_json).collect())
+}
+
+fn dtc_snapshot_detail_json(
+    snapshot: &DtcSnapshotRecord,
+    entries: Option<&Vec<FreezeFrameEntry>>,
+) -> Json {
+    let entries_json = match entries {
+        Some(list) => freeze_frame_entries_json(list),
+        None => Json::Null,
+    };
+    Json::Object(vec![
+        ("record".into(), Json::Number(snapshot.record as f64)),
+        ("entries".into(), entries_json),
+        ("raw".into(), Json::String(hex(&snapshot.data))),
+    ])
+}
+
+fn dtc_extended_detail_json(
+    ext: &DtcExtendedDataRecord,
+    entries: &[FreezeFrameEntry],
+) -> Json {
+    let (occ, aging, odo, battery) = if ext.data.len() >= 8 {
+        (
+            Some(ext.data[0]),
+            Some(ext.data[1]),
+            Some(u32::from_be_bytes([
+                ext.data[2], ext.data[3], ext.data[4], ext.data[5],
+            ])),
+            Some(u16::from_be_bytes([ext.data[6], ext.data[7]])),
+        )
+    } else {
+        (None, None, None, None)
+    };
+    let opt_num = |value: Option<u32>| {
+        value
+            .map(|n| Json::Number(n as f64))
+            .unwrap_or(Json::Null)
+    };
+    Json::Object(vec![
+        ("record".into(), Json::Number(ext.record as f64)),
+        ("raw".into(), Json::String(hex(&ext.data))),
+        (
+            "occurrence_counter".into(),
+            opt_num(occ.map(u32::from)),
+        ),
+        ("aging_counter".into(), opt_num(aging.map(u32::from))),
+        ("odometer_km".into(), opt_num(odo)),
+        ("battery_mv".into(), opt_num(battery.map(u32::from))),
+        ("entries".into(), freeze_frame_entries_json(entries)),
+    ])
+}
+
+fn dtc_description_tr_from_db(
+    db: Option<&UnifiedDb>,
+    brand: &str,
+    code: &str,
+) -> String {
+    if let Some(db) = db {
+        if let Ok(rows) = db.lookup_dtc(code, Some(brand)) {
+            if let Some(text) = rows.iter().find_map(|row| {
+                row.description_tr
+                    .as_deref()
+                    .or(row.title_tr.as_deref())
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_string)
+            }) {
+                return text;
+            }
+        }
+    }
+    describe_or_generic_tr(code).to_string()
+}
+
+/// Resolve one ECU topology target for `--from-db dtc-detail` /
+/// `fault-vs-live`: rows come from the unified `ecu_topology` table by raw
+/// brand query; when a brand has no topology rows, fall back to its static
+/// brand-pack ECU at the same index so DID decoding still works.
+fn from_db_ecu_target(
+    db: &UnifiedDb,
+    profile: &'static BrandProfile,
+    raw_brand: &str,
+    index: usize,
+) -> Result<(EcuTopologyRow, Vec<EcuTopologyRow>)> {
+    let rows = db.ecu_topology_for_brand(raw_brand)?;
+    if !rows.is_empty() {
+        let row = rows.get(index).cloned().ok_or_else(|| {
+            Error::Protocol(format!(
+                "ecu_index {index} out of range for brand '{raw_brand}' ({} topology rows)",
+                rows.len()
+            ))
+        })?;
+        return Ok((row, rows));
+    }
+    let ecu = profile.ecus.get(index).ok_or_else(|| {
+        Error::Protocol(format!(
+            "ecu_index {index} out of range for brand '{}'",
+            profile.id
+        ))
+    })?;
+    let addressing = if ecu.request_id <= 0x7FF && ecu.response_id <= 0x7FF {
+        "11bit"
+    } else {
+        "29bit"
+    };
+    let row = EcuTopologyRow {
+        brand: raw_brand.to_string(),
+        ecu_name: ecu.name.to_string(),
+        protocol: "UDS".into(),
+        tx_id: ecu.request_id,
+        rx_id: ecu.response_id,
+        addressing: addressing.to_string(),
+        bus: "CAN".into(),
+        scope: "brand_pack".into(),
+        source: "brand_pack".into(),
+        license: String::new(),
+        confidence: String::new(),
+        vehicle_verified: false,
+    };
+    Ok((row.clone(), vec![row]))
+}
+
+fn dtc_detail_plain(parsed: &Parsed, args: &[String]) -> Result<String> {
+    let brand = brand(args.get(1))?;
+    let ecu = ecu_at(brand, args)?;
+    let raw_code = args
+        .get(3)
+        .ok_or_else(|| Error::Protocol(format!("missing DTC code\n{USAGE}")))?;
+    let code = raw_code.to_ascii_uppercase();
+    let mut transport = open_transport(parsed, brand)?;
+    let mut client = make_client(&mut transport, parsed);
+    let ids = resolve_pack_ids(ecu, parsed);
+    apply_resolved_ids(&mut client, ids);
+    let snapshot = client.read_dtc_snapshot(ids.request_id, &code, 0x01)?;
+    let ext = client.read_dtc_extended_data(ids.request_id, &code, 0x01)?;
+    let db = parsed
+        .unified_db
+        .as_ref()
+        .and_then(|path| UnifiedDb::open_read_only(Path::new(path)).ok());
+    let brand_key = brand.id.to_string();
+    let snapshot_entries = decode_freeze_frame_entries(&snapshot.data, db.as_ref(), &brand_key);
+    let extended_entries = decode_extended_did_entries(&ext.data, db.as_ref(), &brand_key);
+    let fault_entries = snapshot_entries.clone().unwrap_or_default();
+    let fault_vs_live = read_fault_vs_live(
+        &mut client,
+        ids.request_id,
+        db.as_ref(),
+        &brand_key,
+        &fault_entries,
+        Some(&snapshot.code),
+        Some(ecu.name),
+    )
+    .to_json();
+    let value = Json::Object(vec![
+        ("command".into(), Json::String("dtc-detail".into())),
+        ("brand".into(), Json::String(brand.id.into())),
+        ("mode".into(), Json::String(parsed.mode.as_str().into())),
+        ("ecu".into(), Json::String(ecu.name.into())),
+        ("code".into(), Json::String(snapshot.code.clone())),
+        (
+            "description".into(),
+            Json::String(describe_or_generic(&snapshot.code).to_string()),
+        ),
+        (
+            "description_tr".into(),
+            Json::String(dtc_description_tr_from_db(db.as_ref(), &brand_key, &snapshot.code)),
+        ),
+        (
+            "status".into(),
+            Json::String(format!("0x{:02X}", snapshot.status)),
+        ),
+        (
+            "failure_type".into(),
+            Json::String(format!("0x{:02X}", snapshot.failure_type)),
+        ),
+        (
+            "failure_type_name".into(),
+            Json::String(failure_type_name(snapshot.failure_type).to_string()),
+        ),
+        (
+            "snapshot".into(),
+            dtc_snapshot_detail_json(&snapshot, snapshot_entries.as_ref()),
+        ),
+        (
+            "extended".into(),
+            dtc_extended_detail_json(&ext, &extended_entries),
+        ),
+        ("fault_vs_live".into(), fault_vs_live),
+        ("vehicle_verified".into(), Json::Bool(false)),
+        ("read_only".into(), Json::Bool(true)),
+    ]);
+    Ok(json::stringify(&value))
+}
+
+fn dtc_detail_from_db(parsed: &Parsed, args: &[String]) -> Result<String> {
+    let raw = args.get(1).ok_or_else(missing_brand_arg)?;
+    let profile = brand_for_from_db(raw)?;
+    let raw_brand = raw.trim().to_ascii_lowercase();
+    let raw_index = args
+        .get(2)
+        .ok_or_else(|| Error::Protocol(format!("missing ecu_index\n{USAGE}")))?;
+    let index = raw_index
+        .parse::<usize>()
+        .map_err(|_| Error::Protocol(format!("bad ecu_index '{raw_index}'")))?;
+    let raw_code = args
+        .get(3)
+        .ok_or_else(|| Error::Protocol(format!("missing DTC code\n{USAGE}")))?;
+    let code = raw_code.to_ascii_uppercase();
+    let db = open_from_db_db(parsed)?;
+    let (row, rows) = from_db_ecu_target(&db, profile, &raw_brand, index)?;
+    let mut transport = open_topology_transport(parsed, profile, &rows)?;
+    let mut client = make_client(&mut transport, parsed);
+    client.set_response_id(row.tx_id, row.rx_id);
+    let snapshot = client.read_dtc_snapshot(row.tx_id, &code, 0x01)?;
+    let ext = client.read_dtc_extended_data(row.tx_id, &code, 0x01).ok();
+    let snapshot_entries = decode_freeze_frame_entries(&snapshot.data, Some(&db), &raw_brand);
+    let extended_entries = ext
+        .as_ref()
+        .map(|ext| decode_extended_did_entries(&ext.data, Some(&db), &raw_brand))
+        .unwrap_or_default();
+    let fault_entries = snapshot_entries.clone().unwrap_or_default();
+    let fault_vs_live = read_fault_vs_live(
+        &mut client,
+        row.tx_id,
+        Some(&db),
+        &raw_brand,
+        &fault_entries,
+        Some(&snapshot.code),
+        Some(&row.ecu_name),
+    )
+    .to_json();
+    let value = Json::Object(vec![
+        ("command".into(), Json::String("dtc-detail".into())),
+        ("brand".into(), Json::String(raw_brand.clone())),
+        ("brand_profile".into(), Json::String(profile.id.into())),
+        ("mode".into(), Json::String(parsed.mode.as_str().into())),
+        ("ecu".into(), Json::String(row.ecu_name.clone())),
+        ("ecu_index".into(), Json::Number(index as f64)),
+        ("code".into(), Json::String(snapshot.code.clone())),
+        (
+            "description".into(),
+            Json::String(describe_or_generic(&snapshot.code).to_string()),
+        ),
+        (
+            "description_tr".into(),
+            Json::String(dtc_description_tr_from_db(
+                Some(&db),
+                &raw_brand,
+                &snapshot.code,
+            )),
+        ),
+        (
+            "status".into(),
+            Json::String(format!("0x{:02X}", snapshot.status)),
+        ),
+        (
+            "failure_type".into(),
+            Json::String(format!("0x{:02X}", snapshot.failure_type)),
+        ),
+        (
+            "failure_type_name".into(),
+            Json::String(failure_type_name(snapshot.failure_type).to_string()),
+        ),
+        (
+            "snapshot".into(),
+            dtc_snapshot_detail_json(&snapshot, snapshot_entries.as_ref()),
+        ),
+        (
+            "extended".into(),
+            match &ext {
+                Some(ext) => dtc_extended_detail_json(ext, &extended_entries),
+                None => Json::Null,
+            },
+        ),
+        ("fault_vs_live".into(), fault_vs_live),
+        ("topology_source".into(), Json::String("unified_db".into())),
+        ("vehicle_verified".into(), Json::Bool(false)),
+        ("read_only".into(), Json::Bool(true)),
+    ]);
+    Ok(json::stringify(&value))
+}
+
+fn fault_vs_live_command(parsed: &Parsed, args: &[String]) -> Result<String> {
+    let raw = args.get(1).ok_or_else(missing_brand_arg)?;
+    let profile = brand_for_from_db(raw)?;
+    let raw_brand = raw.trim().to_ascii_lowercase();
+    let raw_index = args
+        .get(2)
+        .ok_or_else(|| Error::Protocol(format!("missing ecu_index\n{USAGE}")))?;
+    let index = raw_index
+        .parse::<usize>()
+        .map_err(|_| Error::Protocol(format!("bad ecu_index '{raw_index}'")))?;
+    let raw_code = args
+        .get(3)
+        .ok_or_else(|| Error::Protocol(format!("missing DTC code\n{USAGE}")))?;
+    let code = raw_code.to_ascii_uppercase();
+    let db = if parsed.from_db || parsed.unified_db.is_some() {
+        Some(open_from_db_db(parsed)?)
+    } else {
+        unified_db_path(parsed)
+            .filter(|path| path.is_file())
+            .and_then(|path| UnifiedDb::open_read_only(&path).ok())
+    };
+    let use_topology = parsed.from_db;
+    let mut transport;
+    let tx: u32;
+    let rx: u32;
+    let ecu_name: String;
+    let mut pack_ids: Option<ResolvedIds> = None;
+    if use_topology {
+        let db_ref = db.as_ref().ok_or_else(|| {
+            Error::Protocol("unified SQLite database not found (pass --unified-db <path>)".into())
+        })?;
+        let (row, rows) = from_db_ecu_target(db_ref, profile, &raw_brand, index)?;
+        tx = row.tx_id;
+        rx = row.rx_id;
+        ecu_name = row.ecu_name;
+        transport = open_topology_transport(parsed, profile, &rows)?;
+    } else {
+        let ecu = profile.ecus.get(index).ok_or_else(|| {
+            Error::Protocol(format!(
+                "ecu_index {index} out of range for brand '{}'",
+                profile.id
+            ))
+        })?;
+        let ids = resolve_pack_ids(ecu, parsed);
+        pack_ids = Some(ids);
+        tx = ids.request_id;
+        rx = ids
+            .response_id
+            .unwrap_or_else(|| expected_response_id_for(ids.request_id));
+        ecu_name = ecu.name.to_string();
+        transport = TopologyTransport::Real(open_transport(parsed, profile)?);
+    }
+    let mut client = make_client(&mut transport, parsed);
+    if let Some(ids) = pack_ids {
+        apply_resolved_ids(&mut client, ids);
+        client.set_response_id(ids.request_id, rx);
+    } else {
+        client.set_response_id(tx, rx);
+    }
+    let snapshot = client.read_dtc_snapshot(tx, &code, 0x01)?;
+    let decoded_snapshot = decode_freeze_frame_entries(&snapshot.data, db.as_ref(), &raw_brand);
+    let fault_entries = decoded_snapshot.clone().unwrap_or_default();
+    let report = read_fault_vs_live(
+        &mut client,
+        tx,
+        db.as_ref(),
+        &raw_brand,
+        &fault_entries,
+        Some(&snapshot.code),
+        Some(&ecu_name),
+    );
+    let value = Json::Object(vec![
+        ("command".into(), Json::String("fault-vs-live".into())),
+        ("brand".into(), Json::String(raw_brand.clone())),
+        ("brand_profile".into(), Json::String(profile.id.into())),
+        ("mode".into(), Json::String(parsed.mode.as_str().into())),
+        ("ecu".into(), Json::String(ecu_name)),
+        ("ecu_index".into(), Json::Number(index as f64)),
+        ("code".into(), Json::String(snapshot.code.clone())),
+        (
+            "description".into(),
+            Json::String(describe_or_generic(&snapshot.code).to_string()),
+        ),
+        (
+            "description_tr".into(),
+            Json::String(dtc_description_tr_from_db(
+                db.as_ref(),
+                &raw_brand,
+                &snapshot.code,
+            )),
+        ),
+        (
+            "status".into(),
+            Json::String(format!("0x{:02X}", snapshot.status)),
+        ),
+        (
+            "failure_type".into(),
+            Json::String(format!("0x{:02X}", snapshot.failure_type)),
+        ),
+        (
+            "failure_type_name".into(),
+            Json::String(failure_type_name(snapshot.failure_type).to_string()),
+        ),
+        (
+            "snapshot".into(),
+            dtc_snapshot_detail_json(&snapshot, decoded_snapshot.as_ref()),
+        ),
+        ("fault_vs_live".into(), report.to_json()),
+        ("topology_source".into(), Json::String(if use_topology {
+            "unified_db".into()
+        } else {
+            "brand_pack".into()
+        })),
+        ("vehicle_verified".into(), Json::Bool(false)),
+        ("read_only".into(), Json::Bool(true)),
+    ]);
+    Ok(json::stringify(&value))
 }
 
 fn report_diff_command(args: &[String]) -> Result<String> {
@@ -3236,490 +3642,14 @@ fn live_unit_or_none(raw: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-fn format_live_number(value: f64) -> String {
-    if value.is_finite() && value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
-        format!("{}", value as i64)
-    } else {
-        format!("{value}")
-    }
-}
-
-fn need_live_bytes<'a>(
-    data: &'a [u8],
-    n: usize,
-    what: &str,
-) -> std::result::Result<&'a [u8], String> {
-    if data.len() >= n {
-        Ok(&data[..n])
-    } else {
-        Err(format!(
-            "formula {what} needs {n} data byte(s), got {}",
-            data.len()
-        ))
-    }
-}
-
-fn decode_live_ascii(data: &[u8], length: Option<usize>) -> String {
-    let slice = match length {
-        Some(n) if n > 0 && n < data.len() => &data[..n],
-        _ => data,
-    };
-    let mut out = String::new();
-    for &byte in slice {
-        if byte == 0 {
-            break;
-        }
-        if (0x20..=0x7E).contains(&byte) {
-            out.push(byte as char);
-        } else if matches!(byte, b'\t' | b'\n' | b'\r') {
-            out.push(' ');
-        }
-    }
-    out.trim().to_string()
-}
-
-fn decode_live_typed_kind(
-    kind: &str,
-    data: &[u8],
-    scale: f64,
-    offset: f64,
-    length: Option<usize>,
-    unit: Option<String>,
-) -> std::result::Result<(Option<f64>, String, Option<String>), String> {
-    let kind = kind.trim().to_ascii_lowercase();
-    let numeric = |raw: f64,
-                   text: Option<String>,
-                   unit: Option<String>|
-     -> std::result::Result<(Option<f64>, String, Option<String>), String> {
-        let value = raw * scale + offset;
-        if !value.is_finite() {
-            return Err("formula produced non-finite value".to_string());
-        }
-        let text = text.unwrap_or_else(|| format_live_number(value));
-        Ok((Some(value), text, unit))
-    };
-    match kind.as_str() {
-        "uint8" => {
-            let bytes = need_live_bytes(data, 1, "uint8")?;
-            numeric(f64::from(bytes[0]), None, unit)
-        }
-        "int8" => {
-            let bytes = need_live_bytes(data, 1, "int8")?;
-            numeric(f64::from(bytes[0] as i8), None, unit)
-        }
-        "uint16_be" => {
-            let bytes = need_live_bytes(data, 2, "uint16_be")?;
-            numeric(
-                f64::from(u16::from_be_bytes([bytes[0], bytes[1]])),
-                None,
-                unit,
-            )
-        }
-        "int16_be" => {
-            let bytes = need_live_bytes(data, 2, "int16_be")?;
-            numeric(
-                f64::from(i16::from_be_bytes([bytes[0], bytes[1]])),
-                None,
-                unit,
-            )
-        }
-        "uint32_be" => {
-            let bytes = need_live_bytes(data, 4, "uint32_be")?;
-            numeric(
-                f64::from(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
-                None,
-                unit,
-            )
-        }
-        "int32_be" => {
-            let bytes = need_live_bytes(data, 4, "int32_be")?;
-            numeric(
-                f64::from(i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
-                None,
-                unit,
-            )
-        }
-        "uint16_le" => {
-            let bytes = need_live_bytes(data, 2, "uint16_le")?;
-            numeric(
-                f64::from(u16::from_le_bytes([bytes[0], bytes[1]])),
-                None,
-                unit,
-            )
-        }
-        "int16_le" => {
-            let bytes = need_live_bytes(data, 2, "int16_le")?;
-            numeric(
-                f64::from(i16::from_le_bytes([bytes[0], bytes[1]])),
-                None,
-                unit,
-            )
-        }
-        "uint32_le" => {
-            let bytes = need_live_bytes(data, 4, "uint32_le")?;
-            numeric(
-                f64::from(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
-                None,
-                unit,
-            )
-        }
-        "int32_le" => {
-            let bytes = need_live_bytes(data, 4, "int32_le")?;
-            numeric(
-                f64::from(i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
-                None,
-                unit,
-            )
-        }
-        "bool" => {
-            let bytes = need_live_bytes(data, 1, "bool")?;
-            let flag = bytes[0] != 0;
-            let text = if flag { "true" } else { "false" }.to_string();
-            numeric(if flag { 1.0 } else { 0.0 }, Some(text), unit)
-        }
-        "enum" => {
-            let bytes = need_live_bytes(data, 1, "enum")?;
-            numeric(f64::from(bytes[0]), None, unit)
-        }
-        "bytes" | "hex" => Ok((None, hex(data), unit)),
-        "ascii" => Ok((None, decode_live_ascii(data, length), unit)),
-        other => Err(format!("unsupported formula kind '{other}'")),
-    }
-}
-
-fn is_live_literal_kind(formula: &str) -> bool {
-    matches!(
-        formula,
-        "uint8"
-            | "int8"
-            | "uint16_be"
-            | "int16_be"
-            | "uint32_be"
-            | "int32_be"
-            | "uint16_le"
-            | "int16_le"
-            | "uint32_le"
-            | "int32_le"
-            | "bool"
-            | "enum"
-            | "bytes"
-            | "hex"
-            | "ascii"
-    )
-}
-
-fn live_json_number_field(
-    object: &Json,
-    key: &str,
-) -> std::result::Result<Option<f64>, String> {
-    let Some(value) = object.get(key) else {
-        return Ok(None);
-    };
-    match value {
-        Json::Number(number) if number.is_finite() => Ok(Some(*number)),
-        Json::Number(_) => Err(format!("non-finite {key} in formula JSON")),
-        Json::String(raw) => {
-            let expr = raw.trim();
-            if expr.is_empty() {
-                return Ok(None);
-            }
-            let equation = openlaunch_core::equation::Equation::parse(expr)
-                .map_err(|err| format!("bad {key} '{expr}' in formula JSON: {err}"))?;
-            let number = equation
-                .eval(&[])
-                .map_err(|err| format!("bad {key} '{expr}' in formula JSON: {err}"))?;
-            if number.is_finite() {
-                Ok(Some(number))
-            } else {
-                Err(format!("non-finite {key} in formula JSON"))
-            }
-        }
-        _ => Err(format!("bad {key} type in formula JSON")),
-    }
-}
-
-fn decode_live_json_formula(
-    data: &[u8],
-    formula: &str,
-    base_unit: Option<String>,
-) -> std::result::Result<(Option<f64>, String, Option<String>), String> {
-    let parsed = openlaunch_core::json::parse(formula)
-        .map_err(|err| format!("invalid formula JSON: {err}"))?;
-    if parsed.as_object().is_none() {
-        return Err("formula JSON is not an object".to_string());
-    }
-    let kind = parsed
-        .get("kind")
-        .and_then(Json::as_str)
-        .map(str::trim)
-        .filter(|kind| !kind.is_empty())
-        .ok_or_else(|| "formula JSON missing kind".to_string())?;
-    let scale = live_json_number_field(&parsed, "scale")?.unwrap_or(1.0);
-    let offset = live_json_number_field(&parsed, "offset")?.unwrap_or(0.0);
-    let length = parsed
-        .get("length")
-        .or_else(|| parsed.get("length_bytes"))
-        .and_then(|value| match value {
-            Json::Number(n) if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 => Some(*n as usize),
-            Json::String(text) => text.trim().parse::<usize>().ok(),
-            _ => None,
-        });
-    let unit = base_unit.or_else(|| {
-        parsed
-            .get("unit")
-            .and_then(Json::as_str)
-            .map(str::trim)
-            .filter(|unit| !unit.is_empty())
-            .map(str::to_string)
-    });
-    decode_live_typed_kind(kind, data, scale, offset, length, unit)
-}
-
-fn decode_live_key_value_formula(
-    data: &[u8],
-    formula: &str,
-    base_unit: Option<String>,
-) -> std::result::Result<(Option<f64>, String, Option<String>), String> {
-    let mut scale_expr = "1".to_string();
-    let mut offset_expr = "0".to_string();
-    let mut unit = base_unit;
-    for part in formula.split(';') {
-        let Some((key, value)) = part.split_once('=') else {
-            continue;
-        };
-        let key = key.trim().to_ascii_lowercase();
-        let value = value.trim();
-        match key.as_str() {
-            "scale" => scale_expr = value.to_string(),
-            "offset" => offset_expr = value.to_string(),
-            "unit" => {
-                let trimmed = value.trim_matches('"');
-                if unit.is_none() && !trimmed.is_empty() {
-                    unit = Some(trimmed.to_string());
-                }
-            }
-            _ => {}
-        }
-    }
-    let eval_const = |expr: &str, what: &str| -> std::result::Result<f64, String> {
-        let equation = openlaunch_core::equation::Equation::parse(expr)
-            .map_err(|err| format!("bad {what} '{expr}': {err}"))?;
-        let number = equation
-            .eval(&[])
-            .map_err(|err| format!("bad {what} '{expr}': {err}"))?;
-        if number.is_finite() {
-            Ok(number)
-        } else {
-            Err(format!("non-finite {what}"))
-        }
-    };
-    let scale = eval_const(&scale_expr, "scale")?;
-    let offset = eval_const(&offset_expr, "offset")?;
-    let raw = match data.len() {
-        0 => return Err("formula needs at least 1 data byte".to_string()),
-        1 => f64::from(data[0]),
-        _ => f64::from(u16::from_be_bytes([data[0], data[1]])),
-    };
-    let value = raw * scale + offset;
-    if !value.is_finite() {
-        return Err("formula produced non-finite value".to_string());
-    }
-    Ok((Some(value), format_live_number(value), unit))
-}
-
-fn raw_be_live_value(data: &[u8]) -> f64 {
-    let mut value: u32 = 0;
-    for byte in data.iter().take(4) {
-        value = (value << 8) | u32::from(*byte);
-    }
-    f64::from(value)
-}
-
-fn is_live_raw_boundary(byte: Option<u8>) -> bool {
-    !matches!(byte, Some(b) if b.is_ascii_alphanumeric() || b == b'_')
-}
-
-fn live_raw_word_ranges(expr: &str) -> Vec<(usize, usize)> {
-    let bytes = expr.as_bytes();
-    let mut ranges = Vec::new();
-    let mut index = 0usize;
-    while index + 3 <= bytes.len() {
-        if bytes[index].eq_ignore_ascii_case(&b'r')
-            && bytes[index + 1].eq_ignore_ascii_case(&b'a')
-            && bytes[index + 2].eq_ignore_ascii_case(&b'w')
-            && is_live_raw_boundary(index.checked_sub(1).map(|i| bytes[i]))
-            && is_live_raw_boundary(bytes.get(index + 3).copied())
-        {
-            ranges.push((index, index + 3));
-            index += 3;
-        } else {
-            index += 1;
-        }
-    }
-    ranges
-}
-
-fn replace_live_raw_word(expr: &str, raw: f64) -> String {
-    let ranges = live_raw_word_ranges(expr);
-    if ranges.is_empty() {
-        return expr.to_string();
-    }
-    let raw_text = format_live_number(raw);
-    let mut out = String::with_capacity(expr.len() + raw_text.len());
-    let mut last = 0usize;
-    for (start, end) in ranges {
-        out.push_str(&expr[last..start]);
-        out.push_str(&raw_text);
-        last = end;
-    }
-    out.push_str(&expr[last..]);
-    out
-}
-
-fn live_eval_error(data: &[u8], unit: Option<String>, message: String) -> LiveDecoded {
-    LiveDecoded {
-        value: None,
-        text: hex(data),
-        unit,
-        formula_error: Some(message),
-    }
-}
-
-fn decode_live_raw_expression(formula: &str, data: &[u8], base_unit: Option<String>) -> LiveDecoded {
-    let raw = raw_be_live_value(data);
-    let expr = replace_live_raw_word(formula, raw);
-    let bytes = &data[..data.len().min(4)];
-    match openlaunch_core::equation::Equation::parse(&expr).and_then(|eq| eq.eval(bytes)) {
-        Ok(value) if value.is_finite() => LiveDecoded {
-            value: Some(value),
-            text: format_live_number(value),
-            unit: base_unit,
-            formula_error: None,
-        },
-        Ok(value) => live_eval_error(
-            data,
-            base_unit,
-            format!("formula produced non-finite value {value}"),
-        ),
-        Err(err) => live_eval_error(data, base_unit, err.to_string()),
-    }
-}
-
-fn decode_live_torque_formula(
-    formula: &str,
-    data: &[u8],
-    base_unit: Option<String>,
-) -> LiveDecoded {
-    let bytes = &data[..data.len().min(4)];
-    match openlaunch_core::equation::Equation::parse(formula).and_then(|eq| eq.eval(bytes)) {
-        Ok(value) if value.is_finite() => LiveDecoded {
-            value: Some(value),
-            text: format_live_number(value),
-            unit: base_unit,
-            formula_error: None,
-        },
-        Ok(value) => live_eval_error(
-            data,
-            base_unit,
-            format!("formula produced non-finite value {value}"),
-        ),
-        Err(err) => live_eval_error(data, base_unit, err.to_string()),
-    }
-}
-
-fn decode_live_empty_formula(data: &[u8], unit: Option<String>) -> LiveDecoded {
-    if data.is_empty() {
-        return LiveDecoded {
-            value: None,
-            text: String::new(),
-            unit,
-            formula_error: None,
-        };
-    }
-    let printable = data
-        .iter()
-        .filter(|&&byte| {
-            byte == b'\t'
-                || byte == b'\n'
-                || byte == b'\r'
-                || (0x20..=0x7E).contains(&byte)
-        })
-        .count();
-    if printable * 100 >= data.len() * 70 {
-        let mut text = String::new();
-        for &byte in data {
-            if byte == 0 {
-                break;
-            }
-            if (0x20..=0x7E).contains(&byte) {
-                text.push(byte as char);
-            } else if matches!(byte, b'\t' | b'\n' | b'\r') {
-                text.push(' ');
-            }
-        }
-        return LiveDecoded {
-            value: None,
-            text: text.trim().to_string(),
-            unit,
-            formula_error: None,
-        };
-    }
-    LiveDecoded {
-        value: None,
-        text: hex(data),
-        unit,
-        formula_error: None,
-    }
-}
-
 fn decode_live_data(data: &[u8], formula: Option<&str>, row_unit: Option<&str>) -> LiveDecoded {
-    let base_unit = live_unit_or_none(row_unit);
-    let formula_trimmed = formula.map(str::trim).unwrap_or("");
-    if formula_trimmed.is_empty() {
-        return decode_live_empty_formula(data, base_unit);
+    let decoded = openlaunch_core::unified_db::decode_did_value(data, formula, row_unit);
+    LiveDecoded {
+        value: decoded.value,
+        text: decoded.text,
+        unit: decoded.unit,
+        formula_error: decoded.formula_error,
     }
-    if formula_trimmed.starts_with('{') {
-        return match decode_live_json_formula(data, formula_trimmed, base_unit.clone()) {
-            Ok((value, text, unit)) => LiveDecoded {
-                value,
-                text,
-                unit,
-                formula_error: None,
-            },
-            Err(err) => live_eval_error(data, base_unit, err),
-        };
-    }
-    let lowered = formula_trimmed.to_ascii_lowercase();
-    if lowered.contains('=')
-        && (lowered.contains("scale=")
-            || lowered.contains("offset=")
-            || lowered.contains("service="))
-    {
-        return match decode_live_key_value_formula(data, formula_trimmed, base_unit.clone()) {
-            Ok((value, text, unit)) => LiveDecoded {
-                value,
-                text,
-                unit,
-                formula_error: None,
-            },
-            Err(err) => live_eval_error(data, base_unit, err),
-        };
-    }
-    if is_live_literal_kind(&lowered) {
-        return match decode_live_typed_kind(&lowered, data, 1.0, 0.0, None, base_unit.clone()) {
-            Ok((value, text, unit)) => LiveDecoded {
-                value,
-                text,
-                unit,
-                formula_error: None,
-            },
-            Err(err) => live_eval_error(data, base_unit, err),
-        };
-    }
-    if !live_raw_word_ranges(formula_trimmed).is_empty() {
-        return decode_live_raw_expression(formula_trimmed, data, base_unit);
-    }
-    decode_live_torque_formula(formula_trimmed, data, base_unit)
 }
 
 fn live_json_opt_string(value: &Option<String>) -> Json {
@@ -10833,92 +10763,12 @@ fn run(parsed: &Parsed) -> Result<String> {
             ))
         }
         "dtc-detail" => {
-            let brand = brand(args.get(1))?;
-            let ecu = ecu_at(brand, args)?;
-            let raw_code = args
-                .get(3)
-                .ok_or_else(|| Error::Protocol(format!("missing DTC code\n{USAGE}")))?;
-            let code = raw_code.to_ascii_uppercase();
-            let mut transport = open_transport(parsed, brand)?;
-            let mut client = make_client(&mut transport, parsed);
-            let snapshot = client.read_dtc_snapshot(ecu.request_id, &code, 0x01)?;
-            let ext = client.read_dtc_extended_data(ecu.request_id, &code, 0x01)?;
-            let entries_json = match snapshot_entries(&snapshot.data) {
-                Some(entries) => {
-                    let items: Vec<String> = entries
-                        .iter()
-                        .map(|(did, bytes)| {
-                            let pid = (*did & 0xFF) as u8;
-                            match decode_pid(pid, bytes) {
-                                Ok(r) => {
-                                    let value = match r.value {
-                                        Some(v) if v.is_finite() => format!("{v}"),
-                                        _ => "null".into(),
-                                    };
-                                    format!(
-                                        "{{\"did\":\"0x{:04X}\",\"pid\":\"0x{:02X}\",\"name\":\"{}\",\"value\":{},\"unit\":\"{}\",\"text\":\"{}\",\"raw\":\"{}\"}}",
-                                        did,
-                                        pid,
-                                        esc(r.name),
-                                        value,
-                                        esc(r.unit),
-                                        esc(&r.text),
-                                        hex(bytes)
-                                    )
-                                }
-                                Err(_) => format!(
-                                    "{{\"did\":\"0x{:04X}\",\"raw\":\"{}\"}}",
-                                    did,
-                                    hex(bytes)
-                                ),
-                            }
-                        })
-                        .collect();
-                    format!("[{}]", items.join(","))
-                }
-                None => "null".to_string(),
-            };
-            let (occ, aging, odo, battery_mv) = if ext.data.len() >= 8 {
-                (
-                    Some(ext.data[0]),
-                    Some(ext.data[1]),
-                    Some(u32::from_be_bytes([
-                        ext.data[2], ext.data[3], ext.data[4], ext.data[5],
-                    ])),
-                    Some(u16::from_be_bytes([ext.data[6], ext.data[7]])),
-                )
-            } else {
-                (None, None, None, None)
-            };
-            let opt_u32 = |v: Option<u32>| match v {
-                Some(n) => n.to_string(),
-                None => "null".into(),
-            };
-            let opt_u16 = |v: Option<u16>| match v {
-                Some(n) => n.to_string(),
-                None => "null".into(),
-            };
-            Ok(format!(
-                "{{\"command\":\"dtc-detail\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"code\":\"{}\",\"description\":\"{}\",\"status\":\"0x{:02X}\",\"failure_type\":\"0x{:02X}\",\"failure_type_name\":\"{}\",\"snapshot\":{{\"record\":{},\"entries\":{},\"raw\":\"{}\"}},\"extended\":{{\"record\":{},\"raw\":\"{}\",\"occurrence_counter\":{},\"aging_counter\":{},\"odometer_km\":{},\"battery_mv\":{}}}}}",
-                esc(brand.id),
-                parsed.mode.as_str(),
-                esc(ecu.name),
-                esc(&snapshot.code),
-                esc(describe_or_generic(&snapshot.code)),
-                snapshot.status,
-                snapshot.failure_type,
-                esc(failure_type_name(snapshot.failure_type)),
-                snapshot.record,
-                entries_json,
-                hex(&snapshot.data),
-                ext.record,
-                hex(&ext.data),
-                opt_u32(occ.map(|v| v as u32)),
-                opt_u32(aging.map(|v| v as u32)),
-                opt_u32(odo),
-                opt_u16(battery_mv)
-            ))
+            if parsed.from_db {
+                return dtc_detail_from_db(parsed, args);
+            }
+            dtc_detail_plain(parsed, args)
         }
+        "fault-vs-live" | "fault_vs_live" => fault_vs_live_command(parsed, args),
         "scan" => {
             if parsed.from_db {
                 return scan_from_db(parsed, args);
@@ -14806,6 +14656,8 @@ const MCP_READ_ONLY_COMMANDS: &[&str] = &[
     "dtc-info",
     "dtc-code",
     "dtc-detail",
+    "fault-vs-live",
+    "fault_vs_live",
     "did-scan",
     "obd-pids",
     "obd-status",
@@ -24455,6 +24307,301 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
             .get("formula_error")
             .and_then(Json::as_str)
             .is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn wp27_cli_fixture(label: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let (dir, db_path) = live_db_fixture_copy(label);
+        live_db_exec(
+            &db_path,
+            "INSERT INTO dids_pids(kind, identifier, name, description, brand, unit, \
+             formula, source, confidence, vehicle_verified) \
+             VALUES ('wp27_did', '0104', 'Motor yükü (DB)', 'Engine load DB', 'renault', \
+             '%', '{\"kind\":\"uint8\",\"scale\":1.0}', 'cli-fixture', \
+             'imported_unverified', 0); \
+             INSERT INTO dids_pids(kind, identifier, name, description, brand, unit, \
+             formula, source, confidence, vehicle_verified) \
+             VALUES ('wp27_did', '0105', 'Coolant temp (DB)', 'Coolant DB', 'renault', \
+             '°C', 'A-40', 'cli-fixture', 'imported_unverified', 0);",
+        );
+        (dir, db_path)
+    }
+
+    fn find_snapshot_entry<'a>(dtc: &'a Json, did: &str) -> &'a Json {
+        dtc.get("snapshot")
+            .and_then(|s| s.get("entries"))
+            .and_then(Json::as_array)
+            .expect("snapshot entries")
+            .iter()
+            .find(|entry| entry.get("did").and_then(Json::as_str) == Some(did))
+            .unwrap_or_else(|| panic!("snapshot entry {did} missing: {dtc:?}"))
+    }
+
+    #[test]
+    fn dtc_detail_from_db_fixture_decodes_dids_and_fault_vs_live() {
+        let (dir, db_path) = wp27_cli_fixture("wp27-dtc-detail");
+        let meta_before = std::fs::metadata(&db_path).unwrap();
+        let (len_before, mtime_before) = (meta_before.len(), meta_before.modified().unwrap());
+        let parsed = parse_cli(&[
+            "dtc-detail",
+            "renault",
+            "0",
+            "P0301",
+            "--from-db",
+            "--unified-db",
+            db_path.to_str().unwrap(),
+        ])
+        .expect("parse dtc-detail --from-db");
+        let out = run(&parsed).expect("dtc-detail --from-db");
+        let value = json::parse(&out).expect("dtc-detail JSON");
+        assert_eq!(value.get("command").and_then(Json::as_str), Some("dtc-detail"));
+        assert_eq!(value.get("brand").and_then(Json::as_str), Some("renault"));
+        assert_eq!(value.get("brand_profile").and_then(Json::as_str), Some("renault"));
+        assert_eq!(value.get("mode").and_then(Json::as_str), Some("sim"));
+        assert_eq!(value.get("ecu").and_then(Json::as_str), Some("Engine"));
+        assert_eq!(value.get("code").and_then(Json::as_str), Some("P0301"));
+        assert_eq!(value.get("status").and_then(Json::as_str), Some("0x2F"));
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(value.get("read_only"), Some(&Json::Bool(true)));
+
+        let load = find_snapshot_entry(&value, "0x0104");
+        assert_eq!(
+            load.get("name").and_then(Json::as_str),
+            Some("Motor yükü (DB)")
+        );
+        assert_eq!(load.get("value").and_then(Json::as_f64), Some(45.0));
+        assert_eq!(load.get("unit").and_then(Json::as_str), Some("%"));
+        assert_eq!(load.get("text").and_then(Json::as_str), Some("45"));
+        assert_eq!(load.get("raw").and_then(Json::as_str), Some("2D"));
+        assert!(load
+            .get("formula")
+            .and_then(Json::as_str)
+            .is_some_and(|f| f.contains("\"kind\":\"uint8\"")));
+        assert_eq!(load.get("source").and_then(Json::as_str), Some("cli-fixture"));
+        assert_eq!(
+            load.get("vehicle_verified"),
+            Some(&Json::Bool(false))
+        );
+        let coolant = find_snapshot_entry(&value, "0x0105");
+        assert_eq!(
+            coolant.get("name").and_then(Json::as_str),
+            Some("Coolant temp (DB)")
+        );
+        // Sim DTC 0 coolant byte is 72 + 40 = 112 -> 112 - 40 = 72 °C.
+        assert_eq!(coolant.get("value").and_then(Json::as_f64), Some(72.0));
+        assert_eq!(coolant.get("unit").and_then(Json::as_str), Some("°C"));
+        let rpm = find_snapshot_entry(&value, "0x010C");
+        assert_eq!(rpm.get("value").and_then(Json::as_f64), Some(1450.0));
+        assert_eq!(rpm.get("unit").and_then(Json::as_str), Some("rpm"));
+        assert_eq!(
+            rpm.get("formula").and_then(Json::as_str),
+            Some("((A*256)+B)/4")
+        );
+
+        let extended = value.get("extended").expect("extended object");
+        assert_eq!(extended.get("occurrence_counter").and_then(Json::as_f64), Some(3.0));
+        assert_eq!(extended.get("aging_counter").and_then(Json::as_f64), Some(15.0));
+        assert_eq!(extended.get("odometer_km").and_then(Json::as_f64), Some(123_456.0));
+        assert_eq!(extended.get("battery_mv").and_then(Json::as_f64), Some(14_100.0));
+        assert_eq!(
+            extended.get("entries").and_then(Json::as_array).map(<[Json]>::len),
+            Some(0)
+        );
+
+        let fvl = value.get("fault_vs_live").expect("fault_vs_live object");
+        assert_eq!(fvl.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(fvl.get("read_only"), Some(&Json::Bool(true)));
+        assert_eq!(fvl.get("dtc_code").and_then(Json::as_str), Some("P0301"));
+        let rows = fvl.get("rows").and_then(Json::as_array).expect("rows");
+        assert_eq!(rows.len(), 4);
+        let load_row = rows
+            .iter()
+            .find(|row| row.get("did").and_then(Json::as_str) == Some("0x0104"))
+            .expect("0104 row");
+        assert_eq!(load_row.get("name").and_then(Json::as_str), Some("Motor yükü (DB)"));
+        assert_eq!(load_row.get("fault_raw").and_then(Json::as_str), Some("2D"));
+        assert_eq!(load_row.get("fault_value").and_then(Json::as_f64), Some(45.0));
+        assert_eq!(load_row.get("fault_unit").and_then(Json::as_str), Some("%"));
+        assert_eq!(load_row.get("live_value"), Some(&Json::Null));
+        assert_eq!(load_row.get("delta"), Some(&Json::Null));
+        assert!(load_row.get("error").and_then(Json::as_str).is_some());
+        let rpm_row = rows
+            .iter()
+            .find(|row| row.get("did").and_then(Json::as_str) == Some("0x010C"))
+            .expect("010C row");
+        assert_eq!(rpm_row.get("fault_raw").and_then(Json::as_str), Some("16A8"));
+        assert_eq!(rpm_row.get("fault_value").and_then(Json::as_f64), Some(1450.0));
+        assert_eq!(rpm_row.get("fault_unit").and_then(Json::as_str), Some("rpm"));
+        assert_eq!(rpm_row.get("live_value"), Some(&Json::Null));
+
+        let meta_after = std::fs::metadata(&db_path).unwrap();
+        assert_eq!(meta_after.len(), len_before);
+        assert_eq!(meta_after.modified().unwrap(), mtime_before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fault_vs_live_cli_alias_from_db_and_real_mode() {
+        let (dir, db_path) = wp27_cli_fixture("wp27-fault-vs-live");
+        // Alias spelling without --from-db resolves the brand pack simulator
+        // and the optional fixture DB.
+        let parsed = parse_cli(&[
+            "fault_vs_live",
+            "renault",
+            "0",
+            "P0301",
+            "--unified-db",
+            db_path.to_str().unwrap(),
+        ])
+        .expect("parse fault_vs_live");
+        let value = json::parse(&run(&parsed).expect("fault_vs_live alias"))
+            .expect("fault_vs_live JSON");
+        assert_eq!(
+            value.get("command").and_then(Json::as_str),
+            Some("fault-vs-live")
+        );
+        assert_eq!(value.get("brand").and_then(Json::as_str), Some("renault"));
+        assert_eq!(value.get("ecu").and_then(Json::as_str), Some("Engine"));
+        assert_eq!(value.get("code").and_then(Json::as_str), Some("P0301"));
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(value.get("read_only"), Some(&Json::Bool(true)));
+        let fvl = value.get("fault_vs_live").expect("fault_vs_live object");
+        assert_eq!(fvl.get("read_only"), Some(&Json::Bool(true)));
+        let rows = fvl.get("rows").and_then(Json::as_array).unwrap();
+        assert_eq!(rows.len(), 4);
+        let load_row = rows
+            .iter()
+            .find(|row| row.get("did").and_then(Json::as_str) == Some("0x0104"))
+            .expect("0104 row");
+        assert_eq!(load_row.get("fault_value").and_then(Json::as_f64), Some(45.0));
+        assert_eq!(load_row.get("fault_unit").and_then(Json::as_str), Some("%"));
+        assert!(load_row.get("live_raw").is_none() || load_row.get("live_raw") == Some(&Json::Null));
+        assert!(load_row.get("error").and_then(Json::as_str).is_some());
+
+        // --from-db resolves topology rows and stays read-only in real mode.
+        let parsed = parse_cli(&[
+            "fault-vs-live",
+            "renault",
+            "0",
+            "P0301",
+            "--from-db",
+            "--mode",
+            "real",
+            "--unified-db",
+            db_path.to_str().unwrap(),
+        ])
+        .expect("parse fault-vs-live --from-db");
+        let value = json::parse(&run(&parsed).expect("fault-vs-live --from-db"))
+            .expect("fault-vs-live from-db JSON");
+        assert_eq!(
+            value.get("command").and_then(Json::as_str),
+            Some("fault-vs-live")
+        );
+        assert_eq!(value.get("mode").and_then(Json::as_str), Some("real"));
+        assert_eq!(
+            value.get("topology_source").and_then(Json::as_str),
+            Some("unified_db")
+        );
+        assert_eq!(value.get("read_only"), Some(&Json::Bool(true)));
+        let fvl = value.get("fault_vs_live").expect("fault_vs_live object");
+        assert_eq!(fvl.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(fvl.get("read_only"), Some(&Json::Bool(true)));
+        let rows = fvl.get("rows").and_then(Json::as_array).unwrap();
+        assert!(rows
+            .iter()
+            .any(|row| row.get("did").and_then(Json::as_str) == Some("0x010C")
+                && row.get("fault_value").and_then(Json::as_f64) == Some(1450.0)));
+        assert_eq!(
+            value
+                .get("snapshot")
+                .and_then(|s| s.get("entries"))
+                .and_then(Json::as_array)
+                .map(<[Json]>::len),
+            Some(4)
+        );
+
+        let missing = parse_cli(&[
+            "fault-vs-live",
+            "renault",
+            "0",
+            "--unified-db",
+            db_path.to_str().unwrap(),
+        ])
+        .expect("parse missing DTC");
+        let err = run(&missing).expect_err("missing DTC code must error");
+        assert!(err.to_string().contains("missing DTC code"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn health_from_db_fixture_decodes_snapshot_entries_shared_with_scan() {
+        let (dir, db_path) = wp27_cli_fixture("wp27-health-from-db");
+        let meta_before = std::fs::metadata(&db_path).unwrap();
+        let (len_before, mtime_before) = (meta_before.len(), meta_before.modified().unwrap());
+        let parsed = parse_cli(&[
+            "health",
+            "renault",
+            "--from-db",
+            "--unified-db",
+            db_path.to_str().unwrap(),
+        ])
+        .expect("parse health --from-db");
+        let value = json::parse(&run(&parsed).expect("health --from-db"))
+            .expect("health JSON");
+        assert_eq!(value.get("command").and_then(Json::as_str), Some("health"));
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        let modules = value.get("modules").and_then(Json::as_array).unwrap();
+        assert_eq!(modules.len(), 2);
+        let dtc = &modules[0]
+            .get("dtcs")
+            .and_then(Json::as_array)
+            .unwrap()[0];
+        let load = find_snapshot_entry(dtc, "0x0104");
+        assert_eq!(
+            load.get("name").and_then(Json::as_str),
+            Some("Motor yükü (DB)")
+        );
+        assert_eq!(load.get("value").and_then(Json::as_f64), Some(45.0));
+        assert_eq!(load.get("unit").and_then(Json::as_str), Some("%"));
+        assert_eq!(load.get("raw").and_then(Json::as_str), Some("2D"));
+        assert_eq!(load.get("source").and_then(Json::as_str), Some("cli-fixture"));
+        assert!(load.get("formula").and_then(Json::as_str).is_some());
+        assert_eq!(load.get("vehicle_verified"), Some(&Json::Bool(false)));
+        let rpm = find_snapshot_entry(dtc, "0x010C");
+        assert_eq!(rpm.get("value").and_then(Json::as_f64), Some(1450.0));
+        assert_eq!(rpm.get("unit").and_then(Json::as_str), Some("rpm"));
+        let extended = dtc.get("extended").expect("extended JSON");
+        assert_eq!(extended.get("occurrence_counter").and_then(Json::as_f64), Some(3.0));
+        assert_eq!(extended.get("battery_mv").and_then(Json::as_f64), Some(14_100.0));
+        assert!(extended.get("entries").and_then(Json::as_array).is_some());
+
+        // scan --from-db shares dtc_record_json and decodes the same entries.
+        let parsed = parse_cli(&[
+            "scan",
+            "renault",
+            "--from-db",
+            "--unified-db",
+            db_path.to_str().unwrap(),
+        ])
+        .expect("parse scan --from-db");
+        let scan_value = json::parse(&run(&parsed).expect("scan --from-db"))
+            .expect("scan JSON");
+        let scan_ecus = scan_value.get("ecus").and_then(Json::as_array).unwrap();
+        let scan_dtc = &scan_ecus[0]
+            .get("dtcs")
+            .and_then(Json::as_array)
+            .unwrap()[0];
+        let scan_load = find_snapshot_entry(scan_dtc, "0x0104");
+        assert_eq!(
+            scan_load.get("name").and_then(Json::as_str),
+            Some("Motor yükü (DB)")
+        );
+        assert_eq!(scan_load.get("value").and_then(Json::as_f64), Some(45.0));
+        assert_eq!(scan_load.get("source").and_then(Json::as_str), Some("cli-fixture"));
+
+        let meta_after = std::fs::metadata(&db_path).unwrap();
+        assert_eq!(meta_after.len(), len_before);
+        assert_eq!(meta_after.modified().unwrap(), mtime_before);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

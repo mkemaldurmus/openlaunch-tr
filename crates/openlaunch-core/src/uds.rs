@@ -5,6 +5,7 @@
 
 use crate::brands::BrandProfile;
 use crate::dtc;
+use crate::health::FreezeFrameEntry;
 use crate::isotp::{
     decode_flow_control, encode_flow_control, encode_frames, FlowControl, Reassembler,
 };
@@ -861,6 +862,8 @@ fn parse_dtc_records(data: &[u8], context: &str) -> Result<Vec<DtcRecord>> {
             failure_type: chunk[2],
             snapshot: None,
             extended: None,
+            snapshot_entries: Vec::new(),
+            extended_entries: Vec::new(),
             obdex_title: None,
             obdex_causes: Vec::new(),
             local_description: None,
@@ -884,13 +887,17 @@ fn parse_dtc_list(data: &[u8], sub: u8) -> Result<Vec<DtcRecord>> {
 /// One UDS DTC record returned by ReadDTCInformation (0x19 0x02 / 0x0A).
 /// `snapshot`/`extended` stay `None` unless explicitly enriched via
 /// `read_dtc_snapshot`/`read_dtc_extended_data` (0x19 0x04/0x06).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DtcRecord {
     pub code: String,
     pub status: u8,
     pub failure_type: u8,
     pub snapshot: Option<DtcSnapshotRecord>,
     pub extended: Option<DtcExtendedDataRecord>,
+    /// Decoded snapshot DID entries (DB/OBD/raw) when enrichment ran.
+    pub snapshot_entries: Vec<FreezeFrameEntry>,
+    /// Decoded OEM DID entries appended to extended data when present.
+    pub extended_entries: Vec<FreezeFrameEntry>,
     /// OBDex enriched title when an OBDex database was supplied.
     pub obdex_title: Option<String>,
     /// OBDex likely-cause labels (English), when available.
