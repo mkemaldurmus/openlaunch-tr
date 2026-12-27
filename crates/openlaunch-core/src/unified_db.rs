@@ -36,7 +36,7 @@
 use crate::json::{self, Json};
 use crate::transport::{Error, Result};
 use rusqlite::{Connection, OpenFlags, Row};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -813,6 +813,48 @@ impl LiveDidRow {
     }
 }
 
+/// Result of applying a dids_pids formula to raw DID record bytes.
+/// `value` is `None` for text/hex/ASCII records or formula errors; `text`
+/// always carries a printable representation; `unit` is the resolved unit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DidDecodedValue {
+    pub value: Option<f64>,
+    pub text: String,
+    pub unit: Option<String>,
+    pub formula_error: Option<String>,
+}
+
+impl LiveDidRow {
+    /// Decode raw DID record bytes with this row's formula and unit.
+    pub fn decode_bytes(&self, data: &[u8]) -> DidDecodedValue {
+        decode_did_value(data, self.formula.as_deref(), self.unit.as_deref())
+    }
+}
+
+/// Parse a 4-hex DID identifier in bare (`"18E4"`), `0x`/`0X` prefixed
+/// (`"0x18e4"`) or UDS request-style (`"2218E4"`) form. Whitespace is
+/// ignored; malformed input returns `None`.
+pub fn parse_did_identifier(identifier: &str) -> Option<u16> {
+    let compact: String = identifier
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    let digits = compact
+        .strip_prefix("0x")
+        .or_else(|| compact.strip_prefix("0X"))
+        .unwrap_or(&compact);
+    let upper = digits.to_ascii_uppercase();
+    if upper.is_empty() || !upper.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return None;
+    }
+    match upper.len() {
+        4 => u16::from_str_radix(&upper, 16).ok(),
+        6 if upper.starts_with("22") => u16::from_str_radix(&upper[2..], 16).ok(),
+        _ => None,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // UnifiedDb
 // ---------------------------------------------------------------------------
@@ -822,6 +864,7 @@ impl LiveDidRow {
 pub struct UnifiedDb {
     conn: Connection,
     bmw_attached: Cell<bool>,
+    did_cache: RefCell<HashMap<(String, u16), Option<LiveDidRow>>>,
 }
 
 impl UnifiedDb {
@@ -880,6 +923,7 @@ impl UnifiedDb {
         let db = UnifiedDb {
             conn,
             bmw_attached: Cell::new(false),
+            did_cache: RefCell::new(HashMap::new()),
         };
         if let Some(bmw_path) = default_bmw_sqlite_path(path) {
             let _ = db.attach_bmw_sqlite(&bmw_path);
@@ -1879,6 +1923,124 @@ impl UnifiedDb {
         Ok(out)
     }
 
+    /// Look up a single DID/PID definition by its 4-hex identifier for a
+    /// brand (alias/group aware).
+    ///
+    /// Accepts bare 4-hex identifiers as well as `0x`/`0X` prefixed strings
+    /// (whitespace and surrounding spaces are ignored, e.g. `"0x18e4"`,
+    /// `"0X18E4"`, `"18E4"`); a 6-hex UDS request-style identifier beginning
+    /// with `22` (`"2218E4"`) is also accepted. Rows matching the requested
+    /// brand/group are preferred (exact canonical brand first), then exact
+    /// identifier matches, rows with a formula/unit/name, and finally lowest
+    /// `id`. When the brand/group has no matching row, a global read-only
+    /// fallback is attempted so generic catalogs still resolve; the returned
+    /// row keeps its original `brand`/`source`/`confidence` provenance and
+    /// `vehicle_verified = false`.
+    pub fn lookup_did_identifier(
+        &self,
+        brand: &str,
+        identifier: &str,
+    ) -> Result<Option<LiveDidRow>> {
+        let Some(did) = parse_did_identifier(identifier) else {
+            return Ok(None);
+        };
+        self.lookup_did(brand, did)
+    }
+
+    /// Look up a single DID/PID definition by numeric DID for a brand
+    /// (alias/group aware, brand prioritized). See
+    /// [`UnifiedDb::lookup_did_identifier`] for the matching and ordering
+    /// rules. All returned rows keep `vehicle_verified = false`.
+    pub fn lookup_did(&self, brand: &str, did: u16) -> Result<Option<LiveDidRow>> {
+        let brand_key = brand.trim().to_ascii_lowercase();
+        if brand_key.is_empty() {
+            return Ok(None);
+        }
+        let cache_key = (brand_key.clone(), did);
+        if let Some(cached) = self.did_cache.borrow().get(&cache_key) {
+            return Ok(cached.clone());
+        }
+        let filter = brand_filter_from(brand);
+        let mut found = match &filter {
+            Some(filter) => self.query_lookup_did(Some(filter), did)?,
+            None => None,
+        };
+        if found.is_none() {
+            found = self.query_lookup_did(None, did)?;
+        }
+        self.did_cache
+            .borrow_mut()
+            .insert(cache_key, found.clone());
+        Ok(found)
+    }
+
+    fn query_lookup_did(
+        &self,
+        filter: Option<&BrandFilter>,
+        did: u16,
+    ) -> Result<Option<LiveDidRow>> {
+        let did4 = format!("{did:04X}");
+        let forms = [
+            did4.clone(),
+            format!("0X{did4}"),
+            format!("22{did4}"),
+            format!("0X22{did4}"),
+        ];
+        let match_clause =
+            "UPPER(REPLACE(TRIM(CAST(identifier AS TEXT)), ' ', '')) IN (?, ?, ?, ?)";
+        let order_rank = "ORDER BY \
+            CASE WHEN LOWER(TRIM(COALESCE(brand, ''))) = LOWER(?) THEN 0 ELSE 1 END, \
+            CASE WHEN UPPER(REPLACE(TRIM(CAST(identifier AS TEXT)), ' ', '')) = ? THEN 0 \
+                 WHEN UPPER(REPLACE(TRIM(CAST(identifier AS TEXT)), ' ', '')) = ? THEN 1 \
+                 ELSE 2 END, \
+            CASE WHEN formula IS NOT NULL AND TRIM(formula) <> '' THEN 0 ELSE 1 END, \
+            CASE WHEN unit IS NOT NULL AND TRIM(unit) <> '' THEN 0 ELSE 1 END, \
+            CASE WHEN name IS NOT NULL AND TRIM(name) <> '' THEN 0 ELSE 1 END, \
+            CASE WHEN description IS NOT NULL AND TRIM(description) <> '' THEN 0 ELSE 1 END, \
+            id ASC LIMIT 1";
+        let select = "SELECT kind, identifier, name, description, brand, header, ecu, unit, \
+                      formula, min_value, max_value, COALESCE(extra, '{}'), source, \
+                      COALESCE(license, 'unspecified'), confidence, vehicle_verified \
+                      FROM dids_pids";
+        let sql = match filter {
+            Some(filter) => format!(
+                "{select} WHERE {} AND {match_clause} {order_rank}",
+                brand_in_clause(filter)
+            ),
+            None => format!(
+                "{select} WHERE {match_clause} ORDER BY \
+                 CASE WHEN UPPER(REPLACE(TRIM(CAST(identifier AS TEXT)), ' ', '')) = ? THEN 0 \
+                      WHEN UPPER(REPLACE(TRIM(CAST(identifier AS TEXT)), ' ', '')) = ? THEN 1 \
+                      ELSE 2 END, \
+                 CASE WHEN formula IS NOT NULL AND TRIM(formula) <> '' THEN 0 ELSE 1 END, \
+                 CASE WHEN unit IS NOT NULL AND TRIM(unit) <> '' THEN 0 ELSE 1 END, \
+                 CASE WHEN name IS NOT NULL AND TRIM(name) <> '' THEN 0 ELSE 1 END, \
+                 CASE WHEN description IS NOT NULL AND TRIM(description) <> '' THEN 0 ELSE 1 END, \
+                 id ASC LIMIT 1"
+            ),
+        };
+        let mut params: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(filter) = filter {
+            params.extend(brand_params(filter));
+        }
+        for form in &forms {
+            params.push(rusqlite::types::Value::Text(form.clone()));
+        }
+        if let Some(filter) = filter {
+            params.push(rusqlite::types::Value::Text(
+                filter.primary.to_ascii_lowercase(),
+            ));
+        }
+        params.push(rusqlite::types::Value::Text(forms[0].clone()));
+        params.push(rusqlite::types::Value::Text(forms[1].clone()));
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+        match rows.next()? {
+            Some(row) => Ok(Some(map_live_did_row(row)?)),
+            None => Ok(None),
+        }
+    }
+
     /// Seed-key references matching an ECU identifier/name, provider (for
     /// example `UnlockECU`), brand or scope. Exact case-insensitive match is
     /// tried first; a bounded substring fallback (max 200 rows) handles
@@ -2330,6 +2492,527 @@ fn map_wmi_row(row: &Row<'_>) -> Result<WmiRow> {
         confidence: row.get(5)?,
         vehicle_verified: read_vehicle_verified(row, 6)?,
     })
+}
+
+// ---------------------------------------------------------------------------
+// DID value decoding
+// ---------------------------------------------------------------------------
+
+fn did_unit_or_none(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|unit| !unit.is_empty())
+        .map(str::to_string)
+}
+
+fn format_did_number(value: f64) -> String {
+    if value.is_finite() && value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
+        format!("{}", value as i64)
+    } else {
+        format!("{value}")
+    }
+}
+
+fn need_did_bytes<'a>(
+    data: &'a [u8],
+    n: usize,
+    what: &str,
+) -> std::result::Result<&'a [u8], String> {
+    if data.len() >= n {
+        Ok(&data[..n])
+    } else {
+        Err(format!(
+            "formula {what} needs {n} data byte(s), got {}",
+            data.len()
+        ))
+    }
+}
+
+fn decode_did_ascii(data: &[u8], length: Option<usize>) -> String {
+    let slice = match length {
+        Some(n) if n > 0 && n < data.len() => &data[..n],
+        _ => data,
+    };
+    let mut out = String::new();
+    for &byte in slice {
+        if byte == 0 {
+            break;
+        }
+        if (0x20..=0x7E).contains(&byte) {
+            out.push(byte as char);
+        } else if matches!(byte, b'\t' | b'\n' | b'\r') {
+            out.push(' ');
+        }
+    }
+    out.trim().to_string()
+}
+
+fn decode_did_typed_kind(
+    kind: &str,
+    data: &[u8],
+    scale: f64,
+    offset: f64,
+    length: Option<usize>,
+    unit: Option<String>,
+) -> std::result::Result<(Option<f64>, String, Option<String>), String> {
+    let kind = kind.trim().to_ascii_lowercase();
+    let numeric = |raw: f64,
+                   text: Option<String>,
+                   unit: Option<String>|
+     -> std::result::Result<(Option<f64>, String, Option<String>), String> {
+        let value = raw * scale + offset;
+        if !value.is_finite() {
+            return Err("formula produced non-finite value".to_string());
+        }
+        let text = text.unwrap_or_else(|| format_did_number(value));
+        Ok((Some(value), text, unit))
+    };
+    match kind.as_str() {
+        "uint8" => {
+            let bytes = need_did_bytes(data, 1, "uint8")?;
+            numeric(f64::from(bytes[0]), None, unit)
+        }
+        "int8" => {
+            let bytes = need_did_bytes(data, 1, "int8")?;
+            numeric(f64::from(bytes[0] as i8), None, unit)
+        }
+        "uint16_be" => {
+            let bytes = need_did_bytes(data, 2, "uint16_be")?;
+            numeric(
+                f64::from(u16::from_be_bytes([bytes[0], bytes[1]])),
+                None,
+                unit,
+            )
+        }
+        "int16_be" => {
+            let bytes = need_did_bytes(data, 2, "int16_be")?;
+            numeric(
+                f64::from(i16::from_be_bytes([bytes[0], bytes[1]])),
+                None,
+                unit,
+            )
+        }
+        "uint32_be" => {
+            let bytes = need_did_bytes(data, 4, "uint32_be")?;
+            numeric(
+                f64::from(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
+                None,
+                unit,
+            )
+        }
+        "int32_be" => {
+            let bytes = need_did_bytes(data, 4, "int32_be")?;
+            numeric(
+                f64::from(i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
+                None,
+                unit,
+            )
+        }
+        "uint16_le" => {
+            let bytes = need_did_bytes(data, 2, "uint16_le")?;
+            numeric(
+                f64::from(u16::from_le_bytes([bytes[0], bytes[1]])),
+                None,
+                unit,
+            )
+        }
+        "int16_le" => {
+            let bytes = need_did_bytes(data, 2, "int16_le")?;
+            numeric(
+                f64::from(i16::from_le_bytes([bytes[0], bytes[1]])),
+                None,
+                unit,
+            )
+        }
+        "uint32_le" => {
+            let bytes = need_did_bytes(data, 4, "uint32_le")?;
+            numeric(
+                f64::from(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
+                None,
+                unit,
+            )
+        }
+        "int32_le" => {
+            let bytes = need_did_bytes(data, 4, "int32_le")?;
+            numeric(
+                f64::from(i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
+                None,
+                unit,
+            )
+        }
+        "bool" => {
+            let bytes = need_did_bytes(data, 1, "bool")?;
+            let flag = bytes[0] != 0;
+            let text = if flag { "true" } else { "false" }.to_string();
+            numeric(if flag { 1.0 } else { 0.0 }, Some(text), unit)
+        }
+        "enum" => {
+            let bytes = need_did_bytes(data, 1, "enum")?;
+            numeric(f64::from(bytes[0]), None, unit)
+        }
+        "bytes" | "hex" => Ok((None, did_hex(data), unit)),
+        "ascii" => Ok((None, decode_did_ascii(data, length), unit)),
+        other => Err(format!("unsupported formula kind '{other}'")),
+    }
+}
+
+fn did_hex(data: &[u8]) -> String {
+    data.iter().map(|b| format!("{b:02X}")).collect()
+}
+
+fn is_did_literal_kind(formula: &str) -> bool {
+    matches!(
+        formula,
+        "uint8"
+            | "int8"
+            | "uint16_be"
+            | "int16_be"
+            | "uint32_be"
+            | "int32_be"
+            | "uint16_le"
+            | "int16_le"
+            | "uint32_le"
+            | "int32_le"
+            | "bool"
+            | "enum"
+            | "bytes"
+            | "hex"
+            | "ascii"
+    )
+}
+
+fn did_json_number_field(
+    object: &Json,
+    key: &str,
+) -> std::result::Result<Option<f64>, String> {
+    let Some(value) = object.get(key) else {
+        return Ok(None);
+    };
+    match value {
+        Json::Number(number) if number.is_finite() => Ok(Some(*number)),
+        Json::Number(_) => Err(format!("non-finite {key} in formula JSON")),
+        Json::String(raw) => {
+            let expr = raw.trim();
+            if expr.is_empty() {
+                return Ok(None);
+            }
+            let equation = crate::equation::Equation::parse(expr)
+                .map_err(|err| format!("bad {key} '{expr}' in formula JSON: {err}"))?;
+            let number = equation
+                .eval(&[])
+                .map_err(|err| format!("bad {key} '{expr}' in formula JSON: {err}"))?;
+            if number.is_finite() {
+                Ok(Some(number))
+            } else {
+                Err(format!("non-finite {key} in formula JSON"))
+            }
+        }
+        _ => Err(format!("bad {key} type in formula JSON")),
+    }
+}
+
+fn decode_did_json_formula(
+    data: &[u8],
+    formula: &str,
+    base_unit: Option<String>,
+) -> std::result::Result<(Option<f64>, String, Option<String>), String> {
+    let parsed = crate::json::parse(formula)
+        .map_err(|err| format!("invalid formula JSON: {err}"))?;
+    if parsed.as_object().is_none() {
+        return Err("formula JSON is not an object".to_string());
+    }
+    let kind = parsed
+        .get("kind")
+        .and_then(Json::as_str)
+        .map(str::trim)
+        .filter(|kind| !kind.is_empty())
+        .ok_or_else(|| "formula JSON missing kind".to_string())?;
+    let scale = did_json_number_field(&parsed, "scale")?.unwrap_or(1.0);
+    let offset = did_json_number_field(&parsed, "offset")?.unwrap_or(0.0);
+    let length = parsed
+        .get("length")
+        .or_else(|| parsed.get("length_bytes"))
+        .and_then(|value| match value {
+            Json::Number(n) if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 => {
+                Some(*n as usize)
+            }
+            Json::String(text) => text.trim().parse::<usize>().ok(),
+            _ => None,
+        });
+    let unit = base_unit.or_else(|| {
+        parsed
+            .get("unit")
+            .and_then(Json::as_str)
+            .map(str::trim)
+            .filter(|unit| !unit.is_empty())
+            .map(str::to_string)
+    });
+    decode_did_typed_kind(kind, data, scale, offset, length, unit)
+}
+
+fn decode_did_key_value_formula(
+    data: &[u8],
+    formula: &str,
+    base_unit: Option<String>,
+) -> std::result::Result<(Option<f64>, String, Option<String>), String> {
+    let mut scale_expr = "1".to_string();
+    let mut offset_expr = "0".to_string();
+    let mut unit = base_unit;
+    for part in formula.split(';') {
+        let Some((key, value)) = part.split_once('=') else {
+            continue;
+        };
+        let key = key.trim().to_ascii_lowercase();
+        let value = value.trim();
+        match key.as_str() {
+            "scale" => scale_expr = value.to_string(),
+            "offset" => offset_expr = value.to_string(),
+            "unit" => {
+                let trimmed = value.trim_matches('"');
+                if unit.is_none() && !trimmed.is_empty() {
+                    unit = Some(trimmed.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    let eval_const = |expr: &str, what: &str| -> std::result::Result<f64, String> {
+        let equation = crate::equation::Equation::parse(expr)
+            .map_err(|err| format!("bad {what} '{expr}': {err}"))?;
+        let number = equation
+            .eval(&[])
+            .map_err(|err| format!("bad {what} '{expr}': {err}"))?;
+        if number.is_finite() {
+            Ok(number)
+        } else {
+            Err(format!("non-finite {what}"))
+        }
+    };
+    let scale = eval_const(&scale_expr, "scale")?;
+    let offset = eval_const(&offset_expr, "offset")?;
+    let raw = match data.len() {
+        0 => return Err("formula needs at least 1 data byte".to_string()),
+        1 => f64::from(data[0]),
+        _ => f64::from(u16::from_be_bytes([data[0], data[1]])),
+    };
+    let value = raw * scale + offset;
+    if !value.is_finite() {
+        return Err("formula produced non-finite value".to_string());
+    }
+    Ok((Some(value), format_did_number(value), unit))
+}
+
+fn raw_be_did_value(data: &[u8]) -> f64 {
+    let mut value: u32 = 0;
+    for byte in data.iter().take(4) {
+        value = (value << 8) | u32::from(*byte);
+    }
+    f64::from(value)
+}
+
+fn is_did_raw_boundary(byte: Option<u8>) -> bool {
+    !matches!(byte, Some(b) if b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn did_raw_word_ranges(expr: &str) -> Vec<(usize, usize)> {
+    let bytes = expr.as_bytes();
+    let mut ranges = Vec::new();
+    let mut index = 0usize;
+    while index + 3 <= bytes.len() {
+        if bytes[index].eq_ignore_ascii_case(&b'r')
+            && bytes[index + 1].eq_ignore_ascii_case(&b'a')
+            && bytes[index + 2].eq_ignore_ascii_case(&b'w')
+            && is_did_raw_boundary(index.checked_sub(1).map(|i| bytes[i]))
+            && is_did_raw_boundary(bytes.get(index + 3).copied())
+        {
+            ranges.push((index, index + 3));
+            index += 3;
+        } else {
+            index += 1;
+        }
+    }
+    ranges
+}
+
+fn replace_did_raw_word(expr: &str, raw: f64) -> String {
+    let ranges = did_raw_word_ranges(expr);
+    if ranges.is_empty() {
+        return expr.to_string();
+    }
+    let raw_text = format_did_number(raw);
+    let mut out = String::with_capacity(expr.len() + raw_text.len());
+    let mut last = 0usize;
+    for (start, end) in ranges {
+        out.push_str(&expr[last..start]);
+        out.push_str(&raw_text);
+        last = end;
+    }
+    out.push_str(&expr[last..]);
+    out
+}
+
+fn did_eval_error(data: &[u8], unit: Option<String>, message: String) -> DidDecodedValue {
+    DidDecodedValue {
+        value: None,
+        text: did_hex(data),
+        unit,
+        formula_error: Some(message),
+    }
+}
+
+fn decode_did_raw_expression(
+    formula: &str,
+    data: &[u8],
+    base_unit: Option<String>,
+) -> DidDecodedValue {
+    let raw = raw_be_did_value(data);
+    let expr = replace_did_raw_word(formula, raw);
+    let bytes = &data[..data.len().min(4)];
+    match crate::equation::Equation::parse(&expr).and_then(|eq| eq.eval(bytes)) {
+        Ok(value) if value.is_finite() => DidDecodedValue {
+            value: Some(value),
+            text: format_did_number(value),
+            unit: base_unit,
+            formula_error: None,
+        },
+        Ok(value) => did_eval_error(
+            data,
+            base_unit,
+            format!("formula produced non-finite value {value}"),
+        ),
+        Err(err) => did_eval_error(data, base_unit, err.to_string()),
+    }
+}
+
+fn decode_did_torque_formula(
+    formula: &str,
+    data: &[u8],
+    base_unit: Option<String>,
+) -> DidDecodedValue {
+    let bytes = &data[..data.len().min(4)];
+    match crate::equation::Equation::parse(formula).and_then(|eq| eq.eval(bytes)) {
+        Ok(value) if value.is_finite() => DidDecodedValue {
+            value: Some(value),
+            text: format_did_number(value),
+            unit: base_unit,
+            formula_error: None,
+        },
+        Ok(value) => did_eval_error(
+            data,
+            base_unit,
+            format!("formula produced non-finite value {value}"),
+        ),
+        Err(err) => did_eval_error(data, base_unit, err.to_string()),
+    }
+}
+
+fn decode_did_empty_formula(data: &[u8], unit: Option<String>) -> DidDecodedValue {
+    if data.is_empty() {
+        return DidDecodedValue {
+            value: None,
+            text: String::new(),
+            unit,
+            formula_error: None,
+        };
+    }
+    let printable = data
+        .iter()
+        .filter(|&&byte| {
+            byte == b'\t'
+                || byte == b'\n'
+                || byte == b'\r'
+                || (0x20..=0x7E).contains(&byte)
+        })
+        .count();
+    if printable * 100 >= data.len() * 70 {
+        let mut text = String::new();
+        for &byte in data {
+            if byte == 0 {
+                break;
+            }
+            if (0x20..=0x7E).contains(&byte) {
+                text.push(byte as char);
+            } else if matches!(byte, b'\t' | b'\n' | b'\r') {
+                text.push(' ');
+            }
+        }
+        return DidDecodedValue {
+            value: None,
+            text: text.trim().to_string(),
+            unit,
+            formula_error: None,
+        };
+    }
+    DidDecodedValue {
+        value: None,
+        text: did_hex(data),
+        unit,
+        formula_error: None,
+    }
+}
+
+/// Decode raw DID record bytes using the unified-DB formula styles:
+///
+/// * JSON descriptors such as `{"kind":"uint16_be","scale":0.1,"unit":"bar"}`
+/// * key/value descriptors such as `service=0x22; scale=0.1; offset=0`
+/// * Torque-style expressions over bytes `A`..`D` (`((A*256)+B)/4`) and
+///   `raw`-word expressions (`(raw * .1) + 0`) via [`crate::equation::Equation`]
+/// * bare kind literals (`uint16_be`, `ascii`, ...)
+/// * raw hex (or printable ASCII) fallback when no formula is present.
+///
+/// Formula errors never panic: they return `value = None`, the raw hex text
+/// and a `formula_error` message.
+pub fn decode_did_value(
+    data: &[u8],
+    formula: Option<&str>,
+    row_unit: Option<&str>,
+) -> DidDecodedValue {
+    let base_unit = did_unit_or_none(row_unit);
+    let formula_trimmed = formula.map(str::trim).unwrap_or("");
+    if formula_trimmed.is_empty() {
+        return decode_did_empty_formula(data, base_unit);
+    }
+    if formula_trimmed.starts_with('{') {
+        return match decode_did_json_formula(data, formula_trimmed, base_unit.clone()) {
+            Ok((value, text, unit)) => DidDecodedValue {
+                value,
+                text,
+                unit,
+                formula_error: None,
+            },
+            Err(err) => did_eval_error(data, base_unit, err),
+        };
+    }
+    let lowered = formula_trimmed.to_ascii_lowercase();
+    if lowered.contains('=')
+        && (lowered.contains("scale=")
+            || lowered.contains("offset=")
+            || lowered.contains("service="))
+    {
+        return match decode_did_key_value_formula(data, formula_trimmed, base_unit.clone()) {
+            Ok((value, text, unit)) => DidDecodedValue {
+                value,
+                text,
+                unit,
+                formula_error: None,
+            },
+            Err(err) => did_eval_error(data, base_unit, err),
+        };
+    }
+    if is_did_literal_kind(&lowered) {
+        return match decode_did_typed_kind(&lowered, data, 1.0, 0.0, None, base_unit.clone()) {
+            Ok((value, text, unit)) => DidDecodedValue {
+                value,
+                text,
+                unit,
+                formula_error: None,
+            },
+            Err(err) => did_eval_error(data, base_unit, err),
+        };
+    }
+    if !did_raw_word_ranges(formula_trimmed).is_empty() {
+        return decode_did_raw_expression(formula_trimmed, data, base_unit);
+    }
+    decode_did_torque_formula(formula_trimmed, data, base_unit)
 }
 
 // ---------------------------------------------------------------------------
@@ -5676,5 +6359,202 @@ mod tests {
             }
         }
         let _ = fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn lookup_did_handles_prefixes_brand_priority_and_fallbacks() {
+        let db_path = copy_mini_fixture("wp27_lookup_did");
+        {
+            let conn = rusqlite::Connection::open(&db_path).expect("open fixture for inserts");
+            let inserts = [
+                // Same DID under VAG first (lower id), then Renault: Renault
+                // must win for a Renault lookup even though its id is larger.
+                ("fixture_did", "0X18E4", "VAG rail pressure", "volkswagen", "bar",
+                 "{\"kind\":\"uint16_be\",\"scale\":0.1,\"unit\":\"bar\"}",
+                 "fixture-vag"),
+                ("fixture_did", "18E4", "Rail pressure", "renault", "bar",
+                 "{\"kind\":\"uint16_be\",\"scale\":0.1,\"unit\":\"bar\"}",
+                 "fixture-renault"),
+                ("fixture_did", "0x18e5", "Rail temperature", "renault", "°C",
+                 "(raw * 0.1) - 40", "fixture-renault"),
+                ("fixture_did", "18E6", "Key value intake", "renault", "kPa",
+                 "service=0x22; scale=1.0/4.0; offset=0", "fixture-renault"),
+                ("fixture_did", "2218E7", "Service request style", "renault", "rpm",
+                 "((A*256)+B)/4", "fixture-renault"),
+                // Global fallback row (brand not in Renault group).
+                ("fixture_did", "18E8", "Fiat-only generic DID", "fiat", "V",
+                 "uint16_be", "fixture-fiat"),
+            ];
+            for (kind, identifier, name, brand, unit, formula, source) in inserts {
+                conn.execute(
+                    "INSERT INTO dids_pids(kind, identifier, name, description, brand, \
+                     unit, formula, source, confidence, vehicle_verified) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'imported_unverified', 0)",
+                    rusqlite::params![
+                        kind,
+                        identifier,
+                        name,
+                        format!("{name} description"),
+                        brand,
+                        unit,
+                        formula,
+                        source,
+                    ],
+                )
+                .expect("insert fixture DID row");
+            }
+        }
+        let meta_before = fs::metadata(&db_path).expect("fixture metadata");
+        let (len_before, mtime_before) = (meta_before.len(), meta_before.modified().unwrap());
+        let db = UnifiedDb::open_read_only(&db_path).expect("open fixture read-only");
+
+        let renault = db
+            .lookup_did("renault", 0x18E4)
+            .expect("lookup renault 18E4")
+            .expect("renault row");
+        assert_eq!(renault.brand, "renault");
+        assert_eq!(renault.name.as_deref(), Some("Rail pressure"));
+        assert_eq!(renault.unit.as_deref(), Some("bar"));
+        assert_eq!(
+            renault.formula.as_deref(),
+            Some("{\"kind\":\"uint16_be\",\"scale\":0.1,\"unit\":\"bar\"}")
+        );
+        assert_eq!(renault.source, "fixture-renault");
+        assert!(!renault.vehicle_verified);
+
+        // 4-hex, 0x, 0X, mixed-case and 22-prefixed identifier forms resolve
+        // to the same brand-prioritized row.
+        for form in ["18E4", "18e4", "0x18E4", "0X18E4", "0x18E4", "2218E4"] {
+            let row = db
+                .lookup_did_identifier("renault", form)
+                .expect("lookup identifier")
+                .unwrap_or_else(|| panic!("no row for form {form}"));
+            assert_eq!(row.brand, "renault", "{form}");
+            assert_eq!(row.identifier, "18E4", "{form}");
+            assert_eq!(row.name.as_deref(), Some("Rail pressure"), "{form}");
+        }
+        // VAG group picks the Volkswagen row (stored as 0X18E4).
+        let vag = db
+            .lookup_did_identifier("vag", "18E4")
+            .expect("vag lookup")
+            .expect("vag row");
+        assert_eq!(vag.brand, "volkswagen");
+        assert_eq!(vag.name.as_deref(), Some("VAG rail pressure"));
+
+        // Prefixed mixed-case identifier and 22-service form lookups.
+        let temp = db
+            .lookup_did_identifier("renault", "0X18E5")
+            .expect("temp lookup")
+            .expect("temp row");
+        assert_eq!(temp.name.as_deref(), Some("Rail temperature"));
+        assert_eq!(temp.identifier, "0x18e5");
+        let service = db
+            .lookup_did_identifier("renault", "2218E7")
+            .expect("service style lookup")
+            .expect("service style row");
+        assert_eq!(service.name.as_deref(), Some("Service request style"));
+
+        // Unknown DID in brand has no global match -> None; brandless or
+        // malformed queries return None without error.
+        assert!(db.lookup_did("renault", 0x9999).expect("unknown did").is_none());
+        assert!(db
+            .lookup_did_identifier("renault", "0x12")
+            .expect("bad identifier")
+            .is_none());
+        assert!(db.lookup_did("   ", 0x18E4).expect("blank brand").is_none());
+
+        // Brand-prioritized fallback still resolves rows from other brands
+        // while preserving their original provenance.
+        let global = db
+            .lookup_did("renault", 0x18E8)
+            .expect("global fallback")
+            .expect("global row");
+        assert_eq!(global.brand, "fiat");
+        assert_eq!(global.name.as_deref(), Some("Fiat-only generic DID"));
+        assert_eq!(global.source, "fixture-fiat");
+        assert!(!global.vehicle_verified);
+
+        // Read-only proof: the fixture copy was not modified by lookups.
+        let meta_after = fs::metadata(&db_path).expect("fixture metadata after");
+        assert_eq!(meta_after.len(), len_before);
+        assert_eq!(meta_after.modified().unwrap(), mtime_before);
+        drop(db);
+        let _ = fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn decode_did_value_covers_torque_json_key_value_and_raw_fallbacks() {
+        // Torque expression over bytes A/B: 0C30 = 3120 / 4 = 780 rpm.
+        let torque = decode_did_value(&[0x0C, 0x30], Some("((A*256)+B)/4"), Some("rpm"));
+        assert_eq!(torque.value, Some(780.0));
+        assert_eq!(torque.text, "780");
+        assert_eq!(torque.unit.as_deref(), Some("rpm"));
+        assert!(torque.formula_error.is_none());
+
+        // JSON typed formula with scale/unit.
+        let json = decode_did_value(
+            &[0x0F, 0xA0],
+            Some("{\"kind\":\"uint16_be\",\"scale\":0.1,\"unit\":\"bar\"}"),
+            None,
+        );
+        assert_eq!(json.value, Some(400.0));
+        assert_eq!(json.text, "400");
+        assert_eq!(json.unit.as_deref(), Some("bar"));
+        assert!(json.formula_error.is_none());
+
+        // Key-value style with explicit scale/offset.
+        let kv = decode_did_value(
+            &[0x64],
+            Some("service=0x22; scale=0.1; offset=-40"),
+            Some("°C"),
+        );
+        assert_eq!(kv.value, Some(-30.0));
+        assert_eq!(kv.unit.as_deref(), Some("°C"));
+
+        // `raw`-word expression (big-endian integer of first bytes).
+        let raw_expr = decode_did_value(&[0x04, 0xD2], Some("(raw * .1) + 0"), None);
+        assert_eq!(raw_expr.value, Some(123.4));
+        assert_eq!(raw_expr.text, "123.4");
+
+        // Raw hex / ASCII fallback when no formula is present.
+        let hex_fallback = decode_did_value(&[0xDE, 0xAD], None, None);
+        assert_eq!(hex_fallback.value, None);
+        assert_eq!(hex_fallback.text, "DEAD");
+        assert!(hex_fallback.formula_error.is_none());
+        let ascii_fallback = decode_did_value(b"RAIL", Some(""), None);
+        assert_eq!(ascii_fallback.value, None);
+        assert_eq!(ascii_fallback.text, "RAIL");
+
+        // Bad formula never panics; raw hex plus formula_error preserved.
+        let bad = decode_did_value(&[0x01, 0x02], Some("{\"kind\":\"mystery\"}"), None);
+        assert_eq!(bad.value, None);
+        assert_eq!(bad.text, "0102");
+        assert!(bad
+            .formula_error
+            .as_deref()
+            .is_some_and(|err| err.contains("unsupported formula kind")));
+
+        // Decode through LiveDidRow helper uses row formula/unit.
+        let row = LiveDidRow {
+            kind: "fixture_did".into(),
+            identifier: "18E4".into(),
+            name: Some("Rail pressure".into()),
+            description: None,
+            brand: "renault".into(),
+            header: None,
+            ecu: None,
+            unit: Some("bar".into()),
+            formula: Some("{\"kind\":\"uint16_be\",\"scale\":0.1}".into()),
+            min_value: None,
+            max_value: None,
+            extra: "{}".into(),
+            source: "fixture".into(),
+            license: "CC0-1.0".into(),
+            confidence: "imported_unverified".into(),
+            vehicle_verified: false,
+        };
+        let decoded = row.decode_bytes(&[0x0F, 0xA0]);
+        assert_eq!(decoded.value, Some(400.0));
+        assert_eq!(decoded.unit.as_deref(), Some("bar"));
     }
 }

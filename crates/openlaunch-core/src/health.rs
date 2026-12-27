@@ -15,8 +15,7 @@ use crate::oem::OemHealth;
 use crate::dtc;
 use crate::json::{self, Json};
 use crate::obd::{
-    decode_pid, snapshot_entries, FreezeFrame, Mode06Result, MonitorStatus, ObdClient,
-    PidReading, VehicleInfo,
+    FreezeFrame, Mode06Result, MonitorStatus, ObdClient, PidReading, VehicleInfo,
 };
 use crate::provenance;
 use crate::transport::{Error, SafetyMode, Transport};
@@ -30,6 +29,400 @@ pub struct DtcSources<'a> {
     pub obdex: Option<&'a ObdexDb>,
     pub auto9: Option<&'a Auto9Db>,
     pub tables: Option<&'a DtcTables>,
+}
+
+/// One decoded snapshot (0x19 0x04) / extended-data (0x19 0x06) DID entry.
+/// `did` is always present; `name`/`value`/`unit`/`formula`/`source` are
+/// resolved from the unified `dids_pids` catalog when available, falling back
+/// to generic OBD-II PID decoding or raw hex. Every entry keeps
+/// `vehicle_verified = false`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FreezeFrameEntry {
+    pub did: u16,
+    pub pid: Option<u8>,
+    pub name: Option<String>,
+    pub value: Option<f64>,
+    pub unit: Option<String>,
+    pub text: String,
+    pub raw: String,
+    pub formula: Option<String>,
+    pub source: Option<String>,
+    pub confidence: Option<String>,
+    pub license: Option<String>,
+    pub brand: Option<String>,
+    pub identifier: Option<String>,
+    pub kind: Option<String>,
+    pub description: Option<String>,
+    pub formula_error: Option<String>,
+    pub vehicle_verified: bool,
+}
+
+fn json_opt_text(value: &Option<String>) -> Json {
+    match value {
+        Some(text) => Json::String(text.clone()),
+        None => Json::Null,
+    }
+}
+
+impl FreezeFrameEntry {
+    pub fn to_json(&self) -> Json {
+        let mut fields: Vec<(String, Json)> = vec![
+            ("did".into(), Json::String(format!("0x{:04X}", self.did))),
+        ];
+        if let Some(pid) = self.pid {
+            fields.push(("pid".into(), Json::String(format!("0x{pid:02X}"))));
+        }
+        let value = match self.value {
+            Some(value) if value.is_finite() => Json::Number(value),
+            _ => Json::Null,
+        };
+        fields.extend([
+            ("name".into(), json_opt_text(&self.name)),
+            ("value".into(), value),
+            ("unit".into(), json_opt_text(&self.unit)),
+            ("text".into(), Json::String(self.text.clone())),
+            ("raw".into(), Json::String(self.raw.clone())),
+            ("formula".into(), json_opt_text(&self.formula)),
+            ("source".into(), json_opt_text(&self.source)),
+            ("confidence".into(), json_opt_text(&self.confidence)),
+            ("license".into(), json_opt_text(&self.license)),
+            ("brand".into(), json_opt_text(&self.brand)),
+            ("identifier".into(), json_opt_text(&self.identifier)),
+            ("kind".into(), json_opt_text(&self.kind)),
+        ]);
+        if let Some(description) = &self.description {
+            fields.push(("description".into(), Json::String(description.clone())));
+        }
+        if let Some(error) = &self.formula_error {
+            fields.push(("formula_error".into(), Json::String(error.clone())));
+        }
+        fields.push(("vehicle_verified".into(), Json::Bool(false)));
+        Json::Object(fields)
+    }
+}
+
+fn parse_count_length_entries(
+    data: &[u8],
+    count: usize,
+    len_bytes: usize,
+) -> Option<Vec<(u16, Vec<u8>)>> {
+    if count == 0 || len_bytes == 0 || len_bytes > 2 {
+        return None;
+    }
+    let mut pos = 1usize;
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        if pos + 2 + len_bytes > data.len() {
+            return None;
+        }
+        let did = u16::from_be_bytes([data[pos], data[pos + 1]]);
+        if did == 0 || did == 0xFFFF {
+            return None;
+        }
+        let len = if len_bytes == 1 {
+            usize::from(data[pos + 2])
+        } else {
+            usize::from(u16::from_be_bytes([data[pos + 2], data[pos + 3]]))
+        };
+        if len == 0 || pos + 2 + len_bytes + len > data.len() {
+            return None;
+        }
+        let start = pos + 2 + len_bytes;
+        entries.push((did, data[start..start + len].to_vec()));
+        pos = start + len;
+    }
+    if pos != data.len() {
+        return None;
+    }
+    Some(entries)
+}
+
+fn parse_no_count_chain(data: &[u8], len_bytes: usize) -> Option<Vec<(u16, Vec<u8>)>> {
+    if data.is_empty() || len_bytes == 0 || len_bytes > 2 {
+        return None;
+    }
+    let mut pos = 0usize;
+    let mut entries = Vec::new();
+    while pos < data.len() {
+        if entries.len() >= 64 || pos + 2 + len_bytes > data.len() {
+            return None;
+        }
+        let did = u16::from_be_bytes([data[pos], data[pos + 1]]);
+        if did == 0 || did == 0xFFFF {
+            return None;
+        }
+        let len = if len_bytes == 1 {
+            usize::from(data[pos + 2])
+        } else {
+            usize::from(u16::from_be_bytes([data[pos + 2], data[pos + 3]]))
+        };
+        if len == 0 || pos + 2 + len_bytes + len > data.len() {
+            return None;
+        }
+        let start = pos + 2 + len_bytes;
+        entries.push((did, data[start..start + len].to_vec()));
+        pos = start + len;
+    }
+    if entries.is_empty() {
+        None
+    } else {
+        Some(entries)
+    }
+}
+
+/// Tolerant snapshot record DID parser.
+///
+/// Tried in order:
+/// 1. Existing OBD-style `[count, 0x01, pid, value...]` layout via
+///    [`crate::obd::snapshot_entries`] (kept byte-for-byte compatible).
+/// 2. Count-prefixed length-delimited entries (`[count, DID, len, data...]`,
+///    one or two byte big-endian length).
+/// 3. Count-prefixed fixed-width entries (`[count, DID, fixed data...]`).
+/// 4. Count-less length-delimited DID chains (`DID, len, data...`).
+///
+/// Returns `None` when no layout matches so callers can preserve raw hex.
+pub fn parse_snapshot_dids(data: &[u8]) -> Option<Vec<(u16, Vec<u8>)>> {
+    if let Some(entries) = crate::obd::snapshot_entries(data) {
+        return Some(entries);
+    }
+    if data.is_empty() {
+        return None;
+    }
+    let count = usize::from(data[0]);
+    if (1..=64).contains(&count) {
+        for len_bytes in [1usize, 2usize] {
+            if let Some(entries) = parse_count_length_entries(data, count, len_bytes) {
+                return Some(entries);
+            }
+        }
+        let remainder = data.len() - 1;
+        if remainder > 0 && remainder.is_multiple_of(count) {
+            let stride = remainder / count;
+            if (3..=64).contains(&stride) {
+                let mut entries = Vec::with_capacity(count);
+                let mut pos = 1usize;
+                let mut ok = true;
+                for _ in 0..count {
+                    let did = u16::from_be_bytes([data[pos], data[pos + 1]]);
+                    if did == 0 || did == 0xFFFF {
+                        ok = false;
+                        break;
+                    }
+                    entries.push((did, data[pos + 2..pos + stride].to_vec()));
+                    pos += stride;
+                }
+                if ok && pos == data.len() {
+                    return Some(entries);
+                }
+            }
+        }
+    }
+    for len_bytes in [1usize, 2usize] {
+        if let Some(entries) = parse_no_count_chain(data, len_bytes) {
+            return Some(entries);
+        }
+    }
+    None
+}
+
+/// Parse OEM DID entries appended after the standard 8-byte extended-data
+/// fields (`[occurrence, aging, odometer u32 BE, battery mV u16 BE]`). Returns
+/// `None` when there is no tail or the tail does not match a known layout.
+pub fn parse_extended_dids(data: &[u8]) -> Option<Vec<(u16, Vec<u8>)>> {
+    if data.len() <= 8 {
+        return None;
+    }
+    parse_snapshot_dids(&data[8..])
+}
+
+fn decode_freeze_frame_did(
+    did: u16,
+    bytes: &[u8],
+    db: Option<&UnifiedDb>,
+    brand: &str,
+) -> FreezeFrameEntry {
+    let raw = hex(bytes);
+    let is_obd_did = did >> 8 == 0x01;
+    let obd_pid = if is_obd_did {
+        Some((did & 0xFF) as u8)
+    } else {
+        None
+    };
+    if let Some(db) = db {
+        if let Ok(Some(row)) = db.lookup_did(brand, did) {
+            let decoded = row.decode_bytes(bytes);
+            let mut value = decoded.value;
+            let mut text = decoded.text;
+            let mut unit = decoded.unit;
+            let mut name = row
+                .name
+                .clone()
+                .or_else(|| row.description.clone())
+                .filter(|text| !text.trim().is_empty());
+            let formula_empty = row
+                .formula
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty();
+            if formula_empty {
+                if let Some(pid) = obd_pid {
+                    if let Ok(reading) = crate::obd::decode_pid(pid, bytes) {
+                        if value.is_none() {
+                            value = reading.value;
+                        }
+                        text = reading.text.to_string();
+                        if unit.is_none() {
+                            let parsed = reading.unit.trim();
+                            if !parsed.is_empty() {
+                                unit = Some(parsed.to_string());
+                            }
+                        }
+                        if name.is_none() {
+                            name = Some(reading.name.to_string());
+                        }
+                    }
+                }
+            }
+            return FreezeFrameEntry {
+                did,
+                pid: obd_pid,
+                name,
+                value,
+                unit,
+                text,
+                raw,
+                formula: row.formula.clone(),
+                source: Some(row.source.clone()),
+                confidence: Some(row.confidence.clone()),
+                license: Some(row.license.clone()),
+                brand: Some(row.brand.clone()),
+                identifier: Some(row.identifier.clone()),
+                kind: Some(row.kind.clone()),
+                description: row.description.clone(),
+                formula_error: decoded.formula_error,
+                vehicle_verified: false,
+            };
+        }
+    }
+    if let Some(pid) = obd_pid {
+        if let Ok(reading) = crate::obd::decode_pid(pid, bytes) {
+            let unit = reading.unit.trim();
+            return FreezeFrameEntry {
+                did,
+                pid: Some(pid),
+                name: Some(reading.name.to_string()),
+                value: reading.value,
+                unit: if unit.is_empty() {
+                    Some(String::new())
+                } else {
+                    Some(unit.to_string())
+                },
+                text: reading.text.clone(),
+                raw,
+                formula: None,
+                source: Some("obd_pid".into()),
+                confidence: None,
+                license: None,
+                brand: None,
+                identifier: Some(format!("{did:04X}")),
+                kind: Some("obd_pid".into()),
+                description: None,
+                formula_error: None,
+                vehicle_verified: false,
+            };
+        }
+    }
+    FreezeFrameEntry {
+        did,
+        pid: obd_pid,
+        name: None,
+        value: None,
+        unit: None,
+        text: raw.clone(),
+        raw,
+        formula: None,
+        source: Some("raw".into()),
+        confidence: None,
+        license: None,
+        brand: None,
+        identifier: Some(format!("{did:04X}")),
+        kind: None,
+        description: None,
+        formula_error: None,
+        vehicle_verified: false,
+    }
+}
+
+/// Parse and decode a 0x19 0x04 snapshot data record. Returns `None` when
+/// the layout is unknown (caller preserves the raw snapshot bytes). Known
+/// layouts decode OEM DIDs through `db`/`brand` (brand prioritized), fall
+/// back to generic OBD-II PID decoding for `0x01xx` DIDs, and finally emit
+/// raw-hex entries.
+pub fn decode_freeze_frame_entries(
+    data: &[u8],
+    db: Option<&UnifiedDb>,
+    brand: &str,
+) -> Option<Vec<FreezeFrameEntry>> {
+    let parsed = parse_snapshot_dids(data).or_else(|| {
+        let db = db?;
+        if data.len() >= 3 {
+            let did = u16::from_be_bytes([data[0], data[1]]);
+            if db.lookup_did(brand, did).ok().flatten().is_some() {
+                return Some(vec![(did, data[2..].to_vec())]);
+            }
+        }
+        None
+    })?;
+    Some(
+        parsed
+            .into_iter()
+            .map(|(did, bytes)| decode_freeze_frame_did(did, &bytes, db, brand))
+            .collect(),
+    )
+}
+
+/// Decode OEM DID entries appended to a 0x19 0x06 extended data record. The
+/// standard occurrence/aging/odometer/battery prefix is ignored here; it is
+/// serialized separately so existing fields stay unchanged.
+pub fn decode_extended_did_entries(
+    data: &[u8],
+    db: Option<&UnifiedDb>,
+    brand: &str,
+) -> Vec<FreezeFrameEntry> {
+    if data.len() <= 8 {
+        return Vec::new();
+    }
+    let tail = &data[8..];
+    let parsed = parse_snapshot_dids(tail).or_else(|| {
+        let db = db?;
+        if tail.len() >= 3 {
+            let did = u16::from_be_bytes([tail[0], tail[1]]);
+            if db.lookup_did(brand, did).ok().flatten().is_some() {
+                return Some(vec![(did, tail[2..].to_vec())]);
+            }
+        }
+        // Tolerate OEM extended records that encode DID entries directly
+        // (without the standard 8-byte prefix) only when every parsed DID is
+        // known in the catalog, avoiding raw misparses.
+        let entries = parse_snapshot_dids(data)?;
+        if entries.is_empty()
+            || !entries
+                .iter()
+                .all(|(did, _)| db.lookup_did(brand, *did).ok().flatten().is_some())
+        {
+            return None;
+        }
+        Some(entries)
+    });
+    parsed
+        .map(|entries| {
+            entries
+                .into_iter()
+                .map(|(did, bytes)| decode_freeze_frame_did(did, &bytes, db, brand))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Standard OBD-II live PIDs captured in the health snapshot.
@@ -55,7 +448,7 @@ pub const HEALTH_LIVE_PIDS: &[u8] = &[
 ];
 
 /// Health of one module from the brand pack.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ModuleHealth {
     pub name: &'static str,
     pub request_id: u32,
@@ -174,7 +567,7 @@ pub struct HealthReport {
 }
 
 /// Health of one ECU topology row read from the unified DB (`--from-db`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TopologyModuleHealth {
     pub name: String,
     pub request_id: u32,
@@ -248,8 +641,23 @@ pub fn build_topology_health_report<T: Transport>(
             match uds.read_dtc_records(row.tx_id) {
                 Ok(mut records) => {
                     module.online = true;
-                    if let Some(db) = db {
-                        for record in &mut records {
+                    for record in &mut records {
+                        let code = record.code.clone();
+                        if record.snapshot.is_none() {
+                            if let Ok(snap) =
+                                uds.read_dtc_snapshot(row.tx_id, &code, 0x01)
+                            {
+                                record.snapshot = Some(snap);
+                            }
+                        }
+                        if record.extended.is_none() {
+                            if let Ok(ext) =
+                                uds.read_dtc_extended_data(row.tx_id, &code, 0x01)
+                            {
+                                record.extended = Some(ext);
+                            }
+                        }
+                        if let Some(db) = db {
                             enrich_dtc_from_unified_db(record, db, brand_query);
                         }
                     }
@@ -970,38 +1378,22 @@ fn dtc_entry(code: &str) -> Json {
     ])
 }
 
-fn snapshot_json(record: &crate::uds::DtcSnapshotRecord) -> Json {
-    let entries = match crate::obd::snapshot_entries(&record.data) {
-        Some(entries) => Json::Array(
-            entries
-                .iter()
-                .map(|(did, bytes)| {
-                    let pid = (*did & 0xFF) as u8;
-                    match crate::obd::decode_pid(pid, bytes) {
-                        Ok(r) => Json::Object(vec![
-                            ("did".into(), Json::String(format!("0x{did:04X}"))),
-                            ("pid".into(), Json::String(format!("0x{pid:02X}"))),
-                            ("name".into(), Json::String(r.name.to_string())),
-                            (
-                                "value".into(),
-                                match r.value {
-                                    Some(v) if v.is_finite() => Json::Number(v),
-                                    _ => Json::Null,
-                                },
-                            ),
-                            ("unit".into(), Json::String(r.unit.to_string())),
-                            ("text".into(), Json::String(r.text.clone())),
-                            ("raw".into(), Json::String(hex(bytes))),
-                        ]),
-                        Err(_) => Json::Object(vec![
-                            ("did".into(), Json::String(format!("0x{did:04X}"))),
-                            ("raw".into(), Json::String(hex(bytes))),
-                        ]),
-                    }
-                })
-                .collect(),
-        ),
-        None => Json::Null,
+fn snapshot_json(
+    record: &crate::uds::DtcSnapshotRecord,
+    decoded: &[FreezeFrameEntry],
+) -> Json {
+    let entries = if !decoded.is_empty() {
+        Json::Array(decoded.iter().map(FreezeFrameEntry::to_json).collect())
+    } else {
+        match decode_freeze_frame_entries(&record.data, None, "") {
+            Some(entries) => Json::Array(
+                entries
+                    .iter()
+                    .map(FreezeFrameEntry::to_json)
+                    .collect(),
+            ),
+            None => Json::Null,
+        }
     };
     Json::Object(vec![
         ("record".into(), Json::Number(record.record as f64)),
@@ -1014,7 +1406,10 @@ fn snapshot_json(record: &crate::uds::DtcSnapshotRecord) -> Json {
     ])
 }
 
-fn extended_json(record: &crate::uds::DtcExtendedDataRecord) -> Json {
+fn extended_json(
+    record: &crate::uds::DtcExtendedDataRecord,
+    decoded: &[FreezeFrameEntry],
+) -> Json {
     let num = |i: usize| -> Json {
         record
             .data
@@ -1043,6 +1438,17 @@ fn extended_json(record: &crate::uds::DtcExtendedDataRecord) -> Json {
             Json::Null
         }
     };
+    let entries_json = if !decoded.is_empty() {
+        Json::Array(decoded.iter().map(FreezeFrameEntry::to_json).collect())
+    } else {
+        let fallback = decode_extended_did_entries(&record.data, None, "");
+        Json::Array(
+            fallback
+                .iter()
+                .map(FreezeFrameEntry::to_json)
+                .collect(),
+        )
+    };
     Json::Object(vec![
         ("record".into(), Json::Number(record.record as f64)),
         ("raw".into(), Json::String(hex(&record.data))),
@@ -1050,6 +1456,7 @@ fn extended_json(record: &crate::uds::DtcExtendedDataRecord) -> Json {
         ("aging_counter".into(), num(1)),
         ("odometer_km".into(), u32_at(2)),
         ("battery_mv".into(), u16_at(6)),
+        ("entries".into(), entries_json),
     ])
 }
 
@@ -1083,7 +1490,19 @@ pub fn enrich_dtc_from_unified_db(
             .map(str::trim)
             .filter(|text| !text.is_empty());
         description.or(title).map(str::to_string)
-    })?;
+    });
+    if let Some(snap) = &record.snapshot {
+        if let Some(entries) = decode_freeze_frame_entries(&snap.data, Some(db), brand_query) {
+            record.snapshot_entries = entries;
+        }
+    }
+    if let Some(ext) = &record.extended {
+        let entries = decode_extended_did_entries(&ext.data, Some(db), brand_query);
+        if !entries.is_empty() {
+            record.extended_entries = entries;
+        }
+    }
+    let turkish = turkish?;
     record.local_description_tr = Some(turkish.clone());
     if record.dtc_source.is_none() {
         record.dtc_source = Some("unified_db".to_string());
@@ -1121,14 +1540,14 @@ fn uds_dtc_json(record: &DtcRecord) -> Json {
         (
             "snapshot".into(),
             match &record.snapshot {
-                Some(snap) => snapshot_json(snap),
+                Some(snap) => snapshot_json(snap, &record.snapshot_entries),
                 None => Json::Null,
             },
         ),
         (
             "extended".into(),
             match &record.extended {
-                Some(ext) => extended_json(ext),
+                Some(ext) => extended_json(ext, &record.extended_entries),
                 None => Json::Null,
             },
         ),
@@ -1603,26 +2022,37 @@ pub fn render_html_report(report: &HealthReport) -> String {
                     );
                     if let Some(snap) = &d.snapshot {
                         cell.push_str("<br><b>Snapshot:</b> ");
-                        match snapshot_entries(&snap.data) {
-                            Some(entries) => {
-                                let parts: Vec<String> = entries
-                                    .iter()
-                                    .filter_map(|(did, bytes)| {
-                                        let pid = (*did & 0xFF) as u8;
-                                        decode_pid(pid, bytes).ok().map(|r| {
-                                            format!(
-                                                "{} {}",
-                                                esc_html(r.name),
-                                                esc_html(&r.text)
-                                            )
-                                        })
-                                    })
-                                    .collect();
-                                cell.push_str(&esc_html(&parts.join("; ")));
-                            }
-                            None => {
-                                cell.push_str(&format!("raw {}", esc_html(&hex(&snap.data))));
-                            }
+                        let decoded = if d.snapshot_entries.is_empty() {
+                            decode_freeze_frame_entries(&snap.data, None, "")
+                                .unwrap_or_default()
+                        } else {
+                            d.snapshot_entries.clone()
+                        };
+                        if decoded.is_empty() {
+                            cell.push_str(&format!("raw {}", esc_html(&hex(&snap.data))));
+                        } else {
+                            let parts: Vec<String> = decoded
+                                .iter()
+                                .map(|entry| {
+                                    let name = entry
+                                        .name
+                                        .clone()
+                                        .unwrap_or_else(|| format!("0x{:04X}", entry.did));
+                                    let unit = entry
+                                        .unit
+                                        .as_deref()
+                                        .filter(|u| !u.trim().is_empty())
+                                        .map(|u| format!(" {u}"))
+                                        .unwrap_or_default();
+                                    format!(
+                                        "{} {}{}",
+                                        esc_html(&name),
+                                        esc_html(&entry.text),
+                                        esc_html(&unit)
+                                    )
+                                })
+                                .collect();
+                            cell.push_str(&esc_html(&parts.join("; ")));
                         }
                     }
                     if let Some(ext) = &d.extended {
@@ -1641,6 +2071,27 @@ pub fn render_html_report(report: &HealthReport) -> String {
                             ));
                         } else {
                             cell.push_str(&format!("raw {}", esc_html(&hex(&ext.data))));
+                        }
+                        if !d.extended_entries.is_empty() {
+                            let parts: Vec<String> = d
+                                .extended_entries
+                                .iter()
+                                .map(|entry| {
+                                    let name = entry
+                                        .name
+                                        .clone()
+                                        .unwrap_or_else(|| format!("0x{:04X}", entry.did));
+                                    format!(
+                                        "{} {}",
+                                        esc_html(&name),
+                                        esc_html(&entry.text)
+                                    )
+                                })
+                                .collect();
+                            cell.push_str(&format!(
+                                "; DID: {}",
+                                esc_html(&parts.join("; "))
+                            ));
                         }
                     }
                     if let Some(title) = &d.obdex_title {
@@ -2098,13 +2549,59 @@ pub fn render_topology_html_report(report: &TopologyHealthReport) -> String {
                         .clone()
                         .or_else(|| dtc::describe_tr(&d.code).map(|s| s.to_string()))
                         .unwrap_or_else(|| dtc::describe_or_generic_tr(&d.code).to_string());
-                    format!(
+                    let mut cell = format!(
                         "<code>{}</code> {} [0x{:02X}/0x{:02X}]",
                         esc_html(&d.code),
                         esc_html(&tr_text),
                         d.failure_type,
                         d.status
-                    )
+                    );
+                    if !d.snapshot_entries.is_empty() {
+                        let parts: Vec<String> = d
+                            .snapshot_entries
+                            .iter()
+                            .map(|entry| {
+                                let name = entry
+                                    .name
+                                    .clone()
+                                    .unwrap_or_else(|| format!("0x{:04X}", entry.did));
+                                let unit = entry
+                                    .unit
+                                    .as_deref()
+                                    .filter(|u| !u.trim().is_empty())
+                                    .map(|u| format!(" {u}"))
+                                    .unwrap_or_default();
+                                format!(
+                                    "{} {}{}",
+                                    esc_html(&name),
+                                    esc_html(&entry.text),
+                                    esc_html(&unit)
+                                )
+                            })
+                            .collect();
+                        cell.push_str(&format!(
+                            "<br><b>Snapshot:</b> {}",
+                            esc_html(&parts.join("; "))
+                        ));
+                    }
+                    if !d.extended_entries.is_empty() {
+                        let parts: Vec<String> = d
+                            .extended_entries
+                            .iter()
+                            .map(|entry| {
+                                let name = entry
+                                    .name
+                                    .clone()
+                                    .unwrap_or_else(|| format!("0x{:04X}", entry.did));
+                                format!("{} {}", esc_html(&name), esc_html(&entry.text))
+                            })
+                            .collect();
+                        cell.push_str(&format!(
+                            "<br><b>Extended DID:</b> {}",
+                            esc_html(&parts.join("; "))
+                        ));
+                    }
+                    cell
                 })
                 .collect::<Vec<_>>()
                 .join("<br>")
@@ -2121,6 +2618,304 @@ pub fn render_topology_html_report(report: &TopologyHealthReport) -> String {
     }
     h.push_str("</table></body></html>");
     h
+}
+
+/// Current live value read for one DID (via read-only UDS 0x22 or supplied
+/// directly in pure tests). `error` captures NRC/timeout/formula failures
+/// without aborting the other DIDs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LiveDidReading {
+    pub did: u16,
+    pub raw: Option<String>,
+    pub value: Option<f64>,
+    pub text: Option<String>,
+    pub unit: Option<String>,
+    pub formula: Option<String>,
+    pub source: Option<String>,
+    pub error: Option<String>,
+}
+
+impl LiveDidReading {
+    /// Decode raw live-read bytes using a DID formula/unit.
+    pub fn decoded(did: u16, raw: &[u8], formula: Option<&str>, unit: Option<&str>) -> Self {
+        let decoded = crate::unified_db::decode_did_value(raw, formula, unit);
+        let source = formula
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(|_| "uds_0x22".to_string());
+        LiveDidReading {
+            did,
+            raw: Some(hex(raw)),
+            value: decoded.value,
+            text: Some(decoded.text),
+            unit: decoded.unit,
+            formula: formula
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string),
+            source,
+            error: decoded.formula_error,
+        }
+    }
+
+    /// Build a live reading from already-decoded/supplied values.
+    pub fn from_value(
+        did: u16,
+        value: Option<f64>,
+        text: Option<String>,
+        unit: Option<String>,
+    ) -> Self {
+        LiveDidReading {
+            did,
+            raw: None,
+            value,
+            text,
+            unit,
+            formula: None,
+            source: Some("supplied".into()),
+            error: None,
+        }
+    }
+
+    /// Build a per-DID error entry (NRC/timeout/unsupported).
+    pub fn error(did: u16, message: impl Into<String>) -> Self {
+        LiveDidReading {
+            did,
+            raw: None,
+            value: None,
+            text: None,
+            unit: None,
+            formula: None,
+            source: Some("uds_0x22".into()),
+            error: Some(message.into()),
+        }
+    }
+}
+
+/// One side-by-side "fault snapshot vs. current live value" DID row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FaultVsLiveRow {
+    pub did: u16,
+    pub name: Option<String>,
+    pub fault_raw: String,
+    pub fault_value: Option<f64>,
+    pub fault_text: String,
+    pub fault_unit: Option<String>,
+    pub fault_formula: Option<String>,
+    pub fault_source: Option<String>,
+    pub live_raw: Option<String>,
+    pub live_value: Option<f64>,
+    pub live_text: Option<String>,
+    pub live_unit: Option<String>,
+    pub live_formula: Option<String>,
+    pub live_source: Option<String>,
+    pub delta: Option<f64>,
+    pub delta_unit: Option<String>,
+    pub error: Option<String>,
+}
+
+impl FaultVsLiveRow {
+    pub fn to_json(&self) -> Json {
+        let opt_num = |value: Option<f64>| match value {
+            Some(v) if v.is_finite() => Json::Number(v),
+            _ => Json::Null,
+        };
+        Json::Object(vec![
+            ("did".into(), Json::String(format!("0x{:04X}", self.did))),
+            ("name".into(), json_opt_text(&self.name)),
+            ("fault_raw".into(), Json::String(self.fault_raw.clone())),
+            ("fault_value".into(), opt_num(self.fault_value)),
+            ("fault_text".into(), Json::String(self.fault_text.clone())),
+            ("fault_unit".into(), json_opt_text(&self.fault_unit)),
+            ("fault_formula".into(), json_opt_text(&self.fault_formula)),
+            ("fault_source".into(), json_opt_text(&self.fault_source)),
+            ("live_raw".into(), json_opt_text(&self.live_raw)),
+            ("live_value".into(), opt_num(self.live_value)),
+            ("live_text".into(), json_opt_text(&self.live_text)),
+            ("live_unit".into(), json_opt_text(&self.live_unit)),
+            ("live_formula".into(), json_opt_text(&self.live_formula)),
+            ("live_source".into(), json_opt_text(&self.live_source)),
+            ("delta".into(), opt_num(self.delta)),
+            ("delta_unit".into(), json_opt_text(&self.delta_unit)),
+            ("error".into(), json_opt_text(&self.error)),
+            ("vehicle_verified".into(), Json::Bool(false)),
+        ])
+    }
+}
+
+/// Side-by-side "Arıza Anı vs. Şu Anki Canlı Veri" report. Serializes with
+/// explicit read-only / unverified provenance flags.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FaultVsLiveReport {
+    pub brand: Option<String>,
+    pub ecu: Option<String>,
+    pub dtc_code: Option<String>,
+    pub rows: Vec<FaultVsLiveRow>,
+}
+
+impl FaultVsLiveReport {
+    pub fn to_json(&self) -> Json {
+        Json::Object(vec![
+            ("brand".into(), json_opt_text(&self.brand)),
+            ("ecu".into(), json_opt_text(&self.ecu)),
+            ("dtc_code".into(), json_opt_text(&self.dtc_code)),
+            ("vehicle_verified".into(), Json::Bool(false)),
+            ("read_only".into(), Json::Bool(true)),
+            (
+                "rows".into(),
+                Json::Array(self.rows.iter().map(FaultVsLiveRow::to_json).collect()),
+            ),
+        ])
+    }
+
+    pub fn to_json_string(&self) -> String {
+        json::stringify(&self.to_json())
+    }
+}
+
+/// Pure delta computation over decoded fault snapshot entries and supplied
+/// live readings. Missing live values produce null live/delta fields and an
+/// error row instead of failing the whole report.
+pub fn build_fault_vs_live_report(
+    fault_entries: &[FreezeFrameEntry],
+    live: &[LiveDidReading],
+) -> FaultVsLiveReport {
+    let mut rows = Vec::with_capacity(fault_entries.len());
+    for fault in fault_entries {
+        let live_reading = live.iter().find(|reading| reading.did == fault.did);
+        let live_raw = live_reading.and_then(|reading| reading.raw.clone());
+        let live_value = live_reading.and_then(|reading| reading.value);
+        let live_text = live_reading.and_then(|reading| reading.text.clone());
+        let live_unit = live_reading
+            .and_then(|reading| reading.unit.clone())
+            .filter(|unit| !unit.trim().is_empty());
+        let fault_unit = fault
+            .unit
+            .clone()
+            .filter(|unit| !unit.trim().is_empty());
+        let delta = match (fault.value, live_value) {
+            (Some(fault_value), Some(live_value))
+                if fault_value.is_finite() && live_value.is_finite() =>
+            {
+                Some(live_value - fault_value)
+            }
+            _ => None,
+        };
+        let delta_unit = if delta.is_some() {
+            fault_unit.clone().or_else(|| live_unit.clone())
+        } else {
+            None
+        };
+        let error = match live_reading {
+            Some(reading) => reading.error.clone(),
+            None => Some("no live value read for this DID".to_string()),
+        };
+        rows.push(FaultVsLiveRow {
+            did: fault.did,
+            name: fault.name.clone(),
+            fault_raw: fault.raw.clone(),
+            fault_value: fault.value,
+            fault_text: fault.text.clone(),
+            fault_unit: fault_unit.clone(),
+            fault_formula: fault.formula.clone(),
+            fault_source: fault.source.clone(),
+            live_raw,
+            live_value,
+            live_text,
+            live_unit,
+            live_formula: live_reading.and_then(|reading| reading.formula.clone()),
+            live_source: live_reading.and_then(|reading| reading.source.clone()),
+            delta,
+            delta_unit,
+            error,
+        });
+    }
+    FaultVsLiveReport {
+        brand: None,
+        ecu: None,
+        dtc_code: None,
+        rows,
+    }
+}
+
+/// Read current live values for the same DIDs as decoded fault snapshot
+/// entries using UDS ReadDataByIdentifier (`0x22`, read-class and gated by
+/// `uds.mode()`). Per-DID NRC/timeouts/unsupported errors are captured as
+/// null/error rows; no write or session 0x10 0x02 request is ever issued.
+pub fn read_fault_vs_live<T: Transport>(
+    uds: &mut UdsClient<T>,
+    request_id: u32,
+    db: Option<&UnifiedDb>,
+    brand: &str,
+    fault_entries: &[FreezeFrameEntry],
+    dtc_code: Option<&str>,
+    ecu: Option<&str>,
+) -> FaultVsLiveReport {
+    let mut live = Vec::with_capacity(fault_entries.len());
+    for entry in fault_entries {
+        let did = entry.did;
+        let live_row = db.and_then(|db| db.lookup_did(brand, did).ok().flatten());
+        let formula = live_row
+            .as_ref()
+            .and_then(|row| row.formula.clone())
+            .or_else(|| entry.formula.clone());
+        let unit = live_row
+            .as_ref()
+            .and_then(|row| row.unit.clone())
+            .or_else(|| entry.unit.clone());
+        let source = live_row
+            .as_ref()
+            .map(|row| row.source.clone())
+            .or_else(|| entry.source.clone());
+        let reading = match uds.read_did(request_id, did) {
+            Ok(data) => {
+                let decoded =
+                    crate::unified_db::decode_did_value(&data, formula.as_deref(), unit.as_deref());
+                LiveDidReading {
+                    did,
+                    raw: Some(hex(&data)),
+                    value: decoded.value,
+                    text: Some(decoded.text),
+                    unit: decoded.unit,
+                    formula,
+                    source,
+                    error: decoded.formula_error,
+                }
+            }
+            Err(err) => LiveDidReading::error(did, err.to_string()),
+        };
+        live.push(reading);
+    }
+    let mut report = build_fault_vs_live_report(fault_entries, &live);
+    report.brand = Some(brand.trim().to_lowercase());
+    report.ecu = ecu.map(str::to_string);
+    report.dtc_code = dtc_code.map(str::to_string);
+    report
+}
+
+/// Convenience wrapper that creates a mode-gated [`UdsClient`] over a
+/// transport and runs [`read_fault_vs_live`].
+#[allow(clippy::too_many_arguments)]
+pub fn read_fault_vs_live_with_transport<T: Transport>(
+    transport: &mut T,
+    mode: SafetyMode,
+    request_id: u32,
+    db: Option<&UnifiedDb>,
+    brand: &str,
+    fault_entries: &[FreezeFrameEntry],
+    dtc_code: Option<&str>,
+    ecu: Option<&str>,
+) -> FaultVsLiveReport {
+    let mut uds = UdsClient::new(transport, mode);
+    read_fault_vs_live(
+        &mut uds,
+        request_id,
+        db,
+        brand,
+        fault_entries,
+        dtc_code,
+        ecu,
+    )
 }
 
 /// Change category for one DTC in a pre-scan / post-scan comparison.
@@ -4253,5 +5048,450 @@ mod tests {
         assert!(html.contains("Olumlu gelişme"));
         assert!(html.contains("Dikkat:"));
         assert!(render_diff_report_html("{bad", report_diff_after_health()).is_err());
+    }
+
+    struct IsoScriptedTransport {
+        rules: Vec<(u32, u32, Vec<u8>, Vec<u8>)>,
+        sent: Vec<crate::transport::Frame>,
+        queue: std::collections::VecDeque<crate::transport::Frame>,
+    }
+
+    impl IsoScriptedTransport {
+        fn new() -> Self {
+            IsoScriptedTransport {
+                rules: Vec::new(),
+                sent: Vec::new(),
+                queue: std::collections::VecDeque::new(),
+            }
+        }
+
+        fn rule(
+            mut self,
+            request_id: u32,
+            response_id: u32,
+            request_payload: &[u8],
+            response_payload: &[u8],
+        ) -> Self {
+            self.rules.push((
+                request_id,
+                response_id,
+                request_payload.to_vec(),
+                response_payload.to_vec(),
+            ));
+            self
+        }
+    }
+
+    fn single_frame_payload(frame: &crate::transport::Frame) -> Option<Vec<u8>> {
+        let first = *frame.data.first()?;
+        if first >> 4 != 0 {
+            return None;
+        }
+        let len = usize::from(first & 0x0F);
+        frame.data.get(1..1 + len).map(|slice| slice.to_vec())
+    }
+
+    impl Transport for IsoScriptedTransport {
+        fn send(&mut self, frame: &crate::transport::Frame) -> std::result::Result<(), Error> {
+            self.sent.push(frame.clone());
+            let Some(payload) = single_frame_payload(frame) else {
+                return Ok(());
+            };
+            for (req_id, resp_id, req, resp) in &self.rules {
+                if frame.id == *req_id && payload == *req {
+                    let encoded = crate::isotp::encode_frames(resp).expect("encode response");
+                    for data in encoded {
+                        self.queue
+                            .push_back(crate::transport::Frame::standard(*resp_id, data));
+                    }
+                    break;
+                }
+            }
+            Ok(())
+        }
+
+        fn recv(&mut self) -> std::result::Result<Option<crate::transport::Frame>, Error> {
+            Ok(self.queue.pop_front())
+        }
+    }
+
+    fn wp27_fixture_db(tag: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "openlaunch_health_wp27_{tag}_{}_{nanos}_{}.sqlite",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let fixture = std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/unified_mini.sqlite"
+        ));
+        std::fs::copy(fixture, &path).expect("copy mini fixture");
+        let conn = rusqlite::Connection::open(&path).expect("open fixture for inserts");
+        let rows = [
+            (
+                "18E4",
+                "Rail pressure",
+                "bar",
+                "{\"kind\":\"uint16_be\",\"scale\":0.1,\"unit\":\"bar\"}",
+            ),
+            ("18E5", "Engine speed (OEM)", "rpm", "((A*256)+B)/4"),
+            (
+                "18E6",
+                "Intake pressure",
+                "kPa",
+                "service=0x22; scale=1.0/4.0; offset=0",
+            ),
+        ];
+        for (identifier, name, unit, formula) in rows {
+            conn.execute(
+                "INSERT INTO dids_pids(kind, identifier, name, description, brand, unit, \
+                 formula, source, confidence, vehicle_verified) \
+                 VALUES ('wp27_did', ?1, ?2, ?3, 'renault', ?4, ?5, 'wp27-fixture', \
+                 'imported_unverified', 0)",
+                rusqlite::params![
+                    identifier,
+                    name,
+                    format!("{name} fixture description"),
+                    unit,
+                    formula,
+                ],
+            )
+            .expect("insert wp27 DID row");
+        }
+        path
+    }
+
+    #[test]
+    fn freeze_frame_parser_handles_obd_length_fixed_chain_and_raw_fallback() {
+        // Existing OBD-style [count, 0x01, pid, bytes...] layout stays
+        // byte-for-byte compatible (PID 04 load, PID 0C rpm 1450).
+        let obd = vec![
+            0x02, 0x01, 0x04, 0x2D, 0x01, 0x0C, 0x16, 0xA8,
+        ];
+        let entries = parse_snapshot_dids(&obd).expect("OBD snapshot layout");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].0, 0x0104);
+        assert_eq!(entries[0].1, vec![0x2D]);
+        assert_eq!(entries[1].0, 0x010C);
+        assert_eq!(entries[1].1, vec![0x16, 0xA8]);
+        let decoded = decode_freeze_frame_entries(&obd, None, "renault").expect("OBD decode");
+        assert_eq!(decoded[1].did, 0x010C);
+        assert_eq!(decoded[1].name.as_deref(), Some("Engine speed"));
+        assert_eq!(decoded[1].value, Some(1450.0));
+        assert_eq!(decoded[1].unit.as_deref(), Some("rpm"));
+        assert_eq!(decoded[1].source.as_deref(), Some("obd_pid"));
+        assert!(!decoded[1].vehicle_verified);
+
+        // Count-prefixed length-delimited OEM entries.
+        let length_prefixed = vec![
+            0x02, 0x18, 0xE4, 0x02, 0x12, 0x34, 0x18, 0xE5, 0x01, 0x7B,
+        ];
+        let entries = parse_snapshot_dids(&length_prefixed).expect("length-prefixed layout");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0], (0x18E4, vec![0x12, 0x34]));
+        assert_eq!(entries[1], (0x18E5, vec![0x7B]));
+
+        // Count-prefixed fixed-width entries (DID + 2 data bytes each).
+        let fixed = vec![
+            0x02, 0x18, 0xE4, 0x12, 0x34, 0x18, 0xE5, 0x56, 0x78,
+        ];
+        let entries = parse_snapshot_dids(&fixed).expect("fixed-width layout");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0], (0x18E4, vec![0x12, 0x34]));
+        assert_eq!(entries[1], (0x18E5, vec![0x56, 0x78]));
+
+        // Count-less length-delimited chain (single OEM entry).
+        let chain = vec![0x18, 0xE4, 0x02, 0x12, 0x34];
+        let entries = parse_snapshot_dids(&chain).expect("count-less chain");
+        assert_eq!(entries, vec![(0x18E4, vec![0x12, 0x34])]);
+
+        // Unknown layout returns None so callers preserve raw hex.
+        let unknown = [0xDE, 0xAD, 0xBE, 0xEF];
+        assert!(parse_snapshot_dids(&unknown).is_none());
+        assert!(decode_freeze_frame_entries(&unknown, None, "renault").is_none());
+        assert!(parse_extended_dids(&[0x03, 0x0C, 0, 1, 0xE2, 0x40, 0x37, 0x14]).is_none());
+    }
+
+    #[test]
+    fn topology_health_decodes_oem_snapshot_and_extended_via_db() {
+        let db_path = wp27_fixture_db("snapshot");
+        let db = UnifiedDb::open_read_only(&db_path).expect("open wp27 fixture");
+        let meta_before = std::fs::metadata(&db_path).expect("fixture metadata");
+        let (len_before, mtime_before) = (meta_before.len(), meta_before.modified().unwrap());
+        let brand = by_id("renault").unwrap();
+        let encoded = crate::dtc::encode_uds("P0100", 0x2F).expect("encode P0100");
+        let dtc_bytes = [encoded[0], encoded[1], encoded[2]];
+        let mut dtc_response = vec![0x59, 0x02, 0xFF];
+        dtc_response.extend_from_slice(&dtc_bytes);
+        dtc_response.push(0x2F);
+        let snapshot_data = vec![
+            0x02, 0x18, 0xE4, 0x02, 0x0F, 0xA0, 0x18, 0xE5, 0x02, 0x0C, 0x30,
+        ];
+        let mut snapshot_response =
+            vec![0x59, 0x04, dtc_bytes[0], dtc_bytes[1], dtc_bytes[2], 0x2F, 0x01];
+        snapshot_response.extend_from_slice(&snapshot_data);
+        let mut extended_data = vec![3, 12, 0x00, 0x01, 0xE2, 0x40, 0x37, 0x14];
+        extended_data.extend_from_slice(&[
+            0x01, 0x18, 0xE6, 0x02, 0x00, 0x64,
+        ]);
+        let mut extended_response =
+            vec![0x59, 0x06, dtc_bytes[0], dtc_bytes[1], dtc_bytes[2], 0x2F, 0x01];
+        extended_response.extend_from_slice(&extended_data);
+        let mut transport = IsoScriptedTransport::new()
+            .rule(0x7E0, 0x7E8, &[0x10, 0x01], &[0x50, 0x01])
+            .rule(0x7E0, 0x7E8, &[0x19, 0x02, 0xFF], &dtc_response)
+            .rule(
+                0x7E0,
+                0x7E8,
+                &[0x19, 0x04, dtc_bytes[0], dtc_bytes[1], dtc_bytes[2], 0x01],
+                &snapshot_response,
+            )
+            .rule(
+                0x7E0,
+                0x7E8,
+                &[0x19, 0x06, dtc_bytes[0], dtc_bytes[1], dtc_bytes[2], 0x01],
+                &extended_response,
+            );
+        let rows = vec![topology_row("Engine", 0x7E0, 0x7E8)];
+        let report = build_topology_health_report(
+            &mut transport,
+            "renault",
+            brand.display,
+            SafetyMode::Simulation,
+            &rows,
+            Some(&db),
+            "renault",
+        );
+        let record = &report.modules[0].dtcs[0];
+        assert_eq!(record.code, "P0100");
+        assert_eq!(
+            record.local_description_tr.as_deref(),
+            Some("Hava kütle ölçer devresi arızası")
+        );
+        assert_eq!(record.snapshot_entries.len(), 2);
+        let rail = &record.snapshot_entries[0];
+        assert_eq!(rail.did, 0x18E4);
+        assert_eq!(rail.name.as_deref(), Some("Rail pressure"));
+        assert_eq!(rail.value, Some(400.0));
+        assert_eq!(rail.unit.as_deref(), Some("bar"));
+        assert_eq!(rail.raw, "0FA0");
+        assert_eq!(
+            rail.formula.as_deref(),
+            Some("{\"kind\":\"uint16_be\",\"scale\":0.1,\"unit\":\"bar\"}")
+        );
+        assert_eq!(rail.source.as_deref(), Some("wp27-fixture"));
+        assert_eq!(rail.confidence.as_deref(), Some("imported_unverified"));
+        assert_eq!(rail.brand.as_deref(), Some("renault"));
+        assert!(!rail.vehicle_verified);
+        let speed = &record.snapshot_entries[1];
+        assert_eq!(speed.did, 0x18E5);
+        assert_eq!(speed.value, Some(780.0));
+        assert_eq!(speed.unit.as_deref(), Some("rpm"));
+
+        assert_eq!(record.extended_entries.len(), 1);
+        let intake = &record.extended_entries[0];
+        assert_eq!(intake.did, 0x18E6);
+        assert_eq!(intake.name.as_deref(), Some("Intake pressure"));
+        assert_eq!(intake.value, Some(25.0));
+        assert_eq!(intake.unit.as_deref(), Some("kPa"));
+
+        // Both the report JSON and the shared dtc_record_json (used by
+        // scan --from-db) expose the decoded fields while preserving the
+        // existing occurrence/aging/odometer/battery fields.
+        let report_json = report.to_json();
+        let dtc_json = &report_json
+            .get("modules")
+            .and_then(Json::as_array)
+            .unwrap()[0]
+            .get("dtcs")
+            .and_then(Json::as_array)
+            .unwrap()[0];
+        let snap_entries = dtc_json
+            .get("snapshot")
+            .and_then(|s| s.get("entries"))
+            .and_then(Json::as_array)
+            .expect("snapshot entries JSON");
+        assert_eq!(snap_entries.len(), 2);
+        assert_eq!(snap_entries[0].get("did").and_then(Json::as_str), Some("0x18E4"));
+        assert_eq!(
+            snap_entries[0].get("name").and_then(Json::as_str),
+            Some("Rail pressure")
+        );
+        assert_eq!(snap_entries[0].get("value").and_then(Json::as_f64), Some(400.0));
+        assert_eq!(snap_entries[0].get("unit").and_then(Json::as_str), Some("bar"));
+        assert_eq!(snap_entries[0].get("text").and_then(Json::as_str), Some("400"));
+        assert_eq!(snap_entries[0].get("raw").and_then(Json::as_str), Some("0FA0"));
+        assert!(snap_entries[0].get("formula").and_then(Json::as_str).is_some());
+        assert_eq!(
+            snap_entries[0].get("source").and_then(Json::as_str),
+            Some("wp27-fixture")
+        );
+        assert_eq!(
+            snap_entries[0].get("vehicle_verified"),
+            Some(&Json::Bool(false))
+        );
+        let extended = dtc_json.get("extended").expect("extended JSON");
+        assert_eq!(
+            extended.get("occurrence_counter").and_then(Json::as_f64),
+            Some(3.0)
+        );
+        assert_eq!(
+            extended.get("aging_counter").and_then(Json::as_f64),
+            Some(12.0)
+        );
+        assert_eq!(
+            extended.get("odometer_km").and_then(Json::as_f64),
+            Some(123_456.0)
+        );
+        assert_eq!(
+            extended.get("battery_mv").and_then(Json::as_f64),
+            Some(14_100.0)
+        );
+        let ext_entries = extended
+            .get("entries")
+            .and_then(Json::as_array)
+            .expect("extended entries JSON");
+        assert_eq!(ext_entries.len(), 1);
+        assert_eq!(
+            ext_entries[0].get("name").and_then(Json::as_str),
+            Some("Intake pressure")
+        );
+        assert_eq!(
+            ext_entries[0].get("value").and_then(Json::as_f64),
+            Some(25.0)
+        );
+        let shared = dtc_record_json(record);
+        assert_eq!(
+            shared
+                .get("snapshot")
+                .and_then(|s| s.get("entries"))
+                .and_then(Json::as_array)
+                .map(<[Json]>::len),
+            Some(2)
+        );
+
+        // Read-only proof: fixture DB copy untouched.
+        let meta_after = std::fs::metadata(&db_path).expect("fixture metadata after");
+        assert_eq!(meta_after.len(), len_before);
+        assert_eq!(meta_after.modified().unwrap(), mtime_before);
+        drop(db);
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn fault_vs_live_delta_pure_live_and_readonly_gating() {
+        let db_path = wp27_fixture_db("fault_vs_live");
+        let db = UnifiedDb::open_read_only(&db_path).expect("open wp27 fixture");
+        let snapshot_data = vec![
+            0x02, 0x18, 0xE4, 0x02, 0x0F, 0xA0, 0x18, 0xE5, 0x02, 0x0C, 0x30,
+        ];
+        let fault_entries =
+            decode_freeze_frame_entries(&snapshot_data, Some(&db), "renault")
+                .expect("decode snapshot");
+        assert_eq!(fault_entries.len(), 2);
+        let mut transport = IsoScriptedTransport::new()
+            .rule(
+                0x7E0,
+                0x7E8,
+                &[0x22, 0x18, 0xE4],
+                &[0x62, 0x18, 0xE4, 0x10, 0x00],
+            )
+            .rule(
+                0x7E0,
+                0x7E8,
+                &[0x22, 0x18, 0xE5],
+                &[0x62, 0x18, 0xE5, 0x0B, 0xB8],
+            );
+        let report = read_fault_vs_live_with_transport(
+            &mut transport,
+            SafetyMode::RealReadOnly,
+            0x7E0,
+            Some(&db),
+            "renault",
+            &fault_entries,
+            Some("P0100"),
+            Some("Engine"),
+        );
+        assert_eq!(report.dtc_code.as_deref(), Some("P0100"));
+        assert_eq!(report.ecu.as_deref(), Some("Engine"));
+        assert_eq!(report.brand.as_deref(), Some("renault"));
+        assert_eq!(report.rows.len(), 2);
+        let rail = &report.rows[0];
+        assert_eq!(rail.did, 0x18E4);
+        assert_eq!(rail.name.as_deref(), Some("Rail pressure"));
+        assert_eq!(rail.fault_raw, "0FA0");
+        assert_eq!(rail.fault_value, Some(400.0));
+        assert_eq!(rail.fault_text, "400");
+        assert_eq!(rail.fault_unit.as_deref(), Some("bar"));
+        assert_eq!(rail.live_raw.as_deref(), Some("1000"));
+        assert_eq!(rail.live_value, Some(409.6));
+        assert_eq!(rail.live_unit.as_deref(), Some("bar"));
+        let delta = rail.delta.expect("rail delta");
+        assert!((delta - 9.6).abs() < 1e-6, "delta {delta}");
+        assert_eq!(rail.delta_unit.as_deref(), Some("bar"));
+        assert!(rail.error.is_none());
+        let speed = &report.rows[1];
+        assert_eq!(speed.did, 0x18E5);
+        assert_eq!(speed.fault_value, Some(780.0));
+        assert_eq!(speed.live_value, Some(750.0));
+        assert_eq!(speed.delta, Some(-30.0));
+        assert_eq!(speed.delta_unit.as_deref(), Some("rpm"));
+        let json = report.to_json();
+        assert_eq!(json.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(json.get("read_only"), Some(&Json::Bool(true)));
+
+        // Safety gate: RealReadOnly only emitted read-class 0x22 requests
+        // (single-frame payloads; no 0x10 session writes or 0x10 0x02).
+        for frame in &transport.sent {
+            let payload = single_frame_payload(frame).expect("single-frame request");
+            assert_eq!(payload.first().copied(), Some(0x22), "payload {payload:02X?}");
+            assert!(
+                !(payload.first() == Some(&0x10) && payload.get(1) == Some(&0x02)),
+                "unexpected 0x10 0x02"
+            );
+        }
+
+        // Pure supplied-live computation: missing live DID becomes null/error
+        // and does not prevent deltas for the others.
+        let supplied = vec![
+            LiveDidReading::from_value(0x18E4, Some(410.0), Some("410".into()), Some("bar".into())),
+            LiveDidReading::decoded(
+                0x18E5,
+                &[0x0B, 0xB8],
+                Some("((A*256)+B)/4"),
+                Some("rpm"),
+            ),
+        ];
+        let pure = build_fault_vs_live_report(&fault_entries, &supplied);
+        assert_eq!(pure.rows[0].delta, Some(10.0));
+        assert_eq!(pure.rows[0].delta_unit.as_deref(), Some("bar"));
+        assert_eq!(pure.rows[1].live_value, Some(750.0));
+        assert_eq!(pure.rows[1].delta, Some(-30.0));
+
+        let extended_data = vec![
+            3, 12, 0x00, 0x01, 0xE2, 0x40, 0x37, 0x14, 0x01, 0x18, 0xE6, 0x02, 0x00, 0x64,
+        ];
+        let extended_entries = decode_extended_did_entries(&extended_data, Some(&db), "renault");
+        let mut combined = fault_entries.clone();
+        combined.extend(extended_entries);
+        let partial = build_fault_vs_live_report(&combined, &supplied);
+        assert_eq!(partial.rows.len(), 3);
+        let missing = &partial.rows[2];
+        assert_eq!(missing.did, 0x18E6);
+        assert_eq!(missing.live_value, None);
+        assert_eq!(missing.delta, None);
+        assert!(missing.error.is_some());
+        assert!(missing.live_raw.is_none());
+
+        let meta_before = std::fs::metadata(&db_path).expect("metadata");
+        drop(db);
+        assert_eq!(meta_before.len(), std::fs::metadata(&db_path).unwrap().len());
+        let _ = std::fs::remove_file(&db_path);
     }
 }
