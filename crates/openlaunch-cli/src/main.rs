@@ -1550,6 +1550,16 @@ fn scan_from_db(parsed: &Parsed, args: &[String]) -> Result<String> {
         ("ecus".into(), Json::Array(ecus.clone())),
         ("modules".into(), Json::Array(ecus)),
         (
+            "security_gate".into(),
+            report
+                .security_gate
+                .as_ref()
+                .map(|gate| gate.to_json())
+                .unwrap_or(Json::Null),
+        ),
+        ("cable_guide".into(), report.cable_guide.to_json()),
+        ("sgw_sfd_warning".into(), report.sgw_sfd_warning.to_json()),
+        (
             "stale_data_warning".into(),
             stale_warning
                 .map(Json::String)
@@ -13783,6 +13793,12 @@ table.ures th{background:#1a1a1a;color:#bbb}
 .topoErr{font-size:11px;color:#ffab91;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .topoLegend{display:flex;flex-wrap:wrap;gap:10px;margin:6px 0;align-items:center}
 .topoLegendItem{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#ddd;background:#151515;border:1px solid #333;border-radius:5px;padding:3px 7px}
+.topoGateWarning{display:none;background:#3b2f00;border:1px solid #f9a825;color:#ffe082;padding:8px 10px;border-radius:6px;margin:8px 0;font-weight:500}
+.topoGateWarning .gateTitle{font-weight:700;color:#fff3c4;margin-bottom:4px}
+.topoGateWarning .gateWire,.topoGateWarning .gateCableWarning,.topoGateWarning .gateEvidenceItem{margin:2px 0;font-size:12px}
+.topoGateLegend{font-size:12px;color:#ffe082;background:#2b260f;border:1px solid #f9a825;border-radius:5px;padding:5px 8px;margin:6px 0}
+.topoNode.sgw-locked{border-left-color:#fdd835;background:#2b260f}
+.topoNode.sgw-locked .topoSgw{color:#ffe082;font-weight:700}
 .legendSwatch{width:12px;height:12px;border-radius:3px;display:inline-block;border:1px solid #0006}
 .topoEmpty{color:#999;padding:10px;font-size:13px}
 .topoLayout{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap}
@@ -13934,6 +13950,8 @@ Request <input id="reqname" size="24" placeholder="request/service name (run-fil
 <span class="topoLegendItem"><span class="legendSwatch legendYellow"></span>Sarı / SGW-NRC</span>
 <span class="topoLegendItem"><span class="legendSwatch legendGrey"></span>Gri / Yanıt yok</span>
 </div>
+<div id="topoGateLegend" class="topoGateLegend">SGW/SFD kablo ipuçları: FCA 12+8 (A1/A2/A3 renkli kablo), Renault/Dacia 16+32 adaptörü, VAG SFD (yetkili ODIS/SFD onayı). Salt-okunur / read-only — vehicle_verified: false.</div>
+<div id="topoGateWarning" class="topoGateWarning" role="alert" data-gate="none" aria-live="polite"></div>
 <div class="topoLayout">
 <div class="topoTreeWrap"><div id="topoTree" class="topoTree">Topoloji yüklenmedi / not loaded — "Topolojiyi Yükle" veya "DB Topolojisini Göster" düğmesine basın / click Load Topology or DB Topology</div></div>
 <aside id="ecuDrawer" class="ecuDrawer hidden" aria-hidden="true">
@@ -14199,8 +14217,9 @@ function makeNode(tag,cls,text){const n=document.createElement(tag);if(cls)n.cla
 const TOPO_BUS_ORDER=['HS-CAN','MS-CAN','B-CAN','D-CAN','DOIP','K-LINE','CAN'];
 const topologyCache=new Map();
 const scanCache=new Map();
+const gateCache=new Map();
 let lastScanResult=null;
-const topoState={brand:'',topology:[],model:[],selectedKey:''};
+const topoState={brand:'',topology:[],model:[],selectedKey:'',securityGate:'none'};
 function formatHexId(v,addressing){
   if(typeof v!=='number'||!isFinite(v))return '';
   const width=addressing==='11bit'?3:((addressing==='29bit'||addressing==='bmw_ext')?8:(v<=0x7FF?3:8));
@@ -14211,7 +14230,9 @@ function hasSgwSignal(text){
 }
 function detectSgwLock(e){
   if(!e)return false;
-  if(e.sgw_locked===true||e.sgwLocked===true||e.locked===true||e.security_gate===true||e.securityGate===true)return true;
+  if(e.sgw_locked===true||e.sgwLocked===true||e.locked===true||e.security_gate===true||e.securityGate===true||e.gate_locked===true||e.gateLocked===true)return true;
+  if(typeof e.securityGate==='string'&&e.securityGate&&e.securityGate!=='none')return true;
+  if(e.securityGate&&typeof e.securityGate==='object'&&String(e.securityGate.gate||'none')!=='none')return true;
   let text=String(e.error||'');
   if(Array.isArray(e.dtcs)){
     for(const d of e.dtcs)text+=' '+String((d&&d.code)||'')+' '+String((d&&d.description)||'')+' '+String((d&&d.description_tr)||'');
@@ -14295,7 +14316,7 @@ function extractScanEcus(d){
   if(Array.isArray(d.modules))return d.modules;
   return [];
 }
-function buildTopologyModel(topoRows,scanOut){
+function buildTopologyModel(topoRows,scanOut,gateInfo){
   const list=[],map=new Map();
   function apply(raw,isScan){
     const e=normalizeTopoEcu(raw);
@@ -14317,7 +14338,13 @@ function buildTopologyModel(topoRows,scanOut){
   }
   for(const raw of (topoRows||[]))apply(raw,false);
   for(const raw of extractScanEcus(scanOut))apply(raw,true);
-  for(const e of list){e.key=topoEcuKey(e);e.sgwLocked=detectSgwLock(e);}
+  const gateName=String((gateInfo&&gateInfo.gateName)||'none');
+  const gateLocked=gateLockedForInfo(gateInfo);
+  for(const e of list){
+    e.key=topoEcuKey(e);
+    if(gateLocked){e.securityGate=gateName;e.gateLocked=true;}
+    e.sgwLocked=detectSgwLock(e);
+  }
   return list;
 }
 function shortText(s,n){const t=String(s===undefined||s===null?'':s);return t.length>n?t.slice(0,n-1)+'…':t;}
@@ -14343,8 +14370,11 @@ function renderTopologyNode(e){
   btn.setAttribute('data-tx',e.txHex||'');
   btn.setAttribute('data-rx',e.rxHex||'');
   btn.setAttribute('data-status',st.cls);
+  btn.setAttribute('data-sgw-locked',e.sgwLocked?'true':'false');
+  if(e.securityGate)btn.setAttribute('data-security-gate',String(e.securityGate));
+  if(e.sgwLocked)btn.classList.add('sgw-locked');
   if(topoState.selectedKey===e.key)btn.classList.add('selected');
-  btn.title=e.name+' — '+st.label+' — TX '+(e.txHex||'-')+' / RX '+(e.rxHex||'-');
+  btn.title=e.name+' — '+st.label+' — TX '+(e.txHex||'-')+' / RX '+(e.rxHex||'-')+(e.sgwLocked?' — SGW/SFD kilidi'+(e.securityGate?' ('+e.securityGate+')':''):'');
   btn.appendChild(makeNode('span','topoDot',''));
   btn.appendChild(makeNode('span','topoName',e.name));
   btn.appendChild(makeNode('span','topoBadge '+st.cls,st.label));
@@ -14392,8 +14422,12 @@ function renderTopologyForBrand(brand,meta){
   const key=String(brand||'').trim().toLowerCase()||'vag';
   const topoRows=topologyCache.get(key)||[];
   const scanOut=scanCache.get(key)||null;
-  const model=buildTopologyModel(topoRows,scanOut);
-  renderTopologyTree(key,model,meta||{});
+  const metaObj=(meta&&typeof meta==='object')?meta:{};
+  const gateInfo=extractGateInfo(metaObj)||extractGateInfo(scanOut)||gateCache.get(key)||null;
+  if(gateInfo){gateCache.set(key,gateInfo);topoState.securityGate=String(gateInfo.gateName||'none');}else{topoState.securityGate='none';}
+  const model=buildTopologyModel(topoRows,scanOut,gateInfo);
+  renderTopologyTree(key,model,metaObj);
+  updateTopoGateWarning(gateInfo);
   return model;
 }
 function appendDetailRow(parent,label,value){
@@ -14422,6 +14456,7 @@ function renderEcuDetail(e){
   appendDetailRow(grid,'Durum / Status',!e.scanned?'Taranmadı / not scanned':(e.online?'Online / yanıt veriyor':'Yanıt yok / no response'));
   appendDetailRow(grid,'Hata / Error',e.error||'-');
   appendDetailRow(grid,'SGW/NRC',e.sgwLocked?'SGW kilitli / locked (SGW / NRC / security gate)':'Kilit belirtisi yok / not detected');
+  if(e.securityGate)appendDetailRow(grid,'SGW/SFD kapısı / gate',String(e.securityGate)+(e.gateLocked?' — kilitli / locked':''));
   appendDetailRow(grid,'Kaynak / Source',e.source||'-');
   body.appendChild(grid);
   body.appendChild(makeNode('h3','','DTC Listesi / DTCs ('+e.dtcs.length+')'));
@@ -14478,7 +14513,10 @@ function applyScanToTree(scanOut,brand){
   const b=String(brand||scan.brand||scan._scanBrand||dbBrandValue()).trim().toLowerCase()||'vag';
   scanCache.set(b,scan);
   lastScanResult=scan;
-  const model=renderTopologyForBrand(b,{scanApplied:true,stale_data_warning:scan.stale_data_warning});
+  const gateInfo=extractGateInfo(scan);
+  if(gateInfo)gateCache.set(b,gateInfo);
+  const meta={scanApplied:true,stale_data_warning:scan.stale_data_warning,security_gate:scan.security_gate,sgw_sfd_warning:scan.sgw_sfd_warning,cable_guide:scan.cable_guide};
+  const model=renderTopologyForBrand(b,meta);
   setTopoStatus('Taramayı Ağaca İşle / scan applied: '+b+' ('+model.length+' ECU, '+(scan.responded!==undefined?scan.responded:'?')+' yanıt/responded)');
   return true;
 }
@@ -14488,17 +14526,83 @@ function updateTreeFromRun(args,out){
     const argv=Array.isArray(args)?args:[];
     const cmd=String(argv[0]||out.command||'');
     const hasEcus=Array.isArray(out.ecus)||Array.isArray(out.modules);
+    const hasGate=!!(out.security_gate||out.sgw_sfd_warning||out.cable_guide);
     if(cmd==='scan'&&hasEcus&&(argv.indexOf('--from-db')>=0||out.topology_source==='unified_db'||out.topology_count!==undefined)){
       const b=String(out.brand||argv[1]||dbBrandValue()).trim().toLowerCase()||'vag';
       scanCache.set(b,out);
       lastScanResult=out;
       applyScanToTree(out,b);
+    }else if(cmd==='health'&&hasGate){
+      const b=String(out.brand||argv[1]||dbBrandValue()).trim().toLowerCase()||'vag';
+      const gateInfo=extractGateInfo(out);
+      if(gateInfo)gateCache.set(b,gateInfo);
+      renderTopologyForBrand(b,{security_gate:out.security_gate,sgw_sfd_warning:out.sgw_sfd_warning,cable_guide:out.cable_guide});
     }else if(cmd==='topology'&&(Array.isArray(out.ecus)||Array.isArray(out.rows))){
       const b=String(out.brand||argv[1]||dbBrandValue()).trim().toLowerCase()||'vag';
       topologyCache.set(b,extractTopologyEcus(out));
+      const gateInfo=extractGateInfo(out);
+      if(gateInfo)gateCache.set(b,gateInfo);
       renderTopologyForBrand(b,out);
     }
   }catch(_){}
+}
+function extractGateInfo(src){
+  if(!src||typeof src!=='object')return null;
+  const rawGate=src.security_gate||src.vgate||null;
+  const warning=src.sgw_sfd_warning||null;
+  const guide=src.cable_guide||null;
+  if(!rawGate&&!warning&&!guide)return null;
+  let gateObj={};
+  if(rawGate&&typeof rawGate==='object')gateObj=rawGate;
+  else if(typeof rawGate==='string')gateObj={gate:rawGate};
+  const gateName=String(gateObj.gate||(warning&&warning.live_gate)||'none');
+  return {
+    gate:gateObj,
+    gateName:gateName,
+    label:String(gateObj.label||(warning&&warning.live_gate_label_tr)||gateName),
+    advice:String(gateObj.advice_tr||(warning&&warning.gate_advice_tr)||''),
+    evidence:Array.isArray(gateObj.evidence)?gateObj.evidence:((warning&&Array.isArray(warning.evidence))?warning.evidence:[]),
+    warning:warning,
+    guide:guide,
+    vehicle_verified:false
+  };
+}
+function gateLockedForInfo(info){
+  return !!(info&&info.gateName&&String(info.gateName)!=='none');
+}
+function updateTopoGateWarning(info){
+  const box=$('topoGateWarning'); if(!box)return;
+  clearNode(box);
+  if(!info){box.style.display='none';box.setAttribute('data-gate','none');return;}
+  const gateName=String(info.gateName||'none');
+  box.style.display='block';
+  box.setAttribute('data-gate',gateName);
+  box.appendChild(makeNode('div','gateTitle','SGW/SFD Güvenlik Kapısı Uyarısı — '+(info.label||gateName)));
+  const metaRow=makeNode('div','row');
+  metaRow.appendChild(unverifiedBadge(false));
+  metaRow.appendChild(makeNode('span','badge','gate: '+gateName));
+  const warning=info.warning||{};
+  if(warning.family)metaRow.appendChild(makeNode('span','badge','aile / family: '+String(warning.family)));
+  if(gateLockedForInfo(info))metaRow.appendChild(makeNode('span','badge','SGW/SFD kilidi: ağaç düğümleri kilitli / nodes locked'));
+  box.appendChild(metaRow);
+  if(warning.warning_tr)box.appendChild(makeNode('div','gateWarningText',String(warning.warning_tr)));
+  if(info.advice)box.appendChild(makeNode('div','gateAdvice','Tavsiye: '+String(info.advice)));
+  const wires=Array.isArray(warning.wires)?warning.wires:((info.guide&&Array.isArray(info.guide.cables))?info.guide.cables:[]);
+  for(const w of wires)box.appendChild(makeNode('div','gateWire','• '+String(w)));
+  if(info.guide){
+    if(info.guide.summary_tr)box.appendChild(makeNode('div','gateCableSummary','Kablo rehberi: '+String(info.guide.summary_tr)));
+    if(Array.isArray(info.guide.warnings_tr)){
+      for(const w of info.guide.warnings_tr)box.appendChild(makeNode('div','gateCableWarning','! '+String(w)));
+    }
+  }
+  if(warning.next_step_tr)box.appendChild(makeNode('div','gateNextStep','Sonraki adım / next step: '+String(warning.next_step_tr)));
+  if(Array.isArray(info.evidence)&&info.evidence.length){
+    const ev=makeNode('div','gateEvidence');
+    ev.appendChild(makeNode('strong','','Kanıt / evidence:'));
+    for(const e of info.evidence)ev.appendChild(makeNode('div','gateEvidenceItem','- '+String(e)));
+    box.appendChild(ev);
+  }
+  box.appendChild(makeNode('div','gateNote','Salt-okunur / read-only — vehicle_verified: false — SGW/SFD kilidi yetkisiz açılmaz; onaysız yazma/silme yapılmaz.'));
 }
 function applyScanButton(){
   const brand=dbBrandValue();
@@ -16297,6 +16401,92 @@ mod tests {
                 "topoStatus missing color/status marker: {marker}"
             );
         }
+    }
+
+    #[test]
+    fn web_html_has_inline_sgw_sfd_gate_warning_and_tree_lock_markers() {
+        for marker in [
+            "id=\"topoGateWarning\"",
+            "id=\"topoGateLegend\"",
+            "class=\"topoGateWarning\"",
+            "data-gate=\"none\"",
+            "SGW/SFD Güvenlik Kapısı Uyarısı",
+            "FCA 12+8",
+            "Renault/Dacia 16+32",
+            "VAG SFD",
+            "A1/A2/A3",
+            "function extractGateInfo",
+            "function gateLockedForInfo",
+            "function updateTopoGateWarning",
+            "gateInfo=extractGateInfo(metaObj)||extractGateInfo(scanOut)",
+            "updateTopoGateWarning(gateInfo)",
+            "const gateInfo=extractGateInfo(scan)",
+            "security_gate:scan.security_gate",
+            "sgw_sfd_warning:scan.sgw_sfd_warning",
+            "cable_guide:scan.cable_guide",
+            "out.security_gate||out.sgw_sfd_warning||out.cable_guide",
+            "data-sgw-locked",
+            "data-security-gate",
+            "classList.add('sgw-locked')",
+            "e.gateLocked=true",
+            "e.securityGate",
+            "SGW/SFD kilidi",
+            "vehicle_verified: false",
+        ] {
+            assert!(
+                WEB_HTML.contains(marker),
+                "UI missing inline SGW/SFD marker: {marker}"
+            );
+        }
+        let gate_helpers = WEB_HTML
+            .split("function extractGateInfo")
+            .nth(1)
+            .and_then(|s| s.split("function applyScanButton").next())
+            .expect("inline gate warning helpers");
+        for marker in [
+            "warning_tr",
+            "next_step_tr",
+            "wires",
+            "advice_tr",
+            "evidence",
+            "gateCableSummary",
+            "summary_tr",
+            "warnings_tr",
+            "vehicle_verified: false",
+            "makeNode(",
+        ] {
+            assert!(
+                gate_helpers.contains(marker),
+                "gate helper missing marker: {marker}"
+            );
+        }
+        assert!(
+            !gate_helpers.contains("innerHTML"),
+            "gate warning renderer must use safe DOM APIs instead of innerHTML"
+        );
+        let scan_apply = WEB_HTML
+            .split("function applyScanToTree")
+            .nth(1)
+            .and_then(|s| s.split("function extractGateInfo").next())
+            .expect("applyScanToTree + updateTreeFromRun block");
+        for marker in [
+            "extractGateInfo(scan)",
+            "security_gate",
+            "sgw_sfd_warning",
+            "cable_guide",
+            "updateTreeFromRun",
+            "health",
+            "gateCache",
+        ] {
+            assert!(
+                scan_apply.contains(marker),
+                "scan/tree apply missing gate marker: {marker}"
+            );
+        }
+        assert!(
+            !scan_apply.contains("innerHTML"),
+            "scan/tree apply must use safe DOM APIs instead of innerHTML"
+        );
     }
 
     #[test]
@@ -23929,6 +24119,165 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
         let meta_after = std::fs::metadata(&fixture).unwrap();
         assert_eq!(meta_after.len(), len_before);
         assert_eq!(meta_after.modified().unwrap(), mod_before);
+    }
+
+    #[test]
+    fn from_db_scan_and_health_include_inline_sgw_sfd_fields() {
+        let fixture = mini_unified_fixture();
+        let meta_before = std::fs::metadata(&fixture).unwrap();
+        let (len_before, mod_before) = (meta_before.len(), meta_before.modified().unwrap());
+        let dir = unique_tmp_dir("from-db-sgw-sfd");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let check_sections = |value: &Json, raw: &str, brand: &str, wire: &str, kind: &str| {
+            let gate = value
+                .get("security_gate")
+                .unwrap_or_else(|| panic!("{kind}/{brand} missing security_gate"));
+            assert!(
+                gate.as_object().is_some(),
+                "{kind}/{brand} security_gate not object: {gate:?}"
+            );
+            assert!(
+                gate.get("gate").and_then(Json::as_str).is_some(),
+                "{kind}/{brand} gate missing"
+            );
+            assert!(
+                gate.get("label")
+                    .and_then(Json::as_str)
+                    .is_some_and(|text| !text.trim().is_empty()),
+                "{kind}/{brand} label missing"
+            );
+            assert!(
+                gate.get("evidence")
+                    .and_then(Json::as_array)
+                    .is_some_and(|items| !items.is_empty()),
+                "{kind}/{brand} evidence missing"
+            );
+            assert!(
+                gate.get("advice_tr")
+                    .and_then(Json::as_str)
+                    .is_some_and(|text| text.contains("salt-okunur")
+                        && text.contains("vehicle_verified: false")),
+                "{kind}/{brand} advice_tr missing"
+            );
+            assert_eq!(
+                gate.get("vehicle_verified"),
+                Some(&Json::Bool(false)),
+                "{kind}/{brand} gate vehicle_verified"
+            );
+
+            let guide = value
+                .get("cable_guide")
+                .unwrap_or_else(|| panic!("{kind}/{brand} missing cable_guide"));
+            assert_eq!(
+                guide.get("vehicle_verified"),
+                Some(&Json::Bool(false)),
+                "{kind}/{brand} cable_guide vehicle_verified"
+            );
+            let guide_text = json::stringify(guide);
+            assert!(
+                guide_text.contains(wire),
+                "{kind}/{brand} cable_guide missing {wire}: {guide_text}"
+            );
+
+            let warning = value
+                .get("sgw_sfd_warning")
+                .unwrap_or_else(|| panic!("{kind}/{brand} missing sgw_sfd_warning"));
+            assert_eq!(
+                warning.get("vehicle_verified"),
+                Some(&Json::Bool(false)),
+                "{kind}/{brand} warning vehicle_verified"
+            );
+            assert_eq!(
+                warning.get("read_only"),
+                Some(&Json::Bool(true)),
+                "{kind}/{brand} warning read_only"
+            );
+            assert_eq!(
+                warning.get("live_gate").and_then(Json::as_str),
+                Some("none"),
+                "{kind}/{brand} warning live_gate"
+            );
+            assert!(
+                warning
+                    .get("warning_tr")
+                    .and_then(Json::as_str)
+                    .is_some_and(|text| text.contains(wire) && text.contains("SGW")),
+                "{kind}/{brand} warning_tr missing {wire}"
+            );
+            assert!(
+                warning
+                    .get("next_step_tr")
+                    .and_then(Json::as_str)
+                    .is_some_and(|text| !text.trim().is_empty()),
+                "{kind}/{brand} next_step_tr missing"
+            );
+            assert!(
+                warning
+                    .get("wires")
+                    .and_then(Json::as_array)
+                    .is_some_and(|items| items.iter().any(|item| item
+                        .as_str()
+                        .is_some_and(|text| text.contains(wire)))),
+                "{kind}/{brand} wires missing {wire}"
+            );
+            assert_eq!(
+                value.get("vehicle_verified"),
+                Some(&Json::Bool(false)),
+                "{kind}/{brand} top vehicle_verified"
+            );
+            assert_eq!(value.get("brand").and_then(Json::as_str), Some(raw));
+        };
+
+        for (brand, wire) in [("vag", "SFD"), ("renault", "16+32"), ("fiat", "12+8")] {
+            let parsed = parse_cli(&[
+                "scan",
+                brand,
+                "--from-db",
+                "--unified-db",
+                &fixture,
+            ])
+            .unwrap();
+            let scan_out = run(&parsed).unwrap();
+            let scan = json::parse(&scan_out).expect("scan JSON");
+            check_sections(&scan, brand, brand, wire, "scan");
+            assert!(
+                !scan_out.contains("\"vehicle_verified\":true"),
+                "scan/{brand} must not claim vehicle_verified true"
+            );
+
+            let html_path = dir.join(format!("health-{brand}.html"));
+            let parsed = parse_cli(&[
+                "health",
+                brand,
+                "--from-db",
+                "--unified-db",
+                &fixture,
+                "--html",
+                html_path.to_str().unwrap(),
+            ])
+            .unwrap();
+            let health_out = run(&parsed).unwrap();
+            let health = json::parse(&health_out).expect("health JSON");
+            check_sections(&health, brand, brand, wire, "health");
+            assert!(
+                !health_out.contains("\"vehicle_verified\":true"),
+                "health/{brand} must not claim vehicle_verified true"
+            );
+            let html = std::fs::read_to_string(&html_path).unwrap();
+            for needle in ["SGW/SFD", "Güvenlik Kapısı", wire, "vehicle_verified: false"] {
+                assert!(
+                    html.contains(needle),
+                    "health/{brand} HTML missing {needle}"
+                );
+            }
+            assert!(!html.contains("vehicle_verified: true"));
+        }
+
+        let meta_after = std::fs::metadata(&fixture).unwrap();
+        assert_eq!(meta_after.len(), len_before);
+        assert_eq!(meta_after.modified().unwrap(), mod_before);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn live_db_fixture_copy(label: &str) -> (std::path::PathBuf, std::path::PathBuf) {
