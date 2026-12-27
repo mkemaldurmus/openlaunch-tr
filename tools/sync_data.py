@@ -66,12 +66,81 @@ def read_ledger(db_path: Path = DB_PATH) -> list[dict]:
         con.close()
 
 
+def read_file_ledger(db_path: Path = DB_PATH) -> list[dict] | None:
+    """Read file_ledger rows; return None when the table is missing."""
+    uri = f"file:{db_path}?mode=ro"
+    con = sqlite3.connect(uri, uri=True)
+    try:
+        exists = con.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='file_ledger'"
+        ).fetchone()[0]
+        if not exists:
+            return None
+        cols = [
+            "rel_path",
+            "dataset",
+            "ext",
+            "size_bytes",
+            "status",
+            "sqlite_rows",
+            "ingestor",
+            "reason",
+            "synced_at",
+        ]
+        rows = con.execute(
+            f"SELECT {','.join(cols)} FROM file_ledger ORDER BY rel_path"
+        ).fetchall()
+        return [dict(zip(cols, row)) for row in rows]
+    finally:
+        con.close()
+
+
+def _ensure_file_ledger_schema(con: sqlite3.Connection) -> None:
+    ddl = builder.SCHEMA["file_ledger"].replace(
+        "CREATE TABLE file_ledger", "CREATE TABLE IF NOT EXISTS file_ledger", 1
+    )
+    con.execute(ddl)
+    for idx in (
+        "CREATE INDEX IF NOT EXISTS idx_file_ledger_dataset ON file_ledger(dataset)",
+        "CREATE INDEX IF NOT EXISTS idx_file_ledger_status ON file_ledger(status)",
+        "CREATE INDEX IF NOT EXISTS idx_file_ledger_ext ON file_ledger(ext)",
+    ):
+        con.execute(idx)
+
+
 def _dataset_key_for_dir(dataset_dir: Path, data_root: Path) -> str:
     rel = dataset_dir.resolve().relative_to(data_root.resolve())
     parts = rel.parts
     if len(parts) >= 2:
         return f"{parts[0]}/{parts[1]}"
     return parts[0] if parts else "(root)"
+
+
+def _sources_maps_from_db(
+    con: sqlite3.Connection, data_root: Path
+) -> tuple[dict[str, dict], dict[str, dict]]:
+    """Build file/dir source maps from the DB sources table for classification."""
+    file_map: dict[str, dict] = {}
+    dir_map: dict[str, dict] = {}
+    try:
+        rows = con.execute("SELECT path, kind, records FROM sources").fetchall()
+    except sqlite3.Error:
+        return file_map, dir_map
+    for path, kind, records in rows:
+        if not path:
+            continue
+        rel = str(path).replace("\\", "/")
+        while rel.startswith("./"):
+            rel = rel[2:]
+        if not rel.startswith("data/"):
+            continue
+        info = {"kind": kind or "source", "records": int(records or 0)}
+        resolved = data_root / rel[len("data/") :]
+        if resolved.is_dir():
+            dir_map[rel] = info
+        else:
+            file_map[rel] = info
+    return file_map, dir_map
 
 
 def index_dataset_incremental(
@@ -244,6 +313,48 @@ def index_dataset_incremental(
                 synced_at,
             ),
         )
+        # Best-effort file_ledger reconciliation for the newly indexed files
+        # using the same reusable builder classifier (so --strict passes).
+        try:
+            _ensure_file_ledger_schema(con)
+            src_map, dir_map = _sources_maps_from_db(con, data_root)
+            try:
+                dataset_rel = dataset_dir.resolve().relative_to(data_root.resolve()).as_posix().rstrip("/")
+            except ValueError:
+                dataset_rel = str(key)
+            prefix = f"data/{dataset_rel}/"
+            for rel, _full in builder.iter_structured_data_files(data_root):
+                if not rel.startswith(prefix):
+                    continue
+                row = builder.file_ledger_row_for_path(
+                    rel,
+                    src_map,
+                    dir_map,
+                    root=data_root.parent,
+                    data_root=data_root,
+                    synced_at=synced_at,
+                )
+                if row is None:
+                    continue
+                con.execute(
+                    """INSERT OR REPLACE INTO file_ledger
+                       (rel_path, dataset, ext, size_bytes, status, sqlite_rows,
+                        ingestor, reason, synced_at)
+                       VALUES (?,?,?,?,?,?,?,?,?)""",
+                    (
+                        row["rel_path"],
+                        row["dataset"],
+                        row["ext"],
+                        row["size_bytes"],
+                        row["status"],
+                        row["sqlite_rows"],
+                        row["ingestor"],
+                        row["reason"],
+                        row["synced_at"],
+                    ),
+                )
+        except Exception as exc:  # noqa: BLE001 - best-effort only
+            print(f"sync_data: file_ledger incremental update warning: {exc}", file=sys.stderr)
         con.commit()
     finally:
         con.close()
@@ -253,6 +364,96 @@ def index_dataset_incremental(
         "sources": len(sources),
         "db": str(db_path),
         "data_root": str(data_root),
+    }
+
+
+def validate_file_ledger(db_path: Path = DB_PATH, data_root: Path = DATA) -> dict:
+    """Disk-vs-file_ledger reconciliation report (WP22-B file-level gate)."""
+    disk_files = builder.iter_structured_data_files(data_root, refresh=True)
+    total_files = len(disk_files)
+    rows = read_file_ledger(db_path)
+    file_problems: list[str] = []
+    if rows is None:
+        file_problems.append("file_ledger table missing")
+        return {
+            "total_files": total_files,
+            "ingested": 0,
+            "duplicate": 0,
+            "non_data_code": 0,
+            "raw_trace": 0,
+            "quarantined": 0,
+            "unaccounted_data_files": total_files,
+            "ingested_zero_rows": 0,
+            "invalid_statuses": 0,
+            "missing_reason": 0,
+            "problems": file_problems,
+            "all_accounted": False,
+        }
+    ingested = duplicate = non_data_code = raw_trace = quarantined = 0
+    zero_rows: list[str] = []
+    invalid: list[str] = []
+    missing_reason: list[str] = []
+    ledger_keys: set[str] = set()
+    for row in rows:
+        rel = str(row.get("rel_path") or "")
+        ledger_keys.add(rel)
+        status = str(row.get("status") or "")
+        reason = str(row.get("reason") or "").strip()
+        if status == "INGESTED":
+            ingested += 1
+            if int(row.get("sqlite_rows") or 0) <= 0:
+                zero_rows.append(rel)
+        elif status.startswith("DUPLICATE_OF:"):
+            duplicate += 1
+            if len(status) <= len("DUPLICATE_OF:"):
+                invalid.append(f"{rel} ({status})")
+        elif status == "NON_DATA_CODE":
+            non_data_code += 1
+        elif status == "RAW_TRACE":
+            raw_trace += 1
+        elif status == "QUARANTINED":
+            quarantined += 1
+        else:
+            invalid.append(f"{rel} ({status})")
+        if status != "INGESTED" and not reason:
+            missing_reason.append(rel)
+    unaccounted_paths = sorted(
+        rel for rel, _ in disk_files if rel not in ledger_keys
+    )
+    if unaccounted_paths:
+        file_problems.append(
+            f"file_ledger unaccounted_data_files={len(unaccounted_paths)}: "
+            + ", ".join(unaccounted_paths[:10])
+        )
+    if zero_rows:
+        file_problems.append(
+            f"file_ledger INGESTED rows with sqlite_rows<=0 ({len(zero_rows)}): "
+            + ", ".join(zero_rows[:10])
+        )
+    if invalid:
+        file_problems.append(
+            f"file_ledger invalid statuses ({len(invalid)}): "
+            + ", ".join(invalid[:10])
+        )
+    if missing_reason:
+        file_problems.append(
+            f"file_ledger non-INGESTED rows with empty reason ({len(missing_reason)}): "
+            + ", ".join(missing_reason[:10])
+        )
+    all_accounted = (not file_problems) and total_files > 0
+    return {
+        "total_files": total_files,
+        "ingested": ingested,
+        "duplicate": duplicate,
+        "non_data_code": non_data_code,
+        "raw_trace": raw_trace,
+        "quarantined": quarantined,
+        "unaccounted_data_files": len(unaccounted_paths),
+        "ingested_zero_rows": len(zero_rows),
+        "invalid_statuses": len(invalid),
+        "missing_reason": len(missing_reason),
+        "problems": file_problems,
+        "all_accounted": all_accounted,
     }
 
 
@@ -285,6 +486,7 @@ def validate_ledger(db_path: Path = DB_PATH, data_root: Path = DATA) -> dict:
     ]
     disk_not_ledger = sorted(disk_keys - ledger_keys)
     ledger_not_disk = sorted(ledger_keys - disk_keys)
+    file_ledger = validate_file_ledger(db_path, data_root)
     problems: list[str] = []
     if not ledger:
         problems.append("dataset_ledger table missing or empty")
@@ -311,6 +513,7 @@ def validate_ledger(db_path: Path = DB_PATH, data_root: Path = DATA) -> dict:
         problems.append(
             f"non-IN_SQLITE rows with empty reason: " + ", ".join(missing_reason[:10])
         )
+    problems.extend(file_ledger["problems"])
     return {
         "db": str(db_path),
         "disk_dataset_count": len(disk_keys),
@@ -321,13 +524,29 @@ def validate_ledger(db_path: Path = DB_PATH, data_root: Path = DATA) -> dict:
         "missing_reason": missing_reason,
         "disk_not_ledger": disk_not_ledger,
         "ledger_not_disk": ledger_not_disk,
+        "file_ledger": file_ledger,
+        "total_files": file_ledger["total_files"],
+        "ingested": file_ledger["ingested"],
+        "duplicate": file_ledger["duplicate"],
+        "non_data_code": file_ledger["non_data_code"],
+        "raw_trace": file_ledger["raw_trace"],
+        "quarantined": file_ledger["quarantined"],
+        "unaccounted_data_files": file_ledger["unaccounted_data_files"],
+        "ingested_zero_rows": file_ledger["ingested_zero_rows"],
+        "invalid_statuses": file_ledger["invalid_statuses"],
+        "all_accounted": file_ledger["all_accounted"],
         "reconciled": not problems,
         "problems": problems,
         "rows": ledger,
     }
 
 
-def sync(strict: bool = False, check_only: bool = False) -> tuple[int, dict]:
+def sync(
+    strict: bool = False,
+    check_only: bool = False,
+    db_path: Path | None = None,
+    data_root: Path | None = None,
+) -> tuple[int, dict]:
     start = time.perf_counter()
     if not check_only:
         try:
@@ -338,7 +557,10 @@ def sync(strict: bool = False, check_only: bool = False) -> tuple[int, dict]:
         except Exception as exc:  # noqa: BLE001
             print(f"sync_data: unexpected build error: {exc}", file=sys.stderr)
             return 1, {"error": str(exc)}
-    report = validate_ledger(DB_PATH, DATA)
+    report = validate_ledger(
+        db_path if db_path is not None else DB_PATH,
+        data_root if data_root is not None else DATA,
+    )
     sc = report["status_counts"]
     summary = (
         f"sync_data: disk_datasets={report['disk_dataset_count']} "
@@ -346,6 +568,18 @@ def sync(strict: bool = False, check_only: bool = False) -> tuple[int, dict]:
         + " ".join(f"{k}={v}" for k, v in sorted(sc.items()))
     )
     print(summary)
+    fl = report["file_ledger"]
+    print(
+        "file_ledger: "
+        f"total_files={fl['total_files']} ingested={fl['ingested']} "
+        f"duplicate={fl['duplicate']} non_data_code={fl['non_data_code']} "
+        f"raw_trace={fl['raw_trace']} quarantined={fl['quarantined']} "
+        f"unaccounted_data_files={fl['unaccounted_data_files']} "
+        f"ingested_zero_rows={fl['ingested_zero_rows']} "
+        f"invalid_statuses={fl['invalid_statuses']} "
+        f"missing_reason={fl['missing_reason']} "
+        f"all_accounted={str(fl['all_accounted']).lower()}"
+    )
     for row in report["rows"]:
         if row["status"] == "UNLINKED_DATA":
             print(
@@ -370,7 +604,9 @@ def sync(strict: bool = False, check_only: bool = False) -> tuple[int, dict]:
         print(
             "sync_data --strict OK: dataset_ledger reconciled "
             f"{report['ledger_dataset_count']}/{report['disk_dataset_count']} "
-            f"UNLINKED_DATA=0 ({time.perf_counter() - start:.2f}s)"
+            f"UNLINKED_DATA=0 "
+            f"file_ledger unaccounted_data_files=0 ingested_zero_rows=0 "
+            f"({time.perf_counter() - start:.2f}s)"
         )
     report["elapsed_s"] = round(time.perf_counter() - start, 3)
     return 0, report
@@ -406,7 +642,15 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
-    code, report = sync(strict=args.strict, check_only=args.check_only)
+    if args.check_only:
+        code, report = sync(
+            strict=args.strict,
+            check_only=True,
+            db_path=Path(args.db),
+            data_root=Path(args.data_root),
+        )
+    else:
+        code, report = sync(strict=args.strict, check_only=False)
     if args.json:
         printable = {k: v for k, v in report.items() if k != "rows"}
         print(json.dumps(printable, indent=2, sort_keys=True))

@@ -558,6 +558,37 @@ impl LedgerSummary {
     }
 }
 
+/// Aggregate WP22-B file-level ledger summary returned by
+/// [`UnifiedDb::file_ledger_summary`] / [`UnifiedDb::file_ledger_summary_with_data_dir`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileLedgerSummary {
+    pub total_files: u64,
+    pub ingested: u64,
+    pub duplicate: u64,
+    pub non_data_code: u64,
+    pub raw_trace: u64,
+    pub quarantined: u64,
+    pub unaccounted: u64,
+    pub unaccounted_data_files: u64,
+}
+
+impl FileLedgerSummary {
+    pub fn to_json(&self) -> Json {
+        let all_accounted = self.total_files > 0 && self.unaccounted == 0;
+        jobj(vec![
+            ("total_files", jnum_u64(self.total_files)),
+            ("ingested", jnum_u64(self.ingested)),
+            ("duplicate", jnum_u64(self.duplicate)),
+            ("non_data_code", jnum_u64(self.non_data_code)),
+            ("raw_trace", jnum_u64(self.raw_trace)),
+            ("quarantined", jnum_u64(self.quarantined)),
+            ("unaccounted", jnum_u64(self.unaccounted)),
+            ("unaccounted_data_files", jnum_u64(self.unaccounted_data_files)),
+            ("all_accounted", Json::Bool(all_accounted)),
+        ])
+    }
+}
+
 /// Result of comparing on-disk `data/*/*` dataset folders with
 /// `dataset_ledger`, returned by [`UnifiedDb::check_data_freshness`] and the
 /// free [`check_data_freshness`] helper.
@@ -957,6 +988,126 @@ impl UnifiedDb {
             unlinked_data,
             rows,
         })
+    }
+
+    fn file_ledger_columns(&self) -> Result<Option<HashSet<String>>> {
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+             WHERE type = 'table' AND name = 'file_ledger')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(None);
+        }
+        let mut columns: HashSet<String> = HashSet::new();
+        let mut stmt = self
+            .conn
+            .prepare("SELECT name FROM pragma_table_info('file_ledger')")?;
+        let names = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        for name in names {
+            columns.insert(name?.to_ascii_lowercase());
+        }
+        Ok(Some(columns))
+    }
+
+    /// Aggregate status counts from the WP22-B `file_ledger` table (DB only).
+    ///
+    /// Status `DUPLICATE_OF:<target>` counts as `duplicate`; unknown statuses
+    /// count as `unaccounted`. Databases predating WP22-B that lack the table
+    /// return a zero summary instead of an error.
+    pub fn file_ledger_summary(&self) -> Result<FileLedgerSummary> {
+        let Some(columns) = self.file_ledger_columns()? else {
+            return Ok(FileLedgerSummary::default());
+        };
+        if !columns.contains("status") {
+            return Ok(FileLedgerSummary::default());
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT COALESCE(CAST(status AS TEXT), '') FROM file_ledger")?;
+        let mut rows = stmt.query([])?;
+        let mut summary = FileLedgerSummary::default();
+        while let Some(row) = rows.next()? {
+            let status: String = row.get(0)?;
+            summary.total_files += 1;
+            let trimmed = status.trim();
+            match trimmed {
+                "INGESTED" => summary.ingested += 1,
+                "NON_DATA_CODE" => summary.non_data_code += 1,
+                "RAW_TRACE" => summary.raw_trace += 1,
+                "QUARANTINED" => summary.quarantined += 1,
+                _ if trimmed
+                    .strip_prefix("DUPLICATE_OF:")
+                    .is_some_and(|target| !target.is_empty()) =>
+                {
+                    summary.duplicate += 1;
+                }
+                _ => summary.unaccounted += 1,
+            }
+        }
+        Ok(summary)
+    }
+
+    /// Sorted repo-relative structured paths present in `file_ledger`.
+    /// Returns `Ok(None)` when the table is missing.
+    fn file_ledger_rel_paths(&self) -> Result<Option<HashSet<String>>> {
+        let Some(columns) = self.file_ledger_columns()? else {
+            return Ok(None);
+        };
+        if !columns.contains("rel_path") {
+            return Ok(Some(HashSet::new()));
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT COALESCE(CAST(rel_path AS TEXT), '') FROM file_ledger")?;
+        let mut rows = stmt.query([])?;
+        let mut paths = HashSet::new();
+        while let Some(row) = rows.next()? {
+            paths.insert(row.get::<_, String>(0)?);
+        }
+        Ok(Some(paths))
+    }
+
+    /// Disk-aware WP22-B file-ledger summary: adds disk structured files that
+    /// are missing from `file_ledger` to `unaccounted` / `unaccounted_data_files`.
+    /// Missing `file_ledger` table returns the zero summary gracefully.
+    pub fn file_ledger_summary_with_data_dir(
+        &self,
+        data_dir: &Path,
+    ) -> Result<FileLedgerSummary> {
+        let Some(columns) = self.file_ledger_columns()? else {
+            return Ok(FileLedgerSummary::default());
+        };
+        if !columns.contains("status") {
+            return Ok(FileLedgerSummary::default());
+        }
+        let mut summary = self.file_ledger_summary()?;
+        let ledger_paths = self.file_ledger_rel_paths()?.unwrap_or_default();
+        let disk_paths = scan_structured_rel_paths(data_dir);
+        let missing = disk_paths
+            .iter()
+            .filter(|path| !ledger_paths.contains(*path))
+            .count();
+        let missing_u64 = u64::try_from(missing).unwrap_or(u64::MAX);
+        summary.unaccounted_data_files = missing_u64;
+        summary.unaccounted = summary.unaccounted.saturating_add(missing_u64);
+        let disk_count = u64::try_from(disk_paths.len()).unwrap_or(u64::MAX);
+        summary.total_files = summary.total_files.max(disk_count);
+        Ok(summary)
+    }
+
+    /// Structured disk paths under `data_dir` absent from `file_ledger`.
+    /// Missing `file_ledger` table returns an empty vector (graceful).
+    pub fn unaccounted_file_ledger_paths(&self, data_dir: &Path) -> Result<Vec<String>> {
+        let Some(ledger_paths) = self.file_ledger_rel_paths()? else {
+            return Ok(Vec::new());
+        };
+        let disk_paths = scan_structured_rel_paths(data_dir);
+        Ok(disk_paths
+            .into_iter()
+            .filter(|path| !ledger_paths.contains(path))
+            .collect())
     }
 
     /// Compare the dataset folders present under `data_dir` with the
@@ -1972,6 +2123,71 @@ fn discover_disk_datasets(data_dir: &Path) -> BTreeMap<String, i64> {
     keys
 }
 
+/// Structured data extensions covered by the WP22-B file-level ledger gate
+/// (must match `tools/build_unified_sqlite.py::STRUCTURED_EXTENSIONS`).
+const STRUCTURED_FILE_EXTS: [&str; 13] = [
+    "dbc", "csv", "tsv", "json", "xml", "xlsx", "lbl", "xpl", "cbf", "odx", "pdx", "sqlite",
+    "sql",
+];
+
+fn is_structured_file_name(name: &str) -> bool {
+    if name.starts_with(".openlaunch_unified.sqlite.tmp") {
+        return false;
+    }
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    if stem.is_empty() && name.starts_with('.') && name.matches('.').count() == 1 {
+        return false;
+    }
+    let lower = ext.to_ascii_lowercase();
+    STRUCTURED_FILE_EXTS.contains(&lower.as_str())
+}
+
+fn scan_structured_rel_paths(data_dir: &Path) -> Vec<String> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            if file_type.is_dir() {
+                let name = entry.file_name();
+                if name == ".git" {
+                    continue;
+                }
+                walk(base, &path, out);
+            } else if file_type.is_file() {
+                let name_os = entry.file_name();
+                let name = name_os.to_string_lossy();
+                if name.starts_with(".openlaunch_unified.sqlite.tmp") {
+                    continue;
+                }
+                if dir == base && name == "openlaunch_unified.sqlite" {
+                    continue;
+                }
+                if !is_structured_file_name(&name) {
+                    continue;
+                }
+                if let Ok(rel) = path.strip_prefix(base) {
+                    let rel_s = rel.to_string_lossy().replace('\\', "/");
+                    out.push(format!("data/{rel_s}"));
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(data_dir, data_dir, &mut out);
+    out.sort();
+    out
+}
+
 fn normalize_brand(raw: &str) -> String {
     raw.trim().to_lowercase()
 }
@@ -2629,6 +2845,38 @@ mod tests {
              VALUES ('NO_USABLE_DATA', 'legacy/set', 'old schema', 0);",
         )
         .expect("install reordered ledger");
+    }
+
+    fn install_file_ledger(db_path: &Path, rows: &[(&str, &str, i64)]) {
+        let conn = rusqlite::Connection::open(db_path)
+            .expect("open temp fixture for file_ledger");
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS file_ledger; \
+             CREATE TABLE file_ledger (\
+                rel_path TEXT PRIMARY KEY, \
+                dataset TEXT NOT NULL, \
+                ext TEXT NOT NULL, \
+                size_bytes INTEGER NOT NULL DEFAULT 0, \
+                status TEXT NOT NULL, \
+                sqlite_rows INTEGER NOT NULL DEFAULT 0, \
+                ingestor TEXT, \
+                reason TEXT NOT NULL DEFAULT '', \
+                synced_at TEXT NOT NULL\
+             );",
+        )
+        .expect("create file_ledger");
+        for (rel, status, sqlite_rows) in rows {
+            let ext = rel.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+            let dataset = rel.split('/').skip(1).take(2).collect::<Vec<_>>().join("/");
+            let reason = if *status == "INGESTED" { "" } else { "test reason" };
+            conn.execute(
+                "INSERT INTO file_ledger(rel_path, dataset, ext, size_bytes, status, \
+                 sqlite_rows, ingestor, reason, synced_at) \
+                 VALUES (?1, ?2, ?3, 10, ?4, ?5, 'test', ?6, '2026-12-27T00:00:00Z')",
+                rusqlite::params![rel, dataset, ext, status, sqlite_rows, reason],
+            )
+            .expect("insert file_ledger row");
+        }
     }
 
     #[test]
@@ -3493,6 +3741,172 @@ mod tests {
         assert_json_roundtrip(&legacy[0].to_json());
 
         let _ = fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn file_ledger_summary_counts_statuses_and_handles_missing_table() {
+        // Mini fixture has no file_ledger table: graceful zero summary.
+        let fixture = mini_fixture_path();
+        let raw_db = UnifiedDb::open_read_only(&fixture).expect("open mini fixture");
+        let empty = raw_db.file_ledger_summary().expect("missing table summary");
+        assert_eq!(empty, FileLedgerSummary::default());
+        assert_eq!(empty.total_files, 0);
+        let empty_json =
+            json::parse(&json::stringify(&empty.to_json())).expect("empty file ledger JSON");
+        for key in [
+            "total_files",
+            "ingested",
+            "duplicate",
+            "non_data_code",
+            "raw_trace",
+            "quarantined",
+            "unaccounted",
+            "unaccounted_data_files",
+            "all_accounted",
+        ] {
+            assert!(empty_json.get(key).is_some(), "missing key {key}");
+        }
+        assert_eq!(bool_field(&empty_json, "all_accounted"), Some(false));
+        let empty_dir = unique_temp_dir("file_ledger_empty");
+        fs::create_dir_all(&empty_dir).expect("create empty dir");
+        assert_eq!(
+            raw_db
+                .file_ledger_summary_with_data_dir(&empty_dir)
+                .expect("missing table disk-aware summary"),
+            FileLedgerSummary::default()
+        );
+        assert!(raw_db
+            .unaccounted_file_ledger_paths(&empty_dir)
+            .expect("missing table unaccounted paths")
+            .is_empty());
+        let _ = fs::remove_dir_all(&empty_dir);
+
+        // Temp copy with counts for each status bucket plus one unknown status.
+        let db_path = copy_mini_fixture("file_ledger");
+        install_file_ledger(
+            &db_path,
+            &[
+                ("data/a.json", "INGESTED", 12),
+                ("data/b.csv", "INGESTED", 3),
+                ("data/c.json", "DUPLICATE_OF:data/a.json", 0),
+                ("data/d.dbc", "NON_DATA_CODE", 0),
+                ("data/e.csv", "RAW_TRACE", 0),
+                ("data/f.json", "QUARANTINED", 0),
+                ("data/g.json", "SOMETHING_ELSE", 0),
+            ],
+        );
+        let db = UnifiedDb::open_read_only(&db_path).expect("open file_ledger fixture");
+        let summary = db.file_ledger_summary().expect("file ledger summary");
+        assert_eq!(summary.total_files, 7);
+        assert_eq!(summary.ingested, 2);
+        assert_eq!(summary.duplicate, 1);
+        assert_eq!(summary.non_data_code, 1);
+        assert_eq!(summary.raw_trace, 1);
+        assert_eq!(summary.quarantined, 1);
+        assert_eq!(summary.unaccounted, 1);
+        assert_eq!(summary.unaccounted_data_files, 0);
+        let summary_json = summary.to_json();
+        assert_json_roundtrip(&summary_json);
+        let parsed = json::parse(&json::stringify(&summary_json)).expect("summary JSON");
+        assert_eq!(parsed.get("total_files").and_then(Json::as_f64), Some(7.0));
+        assert_eq!(parsed.get("duplicate").and_then(Json::as_f64), Some(1.0));
+        assert_eq!(parsed.get("unaccounted").and_then(Json::as_f64), Some(1.0));
+        assert_eq!(bool_field(&parsed, "all_accounted"), Some(false));
+
+        // Only valid known statuses -> all_accounted true.
+        install_file_ledger(
+            &db_path,
+            &[
+                ("data/a.json", "INGESTED", 12),
+                ("data/b.csv", "DUPLICATE_OF:data/a.json", 0),
+                ("data/c.dbc", "NON_DATA_CODE", 0),
+                ("data/d.csv", "RAW_TRACE", 0),
+                ("data/e.json", "QUARANTINED", 0),
+            ],
+        );
+        let db = UnifiedDb::open_read_only(&db_path).expect("reopen file_ledger fixture");
+        let clean = db.file_ledger_summary().expect("clean summary");
+        assert_eq!(clean.total_files, 5);
+        assert_eq!(clean.unaccounted, 0);
+        let clean_json = clean.to_json();
+        assert_eq!(bool_field(&clean_json, "all_accounted"), Some(true));
+        let _ = fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn file_ledger_disk_aware_detects_unaccounted_files() {
+        let data_dir = unique_temp_dir("file_ledger_disk");
+        fs::create_dir_all(data_dir.join(".git")).expect("create .git");
+        fs::write(data_dir.join("a.json"), b"{}").expect("write a.json");
+        fs::write(data_dir.join("b.csv"), b"x,y\n").expect("write b.csv");
+        fs::write(data_dir.join("ignored.txt"), b"ignore").expect("write txt");
+        fs::write(data_dir.join(".git/config.json"), b"{}").expect("write git json");
+        fs::write(data_dir.join("openlaunch_unified.sqlite"), b"db")
+            .expect("write generated db");
+        fs::write(data_dir.join(".openlaunch_unified.sqlite.tmp.1.sqlite"), b"tmp")
+            .expect("write temp db");
+
+        let db_path = copy_mini_fixture("file_ledger_disk");
+        install_file_ledger(&db_path, &[("data/a.json", "INGESTED", 5)]);
+        let db = UnifiedDb::open_read_only(&db_path).expect("open disk-aware fixture");
+        let summary = db
+            .file_ledger_summary_with_data_dir(&data_dir)
+            .expect("disk-aware summary");
+        assert_eq!(summary.total_files, 2);
+        assert_eq!(summary.ingested, 1);
+        assert_eq!(summary.unaccounted, 1);
+        assert_eq!(summary.unaccounted_data_files, 1);
+        let json_value = summary.to_json();
+        assert_eq!(bool_field(&json_value, "all_accounted"), Some(false));
+        assert_eq!(
+            db.unaccounted_file_ledger_paths(&data_dir)
+                .expect("unaccounted paths"),
+            vec!["data/b.csv".to_string()]
+        );
+
+        install_file_ledger(
+            &db_path,
+            &[
+                ("data/a.json", "INGESTED", 5),
+                ("data/b.csv", "NON_DATA_CODE", 0),
+            ],
+        );
+        let db = UnifiedDb::open_read_only(&db_path).expect("reopen disk-aware fixture");
+        let clean = db
+            .file_ledger_summary_with_data_dir(&data_dir)
+            .expect("clean disk-aware summary");
+        assert_eq!(clean.total_files, 2);
+        assert_eq!(clean.ingested, 1);
+        assert_eq!(clean.non_data_code, 1);
+        assert_eq!(clean.unaccounted, 0);
+        assert_eq!(clean.unaccounted_data_files, 0);
+        assert_eq!(bool_field(&clean.to_json(), "all_accounted"), Some(true));
+        assert!(db
+            .unaccounted_file_ledger_paths(&data_dir)
+            .expect("clean unaccounted paths")
+            .is_empty());
+
+        let _ = fs::remove_dir_all(&data_dir);
+        let _ = fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn file_ledger_real_db_summary_when_present() {
+        let Some(db) = real_db() else {
+            return;
+        };
+        let summary = db.file_ledger_summary().expect("real file_ledger summary");
+        if summary.total_files == 0 {
+            eprintln!("skip: file_ledger table not present in current real DB (pre-WP22-B)");
+            return;
+        }
+        assert_eq!(summary.unaccounted, 0, "file_ledger must have 0 unaccounted rows");
+        assert!(summary.ingested > 0, "file_ledger must have ingested rows");
+        assert!(summary.duplicate > 0, "file_ledger must have duplicate rows");
+        assert!(summary.total_files > 0);
+        let value = summary.to_json();
+        assert_json_roundtrip(&value);
+        assert_eq!(bool_field(&value, "all_accounted"), Some(true));
     }
 
     #[test]
