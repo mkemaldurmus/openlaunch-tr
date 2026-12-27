@@ -13212,6 +13212,69 @@ table.ures th{background:#1a1a1a;color:#bbb}
 .stat{background:#000;border:1px solid #333;border-radius:6px;padding:6px 8px}
 .statk{font-size:11px;color:#999}
 .statv{font-size:14px;font-weight:600;word-break:break-word}
+.topoTree{background:#0b0b0b;border:1px solid #333;border-radius:8px;padding:10px;overflow:auto;min-height:90px}
+.topoRoot{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:6px;border:1px solid #5b6b8a;background:#1a2030;color:#e3f2fd;font-weight:600}
+.topoRootMeta{font-size:11px;color:#9fb3c8;font-weight:400}
+.topoGroup{margin:6px 0 0 14px;border-left:2px solid #3a3a3a;padding-left:10px}
+.topoBus{display:flex;align-items:center;gap:6px;margin:8px 0 6px;color:#cfd8dc;font-size:13px}
+.topoBusDot{width:8px;height:8px;border-radius:2px;background:#546e7a;display:inline-block}
+.topoBusCount{font-size:11px;color:#90a4ae}
+.topoEcuList{margin-left:12px;display:flex;flex-direction:column;gap:6px}
+.topoNode{text-align:left;display:flex;flex-wrap:wrap;align-items:center;gap:6px;border:1px solid #555;border-left-width:6px;background:#171717;color:#eee;cursor:pointer;padding:7px 9px;border-radius:6px;margin:0;width:100%}
+.topoNode:hover{background:#222}
+.topoNode.selected{outline:2px solid #4fc3f7;outline-offset:1px}
+.topoNode.topo-green{border-left-color:#43a047;background:#12261d}
+.topoNode.topo-red{border-left-color:#e53935;background:#2a1515}
+.topoNode.topo-yellow{border-left-color:#fdd835;background:#2b260f}
+.topoNode.topo-grey{border-left-color:#888;background:#1b1b1b;color:#bfbfbf}
+.topoDot{width:10px;height:10px;border-radius:50%;display:inline-block;background:#666}
+.topo-green .topoDot,.legendGreen{background:#43a047}
+.topo-red .topoDot,.legendRed{background:#e53935}
+.topo-yellow .topoDot,.legendYellow{background:#fdd835}
+.topo-grey .topoDot,.legendGrey{background:#888}
+.topoName{font-weight:600}
+.topoBadge{font-size:11px;padding:1px 6px;border-radius:4px;border:1px solid #555;background:#000a;color:#ddd}
+.topoNode.topo-green .topoBadge{background:#1b3a2b;border-color:#2e7d32;color:#a5d6a7}
+.topoNode.topo-red .topoBadge{background:#4a1717;border-color:#c62828;color:#ffcdd2}
+.topoNode.topo-yellow .topoBadge{background:#3b2f00;border-color:#f9a825;color:#ffe082}
+.topoNode.topo-grey .topoBadge{background:#222;border-color:#777;color:#ccc}
+.topoIds{font-size:11px;color:#bbb;font-family:ui-monospace,Menlo,Consolas,monospace}
+.topoMeta,.topoSgw,.topoSgwOff{font-size:11px;color:#ccc}
+.topoNode.topo-red .topoMeta{color:#ffcdd2}
+.topoNode.topo-yellow .topoSgw.locked{color:#ffe082;font-weight:700}
+.topoErr{font-size:11px;color:#ffab91;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.topoLegend{display:flex;flex-wrap:wrap;gap:10px;margin:6px 0;align-items:center}
+.topoLegendItem{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#ddd;background:#151515;border:1px solid #333;border-radius:5px;padding:3px 7px}
+.legendSwatch{width:12px;height:12px;border-radius:3px;display:inline-block;border:1px solid #0006}
+.topoEmpty{color:#999;padding:10px;font-size:13px}
+.topoLayout{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap}
+.topoTreeWrap{flex:1 1 480px;min-width:280px}
+.ecuDrawer{flex:0 0 380px;max-width:100%;background:#151515;border:1px solid #444;border-top:3px solid #4fc3f7;border-radius:8px;padding:10px 12px;position:sticky;top:10px;max-height:78vh;overflow:auto}
+.ecuDrawer.hidden{display:none}
+.ecuDrawerHead{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.detailHead{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:6px 0}
+.detailName{font-size:15px;color:#e3f2fd}
+.detailGrid{display:grid;grid-template-columns:1fr;gap:3px;margin:6px 0}
+.detailRow{display:flex;gap:8px;font-size:12px;border-bottom:1px dashed #2a2a2a;padding:2px 0}
+.detailLabel{color:#9e9e9e;min-width:120px}
+.detailValue{color:#eee;word-break:break-word;font-family:ui-monospace,Menlo,Consolas,monospace}
+.dtcList{display:flex;flex-direction:column;gap:6px;margin:6px 0}
+.dtcItem{border:1px solid #444;border-left:4px solid #e53935;border-radius:5px;padding:6px 8px;background:#1d1414}
+.dtcCode{font-weight:700;color:#ffcdd2;font-family:ui-monospace,Menlo,Consolas,monospace}
+.dtcTr{color:#e8f5e9;background:#1b3a2b;border:1px solid #2e7d32;border-radius:4px;padding:3px 5px;margin-top:3px;font-weight:600}
+.dtcEn{color:#bbb;font-size:12px;margin-top:2px}
+.dtcMeta{color:#aaa;font-size:11px;margin-top:2px}
+.dtcEmpty{color:#a5d6a7;font-size:12px}
+.liveDidBox{margin-top:10px;border-top:1px solid #333;padding-top:8px}
+.liveDidBox h3{font-size:13px;margin:4px 0}
+.miniOut{background:#000;border:1px solid #333;border-radius:6px;padding:6px;font-size:11px;max-height:140px;overflow:auto;white-space:pre-wrap;word-break:break-word}
+#chartControls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#chartChannels{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.chartChannel{display:inline-flex;align-items:center;gap:4px;background:#171717;border:1px solid #3a3a3a;border-radius:5px;padding:2px 6px;font-size:12px;cursor:pointer}
+.chartChannel input{margin:0}
+.chartLegendGrid{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.chartLegendItem{background:#151515;border:1px solid #333;border-radius:5px;padding:4px 7px;font-size:12px;color:#ddd}
+.chartLegendItem .stats{color:#aaa;font-size:11px;margin-left:4px}
 </style></head><body>
 <h1>OpenLaunch-TR</h1>
 <div class="row">Brand <select id="brand"></select>
@@ -13246,7 +13309,16 @@ Request <input id="reqname" size="24" placeholder="request/service name (run-fil
 <input id="actVal" size="10" value="on" placeholder="on|off|0..100">
 <button id="btnActuate">Actuate</button>
 <button id="btnHtml">HTML report</button></div>
-<div class="row"><canvas id="chart" width="760" height="220"></canvas></div>
+<section id="liveChartPanel">
+<h2>Canlı Grafik &amp; CSV / Live Chart &amp; CSV (4–8 kanal / channels)</h2>
+<div class="row" id="chartControls">
+<span class="badge" id="chartChannelCount">0 / 8 kanal / channels</span>
+<span id="chartChannels"></span>
+<button id="btnChartCsv" title="Seçili kanalları CSV olarak indir / Export selected channels as CSV">CSV İndir / Export CSV</button>
+</div>
+<div id="chartLegend" class="chartLegendGrid"></div>
+<div class="row"><canvas id="chart" width="760" height="240"></canvas></div>
+</section>
 <hr>
 <h2>Birleşik Arama &amp; Veri Durumu / Unified Search &amp; Data Status</h2>
 <section id="unifiedPanel">
@@ -13309,45 +13381,200 @@ Request <input id="reqname" size="24" placeholder="request/service name (run-fil
 </div>
 <pre id="dbTopoOut">DB topolojisi yüklenmedi / not loaded (salt-okunur / read-only, vehicle_verified:false)</pre>
 </section>
+<section id="topoPanel">
+<h2>Multi-ECU Topology Tree — Çoklu ECU Topoloji Ağacı</h2>
+<div class="warn unverifiedNotice" role="alert">Salt-okunur / read-only — vehicle_verified:false — topoloji ve tarama kayıtları gerçek araçta doğrulanmadı / topology and scan records are not verified on a real vehicle</div>
+<div class="row">
+<button id="btnTopoLoad" title="GET /api/unified/topology ile ağacı yükle / Load tree from unified topology endpoint">Topolojiyi Yükle / Load Topology</button>
+<button id="btnTopoApplyScan" title="scan --from-db sonucunu ağaca işle / Apply scan --from-db result to tree">Taramayı Ağaca İşle</button>
+<span id="topoStatus" class="badge">Topoloji yüklenmedi / not loaded</span>
+<span class="badge">Marka: DB marka alanı / brand from DB field above</span>
+</div>
+<div id="topoLegend" class="topoLegend" aria-label="Topoloji renk açıklaması / topology color legend">
+<span class="topoLegendItem"><span class="legendSwatch legendGreen"></span>Yeşil / Temiz</span>
+<span class="topoLegendItem"><span class="legendSwatch legendRed"></span>Kırmızı / DTC</span>
+<span class="topoLegendItem"><span class="legendSwatch legendYellow"></span>Sarı / SGW-NRC</span>
+<span class="topoLegendItem"><span class="legendSwatch legendGrey"></span>Gri / Yanıt yok</span>
+</div>
+<div class="topoLayout">
+<div class="topoTreeWrap"><div id="topoTree" class="topoTree">Topoloji yüklenmedi / not loaded — "Topolojiyi Yükle" veya "DB Topolojisini Göster" düğmesine basın / click Load Topology or DB Topology</div></div>
+<aside id="ecuDrawer" class="ecuDrawer hidden" aria-hidden="true">
+<div class="ecuDrawerHead"><h3>ECU Detayı / ECU Detail</h3><button id="btnEcuClose" title="Detayı kapat / Close detail">Kapat / Close</button></div>
+<div id="ecuDetailBody"><div class="row">Bir ECU düğümüne tıklayın / Click an ECU node in the tree.</div></div>
+<div class="liveDidBox">
+<h3>Canlı DID Okuma / Live DID Read <span class="badge">salt-okunur / read-only</span></h3>
+<div class="row">
+<label for="ecuDidInput">DID</label>
+<input id="ecuDidInput" size="10" value="F190" placeholder="F190">
+<button id="btnEcuDidRead" title="Salt-okunur live-db &lt;marka&gt; &lt;DID&gt; okuma / read-only live-db read">Canlı DID Oku (live-db)</button>
+</div>
+<div class="row">Salt-okunur / read-only — sunucu modu değiştirilemez / server launch mode cannot be escalated.</div>
+<pre id="ecuDidOut" class="miniOut"></pre>
+</div>
+</aside>
+</div>
+</section>
 <pre id="out">Loading brands...</pre>
 <script>
 const $=id=>document.getElementById(id);
 const AUTH_TOKEN="__OPENLAUNCH_TOKEN__";
 function authHeaders(){const h={'Content-Type':'application/json'};if(AUTH_TOKEN)h['X-OpenLaunch-Token']=AUTH_TOKEN;return h;}
 const SERIES_COLORS=['#4fc3f7','#ffb74d','#81c784','#e57373','#ba68c8','#ffd54f','#4db6ac','#f06292'];
-function collectSeries(out){
-  const samples=(out&&Array.isArray(out.samples))?out.samples:[];
-  const series=[],index=new Map();
-  for(const s of samples){
-    const rs=(s&&Array.isArray(s.readings))?s.readings:[];
-    for(const r of rs){
-      if(typeof r.value!=='number'||!isFinite(r.value))continue;
-      const label=(r.name||r.id||r.pid||'value')+(r.unit?' ('+r.unit+')':'');
-      let e=index.get(label);
-      if(!e){e={label:label,values:[]};index.set(label,e);series.push(e);}
-      e.values.push(r.value);
+const MAX_CHART_CHANNELS=8;
+const MIN_CHART_CHANNELS=4;
+let chartRows=[];
+let chartAllSeries=[];
+let chartSelected=new Set();
+function formatChartNumber(v){return (v===null||v===undefined||!isFinite(v))?'-':(Math.round(v*1000)/1000).toString();}
+function numericReadingValue(v){return (typeof v==='number'&&isFinite(v))?v:null;}
+function readingSeriesLabel(r,out){
+  const base=String((r&&(r.name||r.id||r.pid||r.did||r.identifier||r.key))||(out&&(out.name||out.query||out.identifier||out.did))||'value');
+  const rawUnit=(r&&r.unit!==undefined&&r.unit!==null&&String(r.unit).trim())?String(r.unit):((out&&out.unit)?String(out.unit):'');
+  return base+(rawUnit?' ('+rawUnit+')':'');
+}
+function extractChartRows(out){
+  const rows=[];
+  if(!out||typeof out!=='object')return rows;
+  function pushReadings(readings,t_ms){
+    if(!Array.isArray(readings))return false;
+    const items=[];
+    for(const r of readings){
+      if(!r||typeof r!=='object')continue;
+      if(numericReadingValue(r.value)!==null)items.push(r);
     }
+    rows.push({t_ms:(typeof t_ms==='number'&&isFinite(t_ms))?t_ms:null,readings:items});
+    return true;
+  }
+  function pushSample(s){
+    if(!s||typeof s!=='object')return false;
+    if(Array.isArray(s.readings))return pushReadings(s.readings,s.t_ms);
+    if(Array.isArray(s.samples))return pushSampleList(s.samples);
+    if(numericReadingValue(s.value)!==null){
+      const base=(out.name||out.query||out.identifier||out.did||s.name||'value');
+      const unit=(s.unit!==undefined&&s.unit!==null)?s.unit:(out.unit||'');
+      return pushReadings([{name:base,value:s.value,unit:unit}],s.t_ms);
+    }
+    return false;
+  }
+  function pushSampleList(list){
+    if(!Array.isArray(list))return false;
+    let any=false;
+    for(const s of list){if(pushSample(s))any=true;}
+    return any;
+  }
+  if(Array.isArray(out.samples)&&pushSampleList(out.samples))return rows;
+  if(Array.isArray(out.sessions)){
+    for(const sess of out.sessions){
+      if(!sess||typeof sess!=='object')continue;
+      if(Array.isArray(sess.samples))pushSampleList(sess.samples);
+      else if(Array.isArray(sess.readings))pushReadings(sess.readings,sess.t_ms);
+      else if(numericReadingValue(sess.value)!==null)pushSample(sess);
+    }
+    if(rows.length)return rows;
+  }
+  if(Array.isArray(out.readings)){
+    if(out.readings.some(r=>r&&typeof r==='object'&&Array.isArray(r.readings))){
+      for(const r of out.readings){if(r&&Array.isArray(r.readings))pushReadings(r.readings,r.t_ms);}
+    }else{
+      pushReadings(out.readings,out.t_ms);
+    }
+  }
+  return rows;
+}
+function collectSeries(out){
+  const rows=extractChartRows(out);
+  const series=[],index=new Map();
+  for(let i=0;i<rows.length;i++){
+    for(const r of rows[i].readings){
+      const label=readingSeriesLabel(r,out);
+      let e=index.get(label);
+      if(!e){
+        e={key:label,label:label,values:new Array(rows.length).fill(null),color:SERIES_COLORS[series.length%SERIES_COLORS.length]};
+        index.set(label,e);
+        series.push(e);
+      }
+      const v=numericReadingValue(r.value);
+      if(v!==null)e.values[i]=v;
+    }
+  }
+  for(const s of series){
+    const nums=s.values.filter(v=>v!==null);
+    s.stats={
+      count:nums.length,
+      latest:nums.length?nums[nums.length-1]:null,
+      min:nums.length?Math.min.apply(null,nums):null,
+      max:nums.length?Math.max.apply(null,nums):null,
+      avg:nums.length?nums.reduce((a,b)=>a+b,0)/nums.length:null
+    };
   }
   return series;
 }
-function renderChart(out){
+function selectedChartSeries(){return chartAllSeries.filter(s=>chartSelected.has(s.key)).slice(0,MAX_CHART_CHANNELS);}
+function renderChartPicker(){
+  const box=$('chartChannels'),count=$('chartChannelCount');
+  if(count)count.textContent=chartSelected.size+' / '+MAX_CHART_CHANNELS+' kanal / channels';
+  if(!box)return;
+  clearNode(box);
+  if(!chartAllSeries.length){box.appendChild(makeNode('span','badge','Canlı veri yok / no live data'));return;}
+  for(const s of chartAllSeries){
+    const lab=makeNode('label','chartChannel');
+    const cb=document.createElement('input');
+    cb.type='checkbox';
+    cb.checked=chartSelected.has(s.key);
+    cb.setAttribute('data-key',s.key);
+    cb.onchange=()=>{
+      if(cb.checked){
+        if(chartSelected.size>=MAX_CHART_CHANNELS){cb.checked=false;return;}
+        chartSelected.add(s.key);
+      }else{
+        chartSelected.delete(s.key);
+      }
+      renderChartPicker();
+      renderChartLegend();
+      drawChart();
+    };
+    const sw=makeNode('span','legendSwatch');
+    sw.style.background=s.color;
+    lab.appendChild(cb);
+    lab.appendChild(sw);
+    lab.appendChild(makeNode('span','',s.label));
+    box.appendChild(lab);
+  }
+}
+function renderChartLegend(){
+  const box=$('chartLegend'); if(!box)return;
+  clearNode(box);
+  const selected=selectedChartSeries();
+  if(!selected.length){box.appendChild(makeNode('span','badge','Seçili kanal yok / no channel selected'));return;}
+  for(const s of selected){
+    const item=makeNode('div','chartLegendItem');
+    const sw=makeNode('span','legendSwatch');
+    sw.style.background=s.color;
+    item.appendChild(sw);
+    item.appendChild(makeNode('span','',' '+s.label+' '));
+    const st=s.stats||{};
+    item.appendChild(makeNode('span','stats','son/latest: '+formatChartNumber(st.latest)+' | min: '+formatChartNumber(st.min)+' | max: '+formatChartNumber(st.max)+' | ort/avg: '+formatChartNumber(st.avg)+' ('+(st.count||0)+')'));
+    box.appendChild(item);
+  }
+}
+function drawChart(){
   const cv=$('chart'); if(!cv||!cv.getContext)return;
   const ctx=cv.getContext('2d'); if(!ctx)return;
   const W=cv.width,H=cv.height;
   ctx.clearRect(0,0,W,H);
   ctx.font='12px system-ui,sans-serif';
-  const series=collectSeries(out).filter(s=>s.values.length>=2);
-  if(!series.length){
+  const series=selectedChartSeries();
+  if(!series.length||chartRows.length<2){
     ctx.fillStyle='#666';
-    ctx.fillText('No multi-sample live series yet - run OBD live / Live signals',14,26);
+    ctx.fillText(!series.length?'No multi-channel live series yet - run OBD live / Live signals / live-db':'Need at least 2 live samples - run OBD live / Live signals / live-db',14,26);
     return;
   }
   const pad={l:56,r:14,t:14,b:44};
   const w=W-pad.l-pad.r,h=H-pad.t-pad.b;
-  const n=Math.max.apply(null,series.map(s=>s.values.length));
+  const n=chartRows.length;
   const x=i=>pad.l+(n<=1?0:w*i/(n-1));
   for(const s of series){
-    let lo=Math.min.apply(null,s.values),hi=Math.max.apply(null,s.values);
+    let lo=s.stats.min,hi=s.stats.max;
     if(hi===lo){const d=Math.max(Math.abs(lo)*0.05,0.5);lo-=d;hi+=d;}
     s.scale={lo:lo,hi:hi};
   }
@@ -13360,33 +13587,386 @@ function renderChart(out){
   ctx.fillStyle='#888';
   if(series.length===1){
     const s=series[0];
-    ctx.fillText(s.scale.hi.toFixed(1),4,pad.t+4);
-    ctx.fillText(((s.scale.hi+s.scale.lo)/2).toFixed(1),4,pad.t+h/2+4);
-    ctx.fillText(s.scale.lo.toFixed(1),4,pad.t+h+4);
+    ctx.fillText(formatChartNumber(s.scale.hi),4,pad.t+4);
+    ctx.fillText(formatChartNumber((s.scale.hi+s.scale.lo)/2),4,pad.t+h/2+4);
+    ctx.fillText(formatChartNumber(s.scale.lo),4,pad.t+h+4);
   }else{
     ctx.fillText('per-series scale',4,pad.t+10);
   }
   ctx.fillText('0',pad.l-4,pad.t+h+14);
   ctx.fillText(String(n-1),pad.l+w-8,pad.t+h+14);
   series.forEach((s,si)=>{
-    const color=SERIES_COLORS[si%SERIES_COLORS.length];
+    const color=s.color||SERIES_COLORS[si%SERIES_COLORS.length];
     ctx.strokeStyle=color;ctx.lineWidth=2;
     ctx.beginPath();
-    s.values.forEach((v,i)=>{const px=x(i),py=y(s,v);if(i===0)ctx.moveTo(px,py);else ctx.lineTo(px,py);});
+    let started=false;
+    s.values.forEach((v,i)=>{
+      if(v===null||v===undefined||!isFinite(v)){started=false;return;}
+      const px=x(i),py=y(s,v);
+      if(!started){ctx.moveTo(px,py);started=true;}else ctx.lineTo(px,py);
+    });
     ctx.stroke();
-    if(s.values.length<=20){
+    if(s.stats.count<=20){
       ctx.fillStyle=color;
-      s.values.forEach((v,i)=>{ctx.beginPath();ctx.arc(x(i),y(s,v),2.5,0,Math.PI*2);ctx.fill();});
+      s.values.forEach((v,i)=>{
+        if(v===null||v===undefined||!isFinite(v))return;
+        ctx.beginPath();ctx.arc(x(i),y(s,v),2.5,0,Math.PI*2);ctx.fill();
+      });
     }
-    const lx=pad.l+si*175,ly=H-8;
+    const lx=pad.l+si*160,ly=H-8;
     ctx.fillStyle=color;ctx.fillRect(lx,ly-9,10,10);
     ctx.fillStyle='#ddd';
-    const last=s.values[s.values.length-1];
-    ctx.fillText(s.label.slice(0,20)+' '+last,lx+14,ly);
+    ctx.fillText(s.label.slice(0,19)+' '+formatChartNumber(s.stats.latest),lx+14,ly);
   });
+}
+function renderChart(out){
+  chartRows=extractChartRows(out);
+  chartAllSeries=collectSeries(out);
+  const keys=new Set(chartAllSeries.map(s=>s.key));
+  const next=new Set();
+  for(const k of chartSelected){if(keys.has(k))next.add(k);}
+  if(!next.size){chartAllSeries.slice(0,MAX_CHART_CHANNELS).forEach(s=>next.add(s.key));}
+  chartSelected=new Set(Array.from(next).slice(0,MAX_CHART_CHANNELS));
+  renderChartPicker();
+  renderChartLegend();
+  drawChart();
+}
+function chartCsvText(){
+  const series=selectedChartSeries();
+  const esc=v=>{const s=(v===null||v===undefined)?'':String(v);return /[",\r\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;};
+  const lines=[['sample_index','timestamp_ms'].concat(series.map(s=>s.label)).map(esc).join(',')];
+  for(let i=0;i<chartRows.length;i++){
+    const row=chartRows[i]||{};
+    const vals=[i,(row.t_ms===null||row.t_ms===undefined)?'':row.t_ms];
+    for(const s of series){const v=s.values[i];vals.push((v===null||v===undefined)?'':v);}
+    lines.push(vals.map(esc).join(','));
+  }
+  return lines.join('\r\n')+'\r\n';
+}
+function exportChartCsv(){
+  const csv=chartCsvText();
+  const blob=new Blob([csv],{type:'text/csv;charset=utf-8'});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');
+  a.href=url;
+  a.download='openlaunch-live-channels.csv';
+  a.textContent='CSV';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(()=>URL.revokeObjectURL(url),0);
 }
 function clearNode(node){while(node&&node.firstChild)node.removeChild(node.firstChild);}
 function makeNode(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined&&text!==null)n.textContent=String(text);return n;}
+const TOPO_BUS_ORDER=['HS-CAN','MS-CAN','B-CAN','D-CAN','DOIP','K-LINE','CAN'];
+const topologyCache=new Map();
+const scanCache=new Map();
+let lastScanResult=null;
+const topoState={brand:'',topology:[],model:[],selectedKey:''};
+function formatHexId(v,addressing){
+  if(typeof v!=='number'||!isFinite(v))return '';
+  const width=addressing==='11bit'?3:((addressing==='29bit'||addressing==='bmw_ext')?8:(v<=0x7FF?3:8));
+  return '0x'+Math.trunc(v).toString(16).toUpperCase().padStart(width,'0');
+}
+function hasSgwSignal(text){
+  return /(sgw|security[ _-]?(access|gate|lock)|nrc|0x33(?!\d)|0x7f(?!\d)|7f[ _-]?33|locked|kilit|seed|access denied|güvenlik|guvenlik|gateway lock)/i.test(String(text||''));
+}
+function detectSgwLock(e){
+  if(!e)return false;
+  if(e.sgw_locked===true||e.sgwLocked===true||e.locked===true||e.security_gate===true||e.securityGate===true)return true;
+  let text=String(e.error||'');
+  if(Array.isArray(e.dtcs)){
+    for(const d of e.dtcs)text+=' '+String((d&&d.code)||'')+' '+String((d&&d.description)||'')+' '+String((d&&d.description_tr)||'');
+  }
+  return hasSgwSignal(text);
+}
+function cleanHexId(v){const s=String(v===undefined||v===null?'':v).trim().toUpperCase();return (s&&s!=='-')?s:'';}
+function topoEcuKey(e){
+  const tx=cleanHexId(e&&e.txHex),rx=cleanHexId(e&&e.rxHex);
+  if(tx||rx)return tx+'|'+rx;
+  return String((e&&e.name)||'').toUpperCase()+'|'+String((e&&e.addressing)||'').toUpperCase();
+}
+function normalizeTopoEcu(raw){
+  const r=(raw&&typeof raw==='object')?raw:{};
+  const name=String(r.ecu_name||r.name||'ECU');
+  const addressing=String(r.addressing||'');
+  const txHex=String(r.tx_id_hex||r.request_id||formatHexId(r.tx_id,addressing)||'');
+  const rxHex=String(r.rx_id_hex||r.response_id||formatHexId(r.rx_id,addressing)||'');
+  const dtcs=Array.isArray(r.dtcs)?r.dtcs:[];
+  const hasOnline=(typeof r.online==='boolean');
+  const hasError=(r.error!==undefined&&r.error!==null&&String(r.error).trim()!=='');
+  const scanned=hasOnline||Array.isArray(r.dtcs)||hasError;
+  const e={
+    raw:r,
+    name:name,
+    ecu_name:name,
+    protocol:String(r.protocol||'-'),
+    bus:String(r.bus||r.protocol||'CAN'),
+    addressing:addressing||'-',
+    txHex:txHex||'-',
+    rxHex:rxHex||'-',
+    txId:r.tx_id,
+    rxId:r.rx_id,
+    online:hasOnline?r.online:undefined,
+    dtcs:dtcs,
+    error:hasError?String(r.error):'',
+    source:String(r.source||''),
+    confidence:String(r.confidence||''),
+    vehicle_verified:false,
+    scanned:scanned,
+    brand:String(r.brand||topoState.brand||'')
+  };
+  e.sgwLocked=detectSgwLock(e);
+  e.key=topoEcuKey(e);
+  return e;
+}
+function topoStatus(e){
+  if(!e)return {cls:'topo-grey',label:'Yanıt yok',color:'#888888'};
+  if(e.sgwLocked)return {cls:'topo-yellow',label:'SGW/NRC',color:'#fdd835'};
+  if(Array.isArray(e.dtcs)&&e.dtcs.length>0)return {cls:'topo-red',label:'DTC '+e.dtcs.length,color:'#e53935'};
+  if(e.scanned&&e.online===false)return {cls:'topo-grey',label:'Yanıt yok',color:'#888888'};
+  if(e.scanned&&e.online===true)return {cls:'topo-green',label:'Temiz',color:'#43a047'};
+  return {cls:'topo-grey',label:'Yanıt yok (taranmadı)',color:'#888888'};
+}
+function toBusRank(key){
+  const k=String(key||'').toUpperCase();
+  const idx=TOPO_BUS_ORDER.findIndex(x=>k===x||k.indexOf(x)>=0);
+  return idx<0?TOPO_BUS_ORDER.length:idx;
+}
+function groupEcusByBus(ecus){
+  const groups=new Map();
+  for(const e of (ecus||[])){
+    const rawBus=String((e&&e.bus)||(e&&e.protocol)||'CAN').trim()||'CAN';
+    const key=rawBus.toUpperCase();
+    let g=groups.get(key);
+    if(!g){g={bus:rawBus,key:key,ecus:[]};groups.set(key,g);}
+    g.ecus.push(e);
+  }
+  return Array.from(groups.values()).sort((a,b)=>toBusRank(a.key)-toBusRank(b.key)||a.key.localeCompare(b.key));
+}
+function extractTopologyEcus(d){
+  if(!d||typeof d!=='object')return [];
+  if(Array.isArray(d.ecus))return d.ecus;
+  if(Array.isArray(d.rows))return d.rows;
+  return [];
+}
+function extractScanEcus(d){
+  if(!d||typeof d!=='object')return [];
+  if(Array.isArray(d.ecus))return d.ecus;
+  if(Array.isArray(d.modules))return d.modules;
+  return [];
+}
+function buildTopologyModel(topoRows,scanOut){
+  const list=[],map=new Map();
+  function apply(raw,isScan){
+    const e=normalizeTopoEcu(raw);
+    const k=e.key;
+    const existing=map.get(k);
+    if(!existing){map.set(k,e);list.push(e);return;}
+    if(isScan&&e.scanned){
+      existing.online=e.online;
+      existing.dtcs=e.dtcs.slice();
+      existing.error=e.error;
+      existing.scanned=e.scanned;
+    }
+    if(!existing.txHex||existing.txHex==='-')existing.txHex=e.txHex;
+    if(!existing.rxHex||existing.rxHex==='-')existing.rxHex=e.rxHex;
+    if(!existing.protocol||existing.protocol==='-')existing.protocol=e.protocol;
+    if(!existing.bus||existing.bus==='CAN')existing.bus=e.bus;
+    if(!existing.addressing||existing.addressing==='-')existing.addressing=e.addressing;
+    if(!existing.name||existing.name==='ECU')existing.name=e.name;
+  }
+  for(const raw of (topoRows||[]))apply(raw,false);
+  for(const raw of extractScanEcus(scanOut))apply(raw,true);
+  for(const e of list){e.key=topoEcuKey(e);e.sgwLocked=detectSgwLock(e);}
+  return list;
+}
+function shortText(s,n){const t=String(s===undefined||s===null?'':s);return t.length>n?t.slice(0,n-1)+'…':t;}
+function setTopoStatus(text){const st=$('topoStatus');if(st)st.textContent=String(text);}
+function updateTopoSummary(meta){
+  const st=$('topoStatus'); if(!st)return;
+  const counts={green:0,red:0,yellow:0,grey:0};
+  for(const e of (topoState.model||[])){
+    const cls=topoStatus(e).cls.replace('topo-','');
+    if(counts[cls]!==undefined)counts[cls]++;
+  }
+  const key=String(topoState.brand||'').toLowerCase();
+  const hasScan=scanCache.has(key);
+  let text='Marka: '+(topoState.brand||'-')+' | ECU: '+(topoState.model||[]).length+' | Yeşil: '+counts.green+' Kırmızı: '+counts.red+' Sarı: '+counts.yellow+' Gri: '+counts.grey+' | Kaynak: '+(hasScan?'topoloji+tarama':'topoloji');
+  if(meta&&meta.stale_data_warning)text+=' | stale_data_warning: '+String(meta.stale_data_warning);
+  st.textContent=text;
+}
+function renderTopologyNode(e){
+  const st=topoStatus(e);
+  const btn=makeNode('button','topoNode '+st.cls);
+  btn.type='button';
+  btn.setAttribute('data-key',e.key);
+  btn.setAttribute('data-tx',e.txHex||'');
+  btn.setAttribute('data-rx',e.rxHex||'');
+  btn.setAttribute('data-status',st.cls);
+  if(topoState.selectedKey===e.key)btn.classList.add('selected');
+  btn.title=e.name+' — '+st.label+' — TX '+(e.txHex||'-')+' / RX '+(e.rxHex||'-');
+  btn.appendChild(makeNode('span','topoDot',''));
+  btn.appendChild(makeNode('span','topoName',e.name));
+  btn.appendChild(makeNode('span','topoBadge '+st.cls,st.label));
+  btn.appendChild(makeNode('span','topoIds','TX '+(e.txHex||'-')+' / RX '+(e.rxHex||'-')));
+  btn.appendChild(makeNode('span','topoMeta','DTC: '+e.dtcs.length));
+  btn.appendChild(makeNode('span','topoSgw'+(e.sgwLocked?' locked':''),'SGW: '+(e.sgwLocked?'KİLİT / LOCKED':'kilit yok / clear')));
+  if(e.error)btn.appendChild(makeNode('span','topoErr','! '+shortText(e.error,48)));
+  btn.onclick=()=>selectTopoEcu(e.key);
+  return btn;
+}
+function renderTopologyTree(brand,model,meta){
+  const tree=$('topoTree'); if(!tree)return;
+  clearNode(tree);
+  topoState.brand=String(brand||'').trim();
+  topoState.model=Array.isArray(model)?model:[];
+  const root=makeNode('div','topoRoot');
+  root.appendChild(makeNode('span','topoDot',''));
+  root.appendChild(makeNode('strong','','Gateway / Araç'));
+  root.appendChild(makeNode('span','topoRootMeta',(topoState.brand?(' '+topoState.brand.toUpperCase()):'')+' · '+topoState.model.length+' ECU'));
+  tree.appendChild(root);
+  if(!topoState.model.length){
+    tree.appendChild(makeNode('div','topoEmpty','Bu marka için topoloji kaydı yok / No topology records for this brand'));
+    updateTopoSummary(meta);
+    return;
+  }
+  for(const g of groupEcusByBus(topoState.model)){
+    const group=makeNode('div','topoGroup');
+    const busNode=makeNode('div','topoBus');
+    busNode.appendChild(makeNode('span','topoBusDot',''));
+    busNode.appendChild(makeNode('strong','','Bus: '+g.bus));
+    busNode.appendChild(makeNode('span','topoBusCount',' ('+g.ecus.length+' ECU)'));
+    group.appendChild(busNode);
+    const list=makeNode('div','topoEcuList');
+    for(const e of g.ecus)list.appendChild(renderTopologyNode(e));
+    group.appendChild(list);
+    tree.appendChild(group);
+  }
+  updateTopoSummary(meta);
+  if(topoState.selectedKey){
+    const selected=topoState.model.find(e=>e.key===topoState.selectedKey);
+    if(selected)renderEcuDetail(selected);
+  }
+}
+function renderTopologyForBrand(brand,meta){
+  const key=String(brand||'').trim().toLowerCase()||'vag';
+  const topoRows=topologyCache.get(key)||[];
+  const scanOut=scanCache.get(key)||null;
+  const model=buildTopologyModel(topoRows,scanOut);
+  renderTopologyTree(key,model,meta||{});
+  return model;
+}
+function appendDetailRow(parent,label,value){
+  const row=makeNode('div','detailRow');
+  row.appendChild(makeNode('span','detailLabel',label));
+  row.appendChild(makeNode('span','detailValue',(value===undefined||value===null||value==='')?'-':String(value)));
+  parent.appendChild(row);
+}
+function renderEcuDetail(e){
+  const body=$('ecuDetailBody'); if(!body)return;
+  clearNode(body);
+  const st=topoStatus(e);
+  const head=makeNode('div','detailHead');
+  head.appendChild(makeNode('strong','detailName',e.name));
+  head.appendChild(makeNode('span','topoBadge '+st.cls,st.label));
+  body.appendChild(head);
+  const vf=makeNode('div','row');
+  vf.appendChild(unverifiedBadge(false));
+  body.appendChild(vf);
+  const grid=makeNode('div','detailGrid');
+  appendDetailRow(grid,'TX / TX ID',e.txHex);
+  appendDetailRow(grid,'RX / RX ID',e.rxHex);
+  appendDetailRow(grid,'Protokol / Protocol',e.protocol);
+  appendDetailRow(grid,'Veri yolu / Bus',e.bus);
+  appendDetailRow(grid,'Adresleme / Addressing',e.addressing);
+  appendDetailRow(grid,'Durum / Status',!e.scanned?'Taranmadı / not scanned':(e.online?'Online / yanıt veriyor':'Yanıt yok / no response'));
+  appendDetailRow(grid,'Hata / Error',e.error||'-');
+  appendDetailRow(grid,'SGW/NRC',e.sgwLocked?'SGW kilitli / locked (SGW / NRC / security gate)':'Kilit belirtisi yok / not detected');
+  appendDetailRow(grid,'Kaynak / Source',e.source||'-');
+  body.appendChild(grid);
+  body.appendChild(makeNode('h3','','DTC Listesi / DTCs ('+e.dtcs.length+')'));
+  if(!e.dtcs.length){
+    body.appendChild(makeNode('div','dtcEmpty','DTC yok / Temiz — veya taranmadı / no DTC or not scanned'));
+  }else{
+    const list=makeNode('div','dtcList');
+    for(const d of e.dtcs){
+      const item=makeNode('div','dtcItem');
+      item.appendChild(makeNode('div','dtcCode',String((d&&(d.code||d.dtc))||'-')));
+      const tr=String((d&&d.description_tr)||'').trim();
+      const en=String((d&&d.description)||'').trim();
+      if(tr)item.appendChild(makeNode('div','dtcTr',tr));
+      if(en&&en!==tr)item.appendChild(makeNode('div','dtcEn',en));
+      if(d&&(d.failure_type_name||d.failure_type))item.appendChild(makeNode('div','dtcMeta','Arıza tipi / failure type: '+String(d.failure_type_name||d.failure_type)));
+      if(!tr&&!en)item.appendChild(makeNode('div','dtcEn','Açıklama yok / no description'));
+      list.appendChild(item);
+    }
+    body.appendChild(list);
+  }
+}
+function selectTopoEcu(key){
+  const e=(topoState.model||[]).find(x=>x.key===key);
+  if(!e)return;
+  topoState.selectedKey=key;
+  for(const n of document.querySelectorAll('.topoNode'))n.classList.toggle('selected',n.getAttribute('data-key')===key);
+  renderEcuDetail(e);
+  const drawer=$('ecuDrawer');
+  if(drawer){drawer.classList.remove('hidden');drawer.setAttribute('aria-hidden','false');}
+  const box=$('ecuDidOut'); if(box)box.textContent='';
+}
+function closeEcuDrawer(){
+  const drawer=$('ecuDrawer');
+  if(drawer){drawer.classList.add('hidden');drawer.setAttribute('aria-hidden','true');}
+  topoState.selectedKey='';
+  for(const n of document.querySelectorAll('.topoNode.selected'))n.classList.remove('selected');
+}
+async function readEcuDid(){
+  const input=$('ecuDidInput');
+  const did=String((input&&input.value)||'F190').trim()||'F190';
+  const brand=String(topoState.brand||dbBrandValue()).trim()||dbBrandValue();
+  const box=$('ecuDidOut');
+  if(box)box.textContent='Salt-okunur live-db okunuyor / reading (live-db '+brand+' '+did+')...';
+  try{
+    const d=await run(['live-db', brand, did]);
+    if(box)box.textContent=JSON.stringify(d.output??d,null,2);
+  }catch(e){
+    if(box)box.textContent='Hata / Error: '+String(e);
+  }
+}
+function applyScanToTree(scanOut,brand){
+  const scan=scanOut||lastScanResult;
+  if(!scan||typeof scan!=='object'){setTopoStatus('Önce scan --from-db çalıştırın / run scan --from-db first');return false;}
+  const b=String(brand||scan.brand||scan._scanBrand||dbBrandValue()).trim().toLowerCase()||'vag';
+  scanCache.set(b,scan);
+  lastScanResult=scan;
+  const model=renderTopologyForBrand(b,{scanApplied:true,stale_data_warning:scan.stale_data_warning});
+  setTopoStatus('Taramayı Ağaca İşle / scan applied: '+b+' ('+model.length+' ECU, '+(scan.responded!==undefined?scan.responded:'?')+' yanıt/responded)');
+  return true;
+}
+function updateTreeFromRun(args,out){
+  try{
+    if(!out||typeof out!=='object')return;
+    const argv=Array.isArray(args)?args:[];
+    const cmd=String(argv[0]||out.command||'');
+    const hasEcus=Array.isArray(out.ecus)||Array.isArray(out.modules);
+    if(cmd==='scan'&&hasEcus&&(argv.indexOf('--from-db')>=0||out.topology_source==='unified_db'||out.topology_count!==undefined)){
+      const b=String(out.brand||argv[1]||dbBrandValue()).trim().toLowerCase()||'vag';
+      scanCache.set(b,out);
+      lastScanResult=out;
+      applyScanToTree(out,b);
+    }else if(cmd==='topology'&&(Array.isArray(out.ecus)||Array.isArray(out.rows))){
+      const b=String(out.brand||argv[1]||dbBrandValue()).trim().toLowerCase()||'vag';
+      topologyCache.set(b,extractTopologyEcus(out));
+      renderTopologyForBrand(b,out);
+    }
+  }catch(_){}
+}
+function applyScanButton(){
+  const brand=dbBrandValue();
+  const key=String(brand).trim().toLowerCase();
+  if(scanCache.has(key)){applyScanToTree(scanCache.get(key),key);return Promise.resolve({ok:true});}
+  return run(['scan', dbBrandValue(), '--from-db']);
+}
 function authGet(url){return fetch(url,{method:'GET',headers:authHeaders()});}
 function renderStaleWarning(warning){
   const box=$('unifiedWarning'); if(!box)return;
@@ -13539,14 +14119,24 @@ function dbBrandValue(){
   return raw||'vag';
 }
 async function dbTopology(){
-  const out=$('dbTopoOut'); if(!out)return;
-  out.textContent='Yükleniyor... / Loading...';
+  const out=$('dbTopoOut');
+  if(out)out.textContent='Yükleniyor... / Loading...';
   const brand=dbBrandValue();
+  setTopoStatus('Topoloji yükleniyor... / Loading topology...');
   try{
     const r=await authGet('/api/unified/topology?brand='+encodeURIComponent(brand));
     let d; try{d=await r.json();}catch(_){d={ok:false,error:'HTTP '+r.status};}
-    out.textContent=JSON.stringify(d,null,2);
-  }catch(e){out.textContent='Hata / Error: '+String(e);}
+    if(out)out.textContent=JSON.stringify(d,null,2);
+    if(!r.ok||!d.ok){setTopoStatus('Hata / Error: '+(d.error||r.status));return d;}
+    const key=String(d.brand||brand).trim().toLowerCase()||'vag';
+    topologyCache.set(key,extractTopologyEcus(d));
+    renderTopologyForBrand(key,d);
+    return d;
+  }catch(e){
+    if(out)out.textContent='Hata / Error: '+String(e);
+    setTopoStatus('Hata / Error: '+String(e));
+    return null;
+  }
 }
 async function run(args){
   const payload={args};
@@ -13558,6 +14148,7 @@ async function run(args){
   const out=d.output??d;
   $('out').textContent=JSON.stringify(out,null,2);
   renderChart(out);
+  updateTreeFromRun(args,out);
   return d;
 }
 function B(label,args){const b=document.createElement('button');b.textContent=label;
@@ -13622,6 +14213,18 @@ async function init(){
       run(['live-db', dbBrandValue(), queryValue]);
     };
   }
+  const topoLoadBtn=$('btnTopoLoad');
+  if(topoLoadBtn) topoLoadBtn.onclick=()=>dbTopology();
+  const topoApplyBtn=$('btnTopoApplyScan');
+  if(topoApplyBtn) topoApplyBtn.onclick=()=>applyScanButton();
+  const ecuCloseBtn=$('btnEcuClose');
+  if(ecuCloseBtn) ecuCloseBtn.onclick=()=>closeEcuDrawer();
+  const ecuDidBtn=$('btnEcuDidRead');
+  if(ecuDidBtn) ecuDidBtn.onclick=()=>readEcuDid();
+  const ecuDidInput=$('ecuDidInput');
+  if(ecuDidInput) ecuDidInput.addEventListener('keydown',e=>{if(e.key==='Enter')readEcuDid();});
+  const chartCsvBtn=$('btnChartCsv');
+  if(chartCsvBtn) chartCsvBtn.onclick=()=>exportChartCsv();
   run(['health',sel()]);
 }
 init();
@@ -14462,10 +15065,22 @@ fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
                     "{\"ok\":false,\"error\":\"missing args array\"}".to_string(),
                 );
             };
-            let args: Vec<String> = args_json
-                .iter()
-                .filter_map(|a| a.as_str().map(|s| s.to_string()))
-                .collect();
+            // `--from-db` selects the read-only unified-DB topology path for
+            // `scan`/`health`; all other flags still come only from the
+            // launch-time base flags (request bodies cannot change transport,
+            // DB path, or the safety-mode tier).
+            let mut arg_from_db = false;
+            let mut args: Vec<String> = Vec::new();
+            for item in args_json {
+                let Some(text) = item.as_str() else {
+                    continue;
+                };
+                if text == "--from-db" {
+                    arg_from_db = true;
+                } else {
+                    args.push(text.to_string());
+                }
+            }
             if args.is_empty() {
                 return (
                     400,
@@ -14474,6 +15089,9 @@ fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
             }
             let mut line_parsed = base.clone();
             line_parsed.args = args;
+            if arg_from_db {
+                line_parsed.from_db = true;
+            }
             if let Some(requested_mode) = value.get("mode") {
                 let Some(mode_str) = requested_mode.as_str() else {
                     return (
@@ -15029,6 +15647,427 @@ mod tests {
             WEB_HTML.contains("out.textContent=JSON.stringify(d,null,2)"),
             "DB topology output must render via textContent"
         );
+    }
+
+    #[test]
+    fn web_html_has_multi_ecu_topology_tree_colors_and_legend() {
+        for marker in [
+            "Multi-ECU Topology Tree",
+            "Çoklu ECU Topoloji Ağacı",
+            "id=\"topoPanel\"",
+            "id=\"topoTree\"",
+            "id=\"topoLegend\"",
+            "id=\"topoStatus\"",
+            "id=\"btnTopoLoad\"",
+            "id=\"btnTopoApplyScan\"",
+            "Topolojiyi Yükle",
+            "Taramayı Ağaca İşle",
+            "Gateway / Araç",
+            "function formatHexId",
+            "function normalizeTopoEcu",
+            "function topoEcuKey",
+            "function hasSgwSignal",
+            "function detectSgwLock",
+            "function topoStatus",
+            "function groupEcusByBus",
+            "function buildTopologyModel",
+            "function extractTopologyEcus",
+            "function extractScanEcus",
+            "function renderTopologyNode",
+            "function renderTopologyTree",
+            "function renderTopologyForBrand",
+            "function applyScanToTree",
+            "function updateTreeFromRun",
+            "function applyScanButton",
+            "updateTreeFromRun(args,out)",
+            "topo-green",
+            "topo-red",
+            "topo-yellow",
+            "topo-grey",
+            "#43a047",
+            "#e53935",
+            "#fdd835",
+            "#888",
+            "Yeşil / Temiz",
+            "Kırmızı / DTC",
+            "Sarı / SGW-NRC",
+            "Gri / Yanıt yok",
+            "SGW: ",
+            "DTC: ",
+            "TX ",
+            "RX ",
+            "Bus: ",
+            "data-status",
+            "extractScanEcus(scanOut)",
+            "/api/unified/topology?brand=",
+            "scan --from-db",
+            "vehicle_verified:false",
+        ] {
+            assert!(
+                WEB_HTML.contains(marker),
+                "UI missing topology tree marker: {marker}"
+            );
+        }
+        let tree_fns = WEB_HTML
+            .split("function extractChartRows")
+            .nth(1)
+            .and_then(|s| s.split("function authGet").next())
+            .expect("new chart + topology helper block");
+        assert!(
+            !tree_fns.contains("innerHTML"),
+            "topology tree and chart helpers must use safe DOM APIs instead of innerHTML"
+        );
+        let status_fn = WEB_HTML
+            .split("function topoStatus")
+            .nth(1)
+            .and_then(|s| s.split("function toBusRank").next())
+            .expect("topoStatus function");
+        for marker in [
+            "topo-yellow",
+            "SGW/NRC",
+            "topo-red",
+            "topo-grey",
+            "Yanıt yok",
+            "topo-green",
+            "Temiz",
+        ] {
+            assert!(
+                status_fn.contains(marker),
+                "topoStatus missing color/status marker: {marker}"
+            );
+        }
+    }
+
+    #[test]
+    fn web_html_has_ecu_detail_drawer_and_live_did_shortcut() {
+        for marker in [
+            "id=\"ecuDrawer\"",
+            "id=\"ecuDetailBody\"",
+            "id=\"btnEcuClose\"",
+            "id=\"ecuDidInput\"",
+            "id=\"btnEcuDidRead\"",
+            "value=\"F190\"",
+            "function appendDetailRow",
+            "function renderEcuDetail",
+            "function selectTopoEcu",
+            "function closeEcuDrawer",
+            "function readEcuDid",
+            "run(['live-db', brand, did])",
+            "Canlı DID Okuma / Live DID Read",
+            "ECU Detayı / ECU Detail",
+            "Salt-okunur / read-only",
+        ] {
+            assert!(
+                WEB_HTML.contains(marker),
+                "UI missing ECU detail marker: {marker}"
+            );
+        }
+        let detail_fn = WEB_HTML
+            .split("function renderEcuDetail")
+            .nth(1)
+            .and_then(|s| s.split("function selectTopoEcu").next())
+            .expect("renderEcuDetail function");
+        for marker in [
+            "e.txHex",
+            "e.rxHex",
+            "e.protocol",
+            "e.bus",
+            "e.addressing",
+            "e.online",
+            "description_tr",
+            "description",
+            "dtcTr",
+            "dtcEn",
+            "e.dtcs",
+            "unverifiedBadge(false)",
+        ] {
+            assert!(
+                detail_fn.contains(marker),
+                "ECU detail renderer missing marker: {marker}"
+            );
+        }
+        assert!(
+            !detail_fn.contains("innerHTML"),
+            "ECU detail renderer must use safe DOM APIs instead of innerHTML"
+        );
+        let did_fn = WEB_HTML
+            .split("async function readEcuDid")
+            .nth(1)
+            .and_then(|s| s.split("function applyScanToTree").next())
+            .expect("readEcuDid function");
+        assert!(
+            did_fn.contains("run(['live-db', brand, did])"),
+            "live DID shortcut must call the authenticated run() live-db path"
+        );
+        assert!(
+            did_fn.contains("await run("),
+            "live DID shortcut must await run()"
+        );
+        assert!(
+            !did_fn.contains("innerHTML"),
+            "live DID shortcut must render via safe DOM APIs"
+        );
+        assert!(
+            !did_fn.contains("mode:"),
+            "live DID shortcut must not send a request-level mode override"
+        );
+    }
+
+    #[test]
+    fn web_html_has_multi_channel_chart_stats_and_csv_export() {
+        for marker in [
+            "id=\"liveChartPanel\"",
+            "id=\"chartControls\"",
+            "id=\"chartChannels\"",
+            "id=\"chartLegend\"",
+            "id=\"btnChartCsv\"",
+            "4–8 kanal / channels",
+            "MAX_CHART_CHANNELS=8",
+            "MIN_CHART_CHANNELS=4",
+            "function numericReadingValue",
+            "function readingSeriesLabel",
+            "function extractChartRows",
+            "function collectSeries",
+            "function selectedChartSeries",
+            "function renderChartPicker",
+            "function renderChartLegend",
+            "function drawChart",
+            "function renderChart",
+            "function chartCsvText",
+            "function exportChartCsv",
+            "Array.isArray(out.samples)",
+            "out.sessions",
+            "out.readings",
+            "Array.isArray(r.readings)",
+            "readings",
+            "function renderChart(out)",
+            "renderChart(out)",
+            "getContext('2d')",
+            "per-series scale",
+            "son/latest:",
+            "min: ",
+            "max: ",
+            "ort/avg:",
+            "new Blob(",
+            "text/csv",
+            "URL.createObjectURL",
+            "a.download",
+            "sample_index",
+            "timestamp_ms",
+        ] {
+            assert!(
+                WEB_HTML.contains(marker),
+                "UI missing multi-channel chart marker: {marker}"
+            );
+        }
+        let series_fn = WEB_HTML
+            .split("function collectSeries")
+            .nth(1)
+            .and_then(|s| s.split("function selectedChartSeries").next())
+            .expect("collectSeries function");
+        for marker in ["extractChartRows", "latest", "min", "max", "avg", "values"] {
+            assert!(
+                series_fn.contains(marker),
+                "collectSeries missing stats marker: {marker}"
+            );
+        }
+        let legend_fn = WEB_HTML
+            .split("function renderChartLegend")
+            .nth(1)
+            .and_then(|s| s.split("function drawChart").next())
+            .expect("renderChartLegend function");
+        for marker in ["latest", "min", "max", "avg", "formatChartNumber", "selectedChartSeries"] {
+            assert!(
+                legend_fn.contains(marker),
+                "chart legend missing stats marker: {marker}"
+            );
+        }
+        let picker_fn = WEB_HTML
+            .split("function renderChartPicker")
+            .nth(1)
+            .and_then(|s| s.split("function renderChartLegend").next())
+            .expect("renderChartPicker function");
+        for marker in ["MAX_CHART_CHANNELS", "chartSelected", "checked", "drawChart"] {
+            assert!(
+                picker_fn.contains(marker),
+                "chart channel picker missing marker: {marker}"
+            );
+        }
+        let csv_fn = WEB_HTML
+            .split("function chartCsvText")
+            .nth(1)
+            .and_then(|s| s.split("function clearNode").next())
+            .expect("chartCsvText + exportChartCsv block");
+        for marker in [
+            "selectedChartSeries",
+            "sample_index",
+            "timestamp_ms",
+            "new Blob(",
+            "text/csv",
+            "URL.createObjectURL",
+            "a.download",
+        ] {
+            assert!(
+                csv_fn.contains(marker),
+                "CSV export missing marker: {marker}"
+            );
+        }
+        assert!(
+            !csv_fn.contains("innerHTML"),
+            "CSV export must use safe DOM APIs instead of innerHTML"
+        );
+        let chart_fns = WEB_HTML
+            .split("function extractChartRows")
+            .nth(1)
+            .and_then(|s| s.split("function clearNode").next())
+            .expect("chart helper block");
+        assert!(
+            !chart_fns.contains("innerHTML"),
+            "multi-channel chart must use safe DOM APIs instead of innerHTML"
+        );
+    }
+
+    #[test]
+    fn web_from_db_scan_and_topology_routes_auth_and_tree_fields() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let dir = std::path::PathBuf::from("/tmp/opencode").join(format!(
+            "wp26-topology-ui-test-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create /tmp/opencode fixture dir");
+        let fixture = mini_unified_fixture();
+        let db_path = dir.join("openlaunch_unified.sqlite");
+        std::fs::copy(&fixture, &db_path).expect("copy mini unified fixture");
+
+        let mut base = test_parsed(SafetyMode::Simulation);
+        base.unified_db = Some(db_path.to_string_lossy().into_owned());
+        base.web_token = Some("test-token".into());
+        let auth = "Host: 127.0.0.1:8080\r\nX-OpenLaunch-Token: test-token\r\n";
+
+        // Topology route: authorized read-only response has the tree fields,
+        // missing token is 401 and cross-origin is 403.
+        let (status, body) =
+            http_get_with_headers(&base, "/api/unified/topology?brand=vag", auth);
+        assert_eq!(status, 200, "{body}");
+        let value = json::parse(&body).expect("topology JSON");
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(
+            value.get("topology_source").and_then(Json::as_str),
+            Some("unified_db")
+        );
+        let ecus = value.get("ecus").and_then(Json::as_array).expect("ecus");
+        assert_eq!(ecus.len(), 1);
+        for field in [
+            "name",
+            "ecu_name",
+            "protocol",
+            "bus",
+            "addressing",
+            "tx_id_hex",
+            "rx_id_hex",
+            "vehicle_verified",
+        ] {
+            assert!(
+                ecus[0].get(field).is_some(),
+                "topology row missing tree field {field}: {body}"
+            );
+        }
+        let (status, body) = http_get_with_headers(
+            &base,
+            "/api/unified/topology?brand=vag",
+            "Host: 127.0.0.1:8080\r\n",
+        );
+        assert_eq!(status, 401, "{body}");
+        let (status, body) = http_get_with_headers(
+            &base,
+            "/api/unified/topology?brand=vag",
+            "Host: 127.0.0.1:8080\r\nX-OpenLaunch-Token: test-token\r\nOrigin: http://evil.example\r\n",
+        );
+        assert_eq!(status, 403, "{body}");
+
+        // POST /api/run accepts --from-db (read-only unified-DB topology scan)
+        // after the same token + loopback Host + Origin guard.
+        let body_json = r#"{"args":["scan","vag","--from-db"]}"#;
+        let post = |headers: &str| {
+            let req = format!(
+                "POST /api/run HTTP/1.1\r\n{headers}Content-Length: {}\r\n\r\n{}",
+                body_json.len(),
+                body_json
+            );
+            handle_http_request(req.as_bytes(), &base)
+        };
+        let (status, resp) = post("Host: 127.0.0.1:8080\r\nContent-Type: application/json\r\n");
+        assert_eq!(status, 401, "{resp}");
+        let (status, resp) = post(
+            "Host: 127.0.0.1:8080\r\nContent-Type: application/json\r\nX-OpenLaunch-Token: test-token\r\nOrigin: http://evil.example\r\n",
+        );
+        assert_eq!(status, 403, "{resp}");
+        let (status, resp) = post(
+            "Host: 127.0.0.1:8080\r\nContent-Type: application/json\r\nX-OpenLaunch-Token: test-token\r\nOrigin: http://127.0.0.1:8080\r\n",
+        );
+        assert_eq!(status, 200, "{resp}");
+        let resp_value = json::parse(&resp).expect("run JSON");
+        assert_eq!(resp_value.get("ok"), Some(&Json::Bool(true)));
+        let output = resp_value.get("output").expect("scan output");
+        assert_eq!(output.get("command").and_then(Json::as_str), Some("scan"));
+        assert_eq!(
+            output.get("topology_source").and_then(Json::as_str),
+            Some("unified_db")
+        );
+        assert_eq!(output.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(output.get("mode").and_then(Json::as_str), Some("sim"));
+        let scan_ecus = output.get("ecus").and_then(Json::as_array).expect("scan ecus");
+        assert_eq!(scan_ecus.len(), 1);
+        for field in [
+            "name",
+            "ecu_name",
+            "protocol",
+            "bus",
+            "addressing",
+            "tx_id_hex",
+            "rx_id_hex",
+            "request_id",
+            "response_id",
+            "online",
+            "dtcs",
+            "error",
+            "vehicle_verified",
+        ] {
+            assert!(
+                scan_ecus[0].get(field).is_some(),
+                "scan ECU missing tree field {field}: {resp}"
+            );
+        }
+        assert_eq!(
+            scan_ecus[0].get("vehicle_verified"),
+            Some(&Json::Bool(false))
+        );
+        let modules = output
+            .get("modules")
+            .and_then(Json::as_array)
+            .expect("scan modules");
+        assert_eq!(modules.len(), scan_ecus.len());
+        let dtcs = scan_ecus[0]
+            .get("dtcs")
+            .and_then(Json::as_array)
+            .expect("scan dtcs");
+        assert!(!dtcs.is_empty(), "fixture vag scan should return DTCs");
+        for dtc in dtcs {
+            let tr = dtc
+                .get("description_tr")
+                .and_then(Json::as_str)
+                .expect("description_tr");
+            assert!(!tr.trim().is_empty(), "empty description_tr: {dtc:?}");
+            assert!(
+                dtc.get("description").and_then(Json::as_str).is_some(),
+                "missing English description: {dtc:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
