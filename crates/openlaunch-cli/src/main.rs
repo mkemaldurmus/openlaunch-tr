@@ -192,6 +192,8 @@ flags:\n\
   search <query> [--brand <brand>] [--kind <dtc|did|ecu|coding|can|manual>] [--limit N]  WP18-B single-source unified search (all local corpora)\n\
   data-status                                        WP18-B dataset_ledger reconciliation + 2 ms stale-data freshness check\n\
   data-sync [--strict]                               run python3 tools/sync_data.py to rebuild unified SQLite + dataset_ledger\n\
+  byo-import <file|dir> [--db <path>] [--selftest]   index local user-supplied .odx/.pdx/.cbf/.ddb/.lbl into unified SQLite (vehicle_verified:false)\n\
+  verify-session <session.jsonl>                     read-only ISO-TP/UDS evidence replay + unified SQLite DID/DTC lookup\n\
   ports                                              list detected serial/USB diagnostic ports with VID/PID\n\
   doctor [brand]                                     probe adapter class + SGW/SFD gate + Turkish cable guide\n\
   rollback <backup.json>                             restore old DID value from backup (sim or --allow-write; RealReadOnly/RealClearDtc blocked)\n\
@@ -2125,6 +2127,101 @@ fn data_sync_command(parsed: &Parsed, args: &[String]) -> Result<String> {
     ])))
 }
 
+fn byo_import_command(parsed: &Parsed, args: &[String]) -> Result<String> {
+    let _ = parsed;
+    let script = if Path::new("tools/byo_import.py").is_file() {
+        PathBuf::from("tools/byo_import.py")
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/byo_import.py")
+    };
+    if !script.is_file() {
+        return Err(Error::Io(format!(
+            "byo-import script not found at {}",
+            script.display()
+        )));
+    }
+    let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".to_string());
+    let mut cmd = std::process::Command::new(python);
+    cmd.arg("-B").arg(&script);
+    for arg in args.iter().skip(1) {
+        cmd.arg(arg);
+    }
+    let output = cmd
+        .output()
+        .map_err(|e| Error::Io(format!("failed to launch byo-import: {e}")))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    if !output.status.success() {
+        let detail = if !stderr.trim().is_empty() {
+            stderr.trim().to_string()
+        } else {
+            stdout.trim().to_string()
+        };
+        return Err(Error::Protocol(format!(
+            "byo-import failed (exit {:?}): {detail}",
+            output.status.code()
+        )));
+    }
+    let parsed_json = json::parse(stdout.trim()).map_err(|e| {
+        Error::Protocol(format!(
+            "byo-import returned invalid JSON: {e}: {}",
+            stdout.trim()
+        ))
+    })?;
+    let entries = parsed_json
+        .as_object()
+        .ok_or_else(|| Error::Protocol("byo-import JSON output is not an object".into()))?
+        .to_vec();
+    let mut fields: Vec<(String, Json)> = vec![
+        ("command".into(), Json::String("byo-import".into())),
+        ("ok".into(), Json::Bool(true)),
+        (
+            "script".into(),
+            Json::String(script.to_string_lossy().into_owned()),
+        ),
+        ("vehicle_verified".into(), Json::Bool(false)),
+        ("result".into(), parsed_json.clone()),
+    ];
+    for (key, value) in entries {
+        if matches!(key.as_str(), "command" | "ok" | "vehicle_verified" | "error") {
+            continue;
+        }
+        if !fields.iter().any(|(existing, _)| existing == &key) {
+            fields.push((key, value));
+        }
+    }
+    Ok(json::stringify(&Json::Object(fields)))
+}
+
+fn verify_session_command(parsed: &Parsed, args: &[String]) -> Result<String> {
+    let path = args
+        .get(1)
+        .ok_or_else(|| Error::Protocol(format!("missing session .jsonl path\n{USAGE}")))?;
+    let session_path = Path::new(path);
+    if !session_path.is_file() {
+        return Err(Error::Io(format!("session log not found: {path}")));
+    }
+    let db_path = unified_db_path(parsed);
+    let report =
+        openlaunch_core::session_log::verify_session_file(session_path, db_path.as_deref())?;
+    let mut fields: Vec<(String, Json)> = vec![
+        ("command".into(), Json::String("verify-session".into())),
+        ("mode".into(), Json::String(parsed.mode.as_str().into())),
+        ("path".into(), Json::String(path.clone())),
+        ("read_only".into(), Json::Bool(true)),
+        ("vehicle_verified".into(), Json::Bool(false)),
+    ];
+    if let Json::Object(entries) = report.to_json() {
+        for (key, value) in entries {
+            if matches!(key.as_str(), "path" | "read_only" | "vehicle_verified") {
+                continue;
+            }
+            fields.push((key, value));
+        }
+    }
+    Ok(json::stringify(&Json::Object(fields)))
+}
+
 fn run_unified_cmd(args: &[String]) -> Result<String> {
     let path = args
         .get(1)
@@ -3143,6 +3240,8 @@ fn run(parsed: &Parsed) -> Result<String> {
         "search" => search_command(parsed, args),
         "data-status" => data_status_command(parsed),
         "data-sync" => data_sync_command(parsed, args),
+        "byo-import" => byo_import_command(parsed, args),
+        "verify-session" => verify_session_command(parsed, args),
         "auto" => run_auto_cmd(parsed),
         "ports" => run_ports_cmd(),
         "doctor" => run_doctor_cmd(parsed, args),
@@ -18668,6 +18767,211 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
         let out = run(&parsed).unwrap();
         assert!(out.contains("\"command\":\"obd-status\""), "{out}");
         assert!(out.contains("\"vehicle_verified\":false") || out.contains("\"mode\":\"sim\""), "{out}");
+    }
+
+    #[test]
+    fn byo_import_cli_selftest_and_temp_fixture_forwarding() {
+        // CLI forwards `--selftest` to tools/byo_import.py and parses its JSON.
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec!["byo-import".into(), "--selftest".into()];
+        let out = run(&parsed).expect("byo-import --selftest");
+        let value = json::parse(&out).expect("byo-import CLI JSON");
+        assert_eq!(value.get("command").and_then(Json::as_str), Some("byo-import"));
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        let result = value.get("result").expect("result envelope");
+        assert_eq!(result.get("selftest"), Some(&Json::Bool(true)));
+        assert_eq!(result.get("ok"), Some(&Json::Bool(true)));
+        assert_eq!(result.get("mode").and_then(Json::as_str), Some("selftest"));
+        assert!(result
+            .get("details")
+            .and_then(|d| d.get("shared_db_untouched"))
+            == Some(&Json::Bool(true)));
+
+        // CLI forwards `--db` and input path; the temp DB gets provenance rows.
+        let dir = unique_tmp_dir("byo-import-cli");
+        std::fs::create_dir_all(&dir).unwrap();
+        let fixture_dir = dir.join("fixtures");
+        std::fs::create_dir_all(&fixture_dir).unwrap();
+        std::fs::write(
+            fixture_dir.join("sample.lbl"),
+            "001,0,Engine\n001,1,Engine Speed\nA001,0,Adaptation\nA001,1,Injection Quantity\n",
+        )
+        .unwrap();
+        let db_path = dir.join("byo_cli.sqlite");
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec![
+            "byo-import".into(),
+            fixture_dir.to_string_lossy().into_owned(),
+            "--db".into(),
+            db_path.to_string_lossy().into_owned(),
+        ];
+        let out = run(&parsed).expect("byo-import temp fixture");
+        let value = json::parse(&out).expect("byo-import fixture JSON");
+        assert_eq!(value.get("command").and_then(Json::as_str), Some("byo-import"));
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        let result = value.get("result").expect("result object");
+        assert_eq!(result.get("ok"), Some(&Json::Bool(true)));
+        assert_eq!(
+            result.get("db").and_then(Json::as_str),
+            Some(db_path.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            result
+                .get("inserted_rows")
+                .and_then(|r| r.get("dids_pids"))
+                .and_then(Json::as_f64),
+            Some(1.0)
+        );
+        assert_eq!(
+            result
+                .get("inserted_rows")
+                .and_then(|r| r.get("proxi_coding"))
+                .and_then(Json::as_f64),
+            Some(1.0)
+        );
+        assert!(db_path.is_file());
+        assert_eq!(
+            result
+                .get("rows_vehicle_verified_nonzero")
+                .and_then(Json::as_f64),
+            Some(0.0)
+        );
+
+        // Missing input / missing path report clear errors.
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec!["byo-import".into()];
+        let err = run(&parsed).unwrap_err();
+        assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+        assert!(err.to_string().contains("missing input"), "{err}");
+        let missing = dir.join("does-not-exist");
+        parsed.args = vec![
+            "byo-import".into(),
+            missing.to_string_lossy().into_owned(),
+            "--db".into(),
+            db_path.to_string_lossy().into_owned(),
+        ];
+        let err = run(&parsed).unwrap_err();
+        assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+        assert!(err.to_string().contains("input path not found"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verify_session_cli_reports_evidence_and_is_read_only() {
+        let dir = unique_tmp_dir("verify-session-cli");
+        std::fs::create_dir_all(&dir).unwrap();
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../openlaunch-core/tests/fixtures/unified_mini.sqlite");
+        let db_path = dir.join("unified_mini.sqlite");
+        std::fs::copy(&fixture, &db_path).expect("copy unified_mini.sqlite fixture");
+        let session_path = dir.join("2026-12-27_VINAAA.jsonl");
+        let lines = [
+            r#"{"ts_ms":100,"ts":"1.000100","dir":"tx","id":"0x7E0","extended":false,"dlc":4,"data":"03 22 01 0C","vehicle_verified":false}"#,
+            r#"{"ts_ms":110,"ts":"1.000110","dir":"rx","id":"0x7E8","extended":false,"dlc":6,"data":"05 62 01 0C 0B B8","vehicle_verified":false}"#,
+            r#"{"ts_ms":200,"ts":"1.000200","dir":"tx","id":"0x7E0","extended":false,"dlc":4,"data":"03 19 02 FF","vehicle_verified":false}"#,
+            r#"{"ts_ms":210,"ts":"1.000210","dir":"rx","id":"0x7E8","extended":false,"dlc":8,"data":"07 59 02 FB 01 00 00 24","vehicle_verified":false}"#,
+            r#"{"ts_ms":300,"ts":"1.000300","dir":"tx","id":"0x7E0","extended":false,"dlc":4,"data":"03 22 F1 90","vehicle_verified":false}"#,
+            r#"{"ts_ms":310,"ts":"1.000310","dir":"rx","id":"0x7E8","extended":false,"dlc":4,"data":"03 7F 22 31","vehicle_verified":false}"#,
+            "{not valid json",
+        ];
+        std::fs::write(&session_path, format!("{}\n", lines.join("\n"))).unwrap();
+        let db_meta_before = std::fs::metadata(&db_path).unwrap();
+        let session_meta_before = std::fs::metadata(&session_path).unwrap();
+        let db_len_before = db_meta_before.len();
+        let db_mod_before = db_meta_before.modified().unwrap();
+        let session_len_before = session_meta_before.len();
+        let session_mod_before = session_meta_before.modified().unwrap();
+
+        let mut parsed = test_parsed(SafetyMode::RealReadOnly);
+        parsed.unified_db = Some(db_path.to_string_lossy().into_owned());
+        parsed.args = vec![
+            "verify-session".into(),
+            session_path.to_string_lossy().into_owned(),
+        ];
+        let out = run(&parsed).expect("verify-session");
+        let value = json::parse(&out).expect("verify-session JSON");
+        assert_eq!(
+            value.get("command").and_then(Json::as_str),
+            Some("verify-session")
+        );
+        assert_eq!(value.get("mode").and_then(Json::as_str), Some("real"));
+        assert_eq!(value.get("read_only"), Some(&Json::Bool(true)));
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(
+            value.get("path").and_then(Json::as_str),
+            Some(session_path.to_string_lossy().as_ref())
+        );
+        let counts = value.get("counts").expect("counts");
+        assert_eq!(counts.get("frames").and_then(Json::as_f64), Some(6.0));
+        assert_eq!(counts.get("tx").and_then(Json::as_f64), Some(3.0));
+        assert_eq!(counts.get("rx").and_then(Json::as_f64), Some(3.0));
+        assert_eq!(counts.get("did_requests").and_then(Json::as_f64), Some(2.0));
+        assert_eq!(counts.get("dtc_requests").and_then(Json::as_f64), Some(1.0));
+        assert_eq!(counts.get("positive_dids").and_then(Json::as_f64), Some(1.0));
+        assert_eq!(counts.get("positive_dtcs").and_then(Json::as_f64), Some(1.0));
+        assert_eq!(counts.get("nrc").and_then(Json::as_f64), Some(1.0));
+        assert_eq!(counts.get("malformed_lines").and_then(Json::as_f64), Some(1.0));
+        let sqlite = value.get("sqlite").expect("sqlite object");
+        assert_eq!(sqlite.get("available"), Some(&Json::Bool(true)));
+        assert_eq!(sqlite.get("read_only"), Some(&Json::Bool(true)));
+        let dids = value
+            .get("positive_dids")
+            .and_then(Json::as_array)
+            .expect("positive_dids");
+        assert_eq!(dids.len(), 1);
+        assert_eq!(dids[0].get("id").and_then(Json::as_str), Some("010C"));
+        assert_eq!(
+            dids[0].get("data_hex").and_then(Json::as_str),
+            Some("0BB8")
+        );
+        assert_eq!(dids[0].get("sqlite_known"), Some(&Json::Bool(true)));
+        assert_eq!(dids[0].get("sqlite_rows").and_then(Json::as_f64), Some(1.0));
+        assert_eq!(
+            dids[0].get("sqlite_name").and_then(Json::as_str),
+            Some("Engine speed")
+        );
+        let dtcs = value
+            .get("positive_dtcs")
+            .and_then(Json::as_array)
+            .expect("positive_dtcs");
+        assert_eq!(dtcs.len(), 1);
+        assert_eq!(dtcs[0].get("code").and_then(Json::as_str), Some("P0100"));
+        assert_eq!(
+            dtcs[0].get("full_code").and_then(Json::as_str),
+            Some("P010000")
+        );
+        assert_eq!(dtcs[0].get("status").and_then(Json::as_str), Some("0x24"));
+        assert_eq!(dtcs[0].get("sqlite_known"), Some(&Json::Bool(true)));
+        assert_eq!(dtcs[0].get("sqlite_rows").and_then(Json::as_f64), Some(1.0));
+        let nrcs = value.get("nrc").and_then(Json::as_array).expect("nrc");
+        assert_eq!(nrcs.len(), 1);
+        assert_eq!(nrcs[0].get("service").and_then(Json::as_str), Some("0x22"));
+        assert_eq!(nrcs[0].get("code").and_then(Json::as_str), Some("0x31"));
+        assert_eq!(nrcs[0].get("did").and_then(Json::as_str), Some("F190"));
+        assert_eq!(nrcs[0].get("matched_request"), Some(&Json::Bool(true)));
+        assert_eq!(nrcs[0].get("did_sqlite_known"), Some(&Json::Bool(false)));
+
+        // Read-only proof: neither DB nor session file changed size/mtime.
+        let db_meta_after = std::fs::metadata(&db_path).unwrap();
+        assert_eq!(db_meta_after.len(), db_len_before);
+        assert_eq!(db_meta_after.modified().unwrap(), db_mod_before);
+        let session_meta_after = std::fs::metadata(&session_path).unwrap();
+        assert_eq!(session_meta_after.len(), session_len_before);
+        assert_eq!(session_meta_after.modified().unwrap(), session_mod_before);
+
+        // Missing argument / missing session file errors are clear.
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec!["verify-session".into()];
+        let err = run(&parsed).unwrap_err();
+        assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+        assert!(err.to_string().contains("missing session"), "{err}");
+        parsed.args = vec![
+            "verify-session".into(),
+            dir.join("missing.jsonl").to_string_lossy().into_owned(),
+        ];
+        let err = run(&parsed).unwrap_err();
+        assert!(matches!(err, Error::Io(_)), "{err:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }
