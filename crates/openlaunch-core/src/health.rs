@@ -2123,6 +2123,749 @@ pub fn render_topology_html_report(report: &TopologyHealthReport) -> String {
     h
 }
 
+/// Change category for one DTC in a pre-scan / post-scan comparison.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReportDiffCategory {
+    /// Present in the before snapshot, absent in the after snapshot.
+    Resolved,
+    /// Present in both the before and after snapshots.
+    Persistent,
+    /// Absent in the before snapshot, present in the after snapshot.
+    New,
+}
+
+impl ReportDiffCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReportDiffCategory::Resolved => "resolved",
+            ReportDiffCategory::Persistent => "persistent",
+            ReportDiffCategory::New => "new",
+        }
+    }
+
+    pub fn label_tr(self) -> &'static str {
+        match self {
+            ReportDiffCategory::Resolved => "Çözüldü",
+            ReportDiffCategory::Persistent => "Kaldı (Devam ediyor)",
+            ReportDiffCategory::New => "Yeni",
+        }
+    }
+}
+
+/// One DTC row in a pre/post scan comparison report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportDiffDtc {
+    pub code: String,
+    pub module: String,
+    pub description_tr: String,
+    pub description_en: String,
+    pub status: Option<String>,
+    pub failure_type: Option<String>,
+    pub failure_type_name: Option<String>,
+    pub category: ReportDiffCategory,
+}
+
+/// Summary counts for a pre/post scan comparison.
+///
+/// DTCs are compared by normalized `(code, module)` pairs (code trimmed and
+/// uppercased, module name trimmed and lowercased). Duplicate entries for the
+/// same pair inside one snapshot are collapsed to the first occurrence, so the
+/// totals below count unique DTC/module pairs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReportDiffSummary {
+    pub before_total: usize,
+    pub after_total: usize,
+    pub resolved: usize,
+    pub remaining: usize,
+    pub persistent: usize,
+    pub new: usize,
+    pub before_modules: usize,
+    pub after_modules: usize,
+}
+
+/// Structured result of comparing two read-only health/scan JSON snapshots.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportDiff {
+    pub vin: String,
+    pub before_vin: String,
+    pub after_vin: String,
+    pub brand: String,
+    pub brand_raw: String,
+    pub before_generated_at_ms: Option<u64>,
+    pub after_generated_at_ms: Option<u64>,
+    pub report_generated_at_ms: u64,
+    pub before_overall: Option<String>,
+    pub after_overall: Option<String>,
+    pub summary: ReportDiffSummary,
+    /// DTCs present in before, absent in after (ordered by before snapshot).
+    pub resolved: Vec<ReportDiffDtc>,
+    /// DTCs present in after, with persistent/new categories (after order).
+    pub remaining: Vec<ReportDiffDtc>,
+}
+
+impl ReportDiff {
+    /// Unique resolved DTC codes in encounter order.
+    pub fn resolved_codes(&self) -> Vec<String> {
+        unique_diff_codes(self.resolved.iter())
+    }
+
+    /// Unique remaining DTC codes in encounter order.
+    pub fn remaining_codes(&self) -> Vec<String> {
+        unique_diff_codes(self.remaining.iter())
+    }
+
+    /// Unique persistent DTC codes in encounter order.
+    pub fn persistent_codes(&self) -> Vec<String> {
+        unique_diff_codes(
+            self.remaining
+                .iter()
+                .filter(|d| d.category == ReportDiffCategory::Persistent),
+        )
+    }
+
+    /// Unique new DTC codes in encounter order.
+    pub fn new_codes(&self) -> Vec<String> {
+        unique_diff_codes(
+            self.remaining
+                .iter()
+                .filter(|d| d.category == ReportDiffCategory::New),
+        )
+    }
+}
+
+fn unique_diff_codes<'a>(entries: impl Iterator<Item = &'a ReportDiffDtc>) -> Vec<String> {
+    let mut codes: Vec<String> = Vec::new();
+    for entry in entries {
+        if !codes.contains(&entry.code) {
+            codes.push(entry.code.clone());
+        }
+    }
+    codes
+}
+
+#[derive(Clone, Debug)]
+struct SnapshotDtc {
+    code: String,
+    module: String,
+    module_key: String,
+    description_tr: String,
+    description_en: String,
+    status: Option<String>,
+    failure_type: Option<String>,
+    failure_type_name: Option<String>,
+}
+
+impl SnapshotDtc {
+    fn into_public(self, category: ReportDiffCategory) -> ReportDiffDtc {
+        ReportDiffDtc {
+            code: self.code,
+            module: self.module,
+            description_tr: self.description_tr,
+            description_en: self.description_en,
+            status: self.status,
+            failure_type: self.failure_type,
+            failure_type_name: self.failure_type_name,
+            category,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct DiffSnapshot {
+    vin: String,
+    brand_raw: String,
+    brand_display: Option<String>,
+    generated_at_ms: Option<u64>,
+    overall: Option<String>,
+    module_count: usize,
+    dtcs: Vec<SnapshotDtc>,
+}
+
+fn json_nonempty_str(obj: &Json, keys: &[&str]) -> Option<String> {
+    for key in keys {
+        if let Some(text) = obj.get(key).and_then(Json::as_str) {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn json_scalar_string(value: &Json) -> Option<String> {
+    match value {
+        Json::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        Json::Number(n) if n.is_finite() && *n >= 0.0 && *n <= 255.0 && n.fract() == 0.0 => {
+            Some(format!("0x{:02X}", *n as u8))
+        }
+        Json::Number(n) if n.is_finite() => Some(format!("{n}")),
+        _ => None,
+    }
+}
+
+fn parse_generated_at_ms(root: &Json) -> Option<u64> {
+    match root.get("generated_at_ms")? {
+        Json::Number(n) if n.is_finite() && *n >= 0.0 && *n <= u64::MAX as f64 => Some(*n as u64),
+        Json::String(text) => text.trim().parse::<u64>().ok(),
+        _ => None,
+    }
+}
+
+fn snapshot_modules_root(root: &Json) -> &[Json] {
+    let modules = root.get("modules").and_then(Json::as_array);
+    let ecus = root.get("ecus").and_then(Json::as_array);
+    if let Some(modules) = modules {
+        let has_dtcs = modules.iter().any(|m| {
+            m.get("dtcs")
+                .and_then(Json::as_array)
+                .is_some_and(|dtcs| !dtcs.is_empty())
+        });
+        if !modules.is_empty() && (has_dtcs || ecus.is_none()) {
+            return modules;
+        }
+    }
+    if let Some(ecus) = ecus {
+        if !ecus.is_empty() {
+            return ecus;
+        }
+    }
+    modules.unwrap_or(&[])
+}
+
+fn normalize_dtc_code(raw: &str) -> String {
+    raw.trim().to_ascii_uppercase()
+}
+
+fn parse_snapshot_dtc(item: &Json, module: &str, module_key: &str) -> Option<SnapshotDtc> {
+    if let Json::String(raw_code) = item {
+        let code = normalize_dtc_code(raw_code);
+        if code.is_empty() {
+            return None;
+        }
+        let description_tr = dtc::describe_tr(&code)
+            .map(str::to_string)
+            .unwrap_or_else(|| dtc::describe_or_generic_tr(&code).to_string());
+        return Some(SnapshotDtc {
+            code: code.clone(),
+            module: module.to_string(),
+            module_key: module_key.to_string(),
+            description_tr,
+            description_en: dtc::describe_or_generic(&code).to_string(),
+            status: None,
+            failure_type: None,
+            failure_type_name: None,
+        });
+    }
+    item.as_object()?;
+    let code = normalize_dtc_code(&json_nonempty_str(item, &["code", "dtc", "code_hex"])?);
+    if code.is_empty() {
+        return None;
+    }
+    let description_tr = json_nonempty_str(
+        item,
+        &[
+            "description_tr",
+            "db_description_tr",
+            "local_description_tr",
+            "title_tr",
+        ],
+    )
+    .unwrap_or_else(|| {
+        dtc::describe_tr(&code)
+            .map(str::to_string)
+            .unwrap_or_else(|| dtc::describe_or_generic_tr(&code).to_string())
+    });
+    let description_en = json_nonempty_str(
+        item,
+        &[
+            "description_en",
+            "description",
+            "local_description",
+            "title_en",
+        ],
+    )
+    .unwrap_or_else(|| dtc::describe_or_generic(&code).to_string());
+    Some(SnapshotDtc {
+        code,
+        module: module.to_string(),
+        module_key: module_key.to_string(),
+        description_tr,
+        description_en,
+        status: item.get("status").and_then(json_scalar_string),
+        failure_type: item.get("failure_type").and_then(json_scalar_string),
+        failure_type_name: json_nonempty_str(item, &["failure_type_name"]),
+    })
+}
+
+fn parse_diff_snapshot(json_text: &str, which: &str) -> Result<DiffSnapshot, String> {
+    let root = json::parse(json_text).map_err(|e| format!("invalid {which} JSON: {e}"))?;
+    if root.as_object().is_none() {
+        return Err(format!(
+            "invalid {which} JSON: expected a top-level object"
+        ));
+    }
+    let modules = snapshot_modules_root(&root);
+    let brand_raw = json_nonempty_str(&root, &["brand", "brand_profile"]).unwrap_or_default();
+    let brand_display = json_nonempty_str(&root, &["brand_display"]);
+    let generated_at_ms = parse_generated_at_ms(&root);
+    let overall = json_nonempty_str(&root, &["overall"]).or_else(|| {
+        root.get("summary")
+            .and_then(|summary| json_nonempty_str(summary, &["overall"]))
+    });
+
+    let mut vin = json_nonempty_str(&root, &["vin"]).unwrap_or_default();
+    if vin.is_empty() {
+        if let Some(info) = root.get("obd").and_then(|obd| obd.get("info")) {
+            vin = json_nonempty_str(info, &["vin"]).unwrap_or_default();
+        }
+    }
+    if vin.is_empty() {
+        for module in modules {
+            if let Some(module_vin) = json_nonempty_str(module, &["vin"]) {
+                if !module_vin.is_empty() {
+                    vin = module_vin;
+                    break;
+                }
+            }
+        }
+    }
+
+    let mut dtcs = Vec::new();
+    let mut seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+    for module in modules {
+        let name = json_nonempty_str(module, &["name", "ecu_name"])
+            .unwrap_or_else(|| "Bilinmeyen Modül".to_string());
+        let module_key = name.trim().to_ascii_lowercase();
+        let Some(items) = module.get("dtcs").and_then(Json::as_array) else {
+            continue;
+        };
+        for item in items {
+            let Some(parsed) = parse_snapshot_dtc(item, &name, &module_key) else {
+                continue;
+            };
+            if seen.insert((parsed.code.clone(), parsed.module_key.clone())) {
+                dtcs.push(parsed);
+            }
+        }
+    }
+
+    Ok(DiffSnapshot {
+        vin,
+        brand_raw,
+        brand_display,
+        generated_at_ms,
+        overall,
+        module_count: modules.len(),
+        dtcs,
+    })
+}
+
+/// Parse two `health` / `scan --from-db` JSON snapshots (both `modules[].dtcs[]`
+/// and `ecus[].dtcs[]` shapes are accepted) and compute the pre/post DTC diff.
+///
+/// Comparison contract: DTCs are matched by `(code, module name)` where the
+/// code is trimmed/uppercased and the module name is trimmed/case-folded with
+/// ASCII lowercasing. Duplicate pairs within a snapshot keep the first entry.
+pub fn build_report_diff(before_json: &str, after_json: &str) -> Result<ReportDiff, String> {
+    let before = parse_diff_snapshot(before_json, "before")?;
+    let after = parse_diff_snapshot(after_json, "after")?;
+    Ok(build_diff_from_snapshots(before, after, now_ms()))
+}
+
+fn build_diff_from_snapshots(
+    before: DiffSnapshot,
+    after: DiffSnapshot,
+    report_generated_at_ms: u64,
+) -> ReportDiff {
+    let before_keys: std::collections::HashSet<(&str, &str)> = before
+        .dtcs
+        .iter()
+        .map(|d| (d.code.as_str(), d.module_key.as_str()))
+        .collect();
+    let after_keys: std::collections::HashSet<(&str, &str)> = after
+        .dtcs
+        .iter()
+        .map(|d| (d.code.as_str(), d.module_key.as_str()))
+        .collect();
+
+    let resolved: Vec<ReportDiffDtc> = before
+        .dtcs
+        .iter()
+        .filter(|d| !after_keys.contains(&(d.code.as_str(), d.module_key.as_str())))
+        .map(|d| d.clone().into_public(ReportDiffCategory::Resolved))
+        .collect();
+    let remaining: Vec<ReportDiffDtc> = after
+        .dtcs
+        .iter()
+        .map(|d| {
+            let category = if before_keys.contains(&(d.code.as_str(), d.module_key.as_str())) {
+                ReportDiffCategory::Persistent
+            } else {
+                ReportDiffCategory::New
+            };
+            d.clone().into_public(category)
+        })
+        .collect();
+    let persistent = remaining
+        .iter()
+        .filter(|d| d.category == ReportDiffCategory::Persistent)
+        .count();
+    let new = remaining.len() - persistent;
+
+    let before_vin = before.vin.clone();
+    let after_vin = after.vin.clone();
+    let vin = if after_vin.is_empty() {
+        before_vin.clone()
+    } else {
+        after_vin.clone()
+    };
+    let brand_raw = if !after.brand_raw.is_empty() {
+        after.brand_raw.clone()
+    } else {
+        before.brand_raw.clone()
+    };
+    let brand = after
+        .brand_display
+        .clone()
+        .or_else(|| before.brand_display.clone())
+        .unwrap_or_else(|| {
+            if !brand_raw.is_empty() {
+                brand_raw.clone()
+            } else {
+                "Bilinmiyor".to_string()
+            }
+        });
+
+    ReportDiff {
+        vin,
+        before_vin,
+        after_vin,
+        brand,
+        brand_raw,
+        before_generated_at_ms: before.generated_at_ms,
+        after_generated_at_ms: after.generated_at_ms,
+        report_generated_at_ms,
+        before_overall: before.overall.clone(),
+        after_overall: after.overall.clone(),
+        summary: ReportDiffSummary {
+            before_total: before.dtcs.len(),
+            after_total: after.dtcs.len(),
+            resolved: resolved.len(),
+            remaining: remaining.len(),
+            persistent,
+            new,
+            before_modules: before.module_count,
+            after_modules: after.module_count,
+        },
+        resolved,
+        remaining,
+    }
+}
+
+fn diff_overall_tr(raw: &str) -> &str {
+    let lower = raw.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "healthy" => "Sağlıklı",
+        "attention" => "Dikkat Gerekli",
+        "faults" => "Arıza Var",
+        _ => raw,
+    }
+}
+
+fn diff_overall_class(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "healthy" => "rating-healthy",
+        "attention" => "rating-attention",
+        "faults" => "rating-faults",
+        _ => "rating-unknown",
+    }
+}
+
+fn render_diff_overall(raw: Option<&str>) -> String {
+    match raw.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(text) => format!(
+            "<span class=\"badge {}\">{}</span> <span class=\"muted raw-rating\">({})</span>",
+            diff_overall_class(text),
+            esc_html(diff_overall_tr(text)),
+            esc_html(text)
+        ),
+        None => "<span class=\"badge rating-unknown\">Belirtilmemiş</span>".to_string(),
+    }
+}
+
+fn render_diff_dtc_row(dtc_entry: &ReportDiffDtc) -> String {
+    let (cat_class, row_class) = match dtc_entry.category {
+        ReportDiffCategory::Resolved => ("cat-resolved", "row-resolved"),
+        ReportDiffCategory::Persistent => ("cat-persistent", "row-persistent"),
+        ReportDiffCategory::New => ("cat-new", "row-new"),
+    };
+    let mut details = String::new();
+    if let Some(status) = &dtc_entry.status {
+        details.push_str(&format!(
+            "<div class=\"detail\">UDS durum: <code>{}</code></div>",
+            esc_html(status)
+        ));
+    }
+    match (&dtc_entry.failure_type, &dtc_entry.failure_type_name) {
+        (Some(ft), Some(name)) => details.push_str(&format!(
+            "<div class=\"detail\">Arıza tipi: <code>{}</code> — {}</div>",
+            esc_html(ft),
+            esc_html(name)
+        )),
+        (Some(ft), None) => details.push_str(&format!(
+            "<div class=\"detail\">Arıza tipi: <code>{}</code></div>",
+            esc_html(ft)
+        )),
+        (None, Some(name)) => details.push_str(&format!(
+            "<div class=\"detail\">Arıza tipi: {}</div>",
+            esc_html(name)
+        )),
+        (None, None) => {}
+    }
+    format!(
+        "<tr class=\"{row_class}\"><td><code>{code}</code></td><td>{module}</td><td>{tr}</td><td>{en}</td><td><span class=\"badge {cat_class}\">{label}</span>{details}</td></tr>",
+        code = esc_html(&dtc_entry.code),
+        module = esc_html(&dtc_entry.module),
+        tr = esc_html(&dtc_entry.description_tr),
+        en = esc_html(&dtc_entry.description_en),
+        label = esc_html(dtc_entry.category.label_tr()),
+        details = details
+    )
+}
+
+fn render_diff_dtc_table(entries: &[ReportDiffDtc]) -> String {
+    let mut h = String::from(
+        "<table class=\"dtc-table\"><thead><tr><th>Kod</th><th>Modül / ECU</th><th>Türkçe Açıklama</th><th>İngilizce Açıklama</th><th>Durum / Kategori</th></tr></thead><tbody>",
+    );
+    for entry in entries {
+        h.push_str(&render_diff_dtc_row(entry));
+    }
+    h.push_str("</tbody></table>");
+    h
+}
+
+/// Render a standalone, printable Turkish customer HTML report for a
+/// pre-scan / post-scan comparison. All input-derived strings are escaped and
+/// the report always shows `vehicle_verified: false` / "Doğrulanmamış".
+pub fn render_diff_html_report(diff: &ReportDiff) -> String {
+    let mut h = String::with_capacity(12000);
+    h.push_str("<!DOCTYPE html>\n<html lang=\"tr\"><head><meta charset=\"utf-8\">");
+    h.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">");
+    h.push_str("<title>Ön Tarama / Son Tarama Karşılaştırma Raporu</title><style>");
+    h.push_str(
+        "*{box-sizing:border-box}\
+         body{font-family:system-ui,-apple-system,\"Segoe UI\",Roboto,Arial,sans-serif;margin:24px;color:#1f2933;background:#f8fafc;line-height:1.45}\
+         header{border-bottom:3px solid #0f766e;padding-bottom:8px;margin-bottom:16px}\
+         h1{font-size:24px;margin:0 0 4px}\
+         h2{font-size:18px;margin:0 0 10px;color:#0f172a}\
+         .subtitle{color:#475569;margin:0}\
+         .card{background:#fff;border:1px solid #d7dde5;border-radius:8px;padding:14px 16px;margin:0 0 16px}\
+         table{border-collapse:collapse;width:100%;margin:6px 0}\
+         th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left;vertical-align:top}\
+         th{background:#eef2f7;font-weight:600}\
+         table.meta th{width:220px}\
+         .muted{color:#64748b;font-size:90%}\
+         code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:92%}\
+         .badge{display:inline-block;padding:2px 9px;border-radius:999px;font-weight:700;font-size:88%;color:#fff;white-space:nowrap}\
+         .unverified{background:#b45309}\
+         .rating-healthy,.cat-resolved{background:#15803d}\
+         .rating-attention,.cat-persistent{background:#c2410c}\
+         .rating-faults,.cat-new{background:#b91c1c}\
+         .rating-unknown{background:#64748b}\
+         .cards{display:flex;flex-wrap:wrap;gap:12px;margin:0 0 16px}\
+         .stat{flex:1 1 170px;background:#fff;border:1px solid #d7dde5;border-radius:8px;padding:12px 14px}\
+         .stat-label{color:#475569;font-size:88%;font-weight:600}\
+         .stat-value{font-size:26px;font-weight:800;margin-top:2px;color:#0f172a}\
+         .stat-resolved .stat-value{color:#15803d}\
+         .stat-remaining .stat-value{color:#c2410c}\
+         .stat-sub{color:#64748b;font-size:82%;margin-top:2px}\
+         .verification{background:#fff7ed;border:1px solid #fdba74;border-radius:8px;padding:8px 10px;margin:0 0 14px}\
+         .note{color:#7c2d12;font-size:88%;margin-left:8px}\
+         .change-summary .summary{padding:8px 10px;border-radius:6px;margin:8px 0}\
+         .summary.positive{background:#dcfce7;border-left:4px solid #15803d}\
+         .summary.attention{background:#ffedd5;border-left:4px solid #c2410c}\
+         .summary.neutral{background:#e2e8f0;border-left:4px solid #64748b}\
+         .count{color:#64748b;font-weight:500;font-size:90%}\
+         .empty{color:#64748b;font-style:italic}\
+         .detail{font-size:82%;color:#475569;margin-top:3px}\
+         .row-resolved td:first-child{border-left:4px solid #15803d}\
+         .row-persistent td:first-child{border-left:4px solid #c2410c}\
+         .row-new td:first-child{border-left:4px solid #b91c1c}\
+         .warn{color:#b91c1c;font-weight:600}\
+         footer{color:#64748b;font-size:85%;margin-top:18px}\
+         @media print{body{margin:10mm;background:#fff;font-size:11pt}\
+           .card,.stat{break-inside:avoid}tr{break-inside:avoid}\
+           thead{display:table-header-group}h2{break-after:avoid}\
+           .badge{-webkit-print-color-adjust:exact;print-color-adjust:exact}\
+           .row-resolved td:first-child,.row-persistent td:first-child,.row-new td:first-child{-webkit-print-color-adjust:exact;print-color-adjust:exact}}",
+    );
+    h.push_str("</style></head><body>");
+    h.push_str("<header><h1>Ön Tarama / Son Tarama Karşılaştırma Raporu</h1>");
+    h.push_str("<p class=\"subtitle\">Ön Tarama vs. Son Tarama · Türkçe Müşteri Raporu</p></header>");
+    h.push_str(
+        "<p class=\"verification\"><span class=\"badge unverified\">Doğrulanmamış · vehicle_verified: false</span><span class=\"note\">Bu rapordaki veriler araç üzerinde doğrulanmış olarak işaretlenmez; bilgilendirme amaçlıdır.</span></p>",
+    );
+
+    let before_date = diff
+        .before_generated_at_ms
+        .map(format_date_ms)
+        .unwrap_or_else(|| "Belirtilmemiş".to_string());
+    let after_date = diff
+        .after_generated_at_ms
+        .map(format_date_ms)
+        .unwrap_or_else(|| "Belirtilmemiş".to_string());
+    let report_date = format_date_ms(diff.report_generated_at_ms);
+    let vin_display = if diff.vin.is_empty() {
+        "Belirtilmemiş".to_string()
+    } else {
+        diff.vin.clone()
+    };
+    let brand_display = if !diff.brand_raw.is_empty() && diff.brand_raw != diff.brand {
+        format!(
+            "{} <span class=\"muted\">({})</span>",
+            esc_html(&diff.brand),
+            esc_html(&diff.brand_raw)
+        )
+    } else {
+        esc_html(&diff.brand)
+    };
+
+    h.push_str("<section class=\"card\"><h2>Araç ve Tarama Bilgileri</h2><table class=\"meta\">");
+    h.push_str(&format!(
+        "<tr><th>VIN</th><td><code>{}</code></td></tr>",
+        esc_html(&vin_display)
+    ));
+    h.push_str(&format!("<tr><th>Marka</th><td>{}</td></tr>", brand_display));
+    if !diff.before_vin.is_empty()
+        && !diff.after_vin.is_empty()
+        && diff.before_vin != diff.after_vin
+    {
+        h.push_str(&format!(
+            "<tr><th>VIN Uyarısı</th><td class=\"warn\">Ön tarama VIN: <code>{}</code> · Son tarama VIN: <code>{}</code> (VIN'ler farklı)</td></tr>",
+            esc_html(&diff.before_vin),
+            esc_html(&diff.after_vin)
+        ));
+    }
+    h.push_str(&format!(
+        "<tr><th>Ön Tarama Tarihi</th><td>{}</td></tr>",
+        esc_html(&before_date)
+    ));
+    h.push_str(&format!(
+        "<tr><th>Son Tarama Tarihi</th><td>{}</td></tr>",
+        esc_html(&after_date)
+    ));
+    h.push_str(&format!(
+        "<tr><th>Rapor Tarihi</th><td>{}</td></tr>",
+        esc_html(&report_date)
+    ));
+    h.push_str(
+        "<tr><th>Doğrulama</th><td><span class=\"badge unverified\">Doğrulanmamış · vehicle_verified: false</span></td></tr>",
+    );
+    h.push_str("</table></section>");
+
+    h.push_str("<section class=\"card\"><h2>Genel Değerlendirme</h2><table class=\"overall\">");
+    h.push_str(&format!(
+        "<tr><th>Ön Tarama</th><td>{}</td></tr>",
+        render_diff_overall(diff.before_overall.as_deref())
+    ));
+    h.push_str(&format!(
+        "<tr><th>Son Tarama</th><td>{}</td></tr>",
+        render_diff_overall(diff.after_overall.as_deref())
+    ));
+    h.push_str(&format!(
+        "<tr><th>Modül / ECU Sayısı</th><td>Ön: {} · Son: {}</td></tr>",
+        diff.summary.before_modules, diff.summary.after_modules
+    ));
+    h.push_str("</table>");
+
+    let summary = &diff.summary;
+    h.push_str("<div class=\"change-summary\">");
+    if summary.resolved > 0 {
+        h.push_str(&format!(
+            "<p class=\"summary positive\"><b>Olumlu gelişme:</b> Ön taramada kayıtlı DTC'lerden {} tanesi son taramada görünmüyor (çözülen DTC'ler).</p>",
+            summary.resolved
+        ));
+    }
+    if summary.remaining > 0 {
+        h.push_str(&format!(
+            "<p class=\"summary attention\"><b>Dikkat:</b> Son taramada {} DTC kayıtlı ({} devam eden, {} yeni). Kalan DTC'ler için servis kontrolü önerilir.</p>",
+            summary.remaining, summary.persistent, summary.new
+        ));
+    }
+    if summary.resolved == 0 && summary.remaining == 0 {
+        h.push_str(
+            "<p class=\"summary neutral\">Her iki taramada da DTC kaydı bulunmuyor.</p>",
+        );
+    } else if summary.resolved > 0 && summary.remaining == 0 {
+        h.push_str(
+            "<p class=\"summary positive\"><b>Özet:</b> Ön taramadaki tüm DTC'ler son taramada çözülmüş görünüyor.</p>",
+        );
+    }
+    h.push_str("</div></section>");
+
+    h.push_str("<section class=\"cards\">");
+    h.push_str(&format!(
+        "<div class=\"stat\"><div class=\"stat-label\">Ön Tarama Toplam DTC</div><div class=\"stat-value\">{}</div></div>",
+        summary.before_total
+    ));
+    h.push_str(&format!(
+        "<div class=\"stat\"><div class=\"stat-label\">Son Tarama Toplam DTC</div><div class=\"stat-value\">{}</div></div>",
+        summary.after_total
+    ));
+    h.push_str(&format!(
+        "<div class=\"stat stat-resolved\"><div class=\"stat-label\">Çözülen DTC'ler</div><div class=\"stat-value\">{}</div></div>",
+        summary.resolved
+    ));
+    h.push_str(&format!(
+        "<div class=\"stat stat-remaining\"><div class=\"stat-label\">Kalan DTC'ler</div><div class=\"stat-value\">{}</div><div class=\"stat-sub\">Devam eden: {} · Yeni: {}</div></div>",
+        summary.remaining, summary.persistent, summary.new
+    ));
+    h.push_str("</section>");
+
+    h.push_str(&format!(
+        "<section class=\"card\"><h2>Çözülen DTC'ler <span class=\"count\">({})</span></h2>",
+        diff.resolved.len()
+    ));
+    if diff.resolved.is_empty() {
+        h.push_str("<p class=\"empty\">Çözülen DTC bulunmuyor.</p>");
+    } else {
+        h.push_str(&render_diff_dtc_table(&diff.resolved));
+    }
+    h.push_str("</section>");
+
+    h.push_str(&format!(
+        "<section class=\"card\"><h2>Kalan DTC'ler <span class=\"count\">({})</span></h2>",
+        diff.remaining.len()
+    ));
+    if diff.remaining.is_empty() {
+        h.push_str("<p class=\"empty\">Kalan DTC bulunmuyor.</p>");
+    } else {
+        h.push_str(&render_diff_dtc_table(&diff.remaining));
+    }
+    h.push_str("</section>");
+
+    h.push_str(&format!(
+        "<footer><hr><p>Bu rapor OpenLaunch-TR tarafından oluşturuldu · Rapor Tarihi: {} · <b>Doğrulanmamış (vehicle_verified: false)</b></p><p>Bu rapordaki bilgiler tanı amaçlıdır; kesin teşhis için yetkili servise başvurun.</p></footer>",
+        esc_html(&report_date)
+    ));
+    h.push_str("</body></html>");
+    h
+}
+
+/// Parse and render a pre/post comparison report directly from two JSON texts.
+pub fn render_diff_report_html(before_json: &str, after_json: &str) -> Result<String, String> {
+    let diff = build_report_diff(before_json, after_json)?;
+    Ok(render_diff_html_report(&diff))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3228,5 +3971,287 @@ mod tests {
             dtc.get("db_description_tr").and_then(Json::as_str),
             Some("Hava kütle ölçer devresi arızası")
         );
+    }
+
+    fn report_diff_before_health() -> &'static str {
+        r#"{
+          "command":"health",
+          "brand":"renault",
+          "brand_display":"Renault / Dacia",
+          "mode":"real",
+          "generated_at_ms":1700000000000,
+          "overall":"faults",
+          "vehicle_verified":true,
+          "summary":{"modules_total":2,"modules_online":2,"uds_dtc_count":3},
+          "modules":[
+            {"name":"Motor","vin":"VF1BEFORE000000001","dtcs":[
+              {"code":"P0301","description_tr":"Silindir 1 ateşleme hatası","description":"Cylinder 1 misfire detected","status":"0x2F","failure_type":"0x2F","failure_type_name":"Signal invalid"},
+              {"code":"P0171","description_tr":"Özel Türkçe karışım açıklaması","description":"System too lean"}
+            ]},
+            {"name":"ABS","dtcs":[
+              {"code":"C0035","description":"Left front wheel speed sensor circuit"}
+            ]}
+          ]
+        }"#
+    }
+
+    fn report_diff_after_health() -> &'static str {
+        r#"{
+          "command":"health",
+          "brand":"renault",
+          "brand_display":"Renault / Dacia",
+          "mode":"real",
+          "generated_at_ms":1700003600000,
+          "overall":"attention",
+          "vehicle_verified":true,
+          "modules":[
+            {"name":"Motor","vin":"VF1BEFORE000000001","dtcs":[
+              {"code":"P0301","description":"Cylinder 1 misfire detected","status":"0x08"}
+            ]},
+            {"name":"ABS","dtcs":[
+              {"code":"C0035","description_tr":"Sol ön teker hız sensörü","description":"Left front wheel speed sensor circuit"},
+              {"code":"P0420","description_tr":"Katalizör verimi düşük","description":"Catalyst efficiency below threshold","status":"0x09"}
+            ]}
+          ]
+        }"#
+    }
+
+    #[test]
+    fn report_diff_resolves_remaining_persistent_and_new_dtcs() {
+        let diff = build_report_diff(report_diff_before_health(), report_diff_after_health()).unwrap();
+        assert_eq!(diff.vin, "VF1BEFORE000000001");
+        assert_eq!(diff.brand, "Renault / Dacia");
+        assert_eq!(diff.brand_raw, "renault");
+        assert_eq!(diff.before_generated_at_ms, Some(1_700_000_000_000));
+        assert_eq!(diff.after_generated_at_ms, Some(1_700_003_600_000));
+        assert_eq!(diff.before_overall.as_deref(), Some("faults"));
+        assert_eq!(diff.after_overall.as_deref(), Some("attention"));
+        assert_eq!(diff.summary.before_total, 3);
+        assert_eq!(diff.summary.after_total, 3);
+        assert_eq!(diff.summary.resolved, 1);
+        assert_eq!(diff.summary.remaining, 3);
+        assert_eq!(diff.summary.persistent, 2);
+        assert_eq!(diff.summary.new, 1);
+        assert_eq!(diff.summary.before_modules, 2);
+        assert_eq!(diff.summary.after_modules, 2);
+
+        assert_eq!(diff.resolved.len(), 1);
+        let resolved = &diff.resolved[0];
+        assert_eq!(resolved.code, "P0171");
+        assert_eq!(resolved.module, "Motor");
+        assert_eq!(resolved.description_tr, "Özel Türkçe karışım açıklaması");
+        assert_eq!(resolved.description_en, "System too lean");
+        assert_eq!(resolved.category, ReportDiffCategory::Resolved);
+
+        assert_eq!(diff.remaining.len(), 3);
+        let p0301 = diff.remaining.iter().find(|d| d.code == "P0301").unwrap();
+        assert_eq!(p0301.module, "Motor");
+        assert_eq!(p0301.category, ReportDiffCategory::Persistent);
+        assert_eq!(p0301.status.as_deref(), Some("0x08"));
+        let expected_tr = dtc::describe_tr("P0301")
+            .map(str::to_string)
+            .unwrap_or_else(|| dtc::describe_or_generic_tr("P0301").to_string());
+        assert_eq!(p0301.description_tr, expected_tr);
+        assert_eq!(p0301.description_en, "Cylinder 1 misfire detected");
+        let c0035 = diff.remaining.iter().find(|d| d.code == "C0035").unwrap();
+        assert_eq!(c0035.module, "ABS");
+        assert_eq!(c0035.category, ReportDiffCategory::Persistent);
+        assert_eq!(c0035.description_tr, "Sol ön teker hız sensörü");
+        let p0420 = diff.remaining.iter().find(|d| d.code == "P0420").unwrap();
+        assert_eq!(p0420.module, "ABS");
+        assert_eq!(p0420.category, ReportDiffCategory::New);
+        assert_eq!(p0420.description_tr, "Katalizör verimi düşük");
+
+        assert_eq!(diff.resolved_codes(), vec!["P0171"]);
+        assert_eq!(
+            diff.remaining_codes(),
+            vec!["P0301", "C0035", "P0420"]
+        );
+        assert_eq!(diff.persistent_codes(), vec!["P0301", "C0035"]);
+        assert_eq!(diff.new_codes(), vec!["P0420"]);
+    }
+
+    #[test]
+    fn report_diff_supports_scan_ecus_shape_vin_and_brand_fallbacks() {
+        let before = r#"{
+          "command":"scan",
+          "brand":"alfa",
+          "brand_display":"Alfa Romeo",
+          "brand_profile":"fiat",
+          "generated_at_ms":1700000000000,
+          "overall":"faults",
+          "obd":{"info":{"vin":"ZARALFA0000000001"}},
+          "ecus":[
+            {"ecu_name":"ABS","vin":"ZARECU00000000002","dtcs":[{"code":"C1234","description_tr":"ABS sensör arızası"}]},
+            {"name":"Motor","dtcs":[{"code":"P0100","description":"MAF circuit"}]}
+          ]
+        }"#;
+        let after = r#"{
+          "command":"scan",
+          "brand":"alfa",
+          "generated_at_ms":1700003600000,
+          "overall":"healthy",
+          "ecus":[
+            {"name":"ABS","dtcs":[]},
+            {"name":"Motor","dtcs":[]}
+          ]
+        }"#;
+        let diff = build_report_diff(before, after).unwrap();
+        assert_eq!(diff.before_vin, "ZARALFA0000000001");
+        assert_eq!(diff.after_vin, "");
+        assert_eq!(diff.vin, "ZARALFA0000000001");
+        assert_eq!(diff.brand, "Alfa Romeo");
+        assert_eq!(diff.brand_raw, "alfa");
+        assert_eq!(diff.summary.before_total, 2);
+        assert_eq!(diff.summary.after_total, 0);
+        assert_eq!(diff.summary.resolved, 2);
+        assert_eq!(diff.summary.remaining, 0);
+        assert_eq!(diff.before_overall.as_deref(), Some("faults"));
+        assert_eq!(diff.after_overall.as_deref(), Some("healthy"));
+        assert_eq!(diff.resolved[0].module, "ABS");
+        assert_eq!(diff.resolved[0].description_tr, "ABS sensör arızası");
+        assert_eq!(diff.resolved[1].module, "Motor");
+        assert_eq!(diff.resolved[1].description_en, "MAF circuit");
+
+        // Top-level VIN wins over module VIN; module VIN is used when no
+        // top-level or obd.info VIN exists; brand_display wins over raw.
+        let with_top = r#"{"vin":"TOPLEVELVIN0000001","brand":"fiat","brand_display":"Fiat","ecus":[{"name":"ECU","vin":"ECUVIN000000000002","dtcs":[]}]}"#;
+        let diff = build_report_diff(with_top, with_top).unwrap();
+        assert_eq!(diff.vin, "TOPLEVELVIN0000001");
+        assert_eq!(diff.brand, "Fiat");
+        let with_module = r#"{"brand_profile":"fiat","ecus":[{"name":"ECU","vin":"ECUVIN000000000002","dtcs":[]}]}"#;
+        let diff = build_report_diff(with_module, with_module).unwrap();
+        assert_eq!(diff.vin, "ECUVIN000000000002");
+        assert_eq!(diff.brand, "fiat");
+        assert_eq!(diff.brand_raw, "fiat");
+    }
+
+    #[test]
+    fn report_diff_deduplicates_by_code_and_module() {
+        let before = r#"{"brand":"x","modules":[
+          {"name":"Motor","dtcs":[{"code":"p0301","description_tr":"ön açıklama"}]},
+          {"name":"Yedek Motor","dtcs":[{"code":"P0301"}]}
+        ]}"#;
+        let after = r#"{"brand":"x","modules":[
+          {"name":"motor","dtcs":[
+            {"code":"p0301","description_tr":"ilk açıklama"},
+            {"code":"P0301","description_tr":"ikinci açıklama"},
+            {"code":"P0301"}
+          ]}
+        ]}"#;
+        let diff = build_report_diff(before, after).unwrap();
+        // "Motor" and "motor" match case-insensitively; same-module duplicates
+        // collapse to the first occurrence, while another module stays distinct.
+        assert_eq!(diff.summary.before_total, 2);
+        assert_eq!(diff.summary.after_total, 1);
+        assert_eq!(diff.summary.resolved, 1);
+        assert_eq!(diff.summary.remaining, 1);
+        assert_eq!(diff.summary.persistent, 1);
+        assert_eq!(diff.summary.new, 0);
+        assert_eq!(diff.resolved[0].module, "Yedek Motor");
+        assert_eq!(diff.remaining[0].module, "motor");
+        assert_eq!(diff.remaining[0].code, "P0301");
+        assert_eq!(diff.remaining[0].description_tr, "ilk açıklama");
+    }
+
+    #[test]
+    fn report_diff_tolerates_missing_and_malformed_fields_and_reports_errors() {
+        let valid = r#"{"brand":"x","modules":[]}"#;
+        for (before, after, needle) in [
+            ("{broken", valid, "before"),
+            (valid, "{broken", "after"),
+            ("[]", valid, "before"),
+            (valid, "\"text\"", "after"),
+            ("", valid, "before"),
+        ] {
+            let err = build_report_diff(before, after).expect_err("invalid input must error");
+            assert!(err.contains("JSON"), "{err}");
+            assert!(err.contains(needle), "{err}");
+        }
+        let empty = build_report_diff("{}", "{}").unwrap();
+        assert_eq!(empty.vin, "");
+        assert_eq!(empty.brand, "Bilinmiyor");
+        assert_eq!(empty.summary.before_total, 0);
+        assert_eq!(empty.summary.after_total, 0);
+        assert_eq!(empty.resolved.len(), 0);
+        assert_eq!(empty.remaining.len(), 0);
+
+        let messy = r#"{"modules":[{"name":"A","dtcs":[42,{"code":""},{"code":"P0100"},null]}],"ecus":[]}"#;
+        let diff = build_report_diff(messy, "{}").unwrap();
+        assert_eq!(diff.summary.before_total, 1);
+        assert_eq!(diff.resolved[0].code, "P0100");
+        assert_eq!(diff.resolved[0].module, "A");
+
+        // Scan-style ecus entries without a `name` field fall back to ecu_name.
+        let unnamed = r#"{"ecus":[{"dtcs":[{"code":"P0200"}]}]}"#;
+        let diff = build_report_diff(unnamed, unnamed).unwrap();
+        assert_eq!(diff.remaining[0].module, "Bilinmeyen Modül");
+        assert_eq!(diff.remaining[0].category, ReportDiffCategory::Persistent);
+    }
+
+    #[test]
+    fn report_diff_html_is_turkish_printable_and_escaped() {
+        let before = r#"{
+          "brand":"<script>alert('brand')</script>",
+          "brand_display":"Kötü & <b>\"Marka\"</b>",
+          "vin":"VIN<script>alert(1)</script>&\"'",
+          "generated_at_ms": 0,
+          "overall":"faults\" onmouseover=\"x",
+          "vehicle_verified": true,
+          "modules":[{"name":"Motor<img src=x onerror=1>","dtcs":[
+            {"code":"P0171","description_tr":"<script>alert('tr')</script> & \"tırnak\"","description":"<i>Lean</i> & \"quote\"","status":"0x2F","failure_type":"0x2F","failure_type_name":"<b>ft</b>"}
+          ]}]
+        }"#;
+        let after = r#"{
+          "brand":"x",
+          "vin":"VIN2",
+          "generated_at_ms": 86400000,
+          "overall":"healthy",
+          "modules":[]
+        }"#;
+        let mut diff = build_report_diff(before, after).unwrap();
+        diff.report_generated_at_ms = 172_800_000;
+        let html = render_diff_html_report(&diff);
+        assert!(html.starts_with("<!DOCTYPE html>"));
+        assert!(html.contains("lang=\"tr\""));
+        assert!(html.contains("Ön Tarama / Son Tarama Karşılaştırma Raporu"));
+        assert!(html.contains("Ön Tarama vs. Son Tarama"));
+        assert!(html.contains("Doğrulanmamış"));
+        assert!(html.contains("vehicle_verified: false"));
+        assert!(!html.contains("vehicle_verified: true"));
+        assert!(html.contains("@media print"));
+        assert!(html.contains("Çözülen DTC'ler"));
+        assert!(html.contains("Kalan DTC'ler"));
+        assert!(html.contains("Olumlu gelişme"));
+        assert!(html.contains("1970-01-01 00:00:00 UTC"));
+        assert!(html.contains("1970-01-02 00:00:00 UTC"));
+        assert!(html.contains("1970-01-03 00:00:00 UTC"));
+        assert!(!html.contains("<script>"), "{html}");
+        assert!(!html.contains("<img"), "{html}");
+        assert!(!html.contains("<i>Lean</i>"), "{html}");
+        assert!(!html.contains("<b>ft</b>"), "{html}");
+        assert!(!html.contains("onmouseover=\"x\""), "{html}");
+        assert!(html.contains("&lt;script&gt;alert(&#39;tr&#39;)&lt;/script&gt;"));
+        assert!(html.contains("&lt;b&gt;ft&lt;/b&gt;"));
+        assert!(html.contains("&lt;img src=x onerror=1&gt;"));
+        assert!(html.contains("Kötü &amp; &lt;b&gt;&quot;Marka&quot;&lt;/b&gt;"));
+        assert!(html.contains("VIN&lt;script&gt;alert(1)&lt;/script&gt;&amp;&quot;&#39;"));
+        assert!(html.contains("&lt;i&gt;Lean&lt;/i&gt; &amp; &quot;quote&quot;"));
+        assert!(html.contains("Güç aktarma organı") || html.contains("P0171"));
+
+        let html = render_diff_report_html(report_diff_before_health(), report_diff_after_health())
+            .unwrap();
+        assert!(html.contains("Renault / Dacia"));
+        assert!(html.contains("VF1BEFORE000000001"));
+        assert!(html.contains("Karışım") || html.contains("Özel Türkçe karışım açıklaması"));
+        assert!(html.contains("Katalizör verimi düşük"));
+        assert!(html.contains("Çözülen DTC'ler"));
+        assert!(html.contains("Kalan DTC'ler"));
+        assert!(html.contains("Devam eden: 2 · Yeni: 1"));
+        assert!(html.contains("Arıza Var"));
+        assert!(html.contains("Dikkat Gerekli"));
+        assert!(html.contains("Olumlu gelişme"));
+        assert!(html.contains("Dikkat:"));
+        assert!(render_diff_report_html("{bad", report_diff_after_health()).is_err());
     }
 }
