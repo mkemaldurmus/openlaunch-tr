@@ -15,7 +15,10 @@ use openlaunch_core::dtc::{
 };
 use openlaunch_core::elm327::{CanBus, Elm327Stream, Elm327Transport};
 use openlaunch_core::functions::{self as functions, FunctionAction};
-use openlaunch_core::health::{build_health_report_full_with_dtc_sources, render_html_report};
+use openlaunch_core::health::{
+    build_health_report_full_with_dtc_sources, build_topology_health_report, dtc_record_json,
+    render_html_report, render_topology_html_report,
+};
 use openlaunch_core::imported_ids::{self, IdOverrides, ResolvedIds};
 use openlaunch_core::json::{self, Json};
 use openlaunch_core::macro_runner::{run_macro, Macro, MacroRun};
@@ -30,7 +33,7 @@ use openlaunch_core::session_log::{
 };
 use openlaunch_core::signals::{self as signals, BitSignalDef, SignalDef};
 use std::path::{Path, PathBuf};
-use openlaunch_core::unified_db::{DataFreshness, SearchHit, UnifiedDb};
+use openlaunch_core::unified_db::{DataFreshness, EcuTopologyRow, LiveDidRow, SearchHit, UnifiedDb};
 use openlaunch_core::sim::{
     routine_name, routine_status_name, sim_key_for_seed, MockTransport, SESSION_EXTENDED,
 };
@@ -120,6 +123,7 @@ commands:\n\
   function-file <ecu.json|xml> <brand> <ecu_index> <request> [start|stop|results|template]  run imported routine guided\n\
   obdb <file.json>                                   parse an OBDb signalset (commands/signals summary)\n\
   live-obdb <file.json> <brand> <ecu_index> [signal_csv] [samples]  live-read OBDb signals via batch 0x22\n\
+  live-db <brand> <query_or_did> [samples]           read-only DB-driven DID/PID read (0x22 UDS / 0x21 KWP) + formula decode\n\
   ddt4all-list <projects.json> [filter]\n\
   ddt4all-ecus <projects.json> <project_code|name>\n\
 flags:\n\
@@ -134,6 +138,8 @@ flags:\n\
   --baud <n>             default serial baud rate (115200)\n\
   --request-id <hex>     override CAN request id for imported definitions/live (<= 0x1FFFFFFF)\n\
   --response-id <hex>    override CAN response id (pair with --request-id; a different request id never reuses the definition response id; without --response-id the standard +8 heuristic applies, so pass both for nonstandard pairs)\n\
+  --ecu-tx <hex>         override request CAN id for live-db (<= 0x1FFFFFFF; default from ECU topology)\n\
+  --ecu-rx <hex>         override response CAN id for live-db (requires --ecu-tx)\n\
   --ecu <name>           select brand-pack ECU by name for imported/live/health reads\n\
   --ecu-index <n>        select brand-pack ECU by decimal index (wins over --ecu and positional)\n\
   --bus hs|ms|auto       select HS-CAN (default), Ford MS-CAN, or auto dual-bus health scan (ELM only)\n\
@@ -197,6 +203,7 @@ flags:\n\
   mqb-extra <dir> summary | mdf [filter] [limit] | j533 [code]  VAG MQB MDF_VW XML + J533 DTC catalog + KW1281 reference inventory\n\
   unified <sqlite_path> stats | search <q> [limit] | dtc <code> [brand] | vehicle <brand> | proxi [byte] | routines [brand] | seedkey <ecu> | wmi <vin>  read-only unified SQLite/FTS5 queries\n\
   search <query> [--brand <brand>] [--kind <dtc|did|ecu|coding|can|manual>] [--limit N]  WP18-B single-source unified search (all local corpora)\n\
+  topology <brand>                                   read-only DB ECU topology (tx/rx/addressing, vehicle_verified:false)\n\
   data-status                                        WP18-B dataset_ledger reconciliation + 2 ms stale-data freshness check\n\
   data-sync [--strict]                               run python3 tools/sync_data.py to rebuild unified SQLite + dataset_ledger\n\
   byo-import <file|dir> [--db <path>] [--selftest]   index local user-supplied .odx/.pdx/.cbf/.ddb/.lbl into unified SQLite (vehicle_verified:false)\n\
@@ -257,11 +264,14 @@ struct Parsed {
     report_dir: String,
     request_id: Option<u32>,
     response_id: Option<u32>,
+    ecu_tx: Option<u32>,
+    ecu_rx: Option<u32>,
     ecu_name: Option<String>,
     ecu_index_flag: Option<usize>,
     kline: Option<String>,
     keepalive: bool,
     tp20: bool,
+    from_db: bool,
     args: Vec<String>,
 }
 
@@ -348,11 +358,14 @@ where
     let mut no_session_log = false;
     let mut request_id: Option<u32> = None;
     let mut response_id: Option<u32> = None;
+    let mut ecu_tx: Option<u32> = None;
+    let mut ecu_rx: Option<u32> = None;
     let mut ecu_name: Option<String> = None;
     let mut ecu_index_flag: Option<usize> = None;
     let mut kline: Option<String> = None;
     let mut keepalive = false;
     let mut tp20 = false;
+    let mut from_db = false;
     let mut args = Vec::new();
     let mut it = raw_args.into_iter().peekable();
     while let Some(a) = it.next() {
@@ -372,6 +385,18 @@ where
                     .next()
                     .ok_or_else(|| Error::Protocol("missing value for --response-id".into()))?;
                 response_id = Some(parse_hex_can_id("--response-id", &v)?);
+            }
+            "--ecu-tx" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --ecu-tx".into()))?;
+                ecu_tx = Some(parse_hex_can_id("--ecu-tx", &v)?);
+            }
+            "--ecu-rx" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --ecu-rx".into()))?;
+                ecu_rx = Some(parse_hex_can_id("--ecu-rx", &v)?);
             }
             "--ecu" => {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --ecu".into()))?;
@@ -430,6 +455,7 @@ where
                 slcan_bitrate = parse_slcan_bitrate(&v)?;
             }
             "--tp20" => tp20 = true,
+            "--from-db" => from_db = true,
             "--keepalive" => keepalive = true,
             "--fd" => fd = true,
             "--iso9141" => iso9141 = true,
@@ -613,7 +639,7 @@ where
     } else {
         SafetyMode::Simulation
     };
-    Ok(Parsed { mode, elm, can, slcan, slcan_bitrate, doip, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, backup_dir, unified_db, session_dir, no_session_log, web_token: None, report_dir: "reports".to_string(), request_id, response_id, ecu_name, ecu_index_flag, kline, keepalive, tp20, args })
+    Ok(Parsed { mode, elm, can, slcan, slcan_bitrate, doip, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, backup_dir, unified_db, session_dir, no_session_log, web_token: None, report_dir: "reports".to_string(), request_id, response_id, ecu_tx, ecu_rx, ecu_name, ecu_index_flag, kline, keepalive, tp20, from_db, args })
 }
 
 /// Brand simulator bridged onto foreign CAN request/response ids.
@@ -688,6 +714,85 @@ impl Transport for MappedSimTransport {
             }
             frame
         }))
+    }
+}
+
+/// Simulation responder over unified-DB ECU topology rows: each `(tx, rx)`
+/// row gets its own fresh brand simulator, requests on `tx` are remapped to
+/// the pack's primary request id and responses are rewritten to `rx`
+/// (including 29-bit extended ids such as Fiat/Alfa `18DA10F1 -> 18DAF110`).
+struct TopologySimTransport {
+    inner_req: u32,
+    inner_resp: u32,
+    pairs: Vec<(u32, u32, MockTransport)>,
+    last: Option<usize>,
+}
+
+impl TopologySimTransport {
+    fn new(profile: &'static BrandProfile, rows: &[EcuTopologyRow]) -> Self {
+        let inner_req = profile.ecus[0].request_id;
+        let inner_resp = profile.ecus[0].response_id;
+        let pairs = rows
+            .iter()
+            .map(|row| (row.tx_id, row.rx_id, MockTransport::new(profile)))
+            .collect();
+        TopologySimTransport {
+            inner_req,
+            inner_resp,
+            pairs,
+            last: None,
+        }
+    }
+}
+
+impl Transport for TopologySimTransport {
+    fn send(&mut self, frame: &Frame) -> Result<()> {
+        if let Some(idx) = self
+            .pairs
+            .iter()
+            .position(|(tx, _, _)| *tx == frame.id)
+        {
+            let mapped = Frame::standard(self.inner_req, frame.data.clone());
+            self.pairs[idx].2.send(&mapped)?;
+            self.last = Some(idx);
+        }
+        Ok(())
+    }
+
+    fn recv(&mut self) -> Result<Option<Frame>> {
+        let _ = self.inner_resp;
+        let Some(idx) = self.last else {
+            return Ok(None);
+        };
+        let (_, rx, inner) = &mut self.pairs[idx];
+        Ok(inner.recv()?.map(|mut frame| {
+            frame.id = *rx;
+            frame.extended = *rx > 0x7FF;
+            frame
+        }))
+    }
+}
+
+/// Transport used by `--from-db` scan/health: either the single real
+/// explicit transport or the per-row topology simulator.
+enum TopologyTransport {
+    Real(CliTransport),
+    Sim(TopologySimTransport),
+}
+
+impl Transport for TopologyTransport {
+    fn send(&mut self, frame: &Frame) -> Result<()> {
+        match self {
+            TopologyTransport::Real(t) => t.send(frame),
+            TopologyTransport::Sim(t) => t.send(frame),
+        }
+    }
+
+    fn recv(&mut self) -> Result<Option<Frame>> {
+        match self {
+            TopologyTransport::Real(t) => t.recv(),
+            TopologyTransport::Sim(t) => t.recv(),
+        }
     }
 }
 
@@ -1262,6 +1367,242 @@ fn open_transport(parsed: &Parsed, brand: &'static BrandProfile) -> Result<CliTr
 fn brand(id: Option<&String>) -> Result<&'static BrandProfile> {
     let id = id.ok_or_else(|| Error::Protocol("missing brand\n".to_string() + USAGE))?;
     by_id(id).ok_or_else(|| Error::Protocol(format!("unknown brand '{id}' (try: brands)")))
+}
+
+/// Resolve a brand/alias/group accepted by `--from-db` scan/health to a
+/// static brand pack (used as simulator/template profile). DB queries keep
+/// the raw lowercase brand query.
+fn brand_for_from_db(raw: &str) -> Result<&'static BrandProfile> {
+    let trimmed = raw.trim();
+    if let Some(profile) = by_id(trimmed) {
+        return Ok(profile);
+    }
+    let alias = trimmed.to_ascii_lowercase();
+    let id = match alias.as_str() {
+        "vw" | "volkswagen" | "audi" | "skoda" | "seat" | "cupra" | "porsche" => "vag",
+        "alfa" | "alfa-romeo" | "alfaromeo" | "lancia" | "jeep" | "stellantis" => "fiat",
+        "dacia" => "renault",
+        "psa" | "peugeot" | "citroen" | "ds" | "gm" | "vauxhall" => "opel",
+        "mb" | "mercedes-benz" | "merc" => "mercedes",
+        "bimmer" | "mini" => "bmw",
+        _ => {
+            return Err(Error::Protocol(format!(
+                "unknown brand '{raw}' (try: brands)"
+            )))
+        }
+    };
+    by_id(id).ok_or_else(|| Error::Protocol(format!("unknown brand '{raw}' (try: brands)")))
+}
+
+/// Open the unified SQLite DB for `--from-db` scan/health. Missing files
+/// return a clear "unified SQLite database not found" error.
+fn open_from_db_db(parsed: &Parsed) -> Result<UnifiedDb> {
+    let Some(path) = unified_db_path(parsed) else {
+        return Err(Error::Protocol(
+            "unified SQLite database not found (pass --unified-db <path>)".into(),
+        ));
+    };
+    if !path.is_file() {
+        return Err(Error::Io(format!(
+            "unified SQLite database not found ({})",
+            path.display()
+        )));
+    }
+    UnifiedDb::open_read_only(&path)
+}
+
+/// Read the topology rows for one raw brand query, rejecting empty results.
+fn topology_rows_for_db(
+    db: &UnifiedDb,
+    raw_brand: &str,
+) -> Result<Vec<EcuTopologyRow>> {
+    let rows = db.ecu_topology_for_brand(raw_brand)?;
+    if rows.is_empty() {
+        return Err(Error::Protocol(format!(
+            "no ECU topology for brand '{raw_brand}' in unified DB"
+        )));
+    }
+    Ok(rows)
+}
+
+fn open_topology_transport(
+    parsed: &Parsed,
+    profile: &'static BrandProfile,
+    rows: &[EcuTopologyRow],
+) -> Result<TopologyTransport> {
+    if has_explicit_transport(parsed) {
+        Ok(TopologyTransport::Real(open_transport(parsed, profile)?))
+    } else {
+        Ok(TopologyTransport::Sim(TopologySimTransport::new(
+            profile, rows,
+        )))
+    }
+}
+
+fn json_upsert(fields: &mut Vec<(String, Json)>, key: &str, value: Json) {
+    if let Some(slot) = fields.iter_mut().find(|(k, _)| k == key) {
+        slot.1 = value;
+    } else {
+        fields.push((key.to_string(), value));
+    }
+}
+
+fn opt_json_string(value: Option<&str>) -> Json {
+    match value {
+        Some(text) => Json::String(text.to_string()),
+        None => Json::Null,
+    }
+}
+
+fn missing_brand_arg() -> Error {
+    Error::Protocol("missing brand\n".to_string() + USAGE)
+}
+
+fn scan_from_db(parsed: &Parsed, args: &[String]) -> Result<String> {
+    let raw = args.get(1).ok_or_else(missing_brand_arg)?;
+    let profile = brand_for_from_db(raw)?;
+    let raw_brand = raw.trim().to_ascii_lowercase();
+    let db = open_from_db_db(parsed)?;
+    let rows = topology_rows_for_db(&db, &raw_brand)?;
+    let mut transport = open_topology_transport(parsed, profile, &rows)?;
+    let report = build_topology_health_report(
+        &mut transport,
+        profile.id,
+        profile.display,
+        parsed.mode,
+        &rows,
+        Some(&db),
+        &raw_brand,
+    );
+    let responded = report.modules.iter().filter(|m| m.online).count();
+    let ecus: Vec<Json> = rows
+        .iter()
+        .zip(report.modules.iter())
+        .map(|(row, module)| {
+            let tx_hex = row.tx_hex();
+            let rx_hex = row.rx_hex();
+            Json::Object(vec![
+                ("name".into(), Json::String(row.ecu_name.clone())),
+                ("ecu_name".into(), Json::String(row.ecu_name.clone())),
+                ("request_id".into(), Json::String(tx_hex.clone())),
+                ("response_id".into(), Json::String(rx_hex.clone())),
+                (
+                    "tx_id".into(),
+                    Json::Number(f64::from(row.tx_id)),
+                ),
+                (
+                    "rx_id".into(),
+                    Json::Number(f64::from(row.rx_id)),
+                ),
+                ("tx_id_hex".into(), Json::String(tx_hex)),
+                ("rx_id_hex".into(), Json::String(rx_hex)),
+                ("protocol".into(), Json::String(row.protocol.clone())),
+                ("addressing".into(), Json::String(row.addressing.clone())),
+                ("bus".into(), Json::String(row.bus.clone())),
+                ("scope".into(), Json::String(row.scope.clone())),
+                ("online".into(), Json::Bool(module.online)),
+                (
+                    "vin".into(),
+                    opt_json_string(module.vin.as_deref()),
+                ),
+                (
+                    "dtcs".into(),
+                    Json::Array(
+                        module
+                            .dtcs
+                            .iter()
+                            .map(dtc_record_json)
+                            .collect(),
+                    ),
+                ),
+                (
+                    "error".into(),
+                    opt_json_string(module.error.as_deref()),
+                ),
+                ("source".into(), Json::String(row.source.clone())),
+                ("confidence".into(), Json::String(row.confidence.clone())),
+                ("license".into(), Json::String(row.license.clone())),
+                ("vehicle_verified".into(), Json::Bool(false)),
+            ])
+        })
+        .collect();
+    let stale_warning = stale_warning_for_db(&db, parsed);
+    let json = Json::Object(vec![
+        ("command".into(), Json::String("scan".into())),
+        ("brand".into(), Json::String(raw_brand.clone())),
+        ("brand_profile".into(), Json::String(profile.id.into())),
+        ("mode".into(), Json::String(parsed.mode.as_str().into())),
+        (
+            "topology_source".into(),
+            Json::String("unified_db".into()),
+        ),
+        ("vehicle_verified".into(), Json::Bool(false)),
+        (
+            "topology_count".into(),
+            Json::Number(rows.len() as f64),
+        ),
+        ("responded".into(), Json::Number(responded as f64)),
+        ("ecus".into(), Json::Array(ecus.clone())),
+        ("modules".into(), Json::Array(ecus)),
+        (
+            "stale_data_warning".into(),
+            stale_warning
+                .map(Json::String)
+                .unwrap_or(Json::Null),
+        ),
+    ]);
+    Ok(json::stringify(&json))
+}
+
+fn health_from_db(parsed: &Parsed, args: &[String]) -> Result<String> {
+    let raw = args.get(1).ok_or_else(missing_brand_arg)?;
+    let profile = brand_for_from_db(raw)?;
+    let raw_brand = raw.trim().to_ascii_lowercase();
+    let db = open_from_db_db(parsed)?;
+    let rows = topology_rows_for_db(&db, &raw_brand)?;
+    let mut transport = open_topology_transport(parsed, profile, &rows)?;
+    let report = build_topology_health_report(
+        &mut transport,
+        profile.id,
+        profile.display,
+        parsed.mode,
+        &rows,
+        Some(&db),
+        &raw_brand,
+    );
+    let stale_warning = stale_warning_for_db(&db, parsed);
+    let mut fields = match report.to_json() {
+        Json::Object(fields) => fields,
+        _ => Vec::new(),
+    };
+    json_upsert(
+        &mut fields,
+        "brand",
+        Json::String(raw_brand.clone()),
+    );
+    json_upsert(
+        &mut fields,
+        "brand_profile",
+        Json::String(profile.id.into()),
+    );
+    if let Ok(summary) = db.vehicle_summary(&raw_brand) {
+        json_upsert(&mut fields, "unified", summary.to_json());
+    }
+    json_upsert(
+        &mut fields,
+        "stale_data_warning",
+        stale_warning.map(Json::String).unwrap_or(Json::Null),
+    );
+    let text = json::stringify(&Json::Object(fields));
+    if let Some(html_path) = &parsed.html {
+        std::fs::write(html_path, render_topology_html_report(&report))
+            .map_err(|e| Error::Io(format!("write {html_path}: {e}")))?;
+    }
+    if let Some(path) = args.get(2) {
+        std::fs::write(path, format!("{text}\n"))
+            .map_err(|e| Error::Io(format!("write {path}: {e}")))?;
+    }
+    Ok(text)
 }
 
 fn ecu_at(brand: &'static BrandProfile, args: &[String]) -> Result<&'static EcuProfile> {
@@ -2129,6 +2470,50 @@ fn data_status_command(parsed: &Parsed) -> Result<String> {
     ])))
 }
 
+fn topology_command(parsed: &Parsed, args: &[String]) -> Result<String> {
+    let raw_brand = args
+        .get(1)
+        .ok_or_else(|| Error::Protocol(format!("missing brand\n{USAGE}")))?;
+    let path = unified_db_path(parsed).ok_or_else(|| {
+        Error::Protocol(
+            "unified SQLite database not found (set --unified-db or place data/openlaunch_unified.sqlite)".into(),
+        )
+    })?;
+    if !path.is_file() {
+        return Err(Error::Protocol(
+            "unified SQLite database not found (set --unified-db or place data/openlaunch_unified.sqlite)".into(),
+        ));
+    }
+    let db = UnifiedDb::open_read_only(&path).map_err(|e| {
+        Error::Protocol(format!(
+            "cannot open unified SQLite database {}: {e}",
+            path.display()
+        ))
+    })?;
+    let rows = db.ecu_topology_for_brand(raw_brand)?;
+    let ecus: Vec<Json> = rows.iter().map(|row| row.to_json()).collect();
+    let warning = stale_warning_for_db(&db, parsed);
+    Ok(json::stringify(&Json::Object(vec![
+        ("command".into(), Json::String("topology".into())),
+        (
+            "brand".into(),
+            Json::String(raw_brand.trim().to_ascii_lowercase()),
+        ),
+        (
+            "topology_source".into(),
+            Json::String("unified_db".into()),
+        ),
+        ("vehicle_verified".into(), Json::Bool(false)),
+        ("count".into(), Json::Number(rows.len() as f64)),
+        ("ecus".into(), Json::Array(ecus.clone())),
+        ("rows".into(), Json::Array(ecus)),
+        (
+            "stale_data_warning".into(),
+            warning.map(Json::String).unwrap_or(Json::Null),
+        ),
+    ])))
+}
+
 fn data_sync_command(parsed: &Parsed, args: &[String]) -> Result<String> {
     let strict = args.iter().skip(1).any(|a| a == "--strict");
     let script = if Path::new("tools/sync_data.py").is_file() {
@@ -2401,6 +2786,1064 @@ fn run_unified_cmd(args: &[String]) -> Result<String> {
             "unknown unified action '{other}' (stats|search|dtc|vehicle|proxi|routines|seedkey|wmi)"
         ))),
     }
+}
+
+/// Brand-pack profile used as the live-db transport/fallback context.
+fn live_db_profile(raw_brand: &str) -> &'static BrandProfile {
+    let key = raw_brand.trim().to_lowercase();
+    if let Some(profile) = by_id(&key) {
+        return profile;
+    }
+    let compact: String = key
+        .chars()
+        .filter(|ch| !matches!(ch, '-' | '_' | ' '))
+        .collect();
+    let alias = match compact.as_str() {
+        "vw" | "vws" | "vag" | "volkswagen" => "vag",
+        "alfa" | "alfaromeo" | "fiat" | "stellantis" | "lancia" => "fiat",
+        "dacia" | "renault" => "renault",
+        "psa" | "peugeot" | "citroen" | "ds" | "opel" | "vauxhall" | "gm" => "opel",
+        "mb" | "merc" | "mercedes" | "mercedesbenz" => "mercedes",
+        "bimmer" | "bmw" | "mini" => "bmw",
+        "toyota" | "lexus" => "toyota",
+        "hyundai" | "kia" | "genesis" => "hyundai",
+        "ford" | "mazda" => "ford",
+        _ => "",
+    };
+    if !alias.is_empty() {
+        if let Some(profile) = by_id(alias) {
+            return profile;
+        }
+    }
+    &BRANDS[0]
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LiveDbRequest {
+    protocol: &'static str,
+    service: u8,
+    identifier: u16,
+    payload: Vec<u8>,
+}
+
+impl LiveDbRequest {
+    fn did_label(&self) -> String {
+        if self.protocol == "KWP" {
+            format!("0x{:02X}", self.identifier as u8)
+        } else {
+            format!("0x{:04X}", self.identifier)
+        }
+    }
+}
+
+fn live_hex_token_from_whole(candidate: &str) -> Option<String> {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let digits = strip_hex(trimmed);
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let upper = digits.to_ascii_uppercase();
+    if matches!(upper.len(), 2 | 4) || (upper.len() == 6 && upper.starts_with("22")) {
+        Some(upper)
+    } else {
+        None
+    }
+}
+
+fn live_hex_token_from_identifier(identifier: &str) -> Option<String> {
+    if let Some(token) = live_hex_token_from_whole(identifier) {
+        return Some(token);
+    }
+    let mut token4 = None;
+    let mut token2 = None;
+    for part in identifier.split(|c: char| !c.is_ascii_alphanumeric()) {
+        let digits = strip_hex(part);
+        if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+            continue;
+        }
+        let upper = digits.to_ascii_uppercase();
+        match upper.len() {
+            6 if upper.starts_with("22") => return Some(upper),
+            4 if token4.is_none() => token4 = Some(upper),
+            2 if token2.is_none() => token2 = Some(upper),
+            _ => {}
+        }
+    }
+    token4.or(token2)
+}
+
+fn live_row_mentions_kwp(row: &LiveDidRow) -> bool {
+    if row.kind.to_ascii_lowercase().contains("kwp")
+        || row.identifier.to_ascii_lowercase().contains("kwp")
+        || row.extra.to_ascii_lowercase().contains("kwp")
+    {
+        return true;
+    }
+    let compact = |raw: &str| -> String {
+        raw.chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .to_ascii_lowercase()
+    };
+    let extra = compact(&row.extra);
+    let formula = compact(row.formula.as_deref().unwrap_or(""));
+    [extra, formula].iter().any(|text| {
+        text.contains("service_hex\":\"0x21")
+            || text.contains("service_hex\":\"21\"")
+            || text.contains("\"service\":\"0x21\"")
+            || text.contains("\"service\":\"21\"")
+            || text.contains("service=0x21")
+            || text.contains("service=21")
+    })
+}
+
+fn build_live_db_request(query: &str, row: &LiveDidRow) -> Result<LiveDbRequest> {
+    let token = live_hex_token_from_whole(query)
+        .or_else(|| live_hex_token_from_identifier(&row.identifier))
+        .ok_or_else(|| {
+            Error::Protocol(format!(
+                "cannot determine DID/PID hex from identifier '{}'",
+                row.identifier
+            ))
+        })?;
+    let kwp_mentioned = live_row_mentions_kwp(row);
+    if token.len() == 2 || (token.len() == 4 && kwp_mentioned) {
+        let local_digits = if token.len() == 2 {
+            token.as_str()
+        } else {
+            &token[2..]
+        };
+        let local_id = u8::from_str_radix(local_digits, 16)
+            .map_err(|_| Error::Protocol(format!("bad KWP local id '{token}'")))?;
+        return Ok(LiveDbRequest {
+            protocol: "KWP",
+            service: 0x21,
+            identifier: u16::from(local_id),
+            payload: vec![0x21, local_id],
+        });
+    }
+    let did_digits = match token.len() {
+        4 => token.as_str(),
+        6 if token.starts_with("22") => &token[2..],
+        _ => {
+            return Err(Error::Protocol(format!(
+                "cannot determine DID/PID hex from identifier '{}'",
+                row.identifier
+            )))
+        }
+    };
+    let did = u16::from_str_radix(did_digits, 16)
+        .map_err(|_| Error::Protocol(format!("bad UDS DID '{token}'")))?;
+    Ok(LiveDbRequest {
+        protocol: "UDS",
+        service: 0x22,
+        identifier: did,
+        payload: vec![0x22, (did >> 8) as u8, (did & 0xFF) as u8],
+    })
+}
+
+fn can_id_hex_digits(token: &str) -> Option<String> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut candidate = trimmed;
+    if candidate
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ATSH"))
+    {
+        candidate = &candidate[4..];
+    } else if candidate
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ATCRA"))
+    {
+        candidate = &candidate[5..];
+    }
+    let digits = strip_hex(candidate);
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(digits.to_ascii_uppercase())
+}
+
+fn parse_live_can_header_token(token: &str) -> Option<u32> {
+    let digits = can_id_hex_digits(token)?;
+    match digits.len() {
+        8 if digits.starts_with("18DA") || digits.starts_with("18DB") => {
+            u32::from_str_radix(&digits, 16)
+                .ok()
+                .filter(|id| *id <= 0x1FFF_FFFF)
+        }
+        6 if digits.starts_with("DA") => {
+            let target = u32::from_str_radix(&digits[2..4], 16).ok()?;
+            let tester = u32::from_str_radix(&digits[4..6], 16).ok()?;
+            Some(0x18DA_0000 | (target << 8) | tester)
+        }
+        3 => {
+            let id = u32::from_str_radix(&digits, 16).ok()?;
+            (id <= 0x7FF).then_some(id)
+        }
+        _ => None,
+    }
+}
+
+fn parse_live_can_header_text(text: &str) -> Option<u32> {
+    if let Some(id) = parse_live_can_header_token(text) {
+        return Some(id);
+    }
+    for part in text.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if part.is_empty() {
+            continue;
+        }
+        if let Some(id) = parse_live_can_header_token(part) {
+            return Some(id);
+        }
+    }
+    None
+}
+
+fn live_row_header_ids(row: &LiveDidRow) -> Vec<u32> {
+    let mut ids = Vec::new();
+    let mut push = |id: Option<u32>| {
+        if let Some(id) = id {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    };
+    if let Some(header) = &row.header {
+        push(parse_live_can_header_text(header));
+    }
+    if let Some(ecu) = &row.ecu {
+        push(parse_live_can_header_text(ecu));
+    }
+    if let Ok(parsed) = openlaunch_core::json::parse(row.extra.trim()) {
+        for key in ["tx_id", "request_can_id", "send_id", "header", "can_id", "req_id"] {
+            if let Some(value) = parsed.get(key) {
+                match value {
+                    Json::String(text) => push(parse_live_can_header_text(text)),
+                    Json::Number(n)
+                        if n.is_finite()
+                            && *n >= 0.0
+                            && *n <= 0x1FFF_FFFF as f64
+                            && n.fract() == 0.0 =>
+                    {
+                        push(Some(*n as u32));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    ids
+}
+
+fn resolve_live_db_ecu(
+    db: &UnifiedDb,
+    raw_brand: &str,
+    row: &LiveDidRow,
+    request: &LiveDbRequest,
+    profile: &BrandProfile,
+) -> Result<(u32, u32, String)> {
+    let topology = db.ecu_topology_for_brand(raw_brand)?;
+    if !topology.is_empty() {
+        let header_ids = live_row_header_ids(row);
+        for id in &header_ids {
+            if let Some(found) = topology.iter().find(|entry| entry.tx_id == *id) {
+                return Ok((found.tx_id, found.rx_id, found.ecu_name.clone()));
+            }
+        }
+        for id in &header_ids {
+            if let Some(found) = topology.iter().find(|entry| entry.rx_id == *id) {
+                return Ok((found.tx_id, found.rx_id, found.ecu_name.clone()));
+            }
+        }
+        let want_kwp = request.protocol == "KWP";
+        let protocol_matches: Vec<_> = topology
+            .iter()
+            .filter(|entry| {
+                let proto = entry.protocol.to_ascii_lowercase();
+                if want_kwp {
+                    proto.contains("kwp")
+                        || proto.contains("iso")
+                        || proto.contains("kline")
+                        || proto.contains("k-line")
+                } else {
+                    proto.contains("uds")
+                        || proto.contains("iso14229")
+                        || proto.contains("iso 14229")
+                }
+            })
+            .collect();
+        let pool = if protocol_matches.is_empty() {
+            topology.iter().collect()
+        } else {
+            protocol_matches
+        };
+        if let Some(found) = pool
+            .iter()
+            .copied()
+            .find(|entry| entry.ecu_name.to_ascii_lowercase().contains("engine"))
+            .or_else(|| pool.first().copied())
+        {
+            return Ok((found.tx_id, found.rx_id, found.ecu_name.clone()));
+        }
+    }
+    if let Some(ecu) = profile.ecus.first() {
+        Ok((ecu.request_id, ecu.response_id, ecu.name.to_string()))
+    } else {
+        Ok((0x7E0, 0x7E8, "Engine".to_string()))
+    }
+}
+
+fn live_db_response_data(request: &LiveDbRequest, response: &[u8]) -> Result<Vec<u8>> {
+    match request.protocol {
+        "KWP" => {
+            let id = request.identifier as u8;
+            if response.first().copied() != Some(0x61) {
+                return Err(Error::Protocol(format!(
+                    "unexpected KWP response to local id 0x{id:02X}: {}",
+                    hex(response)
+                )));
+            }
+            if response.len() >= 2 && response[1] != id {
+                return Err(Error::Protocol(format!(
+                    "KWP response echoed local id 0x{:02X}, expected 0x{id:02X}",
+                    response[1]
+                )));
+            }
+            Ok(if response.len() > 2 {
+                response[2..].to_vec()
+            } else {
+                Vec::new()
+            })
+        }
+        _ => {
+            let hi = (request.identifier >> 8) as u8;
+            let lo = (request.identifier & 0xFF) as u8;
+            if response.first().copied() != Some(0x62) {
+                return Err(Error::Protocol(format!(
+                    "unexpected UDS response to DID 0x{:04X}: {}",
+                    request.identifier,
+                    hex(response)
+                )));
+            }
+            if response.get(1).copied() != Some(hi) || response.get(2).copied() != Some(lo) {
+                return Err(Error::Protocol(format!(
+                    "UDS response did not echo DID 0x{hi:02X}{lo:02X}: {}",
+                    hex(response)
+                )));
+            }
+            Ok(response[3..].to_vec())
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct LiveDecoded {
+    value: Option<f64>,
+    text: String,
+    unit: Option<String>,
+    formula_error: Option<String>,
+}
+
+fn live_unit_or_none(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|unit| !unit.is_empty())
+        .map(str::to_string)
+}
+
+fn format_live_number(value: f64) -> String {
+    if value.is_finite() && value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
+        format!("{}", value as i64)
+    } else {
+        format!("{value}")
+    }
+}
+
+fn need_live_bytes<'a>(
+    data: &'a [u8],
+    n: usize,
+    what: &str,
+) -> std::result::Result<&'a [u8], String> {
+    if data.len() >= n {
+        Ok(&data[..n])
+    } else {
+        Err(format!(
+            "formula {what} needs {n} data byte(s), got {}",
+            data.len()
+        ))
+    }
+}
+
+fn decode_live_ascii(data: &[u8], length: Option<usize>) -> String {
+    let slice = match length {
+        Some(n) if n > 0 && n < data.len() => &data[..n],
+        _ => data,
+    };
+    let mut out = String::new();
+    for &byte in slice {
+        if byte == 0 {
+            break;
+        }
+        if (0x20..=0x7E).contains(&byte) {
+            out.push(byte as char);
+        } else if matches!(byte, b'\t' | b'\n' | b'\r') {
+            out.push(' ');
+        }
+    }
+    out.trim().to_string()
+}
+
+fn decode_live_typed_kind(
+    kind: &str,
+    data: &[u8],
+    scale: f64,
+    offset: f64,
+    length: Option<usize>,
+    unit: Option<String>,
+) -> std::result::Result<(Option<f64>, String, Option<String>), String> {
+    let kind = kind.trim().to_ascii_lowercase();
+    let numeric = |raw: f64,
+                   text: Option<String>,
+                   unit: Option<String>|
+     -> std::result::Result<(Option<f64>, String, Option<String>), String> {
+        let value = raw * scale + offset;
+        if !value.is_finite() {
+            return Err("formula produced non-finite value".to_string());
+        }
+        let text = text.unwrap_or_else(|| format_live_number(value));
+        Ok((Some(value), text, unit))
+    };
+    match kind.as_str() {
+        "uint8" => {
+            let bytes = need_live_bytes(data, 1, "uint8")?;
+            numeric(f64::from(bytes[0]), None, unit)
+        }
+        "int8" => {
+            let bytes = need_live_bytes(data, 1, "int8")?;
+            numeric(f64::from(bytes[0] as i8), None, unit)
+        }
+        "uint16_be" => {
+            let bytes = need_live_bytes(data, 2, "uint16_be")?;
+            numeric(
+                f64::from(u16::from_be_bytes([bytes[0], bytes[1]])),
+                None,
+                unit,
+            )
+        }
+        "int16_be" => {
+            let bytes = need_live_bytes(data, 2, "int16_be")?;
+            numeric(
+                f64::from(i16::from_be_bytes([bytes[0], bytes[1]])),
+                None,
+                unit,
+            )
+        }
+        "uint32_be" => {
+            let bytes = need_live_bytes(data, 4, "uint32_be")?;
+            numeric(
+                f64::from(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
+                None,
+                unit,
+            )
+        }
+        "int32_be" => {
+            let bytes = need_live_bytes(data, 4, "int32_be")?;
+            numeric(
+                f64::from(i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
+                None,
+                unit,
+            )
+        }
+        "uint16_le" => {
+            let bytes = need_live_bytes(data, 2, "uint16_le")?;
+            numeric(
+                f64::from(u16::from_le_bytes([bytes[0], bytes[1]])),
+                None,
+                unit,
+            )
+        }
+        "int16_le" => {
+            let bytes = need_live_bytes(data, 2, "int16_le")?;
+            numeric(
+                f64::from(i16::from_le_bytes([bytes[0], bytes[1]])),
+                None,
+                unit,
+            )
+        }
+        "uint32_le" => {
+            let bytes = need_live_bytes(data, 4, "uint32_le")?;
+            numeric(
+                f64::from(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
+                None,
+                unit,
+            )
+        }
+        "int32_le" => {
+            let bytes = need_live_bytes(data, 4, "int32_le")?;
+            numeric(
+                f64::from(i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
+                None,
+                unit,
+            )
+        }
+        "bool" => {
+            let bytes = need_live_bytes(data, 1, "bool")?;
+            let flag = bytes[0] != 0;
+            let text = if flag { "true" } else { "false" }.to_string();
+            numeric(if flag { 1.0 } else { 0.0 }, Some(text), unit)
+        }
+        "enum" => {
+            let bytes = need_live_bytes(data, 1, "enum")?;
+            numeric(f64::from(bytes[0]), None, unit)
+        }
+        "bytes" | "hex" => Ok((None, hex(data), unit)),
+        "ascii" => Ok((None, decode_live_ascii(data, length), unit)),
+        other => Err(format!("unsupported formula kind '{other}'")),
+    }
+}
+
+fn is_live_literal_kind(formula: &str) -> bool {
+    matches!(
+        formula,
+        "uint8"
+            | "int8"
+            | "uint16_be"
+            | "int16_be"
+            | "uint32_be"
+            | "int32_be"
+            | "uint16_le"
+            | "int16_le"
+            | "uint32_le"
+            | "int32_le"
+            | "bool"
+            | "enum"
+            | "bytes"
+            | "hex"
+            | "ascii"
+    )
+}
+
+fn live_json_number_field(
+    object: &Json,
+    key: &str,
+) -> std::result::Result<Option<f64>, String> {
+    let Some(value) = object.get(key) else {
+        return Ok(None);
+    };
+    match value {
+        Json::Number(number) if number.is_finite() => Ok(Some(*number)),
+        Json::Number(_) => Err(format!("non-finite {key} in formula JSON")),
+        Json::String(raw) => {
+            let expr = raw.trim();
+            if expr.is_empty() {
+                return Ok(None);
+            }
+            let equation = openlaunch_core::equation::Equation::parse(expr)
+                .map_err(|err| format!("bad {key} '{expr}' in formula JSON: {err}"))?;
+            let number = equation
+                .eval(&[])
+                .map_err(|err| format!("bad {key} '{expr}' in formula JSON: {err}"))?;
+            if number.is_finite() {
+                Ok(Some(number))
+            } else {
+                Err(format!("non-finite {key} in formula JSON"))
+            }
+        }
+        _ => Err(format!("bad {key} type in formula JSON")),
+    }
+}
+
+fn decode_live_json_formula(
+    data: &[u8],
+    formula: &str,
+    base_unit: Option<String>,
+) -> std::result::Result<(Option<f64>, String, Option<String>), String> {
+    let parsed = openlaunch_core::json::parse(formula)
+        .map_err(|err| format!("invalid formula JSON: {err}"))?;
+    if parsed.as_object().is_none() {
+        return Err("formula JSON is not an object".to_string());
+    }
+    let kind = parsed
+        .get("kind")
+        .and_then(Json::as_str)
+        .map(str::trim)
+        .filter(|kind| !kind.is_empty())
+        .ok_or_else(|| "formula JSON missing kind".to_string())?;
+    let scale = live_json_number_field(&parsed, "scale")?.unwrap_or(1.0);
+    let offset = live_json_number_field(&parsed, "offset")?.unwrap_or(0.0);
+    let length = parsed
+        .get("length")
+        .or_else(|| parsed.get("length_bytes"))
+        .and_then(|value| match value {
+            Json::Number(n) if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 => Some(*n as usize),
+            Json::String(text) => text.trim().parse::<usize>().ok(),
+            _ => None,
+        });
+    let unit = base_unit.or_else(|| {
+        parsed
+            .get("unit")
+            .and_then(Json::as_str)
+            .map(str::trim)
+            .filter(|unit| !unit.is_empty())
+            .map(str::to_string)
+    });
+    decode_live_typed_kind(kind, data, scale, offset, length, unit)
+}
+
+fn decode_live_key_value_formula(
+    data: &[u8],
+    formula: &str,
+    base_unit: Option<String>,
+) -> std::result::Result<(Option<f64>, String, Option<String>), String> {
+    let mut scale_expr = "1".to_string();
+    let mut offset_expr = "0".to_string();
+    let mut unit = base_unit;
+    for part in formula.split(';') {
+        let Some((key, value)) = part.split_once('=') else {
+            continue;
+        };
+        let key = key.trim().to_ascii_lowercase();
+        let value = value.trim();
+        match key.as_str() {
+            "scale" => scale_expr = value.to_string(),
+            "offset" => offset_expr = value.to_string(),
+            "unit" => {
+                let trimmed = value.trim_matches('"');
+                if unit.is_none() && !trimmed.is_empty() {
+                    unit = Some(trimmed.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    let eval_const = |expr: &str, what: &str| -> std::result::Result<f64, String> {
+        let equation = openlaunch_core::equation::Equation::parse(expr)
+            .map_err(|err| format!("bad {what} '{expr}': {err}"))?;
+        let number = equation
+            .eval(&[])
+            .map_err(|err| format!("bad {what} '{expr}': {err}"))?;
+        if number.is_finite() {
+            Ok(number)
+        } else {
+            Err(format!("non-finite {what}"))
+        }
+    };
+    let scale = eval_const(&scale_expr, "scale")?;
+    let offset = eval_const(&offset_expr, "offset")?;
+    let raw = match data.len() {
+        0 => return Err("formula needs at least 1 data byte".to_string()),
+        1 => f64::from(data[0]),
+        _ => f64::from(u16::from_be_bytes([data[0], data[1]])),
+    };
+    let value = raw * scale + offset;
+    if !value.is_finite() {
+        return Err("formula produced non-finite value".to_string());
+    }
+    Ok((Some(value), format_live_number(value), unit))
+}
+
+fn raw_be_live_value(data: &[u8]) -> f64 {
+    let mut value: u32 = 0;
+    for byte in data.iter().take(4) {
+        value = (value << 8) | u32::from(*byte);
+    }
+    f64::from(value)
+}
+
+fn is_live_raw_boundary(byte: Option<u8>) -> bool {
+    !matches!(byte, Some(b) if b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn live_raw_word_ranges(expr: &str) -> Vec<(usize, usize)> {
+    let bytes = expr.as_bytes();
+    let mut ranges = Vec::new();
+    let mut index = 0usize;
+    while index + 3 <= bytes.len() {
+        if bytes[index].eq_ignore_ascii_case(&b'r')
+            && bytes[index + 1].eq_ignore_ascii_case(&b'a')
+            && bytes[index + 2].eq_ignore_ascii_case(&b'w')
+            && is_live_raw_boundary(index.checked_sub(1).map(|i| bytes[i]))
+            && is_live_raw_boundary(bytes.get(index + 3).copied())
+        {
+            ranges.push((index, index + 3));
+            index += 3;
+        } else {
+            index += 1;
+        }
+    }
+    ranges
+}
+
+fn replace_live_raw_word(expr: &str, raw: f64) -> String {
+    let ranges = live_raw_word_ranges(expr);
+    if ranges.is_empty() {
+        return expr.to_string();
+    }
+    let raw_text = format_live_number(raw);
+    let mut out = String::with_capacity(expr.len() + raw_text.len());
+    let mut last = 0usize;
+    for (start, end) in ranges {
+        out.push_str(&expr[last..start]);
+        out.push_str(&raw_text);
+        last = end;
+    }
+    out.push_str(&expr[last..]);
+    out
+}
+
+fn live_eval_error(data: &[u8], unit: Option<String>, message: String) -> LiveDecoded {
+    LiveDecoded {
+        value: None,
+        text: hex(data),
+        unit,
+        formula_error: Some(message),
+    }
+}
+
+fn decode_live_raw_expression(formula: &str, data: &[u8], base_unit: Option<String>) -> LiveDecoded {
+    let raw = raw_be_live_value(data);
+    let expr = replace_live_raw_word(formula, raw);
+    let bytes = &data[..data.len().min(4)];
+    match openlaunch_core::equation::Equation::parse(&expr).and_then(|eq| eq.eval(bytes)) {
+        Ok(value) if value.is_finite() => LiveDecoded {
+            value: Some(value),
+            text: format_live_number(value),
+            unit: base_unit,
+            formula_error: None,
+        },
+        Ok(value) => live_eval_error(
+            data,
+            base_unit,
+            format!("formula produced non-finite value {value}"),
+        ),
+        Err(err) => live_eval_error(data, base_unit, err.to_string()),
+    }
+}
+
+fn decode_live_torque_formula(
+    formula: &str,
+    data: &[u8],
+    base_unit: Option<String>,
+) -> LiveDecoded {
+    let bytes = &data[..data.len().min(4)];
+    match openlaunch_core::equation::Equation::parse(formula).and_then(|eq| eq.eval(bytes)) {
+        Ok(value) if value.is_finite() => LiveDecoded {
+            value: Some(value),
+            text: format_live_number(value),
+            unit: base_unit,
+            formula_error: None,
+        },
+        Ok(value) => live_eval_error(
+            data,
+            base_unit,
+            format!("formula produced non-finite value {value}"),
+        ),
+        Err(err) => live_eval_error(data, base_unit, err.to_string()),
+    }
+}
+
+fn decode_live_empty_formula(data: &[u8], unit: Option<String>) -> LiveDecoded {
+    if data.is_empty() {
+        return LiveDecoded {
+            value: None,
+            text: String::new(),
+            unit,
+            formula_error: None,
+        };
+    }
+    let printable = data
+        .iter()
+        .filter(|&&byte| {
+            byte == b'\t'
+                || byte == b'\n'
+                || byte == b'\r'
+                || (0x20..=0x7E).contains(&byte)
+        })
+        .count();
+    if printable * 100 >= data.len() * 70 {
+        let mut text = String::new();
+        for &byte in data {
+            if byte == 0 {
+                break;
+            }
+            if (0x20..=0x7E).contains(&byte) {
+                text.push(byte as char);
+            } else if matches!(byte, b'\t' | b'\n' | b'\r') {
+                text.push(' ');
+            }
+        }
+        return LiveDecoded {
+            value: None,
+            text: text.trim().to_string(),
+            unit,
+            formula_error: None,
+        };
+    }
+    LiveDecoded {
+        value: None,
+        text: hex(data),
+        unit,
+        formula_error: None,
+    }
+}
+
+fn decode_live_data(data: &[u8], formula: Option<&str>, row_unit: Option<&str>) -> LiveDecoded {
+    let base_unit = live_unit_or_none(row_unit);
+    let formula_trimmed = formula.map(str::trim).unwrap_or("");
+    if formula_trimmed.is_empty() {
+        return decode_live_empty_formula(data, base_unit);
+    }
+    if formula_trimmed.starts_with('{') {
+        return match decode_live_json_formula(data, formula_trimmed, base_unit.clone()) {
+            Ok((value, text, unit)) => LiveDecoded {
+                value,
+                text,
+                unit,
+                formula_error: None,
+            },
+            Err(err) => live_eval_error(data, base_unit, err),
+        };
+    }
+    let lowered = formula_trimmed.to_ascii_lowercase();
+    if lowered.contains('=')
+        && (lowered.contains("scale=")
+            || lowered.contains("offset=")
+            || lowered.contains("service="))
+    {
+        return match decode_live_key_value_formula(data, formula_trimmed, base_unit.clone()) {
+            Ok((value, text, unit)) => LiveDecoded {
+                value,
+                text,
+                unit,
+                formula_error: None,
+            },
+            Err(err) => live_eval_error(data, base_unit, err),
+        };
+    }
+    if is_live_literal_kind(&lowered) {
+        return match decode_live_typed_kind(&lowered, data, 1.0, 0.0, None, base_unit.clone()) {
+            Ok((value, text, unit)) => LiveDecoded {
+                value,
+                text,
+                unit,
+                formula_error: None,
+            },
+            Err(err) => live_eval_error(data, base_unit, err),
+        };
+    }
+    if !live_raw_word_ranges(formula_trimmed).is_empty() {
+        return decode_live_raw_expression(formula_trimmed, data, base_unit);
+    }
+    decode_live_torque_formula(formula_trimmed, data, base_unit)
+}
+
+fn live_json_opt_string(value: &Option<String>) -> Json {
+    value.clone().map(Json::String).unwrap_or(Json::Null)
+}
+
+fn live_db_command(parsed: &Parsed, args: &[String]) -> Result<String> {
+    let raw_brand = args
+        .get(1)
+        .ok_or_else(|| Error::Protocol(format!("missing brand\n{USAGE}")))?;
+    let query = args
+        .get(2)
+        .ok_or_else(|| Error::Protocol(format!("missing query_or_did\n{USAGE}")))?;
+    let samples = match args.get(3) {
+        Some(raw) => raw
+            .parse::<u32>()
+            .map_err(|_| Error::Protocol(format!("bad sample count '{raw}'")))?
+            .clamp(1, 1000),
+        None => 1,
+    };
+    if parsed.ecu_tx.is_none() && parsed.ecu_rx.is_some() {
+        return Err(Error::Protocol("--ecu-rx requires --ecu-tx".into()));
+    }
+    let db_path = unified_db_path(parsed).ok_or_else(|| {
+        Error::Protocol(
+            "unified SQLite database not found (set --unified-db or place data/openlaunch_unified.sqlite)"
+                .into(),
+        )
+    })?;
+    if !db_path.is_file() {
+        return Err(Error::Protocol(format!(
+            "unified SQLite database not found ({})",
+            db_path.display()
+        )));
+    }
+    let db = UnifiedDb::open_read_only(&db_path)?;
+    let rows = db.live_dids_for_brand(raw_brand, query, 25)?;
+    let row = rows.first().ok_or_else(|| {
+        Error::Protocol(format!(
+            "no DID/PID record for brand '{raw_brand}' matching '{query}'"
+        ))
+    })?;
+    let request = build_live_db_request(query, row)?;
+    let profile = live_db_profile(raw_brand);
+    let (tx, rx, ecu_name) = if let Some(tx) = parsed.ecu_tx {
+        let rx = parsed
+            .ecu_rx
+            .unwrap_or_else(|| expected_response_id_for(tx));
+        if tx > 0x1FFF_FFFF || rx > 0x1FFF_FFFF {
+            return Err(Error::Protocol(
+                "CAN id must be <= 0x1FFFFFFF".into(),
+            ));
+        }
+        let topology = db.ecu_topology_for_brand(raw_brand)?;
+        let name = topology
+            .iter()
+            .find(|entry| entry.tx_id == tx && entry.rx_id == rx)
+            .or_else(|| topology.iter().find(|entry| entry.tx_id == tx))
+            .map(|entry| entry.ecu_name.clone())
+            .or_else(|| profile.ecus.first().map(|ecu| ecu.name.to_string()))
+            .unwrap_or_else(|| "ECU".to_string());
+        (tx, rx, name)
+    } else {
+        resolve_live_db_ecu(&db, raw_brand, row, &request, profile)?
+    };
+    let ids = ResolvedIds {
+        request_id: tx,
+        response_id: Some(rx),
+    };
+    let mut transport = open_transport_with_ids(parsed, profile, ids)?;
+    let mut client = make_client(&mut transport, parsed);
+    apply_resolved_ids(&mut client, ids);
+
+    let mut samples_json: Vec<Json> = Vec::new();
+    let mut first_raw = String::new();
+    let mut first_value = Json::Null;
+    let mut first_text = String::new();
+    let mut effective_unit = live_unit_or_none(row.unit.as_deref());
+    for index in 0..samples {
+        sample_delay(parsed, index)?;
+        let response = client.request(tx, &request.payload)?;
+        let data = live_db_response_data(&request, &response)?;
+        let decoded = decode_live_data(&data, row.formula.as_deref(), row.unit.as_deref());
+        if index == 0 {
+            effective_unit = decoded.unit.clone();
+        }
+        let raw_hex = hex(&data);
+        let value_json = match decoded.value {
+            Some(value) if value.is_finite() => Json::Number(value),
+            _ => Json::Null,
+        };
+        let mut sample_fields: Vec<(String, Json)> = vec![
+            ("raw".to_string(), Json::String(raw_hex.clone())),
+            ("response".to_string(), Json::String(hex(&response))),
+            ("value".to_string(), value_json.clone()),
+            (
+                "unit".to_string(),
+                live_json_opt_string(&decoded.unit),
+            ),
+            ("text".to_string(), Json::String(decoded.text.clone())),
+            (
+                "formula".to_string(),
+                live_json_opt_string(&row.formula),
+            ),
+        ];
+        if let Some(err) = &decoded.formula_error {
+            sample_fields.push(("formula_error".to_string(), Json::String(err.clone())));
+        }
+        if index == 0 {
+            first_raw = raw_hex;
+            first_value = value_json;
+            first_text = decoded.text;
+        }
+        samples_json.push(Json::Object(sample_fields));
+    }
+
+    let addressing = if tx <= 0x7FF && rx <= 0x7FF {
+        "11bit"
+    } else {
+        "29bit"
+    };
+    let format_can_hex = |id: u32| -> String {
+        if addressing == "11bit" {
+            format!("0x{id:03X}")
+        } else {
+            format!("0x{id:08X}")
+        }
+    };
+    let did_label = request.did_label();
+    let mut fields: Vec<(String, Json)> = vec![
+        ("command".to_string(), Json::String("live-db".to_string())),
+        (
+            "brand".to_string(),
+            Json::String(raw_brand.trim().to_lowercase()),
+        ),
+        (
+            "query".to_string(),
+            Json::String(query.trim().to_string()),
+        ),
+        ("kind".to_string(), Json::String(row.kind.clone())),
+        (
+            "identifier".to_string(),
+            Json::String(row.identifier.clone()),
+        ),
+        ("name".to_string(), live_json_opt_string(&row.name)),
+        (
+            "description".to_string(),
+            live_json_opt_string(&row.description),
+        ),
+        ("did".to_string(), Json::String(did_label.clone())),
+        (
+            "protocol".to_string(),
+            Json::String(request.protocol.to_string()),
+        ),
+        (
+            "service".to_string(),
+            Json::String(format!("0x{:02X}", request.service)),
+        ),
+        (
+            "request_id".to_string(),
+            Json::String(format_can_hex(tx)),
+        ),
+        (
+            "response_id".to_string(),
+            Json::String(format_can_hex(rx)),
+        ),
+        ("ecu_tx".to_string(), Json::Number(f64::from(tx))),
+        ("ecu_rx".to_string(), Json::Number(f64::from(rx))),
+        ("ecu_name".to_string(), Json::String(ecu_name)),
+        ("addressing".to_string(), Json::String(addressing.to_string())),
+        ("unit".to_string(), live_json_opt_string(&effective_unit)),
+        ("formula".to_string(), live_json_opt_string(&row.formula)),
+        (
+            "min_value".to_string(),
+            live_json_opt_string(&row.min_value),
+        ),
+        (
+            "max_value".to_string(),
+            live_json_opt_string(&row.max_value),
+        ),
+        ("source".to_string(), Json::String(row.source.clone())),
+        (
+            "confidence".to_string(),
+            Json::String(row.confidence.clone()),
+        ),
+        ("license".to_string(), Json::String(row.license.clone())),
+        ("vehicle_verified".to_string(), Json::Bool(false)),
+        ("read_only".to_string(), Json::Bool(true)),
+        (
+            "service_hex".to_string(),
+            Json::String(hex(&request.payload)),
+        ),
+        (
+            "samples".to_string(),
+            Json::Array(samples_json),
+        ),
+        ("raw".to_string(), Json::String(first_raw)),
+        ("value".to_string(), first_value),
+        ("text".to_string(), Json::String(first_text)),
+    ];
+    if request.protocol == "KWP" {
+        fields.push(("local_id".to_string(), Json::String(did_label)));
+    }
+    Ok(json::stringify(&Json::Object(fields)))
 }
 
 fn run_ports_cmd() -> Result<String> {
@@ -3549,6 +4992,8 @@ fn run(parsed: &Parsed) -> Result<String> {
         "sessions" => sessions_command(parsed, args),
         "unified" => run_unified_cmd(args),
         "search" => search_command(parsed, args),
+        "topology" => topology_command(parsed, args),
+        "live-db" => live_db_command(parsed, args),
         "data-status" => data_status_command(parsed),
         "data-sync" => data_sync_command(parsed, args),
         "byo-import" => byo_import_command(parsed, args),
@@ -8010,6 +9455,9 @@ fn run(parsed: &Parsed) -> Result<String> {
             ))
         }
         "health" => {
+            if parsed.from_db {
+                return health_from_db(parsed, args);
+            }
             let brand = brand(args.get(1))?;
             let obdex_db = match &parsed.obdex {
                 Some(p) => Some(load_obdex(p)?),
@@ -8934,6 +10382,9 @@ fn run(parsed: &Parsed) -> Result<String> {
             ))
         }
         "scan" => {
+            if parsed.from_db {
+                return scan_from_db(parsed, args);
+            }
             let brand = brand(args.get(1))?;
             let mut transport = open_transport(parsed, brand)?;
             let mut client = make_client(&mut transport, parsed);
@@ -11846,6 +13297,18 @@ Request <input id="reqname" size="24" placeholder="request/service name (run-fil
 <h3>Veri Durumu / Data Status <span class="badge unverified">vehicle_verified: false</span></h3>
 <div id="unifiedStatus">Loading data status...</div>
 </section>
+<h2>DB ECU Topolojisi &amp; DB Canlı Veri / DB Topology &amp; Live Data</h2>
+<section id="dbTopoPanel">
+<div class="warn unverifiedNotice" role="alert">Salt-okunur / read-only — vehicle_verified:false — DB topolojisi ve canlı veri yalnızca okuma yapar (0x22/0x21), yazma yoktur / no writes</div>
+<div class="row">
+<input id="dbBrand" size="14" value="vag" placeholder="marka / brand (vag, fiat, alfa...)">
+<button id="btnDbFromDbScan" title="DB ECU topolojisi ile read-only tarama: scan --from-db">DB Topoloji ile Tara (scan --from-db)</button>
+<button id="btnDbLive" title="Salt-okunur 0x22/0x21 canlı veri: live-db">DB Canlı Veri (live-db)</button>
+<input id="dbLiveQuery" size="16" value="F190" placeholder="DID hex / PID (F190, rpm...)">
+<button id="btnDbTopology">DB Topolojisini Göster</button>
+</div>
+<pre id="dbTopoOut">DB topolojisi yüklenmedi / not loaded (salt-okunur / read-only, vehicle_verified:false)</pre>
+</section>
 <pre id="out">Loading brands...</pre>
 <script>
 const $=id=>document.getElementById(id);
@@ -12071,6 +13534,20 @@ async function unifiedStatus(){
     renderUnifiedStatus(d);
   }catch(e){clearNode(box);box.textContent='Hata / Error: '+String(e);}
 }
+function dbBrandValue(){
+  const raw=($('dbBrand')?.value||'').trim();
+  return raw||'vag';
+}
+async function dbTopology(){
+  const out=$('dbTopoOut'); if(!out)return;
+  out.textContent='Yükleniyor... / Loading...';
+  const brand=dbBrandValue();
+  try{
+    const r=await authGet('/api/unified/topology?brand='+encodeURIComponent(brand));
+    let d; try{d=await r.json();}catch(_){d={ok:false,error:'HTTP '+r.status};}
+    out.textContent=JSON.stringify(d,null,2);
+  }catch(e){out.textContent='Hata / Error: '+String(e);}
+}
 async function run(args){
   const payload={args};
   const ef=($('ecufile')&&$('ecufile').value.trim())||'';
@@ -12136,6 +13613,15 @@ async function init(){
     uq.addEventListener('keydown',e=>{if(e.key==='Enter')unifiedSearch();});
     unifiedStatus();
   }
+  const dbTopoBtn=$('btnDbTopology');
+  if(dbTopoBtn){
+    dbTopoBtn.onclick=()=>dbTopology();
+    $('btnDbFromDbScan').onclick=()=>run(['scan', dbBrandValue(), '--from-db']);
+    $('btnDbLive').onclick=()=>{
+      const queryValue=($('dbLiveQuery')?.value||'F190').trim()||'F190';
+      run(['live-db', dbBrandValue(), queryValue]);
+    };
+  }
   run(['health',sel()]);
 }
 init();
@@ -12193,8 +13679,10 @@ const MCP_READ_ONLY_COMMANDS: &[&str] = &[
     "correlate",
     "dbc",
     "live",
+    "live-db",
     "live-file",
     "live-odx",
+    "live-db",
     "actuators",
     "functions",
     "signals",
@@ -12250,6 +13738,7 @@ const MCP_READ_ONLY_COMMANDS: &[&str] = &[
     "mqb-extra",
     "unified",
     "search",
+    "topology",
     "data-status",
     "ports",
     "doctor",
@@ -12899,6 +14388,51 @@ fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
                 Err(e) => http_json_error(500, &e.to_string()),
             }
         }
+        ("GET", p) if p == "/api/unified/topology" || p.starts_with("/api/unified/topology?") => {
+            if let Some(err) = authorize_http_api(head, base) {
+                return err;
+            }
+            let raw_query = p.split_once('?').map(|(_, q)| q).unwrap_or("");
+            let mut brand = String::new();
+            for part in raw_query.split('&') {
+                if let Some((k, v)) = part.split_once('=') {
+                    if k == "brand" {
+                        brand = url_decode_query(v).trim().to_string();
+                    }
+                }
+            }
+            if brand.is_empty() {
+                return http_json_error(400, "missing brand query parameter");
+            }
+            let (db, _path) = match open_unified_http(base) {
+                Ok(opened) => opened,
+                Err(err) => return err,
+            };
+            match db.ecu_topology_for_brand(&brand) {
+                Ok(rows) => {
+                    let ecus: Vec<Json> = rows.iter().map(|row| row.to_json()).collect();
+                    let warning = stale_warning_for_db(&db, base);
+                    let value = Json::Object(vec![
+                        ("ok".into(), Json::Bool(true)),
+                        ("brand".into(), Json::String(brand.to_ascii_lowercase())),
+                        (
+                            "topology_source".into(),
+                            Json::String("unified_db".into()),
+                        ),
+                        ("vehicle_verified".into(), Json::Bool(false)),
+                        ("count".into(), Json::Number(rows.len() as f64)),
+                        ("ecus".into(), Json::Array(ecus.clone())),
+                        ("rows".into(), Json::Array(ecus)),
+                        (
+                            "stale_data_warning".into(),
+                            warning.map(Json::String).unwrap_or(Json::Null),
+                        ),
+                    ]);
+                    (200, json::stringify(&value))
+                }
+                Err(e) => http_json_error(500, &e.to_string()),
+            }
+        }
         ("POST", "/api/run") => {
             if let Some(err) = authorize_http_api(head, base) {
                 return err;
@@ -13210,11 +14744,14 @@ mod tests {
             report_dir: "reports".to_string(),
             request_id: None,
             response_id: None,
+            ecu_tx: None,
+            ecu_rx: None,
             ecu_name: None,
             ecu_index_flag: None,
             kline: None,
             keepalive: false,
             tp20: false,
+            from_db: false,
             args: Vec::new(),
         }
     }
@@ -13446,6 +14983,51 @@ mod tests {
         assert!(
             !WEB_HTML.contains("innerHTML=r."),
             "UI must not inject result rows via innerHTML"
+        );
+    }
+
+    #[test]
+    fn web_html_has_db_topology_and_live_db_panel() {
+        for marker in [
+            "DB Topoloji ile Tara",
+            "scan --from-db",
+            "--from-db",
+            "DB Canlı Veri",
+            "live-db",
+            "/api/unified/topology?brand=",
+            "id=\"dbTopoPanel\"",
+            "id=\"dbBrand\"",
+            "id=\"btnDbFromDbScan\"",
+            "id=\"btnDbLive\"",
+            "id=\"dbLiveQuery\"",
+            "id=\"btnDbTopology\"",
+            "id=\"dbTopoOut\"",
+            "function dbBrandValue",
+            "function dbTopology",
+            "Salt-okunur / read-only",
+            "vehicle_verified:false",
+            "__OPENLAUNCH_TOKEN__",
+        ] {
+            assert!(
+                WEB_HTML.contains(marker),
+                "UI missing DB topology panel marker: {marker}"
+            );
+        }
+        assert!(
+            WEB_HTML.contains("run(['scan', dbBrandValue(), '--from-db'])"),
+            "UI missing DB topology scan --from-db action"
+        );
+        assert!(
+            WEB_HTML.contains("run(['live-db', dbBrandValue(), queryValue])"),
+            "UI missing live-db action"
+        );
+        assert!(
+            WEB_HTML.contains("authGet('/api/unified/topology?brand='+encodeURIComponent(brand))"),
+            "UI missing /api/unified/topology fetch"
+        );
+        assert!(
+            WEB_HTML.contains("out.textContent=JSON.stringify(d,null,2)"),
+            "DB topology output must render via textContent"
         );
     }
 
@@ -14741,6 +16323,263 @@ mod tests {
         assert_eq!(status, 400, "{body}");
         assert!(body.contains("\"ok\":false"), "{body}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_unified_topology_fixture_and_auth_guards() {
+        let (dir, db_path) = unified_fixture_for_web("unified-web-topology");
+        let mut base = test_parsed(SafetyMode::Simulation);
+        base.unified_db = Some(db_path.to_string_lossy().into_owned());
+        base.web_token = Some("test-token".into());
+        let headers = "Host: 127.0.0.1:8080\r\nX-OpenLaunch-Token: test-token\r\n";
+
+        let (status, body) =
+            http_get_with_headers(&base, "/api/unified/topology?brand=vag", headers);
+        assert_eq!(status, 200, "{body}");
+        let value = json::parse(&body).expect("topology JSON");
+        assert_eq!(value.get("ok"), Some(&Json::Bool(true)));
+        assert_eq!(value.get("brand").and_then(Json::as_str), Some("vag"));
+        assert_eq!(
+            value.get("topology_source").and_then(Json::as_str),
+            Some("unified_db")
+        );
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(value.get("count").and_then(Json::as_f64), Some(1.0));
+        let ecus = value.get("ecus").and_then(Json::as_array).expect("ecus");
+        assert_eq!(ecus.len(), 1);
+        assert_eq!(
+            ecus[0].get("ecu_name").and_then(Json::as_str),
+            Some("Gateway")
+        );
+        assert_eq!(ecus[0].get("tx_id").and_then(Json::as_u32), Some(0x710));
+        assert_eq!(ecus[0].get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(
+            value.get("rows").and_then(Json::as_array).map(|rows| rows.len()),
+            Some(1)
+        );
+        assert!(value.get("stale_data_warning").is_some(), "{body}");
+
+        // alfa returns the 29-bit alfaromeo row.
+        let (status, body) =
+            http_get_with_headers(&base, "/api/unified/topology?brand=alfa", headers);
+        assert_eq!(status, 200, "{body}");
+        let value = json::parse(&body).expect("alfa topology JSON");
+        assert_eq!(value.get("count").and_then(Json::as_f64), Some(1.0));
+        let ecus = value.get("ecus").and_then(Json::as_array).expect("alfa ecus");
+        assert_eq!(
+            ecus[0].get("brand").and_then(Json::as_str),
+            Some("alfaromeo")
+        );
+        assert_eq!(
+            ecus[0].get("addressing").and_then(Json::as_str),
+            Some("29bit")
+        );
+        assert_eq!(
+            ecus[0].get("tx_id").and_then(Json::as_u32),
+            Some(0x18DA10F1)
+        );
+        assert_eq!(
+            ecus[0].get("rx_id").and_then(Json::as_u32),
+            Some(0x18DAF110)
+        );
+
+        // Extra query params still match; unknown brands return 200 count 0.
+        let (status, body) = http_get_with_headers(
+            &base,
+            "/api/unified/topology?brand=fiat&extra=1&limit=5",
+            headers,
+        );
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("\"count\":2"), "{body}");
+        let (status, body) = http_get_with_headers(
+            &base,
+            "/api/unified/topology?brand=unknownbrand",
+            headers,
+        );
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("\"count\":0"), "{body}");
+        assert!(body.contains("\"ok\":true"), "{body}");
+
+        // Missing/empty brand -> 400 with valid auth.
+        for path in [
+            "/api/unified/topology",
+            "/api/unified/topology?",
+            "/api/unified/topology?brand=",
+        ] {
+            let (status, body) = http_get_with_headers(&base, path, headers);
+            assert_eq!(status, 400, "{path}: {body}");
+            assert!(
+                body.contains("missing brand query parameter"),
+                "{path}: {body}"
+            );
+        }
+
+        // Auth guards match the other unified endpoints.
+        let path = "/api/unified/topology?brand=vag";
+        let (status, body) =
+            http_get_with_headers(&base, path, "Host: 127.0.0.1:8080\r\n");
+        assert_eq!(status, 401, "{body}");
+        let (status, body) = http_get_with_headers(
+            &base,
+            path,
+            "Host: 127.0.0.1:8080\r\nX-OpenLaunch-Token: test-token\r\nOrigin: http://evil.example\r\n",
+        );
+        assert_eq!(status, 403, "{body}");
+        let (status, body) = http_get_with_headers(
+            &base,
+            path,
+            "Host: 127.0.0.1:8080\r\nHost: 127.0.0.1:8080\r\nX-OpenLaunch-Token: test-token\r\n",
+        );
+        assert_eq!(status, 403, "{body}");
+        let (status, body) = http_get_with_headers(
+            &base,
+            path,
+            "Host: 127.0.0.1:8080\r\nX-OpenLaunch-Token: test-token\r\nOrigin: http://127.0.0.1:8080\r\n",
+        );
+        assert_eq!(status, 200, "{body}");
+
+        // Missing DB -> 404, invalid DB -> 500 (after auth/brand checks).
+        let dir2 = unique_tmp_dir("unified-web-topology-missing");
+        std::fs::create_dir_all(&dir2).unwrap();
+        let mut missing = base.clone();
+        missing.unified_db = Some(
+            dir2.join("missing.sqlite")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        let (status, body) = http_get_with_headers(&missing, path, headers);
+        assert_eq!(status, 404, "{body}");
+        let invalid = dir2.join("invalid.sqlite");
+        std::fs::write(&invalid, b"not sqlite").unwrap();
+        missing.unified_db = Some(invalid.to_string_lossy().into_owned());
+        let (status, body) = http_get_with_headers(&missing, path, headers);
+        assert_eq!(status, 500, "{body}");
+        let _ = std::fs::remove_dir_all(&dir2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn topology_cli_mcp_and_whitelist_read_fixture() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../openlaunch-core/tests/fixtures/unified_mini.sqlite");
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.unified_db = Some(fixture.to_string_lossy().into_owned());
+
+        parsed.args = vec!["topology".into(), "vag".into()];
+        let out = run(&parsed).expect("topology vag");
+        let value = json::parse(&out).expect("topology JSON");
+        assert_eq!(
+            value.get("command").and_then(Json::as_str),
+            Some("topology")
+        );
+        assert_eq!(value.get("brand").and_then(Json::as_str), Some("vag"));
+        assert_eq!(
+            value.get("topology_source").and_then(Json::as_str),
+            Some("unified_db")
+        );
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(value.get("count").and_then(Json::as_f64), Some(1.0));
+        let ecus = value.get("ecus").and_then(Json::as_array).expect("ecus");
+        assert_eq!(ecus.len(), 1);
+        assert_eq!(
+            ecus[0].get("ecu_name").and_then(Json::as_str),
+            Some("Gateway")
+        );
+        assert_eq!(ecus[0].get("tx_id").and_then(Json::as_u32), Some(0x710));
+        assert_eq!(
+            value
+                .get("rows")
+                .and_then(Json::as_array)
+                .map(|rows| rows.len()),
+            Some(1)
+        );
+        assert!(value.get("stale_data_warning").is_some(), "{out}");
+
+        parsed.args = vec!["topology".into(), "fiat".into()];
+        let out = run(&parsed).expect("topology fiat");
+        let value = json::parse(&out).expect("topology fiat JSON");
+        assert_eq!(value.get("count").and_then(Json::as_f64), Some(2.0));
+        let ecus = value
+            .get("ecus")
+            .and_then(Json::as_array)
+            .expect("fiat ecus");
+        assert_eq!(ecus.len(), 2);
+        for row in ecus {
+            assert_eq!(
+                row.get("addressing").and_then(Json::as_str),
+                Some("29bit")
+            );
+            assert_eq!(
+                row.get("tx_id").and_then(Json::as_u32),
+                Some(0x18DA10F1)
+            );
+            assert_eq!(
+                row.get("rx_id").and_then(Json::as_u32),
+                Some(0x18DAF110)
+            );
+            assert_eq!(row.get("vehicle_verified"), Some(&Json::Bool(false)));
+        }
+
+        parsed.args = vec!["topology".into(), "alfa".into()];
+        let out = run(&parsed).expect("topology alfa");
+        let value = json::parse(&out).expect("topology alfa JSON");
+        assert_eq!(value.get("count").and_then(Json::as_f64), Some(1.0));
+        let ecus = value
+            .get("ecus")
+            .and_then(Json::as_array)
+            .expect("alfa ecus");
+        assert_eq!(
+            ecus[0].get("brand").and_then(Json::as_str),
+            Some("alfaromeo")
+        );
+
+        // Missing brand and missing DB are protocol errors.
+        parsed.args = vec!["topology".into()];
+        assert!(run(&parsed).is_err());
+        let mut missing = test_parsed(SafetyMode::Simulation);
+        missing.unified_db = Some("/nonexistent-wp25-topology.sqlite".into());
+        missing.args = vec!["topology".into(), "vag".into()];
+        let err = run(&missing).expect_err("missing DB must fail");
+        assert!(
+            err.to_string().contains("unified SQLite database not found"),
+            "{err}"
+        );
+
+        // MCP whitelist includes topology and live-db; topology call returns JSON.
+        assert!(MCP_READ_ONLY_COMMANDS.contains(&"topology"));
+        assert!(MCP_READ_ONLY_COMMANDS.contains(&"live-db"));
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"openlaunch","arguments":{"args":["topology","vag"]}}}"#;
+        let (status, response) = mcp_handle(body, &parsed);
+        assert_eq!(status, 200, "{response}");
+        let envelope = json::parse(&response).expect("mcp envelope JSON");
+        assert_eq!(
+            envelope
+                .get("result")
+                .and_then(|result| result.get("isError")),
+            Some(&Json::Bool(false))
+        );
+        let text = envelope
+            .get("result")
+            .and_then(|result| result.get("content"))
+            .and_then(Json::as_array)
+            .and_then(|items| items.first())
+            .and_then(|item| item.get("text"))
+            .and_then(Json::as_str)
+            .expect("mcp text content");
+        assert!(
+            text.contains("\"topology_source\":\"unified_db\""),
+            "{text}"
+        );
+        assert!(text.contains("\"vehicle_verified\":false"), "{text}");
+        assert!(text.contains("\"count\":1"), "{text}");
+        assert!(text.contains("Gateway"), "{text}");
+
+        // Blocked flags still apply to topology in MCP.
+        let blocked = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"openlaunch","arguments":{"args":["topology","vag","--mode","sim"]}}}"#;
+        let (status, response) = mcp_handle(blocked, &parsed);
+        assert_eq!(status, 200, "{response}");
+        assert!(response.contains("\"isError\":true"), "{response}");
+        assert!(response.contains("--mode"), "{response}");
     }
 
     #[test]
@@ -19566,4 +21405,855 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn mini_unified_fixture() -> String {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../openlaunch-core/tests/fixtures/unified_mini.sqlite")
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[test]
+    fn from_db_flag_parses_without_breaking_other_args() {
+        let parsed = parse_cli(&[
+            "scan",
+            "vag",
+            "--from-db",
+            "--unified-db",
+            "/tmp/example.sqlite",
+        ])
+        .unwrap();
+        assert!(parsed.from_db);
+        assert_eq!(
+            parsed.args,
+            vec!["scan".to_string(), "vag".to_string()]
+        );
+        assert_eq!(parsed.unified_db.as_deref(), Some("/tmp/example.sqlite"));
+        let plain = parse_cli(&["scan", "vag"]).unwrap();
+        assert!(!plain.from_db);
+    }
+
+    #[test]
+    fn from_db_scan_fixture_vag_alfa_renault_and_readonly() {
+        let fixture = mini_unified_fixture();
+        let meta_before = std::fs::metadata(&fixture).unwrap();
+        let (len_before, mod_before) = (meta_before.len(), meta_before.modified().unwrap());
+
+        let parsed = parse_cli(&[
+            "scan", "vag", "--from-db", "--unified-db", &fixture,
+        ])
+        .unwrap();
+        let value = json::parse(&run(&parsed).unwrap()).expect("scan JSON");
+        assert_eq!(value.get("command").and_then(Json::as_str), Some("scan"));
+        assert_eq!(value.get("brand").and_then(Json::as_str), Some("vag"));
+        assert_eq!(
+            value.get("brand_profile").and_then(Json::as_str),
+            Some("vag")
+        );
+        assert_eq!(
+            value.get("topology_source").and_then(Json::as_str),
+            Some("unified_db")
+        );
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(
+            value.get("topology_count").and_then(Json::as_f64),
+            Some(1.0)
+        );
+        assert_eq!(value.get("responded").and_then(Json::as_f64), Some(1.0));
+        let ecus = value.get("ecus").and_then(Json::as_array).unwrap();
+        assert_eq!(ecus.len(), 1);
+        assert_eq!(
+            ecus[0].get("name").and_then(Json::as_str),
+            Some("Gateway")
+        );
+        assert_eq!(
+            ecus[0].get("request_id").and_then(Json::as_str),
+            Some("0x710")
+        );
+        assert_eq!(
+            ecus[0].get("response_id").and_then(Json::as_str),
+            Some("0x77A")
+        );
+        assert_eq!(ecus[0].get("online"), Some(&Json::Bool(true)));
+        assert_eq!(
+            ecus[0].get("vehicle_verified"),
+            Some(&Json::Bool(false))
+        );
+        let dtcs = ecus[0].get("dtcs").and_then(Json::as_array).unwrap();
+        assert_eq!(dtcs.len(), 2);
+        for dtc in dtcs {
+            let tr = dtc
+                .get("description_tr")
+                .and_then(Json::as_str)
+                .expect("description_tr");
+            assert!(!tr.trim().is_empty(), "empty description_tr: {dtc:?}");
+            assert!(dtc.get("failure_type").is_some());
+            assert!(dtc.get("failure_type_name").is_some());
+        }
+        let modules = value.get("modules").and_then(Json::as_array).unwrap();
+        assert_eq!(modules, ecus);
+
+        // Alfa alias resolves to the fiat profile but queries the DB with
+        // the raw alias, preserving 29-bit FCA request/response ids.
+        let parsed = parse_cli(&[
+            "scan", "alfa", "--from-db", "--unified-db", &fixture,
+        ])
+        .unwrap();
+        let value = json::parse(&run(&parsed).unwrap()).expect("scan alfa JSON");
+        assert_eq!(value.get("brand").and_then(Json::as_str), Some("alfa"));
+        assert_eq!(
+            value.get("brand_profile").and_then(Json::as_str),
+            Some("fiat")
+        );
+        let ecus = value.get("ecus").and_then(Json::as_array).unwrap();
+        assert_eq!(ecus.len(), 1);
+        assert_eq!(
+            ecus[0].get("request_id").and_then(Json::as_str),
+            Some("0x18DA10F1")
+        );
+        assert_eq!(
+            ecus[0].get("response_id").and_then(Json::as_str),
+            Some("0x18DAF110")
+        );
+        assert_eq!(
+            ecus[0].get("tx_id").and_then(Json::as_f64),
+            Some(0x18DA10F1u32 as f64)
+        );
+        assert_eq!(
+            ecus[0].get("rx_id").and_then(Json::as_f64),
+            Some(0x18DAF110u32 as f64)
+        );
+        assert_eq!(
+            ecus[0].get("addressing").and_then(Json::as_str),
+            Some("29bit")
+        );
+        assert_eq!(ecus[0].get("online"), Some(&Json::Bool(true)));
+        assert_eq!(ecus[0].get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert!(!ecus[0]
+            .get("dtcs")
+            .and_then(Json::as_array)
+            .unwrap()
+            .is_empty());
+
+        // Renault has two fixture rows including the non-+8 0x745/0x765 pair.
+        let parsed = parse_cli(&[
+            "scan", "renault", "--from-db", "--unified-db", &fixture,
+        ])
+        .unwrap();
+        let value = json::parse(&run(&parsed).unwrap()).expect("scan renault JSON");
+        let ecus = value.get("ecus").and_then(Json::as_array).unwrap();
+        assert_eq!(ecus.len(), 2);
+        assert_eq!(value.get("responded").and_then(Json::as_f64), Some(2.0));
+        assert!(ecus.iter().all(|e| e.get("online") == Some(&Json::Bool(true))));
+        assert!(ecus.iter().any(|e| {
+            e.get("request_id").and_then(Json::as_str) == Some("0x745")
+                && e.get("response_id").and_then(Json::as_str) == Some("0x765")
+        }));
+
+        // RealReadOnly with no explicit transport still uses the read-only
+        // simulation responder (0x10 01 / 0x19 02 / 0x22 F190 only).
+        let parsed = parse_cli(&[
+            "scan", "vag", "--from-db", "--mode", "real", "--unified-db", &fixture,
+        ])
+        .unwrap();
+        let value = json::parse(&run(&parsed).unwrap()).expect("scan real JSON");
+        assert_eq!(value.get("mode").and_then(Json::as_str), Some("real"));
+        assert_eq!(value.get("responded").and_then(Json::as_f64), Some(1.0));
+
+        // Missing DB and empty topology errors are clear.
+        let parsed = parse_cli(&[
+            "scan", "vag", "--from-db", "--unified-db", "/nonexistent-openlaunch.sqlite",
+        ])
+        .unwrap();
+        let err = run(&parsed).unwrap_err();
+        assert!(
+            err.to_string().contains("unified SQLite database not found"),
+            "{err}"
+        );
+        let parsed = parse_cli(&[
+            "scan", "dacia", "--from-db", "--unified-db", &fixture,
+        ])
+        .unwrap();
+        let err = run(&parsed).unwrap_err();
+        assert!(
+            err.to_string().contains("no ECU topology for brand 'dacia'"),
+            "{err}"
+        );
+
+        // Read-only proof: fixture DB size/mtime unchanged.
+        let meta_after = std::fs::metadata(&fixture).unwrap();
+        assert_eq!(meta_after.len(), len_before);
+        assert_eq!(meta_after.modified().unwrap(), mod_before);
+    }
+
+    #[test]
+    fn from_db_health_fixture_and_html() {
+        let fixture = mini_unified_fixture();
+        let meta_before = std::fs::metadata(&fixture).unwrap();
+        let (len_before, mod_before) = (meta_before.len(), meta_before.modified().unwrap());
+
+        let parsed = parse_cli(&[
+            "health", "vag", "--from-db", "--unified-db", &fixture,
+        ])
+        .unwrap();
+        let out = run(&parsed).unwrap();
+        let value = json::parse(&out).expect("health JSON");
+        for key in [
+            "command",
+            "brand",
+            "brand_profile",
+            "brand_display",
+            "mode",
+            "provenance",
+            "unconfirmed",
+            "generated_at_ms",
+            "overall",
+            "summary",
+            "modules",
+            "topology_source",
+            "vehicle_verified",
+            "obd",
+            "obd_error",
+            "imported",
+            "oem",
+            "unified",
+            "stale_data_warning",
+        ] {
+            assert!(value.get(key).is_some(), "missing key {key}: {out}");
+        }
+        assert_eq!(value.get("command").and_then(Json::as_str), Some("health"));
+        assert_eq!(value.get("brand").and_then(Json::as_str), Some("vag"));
+        assert_eq!(
+            value.get("brand_profile").and_then(Json::as_str),
+            Some("vag")
+        );
+        assert_eq!(
+            value.get("brand_display").and_then(Json::as_str),
+            Some("Volkswagen Group (VAG)")
+        );
+        assert_eq!(
+            value.get("topology_source").and_then(Json::as_str),
+            Some("unified_db")
+        );
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(value.get("overall").and_then(Json::as_str), Some("faults"));
+        assert_eq!(value.get("obd"), Some(&Json::Null));
+        assert_eq!(value.get("imported"), Some(&Json::Null));
+        assert_eq!(value.get("oem"), Some(&Json::Null));
+        let summary = value.get("summary").unwrap();
+        assert_eq!(
+            summary.get("modules_total").and_then(Json::as_f64),
+            Some(1.0)
+        );
+        assert_eq!(
+            summary.get("modules_online").and_then(Json::as_f64),
+            Some(1.0)
+        );
+        assert_eq!(
+            summary.get("uds_dtc_count").and_then(Json::as_f64),
+            Some(2.0)
+        );
+        let modules = value.get("modules").and_then(Json::as_array).unwrap();
+        assert_eq!(modules.len(), 1);
+        assert_eq!(
+            modules[0].get("name").and_then(Json::as_str),
+            Some("Gateway")
+        );
+        assert_eq!(
+            modules[0].get("request_id").and_then(Json::as_str),
+            Some("0x710")
+        );
+        assert_eq!(
+            modules[0].get("response_id").and_then(Json::as_str),
+            Some("0x77A")
+        );
+        assert_eq!(modules[0].get("online"), Some(&Json::Bool(true)));
+        assert_eq!(modules[0].get("vehicle_verified"), Some(&Json::Bool(false)));
+        let dtcs = modules[0].get("dtcs").and_then(Json::as_array).unwrap();
+        assert_eq!(dtcs.len(), 2);
+        for dtc in dtcs {
+            let tr = dtc
+                .get("description_tr")
+                .and_then(Json::as_str)
+                .expect("description_tr");
+            assert!(!tr.trim().is_empty(), "empty description_tr: {dtc:?}");
+        }
+
+        // Alfa alias keeps raw brand + fiat profile and 29-bit module ids.
+        let parsed = parse_cli(&[
+            "health", "alfa", "--from-db", "--unified-db", &fixture,
+        ])
+        .unwrap();
+        let value = json::parse(&run(&parsed).unwrap()).expect("health alfa JSON");
+        assert_eq!(value.get("brand").and_then(Json::as_str), Some("alfa"));
+        assert_eq!(
+            value.get("brand_profile").and_then(Json::as_str),
+            Some("fiat")
+        );
+        let modules = value.get("modules").and_then(Json::as_array).unwrap();
+        assert_eq!(
+            modules[0].get("request_id").and_then(Json::as_str),
+            Some("0x18DA10F1")
+        );
+        assert_eq!(
+            modules[0].get("response_id").and_then(Json::as_str),
+            Some("0x18DAF110")
+        );
+
+        // Optional output path and --html render without panicking.
+        let dir = unique_tmp_dir("from-db-health");
+        std::fs::create_dir_all(&dir).unwrap();
+        let out_path = dir.join("health.json");
+        let html_path = dir.join("health.html");
+        let parsed = parse_cli(&[
+            "health",
+            "renault",
+            "--from-db",
+            "--unified-db",
+            &fixture,
+            "--html",
+            html_path.to_str().unwrap(),
+            out_path.to_str().unwrap(),
+        ])
+        .unwrap();
+        let out = run(&parsed).unwrap();
+        assert_eq!(std::fs::read_to_string(&out_path).unwrap().trim(), out);
+        let html = std::fs::read_to_string(&html_path).unwrap();
+        assert!(html.contains("<!DOCTYPE html>"));
+        assert!(html.contains("unified_db"));
+        let value = json::parse(&out).unwrap();
+        let modules = value.get("modules").and_then(Json::as_array).unwrap();
+        assert_eq!(modules.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let meta_after = std::fs::metadata(&fixture).unwrap();
+        assert_eq!(meta_after.len(), len_before);
+        assert_eq!(meta_after.modified().unwrap(), mod_before);
+    }
+
+    fn live_db_fixture_copy(label: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = unique_tmp_dir(label);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../openlaunch-core/tests/fixtures/unified_mini.sqlite");
+        let db_path = dir.join("unified_mini.sqlite");
+        std::fs::copy(&fixture, &db_path).expect("copy unified_mini.sqlite fixture");
+        (dir, db_path)
+    }
+
+    fn live_db_exec(db_path: &std::path::Path, sql: &str) {
+        let status = std::process::Command::new("python3")
+            .arg("-c")
+            .arg(
+                "import sqlite3, sys; conn = sqlite3.connect(sys.argv[1]); \
+                 conn.executescript(sys.argv[2]); conn.commit(); conn.close()",
+            )
+            .arg(db_path)
+            .arg(sql)
+            .status()
+            .expect("run python3 sqlite helper");
+        assert!(status.success(), "sqlite fixture update failed");
+    }
+
+    #[test]
+    fn live_db_flag_parsing_validates_ecu_tx_rx() {
+        let parsed = parse_cli(&[
+            "live-db",
+            "alfa",
+            "221000",
+            "--ecu-tx",
+            "18DA10F1",
+            "--ecu-rx",
+            "18DAF110",
+        ])
+        .expect("parse live-db flags");
+        assert_eq!(parsed.ecu_tx, Some(0x18DA_10F1));
+        assert_eq!(parsed.ecu_rx, Some(0x18DA_F110));
+        assert_eq!(
+            parsed.args,
+            vec![
+                "live-db".to_string(),
+                "alfa".to_string(),
+                "221000".to_string()
+            ]
+        );
+        assert_eq!(parsed.mode, SafetyMode::Simulation);
+
+        let zero_x = parse_cli(&[
+            "live-db",
+            "renault",
+            "2002",
+            "--ecu-tx",
+            "0x7E0",
+            "--ecu-rx",
+            "0x7E8",
+        ])
+        .expect("parse 0x ids");
+        assert_eq!(zero_x.ecu_tx, Some(0x7E0));
+        assert_eq!(zero_x.ecu_rx, Some(0x7E8));
+
+        for flag in ["--ecu-tx", "--ecu-rx"] {
+            let err = parse_cli(&["live-db", "renault", "2002", flag, "20000000"])
+                .err()
+                .expect("reject >29-bit id");
+            assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+            assert!(err.to_string().contains("0x1FFFFFFF"), "{err}");
+        }
+        let err = parse_cli(&["live-db", "renault", "2002", "--ecu-tx"])
+            .err()
+            .expect("missing value");
+        assert!(
+            err.to_string().contains("missing value for --ecu-tx"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn live_db_cli_decodes_did_from_fixture_db() {
+        let (dir, db_path) = live_db_fixture_copy("live-db-coolant");
+        live_db_exec(
+            &db_path,
+            "INSERT INTO dids_pids(kind, identifier, name, description, brand, unit, formula, \
+             source, confidence, vehicle_verified) \
+             VALUES ('test_did', '2002', 'Coolant temperature', 'Engine coolant', 'renault', \
+             '°C', 'A-40', 'test-fixture', 'imported_unverified', 0); \
+             INSERT INTO dids_pids(kind, identifier, name, description, brand, unit, formula, \
+             source, confidence, vehicle_verified) \
+             VALUES ('kwp_test_pid', '61', 'Battery health', 'KWP local id', 'renault', \
+             '%', '(A*256+B)/100', 'test-fixture', 'imported_unverified', 0);",
+        );
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.interval_ms = 0;
+        parsed.unified_db = Some(db_path.to_string_lossy().into_owned());
+        parsed.args = vec!["live-db".into(), "renault".into(), "2002".into()];
+        let out = run(&parsed).expect("live-db coolant");
+        let value = json::parse(&out).expect("live-db JSON");
+        assert_eq!(
+            value.get("command").and_then(Json::as_str),
+            Some("live-db")
+        );
+        assert_eq!(
+            value.get("brand").and_then(Json::as_str),
+            Some("renault")
+        );
+        assert_eq!(value.get("query").and_then(Json::as_str), Some("2002"));
+        assert_eq!(value.get("kind").and_then(Json::as_str), Some("test_did"));
+        assert_eq!(
+            value.get("identifier").and_then(Json::as_str),
+            Some("2002")
+        );
+        assert_eq!(
+            value.get("name").and_then(Json::as_str),
+            Some("Coolant temperature")
+        );
+        assert_eq!(
+            value.get("description").and_then(Json::as_str),
+            Some("Engine coolant")
+        );
+        assert_eq!(value.get("did").and_then(Json::as_str), Some("0x2002"));
+        assert_eq!(value.get("protocol").and_then(Json::as_str), Some("UDS"));
+        assert_eq!(value.get("service").and_then(Json::as_str), Some("0x22"));
+        assert_eq!(
+            value.get("service_hex").and_then(Json::as_str),
+            Some("222002")
+        );
+        assert_eq!(
+            value.get("request_id").and_then(Json::as_str),
+            Some("0x7E0")
+        );
+        assert_eq!(
+            value.get("response_id").and_then(Json::as_str),
+            Some("0x7E8")
+        );
+        assert_eq!(value.get("ecu_tx").and_then(Json::as_f64), Some(2016.0));
+        assert_eq!(value.get("ecu_rx").and_then(Json::as_f64), Some(2024.0));
+        assert_eq!(
+            value.get("ecu_name").and_then(Json::as_str),
+            Some("Engine")
+        );
+        assert_eq!(
+            value.get("addressing").and_then(Json::as_str),
+            Some("11bit")
+        );
+        assert_eq!(value.get("unit").and_then(Json::as_str), Some("°C"));
+        assert_eq!(value.get("formula").and_then(Json::as_str), Some("A-40"));
+        assert_eq!(
+            value.get("source").and_then(Json::as_str),
+            Some("test-fixture")
+        );
+        assert_eq!(
+            value.get("confidence").and_then(Json::as_str),
+            Some("imported_unverified")
+        );
+        assert_eq!(
+            value.get("license").and_then(Json::as_str),
+            Some("unspecified")
+        );
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(value.get("read_only"), Some(&Json::Bool(true)));
+        assert_eq!(value.get("raw").and_then(Json::as_str), Some("81"));
+        assert_eq!(value.get("value").and_then(Json::as_f64), Some(89.0));
+        assert_eq!(value.get("text").and_then(Json::as_str), Some("89"));
+        let samples = value
+            .get("samples")
+            .and_then(Json::as_array)
+            .expect("samples");
+        assert_eq!(samples.len(), 1);
+        let sample = &samples[0];
+        assert_eq!(sample.get("raw").and_then(Json::as_str), Some("81"));
+        assert_eq!(
+            sample.get("response").and_then(Json::as_str),
+            Some("62200281")
+        );
+        assert_eq!(sample.get("value").and_then(Json::as_f64), Some(89.0));
+        assert_eq!(sample.get("unit").and_then(Json::as_str), Some("°C"));
+        assert_eq!(sample.get("text").and_then(Json::as_str), Some("89"));
+        assert_eq!(sample.get("formula").and_then(Json::as_str), Some("A-40"));
+        assert!(sample.get("formula_error").is_none());
+
+        // Text query resolves the same row via name match.
+        parsed.args = vec!["live-db".into(), "renault".into(), "Coolant".into()];
+        let out = run(&parsed).expect("live-db text query");
+        let value = json::parse(&out).expect("live-db text query JSON");
+        assert_eq!(value.get("query").and_then(Json::as_str), Some("Coolant"));
+        assert_eq!(
+            value.get("identifier").and_then(Json::as_str),
+            Some("2002")
+        );
+        assert_eq!(value.get("value").and_then(Json::as_f64), Some(89.0));
+
+        // Explicit --ecu-tx / --ecu-rx override (matching topology pair).
+        parsed.ecu_tx = Some(0x7E0);
+        parsed.ecu_rx = Some(0x7E8);
+        parsed.args = vec!["live-db".into(), "renault".into(), "2002".into()];
+        let out = run(&parsed).expect("live-db ecu override");
+        let value = json::parse(&out).expect("ecu override JSON");
+        assert_eq!(
+            value.get("request_id").and_then(Json::as_str),
+            Some("0x7E0")
+        );
+        assert_eq!(
+            value.get("response_id").and_then(Json::as_str),
+            Some("0x7E8")
+        );
+        assert_eq!(value.get("ecu_tx").and_then(Json::as_f64), Some(2016.0));
+        assert_eq!(value.get("ecu_rx").and_then(Json::as_f64), Some(2024.0));
+        assert_eq!(
+            value.get("ecu_name").and_then(Json::as_str),
+            Some("Engine")
+        );
+        assert_eq!(value.get("value").and_then(Json::as_f64), Some(89.0));
+
+        // Explicit non-topology pair works in sim via MappedSimTransport.
+        parsed.ecu_tx = Some(0x7E2);
+        parsed.ecu_rx = Some(0x7EA);
+        let out = run(&parsed).expect("live-db mapped ecu override");
+        let value = json::parse(&out).expect("mapped override JSON");
+        assert_eq!(
+            value.get("request_id").and_then(Json::as_str),
+            Some("0x7E2")
+        );
+        assert_eq!(
+            value.get("response_id").and_then(Json::as_str),
+            Some("0x7EA")
+        );
+        assert_eq!(value.get("value").and_then(Json::as_f64), Some(89.0));
+
+        // Multiple samples drift like the simulator tick (129, 130 -> 89, 90).
+        parsed.ecu_tx = None;
+        parsed.ecu_rx = None;
+        parsed.args = vec![
+            "live-db".into(),
+            "renault".into(),
+            "2002".into(),
+            "2".into(),
+        ];
+        let out = run(&parsed).expect("live-db two samples");
+        let value = json::parse(&out).expect("two samples JSON");
+        let samples = value
+            .get("samples")
+            .and_then(Json::as_array)
+            .expect("samples");
+        assert_eq!(samples.len(), 2);
+        assert_eq!(samples[0].get("value").and_then(Json::as_f64), Some(89.0));
+        assert_eq!(samples[1].get("value").and_then(Json::as_f64), Some(90.0));
+
+        // KWP 2-hex local id end-to-end via the simulator (0x21 0x61).
+        parsed.args = vec!["live-db".into(), "renault".into(), "61".into()];
+        let out = run(&parsed).expect("live-db kwp");
+        let value = json::parse(&out).expect("kwp JSON");
+        assert_eq!(value.get("protocol").and_then(Json::as_str), Some("KWP"));
+        assert_eq!(value.get("service").and_then(Json::as_str), Some("0x21"));
+        assert_eq!(
+            value.get("service_hex").and_then(Json::as_str),
+            Some("2161")
+        );
+        assert_eq!(value.get("did").and_then(Json::as_str), Some("0x61"));
+        assert_eq!(
+            value.get("local_id").and_then(Json::as_str),
+            Some("0x61")
+        );
+        assert_eq!(value.get("raw").and_then(Json::as_str), Some("1F3B"));
+        assert_eq!(value.get("value").and_then(Json::as_f64), Some(79.95));
+        assert_eq!(value.get("text").and_then(Json::as_str), Some("79.95"));
+        let samples = value
+            .get("samples")
+            .and_then(Json::as_array)
+            .expect("kwp samples");
+        assert_eq!(
+            samples[0].get("response").and_then(Json::as_str),
+            Some("61611F3B")
+        );
+
+        // Error paths: missing query, unknown row, missing DB, rx without tx.
+        parsed.args = vec!["live-db".into(), "renault".into()];
+        let err = run(&parsed).expect_err("missing query");
+        assert!(err.to_string().contains("missing query_or_did"), "{err}");
+        parsed.args = vec!["live-db".into(), "renault".into(), "does-not-exist".into()];
+        let err = run(&parsed).expect_err("no matching row");
+        assert!(
+            err.to_string()
+                .contains("no DID/PID record for brand 'renault'"),
+            "{err}"
+        );
+        parsed.ecu_rx = Some(0x7E8);
+        parsed.args = vec!["live-db".into(), "renault".into(), "2002".into()];
+        let err = run(&parsed).expect_err("rx without tx");
+        assert!(err.to_string().contains("--ecu-rx requires --ecu-tx"), "{err}");
+        parsed.ecu_rx = None;
+        let saved_db = parsed.unified_db.take();
+        parsed.unified_db = Some(
+            dir.join("missing-unified.sqlite")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        let err = run(&parsed).expect_err("missing db");
+        assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+        assert!(
+            err.to_string().contains("unified SQLite database not found"),
+            "{err}"
+        );
+        parsed.unified_db = saved_db;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn live_db_request_builders_and_ecu_resolution() {
+        let (dir, db_path) = live_db_fixture_copy("live-db-29bit");
+        live_db_exec(
+            &db_path,
+            "INSERT INTO dids_pids(kind, identifier, name, brand, header, unit, formula, \
+             source, confidence, vehicle_verified) \
+             VALUES ('alfa_carscanner_pid', 'DA10F1:221000:34', 'Motor rpm', 'alfaromeo', \
+             'DA10F1', 'rpm', '((A*256)+B)/4', 'test-fixture', 'imported_unverified', 0); \
+             INSERT INTO dids_pids(kind, identifier, name, brand, header, unit, formula, \
+             source, confidence, vehicle_verified) \
+             VALUES ('renault_studio_did', 'ABS_ESC_BOSCH9:F190', 'VIN ABS', 'renault', \
+             'F190', NULL, NULL, 'test-fixture', 'imported_unverified', 0);",
+        );
+        let db = UnifiedDb::open_read_only(&db_path).expect("open fixture");
+        let alfa_rows = db
+            .live_dids_for_brand("alfa", "221000", 25)
+            .expect("alfa rows");
+        assert_eq!(alfa_rows.len(), 1);
+        let request = build_live_db_request("221000", &alfa_rows[0]).expect("29bit request");
+        assert_eq!(request.protocol, "UDS");
+        assert_eq!(request.service, 0x22);
+        assert_eq!(request.identifier, 0x1000);
+        assert_eq!(request.payload, vec![0x22, 0x10, 0x00]);
+        assert_eq!(request.did_label(), "0x1000");
+        // Text query extracts the 22xxxx token from the identifier.
+        let text_request =
+            build_live_db_request("Motor rpm", &alfa_rows[0]).expect("text request");
+        assert_eq!(text_request, request);
+        let profile = live_db_profile("alfa");
+        let (tx, rx, ecu_name) = resolve_live_db_ecu(&db, "alfa", &alfa_rows[0], &request, profile)
+            .expect("resolve alfa ecu");
+        assert_eq!((tx, rx), (0x18DA_10F1, 0x18DA_F110));
+        assert_eq!(ecu_name, "Engine");
+        let response_data = live_db_response_data(&request, &[0x62, 0x10, 0x00, 0x0B, 0xB8])
+            .expect("uds response");
+        assert_eq!(response_data, vec![0x0B, 0xB8]);
+        let decoded = decode_live_data(&response_data, Some("((A*256)+B)/4"), Some("rpm"));
+        assert_eq!(decoded.value, Some(750.0));
+        assert_eq!(decoded.text, "750");
+        assert_eq!(decoded.unit.as_deref(), Some("rpm"));
+        assert!(decoded.formula_error.is_none());
+        assert!(live_db_response_data(&request, &[0x62, 0x10, 0x01, 0x00]).is_err());
+        assert!(live_db_response_data(&request, &[0x7F, 0x22, 0x31]).is_err());
+
+        // A 4-hex header like F190 is a DID, not a CAN id; it must fall back
+        // to topology resolution instead of selecting CAN id 0xF190.
+        let f190_rows = db
+            .live_dids_for_brand("renault", "ABS_ESC_BOSCH9:F190", 25)
+            .expect("f190 rows");
+        assert_eq!(f190_rows.len(), 1);
+        let f190_request = build_live_db_request("ABS_ESC_BOSCH9:F190", &f190_rows[0])
+            .expect("F190 request");
+        assert_eq!(f190_request.payload, vec![0x22, 0xF1, 0x90]);
+        let renault_profile = live_db_profile("renault");
+        let (tx, rx, ecu_name) =
+            resolve_live_db_ecu(&db, "renault", &f190_rows[0], &f190_request, renault_profile)
+                .expect("resolve F190 fallback");
+        assert_eq!((tx, rx), (0x7E0, 0x7E8));
+        assert_eq!(ecu_name, "Engine");
+        assert!(!live_row_header_ids(&f190_rows[0]).contains(&0xF190));
+
+        // KWP 2-hex local id request + response decode.
+        let kwp_row = LiveDidRow {
+            kind: "kwp_pid".into(),
+            identifier: "61".into(),
+            name: Some("Battery health".into()),
+            description: None,
+            brand: "renault".into(),
+            header: None,
+            ecu: None,
+            unit: Some("%".into()),
+            formula: Some("(A*256+B)/100".into()),
+            min_value: None,
+            max_value: None,
+            extra: "{}".into(),
+            source: "test-fixture".into(),
+            license: "unspecified".into(),
+            confidence: "imported_unverified".into(),
+            vehicle_verified: false,
+        };
+        let kwp_request = build_live_db_request("61", &kwp_row).expect("kwp request");
+        assert_eq!(kwp_request.protocol, "KWP");
+        assert_eq!(kwp_request.service, 0x21);
+        assert_eq!(kwp_request.payload, vec![0x21, 0x61]);
+        assert_eq!(kwp_request.did_label(), "0x61");
+        let kwp_data = live_db_response_data(&kwp_request, &[0x61, 0x61, 0x1F, 0x3B])
+            .expect("kwp response");
+        assert_eq!(kwp_data, vec![0x1F, 0x3B]);
+        let kwp_decoded =
+            decode_live_data(&kwp_data, kwp_row.formula.as_deref(), kwp_row.unit.as_deref());
+        assert_eq!(kwp_decoded.value, Some(79.95));
+        assert_eq!(kwp_decoded.text, "79.95");
+        assert_eq!(kwp_decoded.unit.as_deref(), Some("%"));
+        assert!(live_db_response_data(&kwp_request, &[0x61, 0x62, 0x00]).is_err());
+
+        // Unknown identifier with no hex token errors cleanly.
+        let mut text_row = kwp_row;
+        text_row.identifier = "NO_HEX_HERE".into();
+        let err = build_live_db_request("engine speed", &text_row).expect_err("no hex token");
+        assert!(
+            err.to_string()
+                .contains("cannot determine DID/PID hex from identifier"),
+            "{err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn live_db_json_formula_row_and_decode_kinds() {
+        let (dir, db_path) = live_db_fixture_copy("live-db-json-formula");
+        live_db_exec(
+            &db_path,
+            "INSERT INTO dids_pids(kind, identifier, name, brand, unit, formula, \
+             source, confidence, vehicle_verified) \
+             VALUES ('test_did', '2001', 'Engine speed typed', 'renault', NULL, \
+             '{\"kind\":\"uint16_be\",\"scale\":0.125,\"unit\":\"rpm\"}', \
+             'test-fixture', 'imported_unverified', 0);",
+        );
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.interval_ms = 0;
+        parsed.unified_db = Some(db_path.to_string_lossy().into_owned());
+        parsed.args = vec!["live-db".into(), "renault".into(), "2001".into()];
+        let out = run(&parsed).expect("live-db json formula");
+        let value = json::parse(&out).expect("json formula JSON");
+        // Sim DID 0x2001 = 780*4 = 3120 = 0x0C30 -> *0.125 = 390 rpm.
+        assert_eq!(value.get("raw").and_then(Json::as_str), Some("0C30"));
+        assert_eq!(value.get("value").and_then(Json::as_f64), Some(390.0));
+        assert_eq!(value.get("unit").and_then(Json::as_str), Some("rpm"));
+        let samples = value
+            .get("samples")
+            .and_then(Json::as_array)
+            .expect("samples");
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].get("unit").and_then(Json::as_str), Some("rpm"));
+        assert_eq!(samples[0].get("text").and_then(Json::as_str), Some("390"));
+        assert!(samples[0].get("formula_error").is_none());
+        let formula = value
+            .get("formula")
+            .and_then(Json::as_str)
+            .expect("formula");
+        assert!(formula.contains("\"kind\":\"uint16_be\""), "{formula}");
+
+        // Direct decoder coverage for JSON kinds and graceful errors.
+        let uint8 = decode_live_data(
+            &[0x7D],
+            Some("{\"kind\":\"uint8\",\"offset\":-40,\"unit\":\"°C\"}"),
+            None,
+        );
+        assert_eq!(uint8.value, Some(85.0));
+        assert_eq!(uint8.unit.as_deref(), Some("°C"));
+        let int16 = decode_live_data(
+            &[0xFF, 0x9C],
+            Some("{\"kind\":\"int16_be\",\"scale\":0.5}"),
+            Some("V"),
+        );
+        assert_eq!(int16.value, Some(-50.0));
+        assert_eq!(int16.unit.as_deref(), Some("V"));
+        let bytes = decode_live_data(&[0xDE, 0xAD], Some("{\"kind\":\"bytes\"}"), None);
+        assert_eq!(bytes.value, None);
+        assert_eq!(bytes.text, "DEAD");
+        let hex_kind = decode_live_data(&[0xBE, 0xEF], Some("{\"kind\":\"hex\"}"), None);
+        assert_eq!(hex_kind.text, "BEEF");
+        let ascii = decode_live_data(
+            b"VIN123  \0",
+            Some("{\"kind\":\"ascii\",\"length\":17}"),
+            None,
+        );
+        assert_eq!(ascii.value, None);
+        assert_eq!(ascii.text, "VIN123");
+        let boolean = decode_live_data(&[0x01], Some("{\"kind\":\"bool\"}"), None);
+        assert_eq!(boolean.value, Some(1.0));
+        assert_eq!(boolean.text, "true");
+        let enum_value = decode_live_data(&[0x03], Some("{\"kind\":\"enum\"}"), None);
+        assert_eq!(enum_value.value, Some(3.0));
+        let unknown = decode_live_data(&[0x01], Some("{\"kind\":\"mystery\"}"), None);
+        assert_eq!(unknown.value, None);
+        assert!(unknown
+            .formula_error
+            .as_deref()
+            .is_some_and(|err| err.contains("unsupported formula kind")));
+        let invalid = decode_live_data(&[0x01], Some("{not json"), None);
+        assert_eq!(invalid.value, None);
+        assert_eq!(invalid.text, "01");
+        assert!(invalid.formula_error.is_some());
+        // Non-JSON Torque-style raw and key=value styles.
+        let raw = decode_live_data(&[0x00, 0x80], Some("(raw * 0.5) + 1"), None);
+        assert_eq!(raw.value, Some(65.0));
+        let kv = decode_live_data(
+            &[0x00, 0x64],
+            Some("service=0x22; scale=1.0/4.0; offset=0"),
+            None,
+        );
+        assert_eq!(kv.value, Some(25.0));
+        let placeholder = decode_live_data(&[0x01, 0x2C], Some("uint16_be"), None);
+        assert_eq!(placeholder.value, Some(300.0));
+
+        // Unknown JSON kind at CLI level still emits raw + formula_error.
+        live_db_exec(
+            &db_path,
+            "INSERT INTO dids_pids(kind, identifier, name, brand, unit, formula, \
+             source, confidence, vehicle_verified) \
+             VALUES ('test_did', '2002', 'Unknown formula', 'renault', 'x', \
+             '{\"kind\":\"bogus\"}', 'test-fixture', 'imported_unverified', 0);",
+        );
+        parsed.args = vec!["live-db".into(), "renault".into(), "2002".into()];
+        let out = run(&parsed).expect("unknown formula still returns raw JSON");
+        let value = json::parse(&out).expect("unknown formula JSON");
+        assert_eq!(value.get("raw").and_then(Json::as_str), Some("81"));
+        assert_eq!(value.get("value"), Some(&Json::Null));
+        let samples = value
+            .get("samples")
+            .and_then(Json::as_array)
+            .expect("samples");
+        assert!(samples[0]
+            .get("formula_error")
+            .and_then(Json::as_str)
+            .is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

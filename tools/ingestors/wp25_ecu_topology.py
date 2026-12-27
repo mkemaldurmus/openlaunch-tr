@@ -381,7 +381,6 @@ def _ingest_vag(batch: NormalizedBatch, data_root: Path) -> int:
                 extra={"component": component, "usual_name": name},
             )
             rows += 1
-    batch.sources[SRC_VAG]["records"] = rows
     return rows
 
 
@@ -561,6 +560,13 @@ def ingest(data_root: Path | str | None = None) -> NormalizedBatch:
     )
     counts["opel"] += n
     total += n
+
+    # Attribute each row to its registered source so file_ledger marks every
+    # consumed structured file as INGESTED with a positive SQLite row count.
+    source_counts = Counter(row["source"] for row in batch.rows["ecu_topology"])
+    for rel, count in source_counts.items():
+        if rel in batch.sources:
+            batch.sources[rel]["records"] += int(count)
 
     batch.stats = {
         "total_rows": total,
