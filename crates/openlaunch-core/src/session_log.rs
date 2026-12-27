@@ -19,12 +19,13 @@
 use crate::isotp::Reassembler;
 use crate::json::Json;
 use crate::transport::{Error, Frame, Result, Transport};
+use crate::uds::UdsClient;
 use crate::vin::{find_vin_in_bytes, validate_vin};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Relative fallback directory for automatic real-session logs.
 pub const DEFAULT_SESSION_DIR: &str = "sessions";
@@ -1816,6 +1817,864 @@ pub fn verify_session_file(path: &Path, db_path: Option<&Path>) -> Result<Sessio
     Ok(report)
 }
 
+// ---------------------------------------------------------------------------
+// Triggered ring-buffer "flight recorder" (read-only live sampling)
+// ---------------------------------------------------------------------------
+
+/// Default number of pre-trigger samples kept in the flight-recorder ring.
+pub const DEFAULT_FLIGHT_PRE: usize = 30;
+/// Default number of post-trigger samples collected after the trigger.
+pub const DEFAULT_FLIGHT_POST: usize = 30;
+/// Default delay between flight-recorder samples in milliseconds.
+pub const DEFAULT_FLIGHT_INTERVAL_MS: u64 = 200;
+/// Default wall-clock timeout for one flight-recorder capture in milliseconds.
+pub const DEFAULT_FLIGHT_TIMEOUT_MS: u64 = 60_000;
+/// Upper bound for configurable pre/post window sizes.
+pub const MAX_FLIGHT_WINDOW: usize = 1_000_000;
+/// Upper bound for the pre-trigger sample safety cap.
+pub const MAX_FLIGHT_SAMPLES: usize = 10_000_000;
+/// Upper bound for the sampling interval in milliseconds (one hour).
+pub const MAX_FLIGHT_INTERVAL_MS: u64 = 3_600_000;
+/// Upper bound for the wall-clock timeout in milliseconds (24 hours).
+pub const MAX_FLIGHT_TIMEOUT_MS: u64 = 86_400_000;
+
+/// Which trigger ends the pre-trigger ring-buffer phase.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FlightTrigger {
+    /// Poll ReadDTCInformation (`0x19 0x02`, read-only) and fire as soon as
+    /// the ECU reports any stored DTC.
+    Dtc,
+    /// Fire when the numeric live value decoded for `did` is strictly greater
+    /// than `threshold`. Non-catalog DIDs / failed reads never trigger.
+    Gt { did: u16, threshold: f64 },
+}
+
+impl FlightTrigger {
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            FlightTrigger::Dtc => "dtc",
+            FlightTrigger::Gt { .. } => "gt",
+        }
+    }
+
+    pub fn to_json(&self) -> Json {
+        match self {
+            FlightTrigger::Dtc => Json::Object(vec![
+                ("type".into(), Json::String("dtc".into())),
+                ("service".into(), Json::String("0x19 0x02".into())),
+            ]),
+            FlightTrigger::Gt { did, threshold } => Json::Object(vec![
+                ("type".into(), Json::String("gt".into())),
+                ("did".into(), Json::String(format!("0x{did:04X}"))),
+                ("threshold".into(), Json::Number(*threshold)),
+            ]),
+        }
+    }
+}
+
+/// Phase of a captured sample relative to the trigger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlightPhase {
+    Pre,
+    Trigger,
+    Post,
+}
+
+impl FlightPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FlightPhase::Pre => "pre",
+            FlightPhase::Trigger => "trigger",
+            FlightPhase::Post => "post",
+        }
+    }
+}
+
+/// One decoded reading for a requested DID inside a flight-recorder sample.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlightReading {
+    pub did: u16,
+    pub name: String,
+    /// Decoded physical value from [`crate::signals::SIGNAL_CATALOG`]. `None`
+    /// for raw-hex fallback DIDs or failed reads.
+    pub value: Option<f64>,
+    pub unit: String,
+    /// Raw DID record bytes as uppercase hex (empty when the read failed).
+    pub raw: String,
+    pub raw_value: Option<i64>,
+    pub error: Option<String>,
+}
+
+impl FlightReading {
+    pub fn to_json(&self) -> Json {
+        let mut fields: Vec<(String, Json)> = vec![
+            ("did".into(), Json::String(format!("0x{:04X}", self.did))),
+            ("name".into(), Json::String(self.name.clone())),
+            (
+                "value".into(),
+                self.value
+                    .filter(|v| v.is_finite())
+                    .map(Json::Number)
+                    .unwrap_or(Json::Null),
+            ),
+            ("unit".into(), Json::String(self.unit.clone())),
+            ("raw".into(), Json::String(self.raw.clone())),
+            (
+                "raw_value".into(),
+                self.raw_value
+                    .map(|v| Json::Number(v as f64))
+                    .unwrap_or(Json::Null),
+            ),
+        ];
+        if let Some(error) = &self.error {
+            fields.push(("error".into(), Json::String(error.clone())));
+        }
+        Json::Object(fields)
+    }
+}
+
+/// One captured flight-recorder sample (all requested DIDs at one instant).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlightSample {
+    /// Unix epoch timestamp in milliseconds.
+    pub t_ms: u64,
+    pub phase: FlightPhase,
+    pub triggered: bool,
+    pub readings: Vec<FlightReading>,
+    /// DTC codes polled via `0x19 0x02` when the trigger is
+    /// [`FlightTrigger::Dtc`] (empty otherwise or on poll failure).
+    pub dtcs: Vec<String>,
+    /// DTC poll error, when the `0x19 0x02` read failed but DID reads worked.
+    pub dtc_error: Option<String>,
+}
+
+/// Result of reading all requested DIDs (and DTCs for a DTC trigger) once.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlightObservation {
+    pub readings: Vec<FlightReading>,
+    pub dtcs: Vec<String>,
+    pub dtc_error: Option<String>,
+}
+
+/// Ring buffer retaining the latest `pre` samples before a trigger and then
+/// collecting `post` samples after the trigger (the trigger sample itself is
+/// preserved with phase [`FlightPhase::Trigger`]).
+#[derive(Clone, Debug)]
+pub struct FlightBuffer {
+    pre_capacity: usize,
+    post_capacity: usize,
+    pre: VecDeque<FlightSample>,
+    trigger_sample: Option<FlightSample>,
+    post: Vec<FlightSample>,
+}
+
+impl FlightBuffer {
+    pub fn new(pre_capacity: usize, post_capacity: usize) -> Self {
+        FlightBuffer {
+            pre_capacity,
+            post_capacity,
+            pre: VecDeque::new(),
+            trigger_sample: None,
+            post: Vec::new(),
+        }
+    }
+
+    pub fn pre_capacity(&self) -> usize {
+        self.pre_capacity
+    }
+
+    pub fn post_capacity(&self) -> usize {
+        self.post_capacity
+    }
+
+    pub fn is_triggered(&self) -> bool {
+        self.trigger_sample.is_some()
+    }
+
+    /// True once the trigger happened and `post_capacity` post samples exist
+    /// (also true immediately after a trigger with `post_capacity == 0`).
+    pub fn is_complete(&self) -> bool {
+        self.trigger_sample.is_some() && self.post.len() >= self.post_capacity
+    }
+
+    pub fn pre_len(&self) -> usize {
+        self.pre.len()
+    }
+
+    pub fn trigger_len(&self) -> usize {
+        usize::from(self.trigger_sample.is_some())
+    }
+
+    pub fn post_len(&self) -> usize {
+        self.post.len()
+    }
+
+    pub fn total_len(&self) -> usize {
+        self.pre.len() + self.trigger_len() + self.post.len()
+    }
+
+    /// Push one sample, assigning its phase/triggered flag from the buffer
+    /// state and `triggered_now`. Returns [`Self::is_complete`].
+    ///
+    /// Before the trigger the ring buffer keeps only the latest
+    /// `pre_capacity` samples (evicting the oldest). The triggering sample is
+    /// stored separately as the `trigger` phase, then up to `post_capacity`
+    /// samples are retained as `post`.
+    pub fn push(&mut self, mut sample: FlightSample, triggered_now: bool) -> bool {
+        if self.trigger_sample.is_some() {
+            if self.post.len() < self.post_capacity {
+                sample.phase = FlightPhase::Post;
+                sample.triggered = true;
+                self.post.push(sample);
+            }
+        } else if triggered_now {
+            sample.phase = FlightPhase::Trigger;
+            sample.triggered = true;
+            self.trigger_sample = Some(sample);
+        } else {
+            sample.phase = FlightPhase::Pre;
+            sample.triggered = false;
+            if self.pre_capacity > 0 {
+                if self.pre.len() == self.pre_capacity {
+                    self.pre.pop_front();
+                }
+                self.pre.push_back(sample);
+            }
+        }
+        self.is_complete()
+    }
+
+    /// Ordered snapshot: retained `pre` samples, trigger sample (if any), and
+    /// collected `post` samples.
+    pub fn samples(&self) -> Vec<FlightSample> {
+        let mut out = Vec::with_capacity(self.total_len());
+        out.extend(self.pre.iter().cloned());
+        if let Some(sample) = &self.trigger_sample {
+            out.push(sample.clone());
+        }
+        out.extend(self.post.iter().cloned());
+        out
+    }
+
+    pub fn into_samples(self) -> Vec<FlightSample> {
+        let mut out = Vec::with_capacity(self.total_len());
+        out.extend(self.pre);
+        if let Some(sample) = self.trigger_sample {
+            out.push(sample);
+        }
+        out.extend(self.post);
+        out
+    }
+}
+
+/// Flight-recorder capture configuration and safety bounds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlightConfig {
+    pub brand: String,
+    pub dids: Vec<u16>,
+    pub trigger: FlightTrigger,
+    pub pre: usize,
+    pub post: usize,
+    pub interval_ms: u64,
+    /// Safety cap for samples taken before the trigger fires. `0` selects the
+    /// default `pre + post + 1`, so an untriggered capture always terminates.
+    pub max_samples: usize,
+    /// Wall-clock timeout in milliseconds (`0` disables the time bound; the
+    /// sample cap still terminates the loop).
+    pub timeout_ms: u64,
+}
+
+impl FlightConfig {
+    pub fn new(brand: impl Into<String>, dids: Vec<u16>, trigger: FlightTrigger) -> Self {
+        FlightConfig {
+            brand: brand.into(),
+            dids,
+            trigger,
+            pre: DEFAULT_FLIGHT_PRE,
+            post: DEFAULT_FLIGHT_POST,
+            interval_ms: DEFAULT_FLIGHT_INTERVAL_MS,
+            max_samples: 0,
+            timeout_ms: DEFAULT_FLIGHT_TIMEOUT_MS,
+        }
+    }
+
+    /// Effective pre-trigger sample cap (`max_samples`, or `pre + post + 1`).
+    pub fn effective_max_samples(&self) -> usize {
+        if self.max_samples == 0 {
+            self.pre
+                .saturating_add(self.post)
+                .saturating_add(1)
+        } else {
+            self.max_samples
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.dids.is_empty() {
+            return Err(Error::Protocol(
+                "flight recorder needs at least one DID".into(),
+            ));
+        }
+        if self.pre > MAX_FLIGHT_WINDOW || self.post > MAX_FLIGHT_WINDOW {
+            return Err(Error::Protocol(format!(
+                "flight recorder pre/post must be <= {MAX_FLIGHT_WINDOW}"
+            )));
+        }
+        if self.max_samples > MAX_FLIGHT_SAMPLES {
+            return Err(Error::Protocol(format!(
+                "flight recorder max_samples must be <= {MAX_FLIGHT_SAMPLES}"
+            )));
+        }
+        if self.interval_ms > MAX_FLIGHT_INTERVAL_MS {
+            return Err(Error::Protocol(format!(
+                "flight recorder interval_ms must be <= {MAX_FLIGHT_INTERVAL_MS}"
+            )));
+        }
+        if self.timeout_ms > MAX_FLIGHT_TIMEOUT_MS {
+            return Err(Error::Protocol(format!(
+                "flight recorder timeout_ms must be <= {MAX_FLIGHT_TIMEOUT_MS}"
+            )));
+        }
+        if let FlightTrigger::Gt { threshold, .. } = &self.trigger {
+            if !threshold.is_finite() {
+                return Err(Error::Protocol(
+                    "flight recorder --trigger-gt threshold must be finite".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Why the flight-recorder capture loop stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlightStopReason {
+    Triggered,
+    MaxSamples,
+    Timeout,
+}
+
+impl FlightStopReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FlightStopReason::Triggered => "triggered",
+            FlightStopReason::MaxSamples => "max_samples",
+            FlightStopReason::Timeout => "timeout",
+        }
+    }
+}
+
+/// Complete captured window returned by the recorder.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlightCapture {
+    /// Ordered retained samples: `pre`..., `trigger` (if fired), `post`...
+    pub samples: Vec<FlightSample>,
+    pub triggered: bool,
+    pub pre_samples: usize,
+    pub trigger_samples: usize,
+    pub post_samples: usize,
+    pub total_samples: usize,
+    /// How many sampling iterations actually ran (including evicted pre ones).
+    pub samples_taken: usize,
+    pub elapsed_ms: u64,
+    pub stop_reason: FlightStopReason,
+}
+
+/// Paths of the files written for a flight-recorder capture.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlightFiles {
+    pub csv: PathBuf,
+    pub jsonl: PathBuf,
+    pub meta: PathBuf,
+}
+
+/// Capture result plus the persisted file paths.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlightRun {
+    pub capture: FlightCapture,
+    pub files: FlightFiles,
+}
+
+/// Decode one DID record into a flight reading using the live-data signal
+/// catalog, falling back to raw hex for DIDs without a catalog definition.
+pub fn decode_flight_reading(did: u16, data: &[u8]) -> FlightReading {
+    let raw = hex_compact(data);
+    match crate::signals::by_did(did) {
+        Some(def) => match crate::signals::decode_signal(def, data) {
+            Ok(reading) => FlightReading {
+                did,
+                name: def.name.to_string(),
+                value: Some(reading.value),
+                unit: def.unit.to_string(),
+                raw,
+                raw_value: Some(reading.raw_value),
+                error: None,
+            },
+            Err(err) => FlightReading {
+                did,
+                name: def.name.to_string(),
+                value: None,
+                unit: def.unit.to_string(),
+                raw,
+                raw_value: None,
+                error: Some(err.to_string()),
+            },
+        },
+        None => FlightReading {
+            did,
+            name: format!("DID 0x{did:04X}"),
+            value: None,
+            unit: String::new(),
+            raw,
+            raw_value: None,
+            error: None,
+        },
+    }
+}
+
+/// Pure `--trigger-gt` evaluation: true when a reading for `did` has a finite
+/// decoded numeric value strictly greater than `threshold`.
+pub fn evaluate_trigger_gt(readings: &[FlightReading], did: u16, threshold: f64) -> bool {
+    if !threshold.is_finite() {
+        return false;
+    }
+    readings.iter().any(|reading| {
+        reading.did == did
+            && reading
+                .value
+                .is_some_and(|value| value.is_finite() && value > threshold)
+    })
+}
+
+/// Pure `--trigger-dtc` evaluation: true as soon as any DTC is present.
+pub fn evaluate_trigger_dtc(dtcs: &[String]) -> bool {
+    !dtcs.is_empty()
+}
+
+/// Pure trigger dispatch used by the capture loop and unit tests.
+pub fn evaluate_flight_trigger(
+    trigger: &FlightTrigger,
+    readings: &[FlightReading],
+    dtcs: &[String],
+) -> bool {
+    match trigger {
+        FlightTrigger::Dtc => evaluate_trigger_dtc(dtcs),
+        FlightTrigger::Gt { did, threshold } => {
+            evaluate_trigger_gt(readings, *did, *threshold)
+        }
+    }
+}
+
+/// Read one flight observation (all DIDs read-only via `0x22`, plus
+/// ReadDTCInformation `0x19 0x02` when the trigger is [`FlightTrigger::Dtc`]).
+///
+/// Individual DID failures are recorded on the reading so other DIDs and the
+/// window still work; if every DID read fails (or safety mode blocks a
+/// service) the error is returned and the capture fails closed.
+pub fn read_flight_observation<T: Transport>(
+    client: &mut UdsClient<T>,
+    request_id: u32,
+    dids: &[u16],
+    trigger: &FlightTrigger,
+) -> Result<FlightObservation> {
+    if dids.is_empty() {
+        return Err(Error::Protocol(
+            "flight recorder needs at least one DID".into(),
+        ));
+    }
+    let mut readings = Vec::with_capacity(dids.len());
+    let mut failed = 0usize;
+    let mut last_error: Option<Error> = None;
+    for &did in dids {
+        match client.read_did(request_id, did) {
+            Ok(data) => readings.push(decode_flight_reading(did, &data)),
+            Err(err @ Error::Blocked(_)) => return Err(err),
+            Err(err) => {
+                failed += 1;
+                let (name, unit) = crate::signals::by_did(did)
+                    .map(|def| (def.name.to_string(), def.unit.to_string()))
+                    .unwrap_or_else(|| (format!("DID 0x{did:04X}"), String::new()));
+                readings.push(FlightReading {
+                    did,
+                    name,
+                    value: None,
+                    unit,
+                    raw: String::new(),
+                    raw_value: None,
+                    error: Some(err.to_string()),
+                });
+                last_error = Some(err);
+            }
+        }
+    }
+    if failed == dids.len() {
+        return Err(last_error.unwrap_or_else(|| {
+            Error::Protocol("all flight-recorder DID reads failed".into())
+        }));
+    }
+    let mut dtcs = Vec::new();
+    let mut dtc_error = None;
+    if matches!(trigger, FlightTrigger::Dtc) {
+        match client.read_dtc_records(request_id) {
+            Ok(records) => dtcs = records.into_iter().map(|record| record.code).collect(),
+            Err(err @ Error::Blocked(_)) => return Err(err),
+            Err(err) => dtc_error = Some(err.to_string()),
+        }
+    }
+    Ok(FlightObservation {
+        readings,
+        dtcs,
+        dtc_error,
+    })
+}
+
+/// Run the bounded read-only flight-recorder capture loop against an already
+/// configured [`UdsClient`] (so the caller controls safety mode, CAN FD
+/// framing, response-id overrides, etc.).
+///
+/// The loop stops when the trigger fires and `post` samples are collected,
+/// or when `effective_max_samples()` samples were taken without a trigger
+/// (`triggered == false`, latest `pre` samples returned), or at the
+/// wall-clock timeout. It never sends anything except read-class `0x22`
+/// reads and `0x19 0x02` DTC polls.
+pub fn record_flight_window<T: Transport>(
+    client: &mut UdsClient<T>,
+    request_id: u32,
+    config: &FlightConfig,
+) -> Result<FlightCapture> {
+    config.validate()?;
+    let max_samples = config.effective_max_samples();
+    let started = Instant::now();
+    let mut buffer = FlightBuffer::new(config.pre, config.post);
+    let mut samples_taken = 0usize;
+    let stop_reason;
+    loop {
+        if config.timeout_ms > 0
+            && started.elapsed().as_millis() as u64 >= config.timeout_ms
+        {
+            stop_reason = FlightStopReason::Timeout;
+            break;
+        }
+        if samples_taken > 0 && config.interval_ms > 0 {
+            let mut delay = Duration::from_millis(config.interval_ms);
+            if config.timeout_ms > 0 {
+                let elapsed = started.elapsed().as_millis() as u64;
+                let remaining = config.timeout_ms.saturating_sub(elapsed);
+                if remaining == 0 {
+                    stop_reason = FlightStopReason::Timeout;
+                    break;
+                }
+                let remaining_delay = Duration::from_millis(remaining);
+                if delay > remaining_delay {
+                    delay = remaining_delay;
+                }
+            }
+            std::thread::sleep(delay);
+            if config.timeout_ms > 0
+                && started.elapsed().as_millis() as u64 >= config.timeout_ms
+            {
+                stop_reason = FlightStopReason::Timeout;
+                break;
+            }
+        }
+        let observation =
+            read_flight_observation(client, request_id, &config.dids, &config.trigger)?;
+        let triggered_now = evaluate_flight_trigger(
+            &config.trigger,
+            &observation.readings,
+            &observation.dtcs,
+        );
+        let sample = FlightSample {
+            t_ms: now_parts().2,
+            phase: FlightPhase::Pre,
+            triggered: false,
+            readings: observation.readings,
+            dtcs: observation.dtcs,
+            dtc_error: observation.dtc_error,
+        };
+        samples_taken += 1;
+        let complete = buffer.push(sample, triggered_now);
+        if buffer.is_triggered() && complete {
+            stop_reason = FlightStopReason::Triggered;
+            break;
+        }
+        if !buffer.is_triggered() && samples_taken >= max_samples {
+            stop_reason = FlightStopReason::MaxSamples;
+            break;
+        }
+    }
+    let triggered = buffer.is_triggered();
+    let pre_samples = buffer.pre_len();
+    let trigger_samples = buffer.trigger_len();
+    let post_samples = buffer.post_len();
+    let samples = buffer.into_samples();
+    let total_samples = samples.len();
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    Ok(FlightCapture {
+        samples,
+        triggered,
+        pre_samples,
+        trigger_samples,
+        post_samples,
+        total_samples,
+        samples_taken,
+        elapsed_ms,
+        stop_reason,
+    })
+}
+
+fn csv_escape(field: &str) -> String {
+    if field.contains(',') || field.contains('"') || field.contains('\n') || field.contains('\r') {
+        let mut out = String::with_capacity(field.len() + 2);
+        out.push('"');
+        for ch in field.chars() {
+            if ch == '"' {
+                out.push('"');
+            }
+            out.push(ch);
+        }
+        out.push('"');
+        out
+    } else {
+        field.to_string()
+    }
+}
+
+fn fmt_csv_value(value: Option<f64>) -> String {
+    match value {
+        Some(v) if v.is_finite() => format!("{v}"),
+        _ => String::new(),
+    }
+}
+
+/// Render captured samples as CSV: `t_ms,phase,triggered,dtcs` followed by
+/// `<DID>_value,<DID>_unit,<DID>_raw` columns for each requested DID.
+pub fn flight_csv_string(config: &FlightConfig, capture: &FlightCapture) -> String {
+    let mut header: Vec<String> = vec![
+        "t_ms".into(),
+        "phase".into(),
+        "triggered".into(),
+        "dtcs".into(),
+    ];
+    for did in &config.dids {
+        header.push(format!("0x{did:04X}_value"));
+        header.push(format!("0x{did:04X}_unit"));
+        header.push(format!("0x{did:04X}_raw"));
+    }
+    let mut out = header.join(",");
+    out.push('\n');
+    for sample in &capture.samples {
+        let mut row: Vec<String> = vec![
+            sample.t_ms.to_string(),
+            sample.phase.as_str().to_string(),
+            sample.triggered.to_string(),
+            csv_escape(&sample.dtcs.join(";")),
+        ];
+        for did in &config.dids {
+            if let Some(reading) = sample.readings.iter().find(|r| r.did == *did) {
+                row.push(fmt_csv_value(reading.value));
+                row.push(csv_escape(&reading.unit));
+                row.push(csv_escape(&reading.raw));
+            } else {
+                row.push(String::new());
+                row.push(String::new());
+                row.push(String::new());
+            }
+        }
+        out.push_str(&row.join(","));
+        out.push('\n');
+    }
+    out
+}
+
+/// One JSONL sample object (`t_ms`, `phase`, `brand`, `triggered`, `trigger`,
+/// `readings[]`, `dtcs`, `vehicle_verified:false`, ...).
+pub fn flight_sample_json(config: &FlightConfig, mode: &str, sample: &FlightSample) -> Json {
+    let readings: Vec<Json> = sample.readings.iter().map(FlightReading::to_json).collect();
+    let dtcs: Vec<Json> = sample
+        .dtcs
+        .iter()
+        .map(|code| Json::String(code.clone()))
+        .collect();
+    let fields: Vec<(String, Json)> = vec![
+        ("t_ms".into(), Json::Number(sample.t_ms as f64)),
+        ("phase".into(), Json::String(sample.phase.as_str().into())),
+        ("brand".into(), Json::String(config.brand.clone())),
+        ("mode".into(), Json::String(mode.to_string())),
+        ("triggered".into(), Json::Bool(sample.triggered)),
+        ("trigger".into(), config.trigger.to_json()),
+        ("readings".into(), Json::Array(readings)),
+        ("dtcs".into(), Json::Array(dtcs)),
+        (
+            "dtc_error".into(),
+            sample
+                .dtc_error
+                .as_ref()
+                .map(|e| Json::String(e.clone()))
+                .unwrap_or(Json::Null),
+        ),
+        ("vehicle_verified".into(), Json::Bool(false)),
+    ];
+    Json::Object(fields)
+}
+
+/// Render all captured samples as JSON Lines (one object per sample).
+pub fn flight_jsonl_string(config: &FlightConfig, mode: &str, capture: &FlightCapture) -> String {
+    let mut out = String::new();
+    for sample in &capture.samples {
+        out.push_str(&crate::json::stringify(&flight_sample_json(
+            config, mode, sample,
+        )));
+        out.push('\n');
+    }
+    out
+}
+
+/// Short trigger/metadata sidecar object for one capture.
+pub fn flight_meta_json(config: &FlightConfig, mode: &str, capture: &FlightCapture) -> Json {
+    let dids: Vec<Json> = config
+        .dids
+        .iter()
+        .map(|did| Json::String(format!("0x{did:04X}")))
+        .collect();
+    Json::Object(vec![
+        ("command".into(), Json::String("flight-record".into())),
+        ("brand".into(), Json::String(config.brand.clone())),
+        ("mode".into(), Json::String(mode.to_string())),
+        ("dids".into(), Json::Array(dids)),
+        ("trigger".into(), config.trigger.to_json()),
+        ("pre".into(), Json::Number(config.pre as f64)),
+        ("post".into(), Json::Number(config.post as f64)),
+        (
+            "interval_ms".into(),
+            Json::Number(config.interval_ms as f64),
+        ),
+        (
+            "max_samples".into(),
+            Json::Number(config.effective_max_samples() as f64),
+        ),
+        ("timeout_ms".into(), Json::Number(config.timeout_ms as f64)),
+        ("triggered".into(), Json::Bool(capture.triggered)),
+        (
+            "stop_reason".into(),
+            Json::String(capture.stop_reason.as_str().into()),
+        ),
+        (
+            "counts".into(),
+            Json::Object(vec![
+                ("pre".into(), Json::Number(capture.pre_samples as f64)),
+                (
+                    "trigger".into(),
+                    Json::Number(capture.trigger_samples as f64),
+                ),
+                ("post".into(), Json::Number(capture.post_samples as f64)),
+                ("total".into(), Json::Number(capture.total_samples as f64)),
+                (
+                    "taken".into(),
+                    Json::Number(capture.samples_taken as f64),
+                ),
+            ]),
+        ),
+        (
+            "elapsed_ms".into(),
+            Json::Number(capture.elapsed_ms as f64),
+        ),
+        ("read_only".into(), Json::Bool(true)),
+        ("vehicle_verified".into(), Json::Bool(false)),
+    ])
+}
+
+fn write_private_new_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|e| Error::Io(format!("create flight recorder file {}: {e}", path.display())))?;
+    set_private_file_permissions(path)?;
+    file.write_all(bytes)
+        .map_err(|e| Error::Io(format!("write flight recorder file {}: {e}", path.display())))?;
+    file.flush()
+        .map_err(|e| Error::Io(format!("flush flight recorder file {}: {e}", path.display())))?;
+    // Dropping `file` closes it cleanly after the flush above.
+    Ok(())
+}
+
+/// Persist a captured window as `<stem>.csv`, `<stem>.jsonl` and a short
+/// `<stem>.meta.json` sidecar under `dir`, using private `0600` files (and a
+/// `0700` directory when created) on Unix. The file stem intentionally has no
+/// underscore so `list_sessions` never mistakes flight files for raw session
+/// frame logs.
+pub fn write_flight_files(
+    dir: &Path,
+    config: &FlightConfig,
+    mode: &str,
+    capture: &FlightCapture,
+) -> Result<FlightFiles> {
+    config.validate()?;
+    create_private_session_dir(dir)?;
+    let (date, millis) = utc_date_and_millis();
+    let brand_token: String = config
+        .brand
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let brand_token = if brand_token.is_empty() {
+        "unknown".to_string()
+    } else {
+        brand_token
+    };
+    let base = format!("flight-{date}-{brand_token}-{millis}");
+    let mut suffix = 0u32;
+    let (csv, jsonl, meta) = loop {
+        let stem = if suffix == 0 {
+            base.clone()
+        } else {
+            format!("{base}-{suffix}")
+        };
+        let csv = dir.join(format!("{stem}.csv"));
+        let jsonl = dir.join(format!("{stem}.jsonl"));
+        let meta = dir.join(format!("{stem}.meta.json"));
+        if !csv.exists() && !jsonl.exists() && !meta.exists() {
+            break (csv, jsonl, meta);
+        }
+        suffix += 1;
+    };
+    let csv_text = flight_csv_string(config, capture);
+    let jsonl_text = flight_jsonl_string(config, mode, capture);
+    let mut meta_text = crate::json::stringify(&flight_meta_json(config, mode, capture));
+    meta_text.push('\n');
+    write_private_new_file(&csv, csv_text.as_bytes())?;
+    write_private_new_file(&jsonl, jsonl_text.as_bytes())?;
+    write_private_new_file(&meta, meta_text.as_bytes())?;
+    Ok(FlightFiles { csv, jsonl, meta })
+}
+
+/// Record a bounded flight-recorder window and persist CSV + JSONL (+ meta)
+/// under `dir`. Read-only on the vehicle: only `0x22` DID reads and, for a
+/// DTC trigger, `0x19 0x02` DTC polls are sent; every output keeps
+/// `vehicle_verified:false`.
+pub fn run_flight_recorder<T: Transport>(
+    client: &mut UdsClient<T>,
+    request_id: u32,
+    dir: &Path,
+    config: &FlightConfig,
+    mode: &str,
+) -> Result<FlightRun> {
+    let capture = record_flight_window(client, request_id, config)?;
+    let files = write_flight_files(dir, config, mode, &capture)?;
+    Ok(FlightRun { capture, files })
+}
 
 #[cfg(test)]
 mod tests {
@@ -2492,6 +3351,581 @@ mod tests {
             analyzer.push_frame(frame);
         }
         analyzer.finish(db_path)
+    }
+
+    fn flight_test_sample(t_ms: u64, rpm: f64, coolant: f64) -> FlightSample {
+        FlightSample {
+            t_ms,
+            phase: FlightPhase::Pre,
+            triggered: false,
+            readings: vec![
+                FlightReading {
+                    did: 0x2001,
+                    name: "Engine speed".into(),
+                    value: Some(rpm),
+                    unit: "rpm".into(),
+                    raw: format!("{:04X}", (rpm * 4.0) as u32),
+                    raw_value: Some((rpm * 4.0) as i64),
+                    error: None,
+                },
+                FlightReading {
+                    did: 0x2002,
+                    name: "Engine coolant temperature".into(),
+                    value: Some(coolant),
+                    unit: "°C".into(),
+                    raw: format!("{:02X}", (coolant + 40.0) as u8),
+                    raw_value: Some((coolant + 40.0) as i64),
+                    error: None,
+                },
+            ],
+            dtcs: Vec::new(),
+            dtc_error: None,
+        }
+    }
+
+    #[test]
+    fn flight_buffer_evicts_old_pre_and_orders_trigger_then_post() {
+        let mut buffer = FlightBuffer::new(2, 2);
+        assert!(!buffer.push(flight_test_sample(1, 780.0, 89.0), false));
+        assert!(!buffer.push(flight_test_sample(2, 795.0, 90.0), false));
+        // Ring capacity 2: the third pre sample evicts sample 1.
+        assert!(!buffer.push(flight_test_sample(3, 810.0, 91.0), false));
+        assert_eq!(buffer.pre_len(), 2);
+        assert_eq!(buffer.pre_capacity(), 2);
+        assert_eq!(
+            buffer
+                .samples()
+                .iter()
+                .map(|s| s.t_ms)
+                .collect::<Vec<_>>(),
+            vec![2, 3]
+        );
+        assert!(buffer
+            .samples()
+            .iter()
+            .all(|s| s.phase == FlightPhase::Pre && !s.triggered));
+
+        // Trigger sample is preserved separately (not evicted from pre).
+        assert!(!buffer.push(flight_test_sample(4, 900.0, 92.0), true));
+        assert!(buffer.is_triggered());
+        assert!(!buffer.is_complete());
+        assert_eq!(buffer.trigger_len(), 1);
+
+        // First post sample: still short of post_capacity.
+        assert!(!buffer.push(flight_test_sample(5, 870.0, 93.0), false));
+        assert_eq!(buffer.post_len(), 1);
+        // Second post sample completes; triggered_now is ignored afterwards.
+        assert!(buffer.push(flight_test_sample(6, 840.0, 94.0), true));
+        assert!(buffer.is_complete());
+        assert_eq!(buffer.total_len(), 5);
+
+        let samples = buffer.into_samples();
+        assert_eq!(
+            samples.iter().map(|s| s.t_ms).collect::<Vec<_>>(),
+            vec![2, 3, 4, 5, 6]
+        );
+        assert_eq!(
+            samples.iter().map(|s| s.phase).collect::<Vec<_>>(),
+            vec![
+                FlightPhase::Pre,
+                FlightPhase::Pre,
+                FlightPhase::Trigger,
+                FlightPhase::Post,
+                FlightPhase::Post
+            ]
+        );
+        assert_eq!(
+            samples.iter().map(|s| s.triggered).collect::<Vec<_>>(),
+            vec![false, false, true, true, true]
+        );
+
+        // Zero post window completes on the trigger sample itself; zero pre
+        // capacity keeps no pre samples.
+        let mut immediate = FlightBuffer::new(0, 0);
+        assert!(immediate.push(flight_test_sample(7, 780.0, 89.0), true));
+        assert_eq!(immediate.pre_len(), 0);
+        assert_eq!(immediate.post_len(), 0);
+        let one = immediate.into_samples();
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].phase, FlightPhase::Trigger);
+    }
+
+    #[test]
+    fn flight_trigger_gt_and_dtc_evaluation_is_pure() {
+        let readings = vec![
+            FlightReading {
+                did: 0x2001,
+                name: "Engine speed".into(),
+                value: Some(800.0),
+                unit: "rpm".into(),
+                raw: "0C80".into(),
+                raw_value: Some(3200),
+                error: None,
+            },
+            FlightReading {
+                did: 0x2002,
+                name: "Engine coolant temperature".into(),
+                value: Some(90.0),
+                unit: "°C".into(),
+                raw: "82".into(),
+                raw_value: Some(130),
+                error: None,
+            },
+            FlightReading {
+                did: 0x2003,
+                name: "NaN".into(),
+                value: Some(f64::NAN),
+                unit: "".into(),
+                raw: "00".into(),
+                raw_value: Some(0),
+                error: None,
+            },
+        ];
+        // Strictly greater than threshold.
+        assert!(!evaluate_trigger_gt(&readings, 0x2001, 800.0));
+        assert!(evaluate_trigger_gt(&readings, 0x2001, 799.99));
+        assert!(evaluate_trigger_gt(&readings, 0x2002, 89.5));
+        assert!(!evaluate_trigger_gt(&readings, 0x2002, 90.0));
+        assert!(!evaluate_trigger_gt(&readings, 0x9999, 0.0));
+        assert!(!evaluate_trigger_gt(&readings, 0x2003, -1.0));
+        assert!(!evaluate_trigger_gt(&readings, 0x2001, f64::NAN));
+
+        // Raw-hex fallback has no invented numeric value and never triggers.
+        let fallback = decode_flight_reading(0x1234, &[0xDE, 0xAD]);
+        assert_eq!(fallback.name, "DID 0x1234");
+        assert_eq!(fallback.raw, "DEAD");
+        assert!(fallback.value.is_none());
+        assert!(fallback.raw_value.is_none());
+        assert_eq!(fallback.unit, "");
+        assert!(!evaluate_trigger_gt(&[fallback], 0x1234, -1_000_000.0));
+
+        assert!(!evaluate_trigger_dtc(&[]));
+        assert!(evaluate_trigger_dtc(&["P0301".to_string()]));
+        assert!(evaluate_flight_trigger(
+            &FlightTrigger::Dtc,
+            &[],
+            &["P0301".to_string()]
+        ));
+        assert!(!evaluate_flight_trigger(&FlightTrigger::Dtc, &readings, &[]));
+        assert!(evaluate_flight_trigger(
+            &FlightTrigger::Gt {
+                did: 0x2001,
+                threshold: 799.0,
+            },
+            &readings,
+            &[]
+        ));
+        assert!(!evaluate_flight_trigger(
+            &FlightTrigger::Gt {
+                did: 0x2001,
+                threshold: 800.0,
+            },
+            &readings,
+            &["P0301".to_string()]
+        ));
+    }
+
+    #[test]
+    fn flight_decode_uses_signal_catalog_and_raw_fallback() {
+        let rpm = decode_flight_reading(0x2001, &[0x0C, 0x30]);
+        assert_eq!(rpm.did, 0x2001);
+        assert_eq!(rpm.name, "Engine speed");
+        assert_eq!(rpm.value, Some(780.0));
+        assert_eq!(rpm.raw_value, Some(3120));
+        assert_eq!(rpm.unit, "rpm");
+        assert_eq!(rpm.raw, "0C30");
+        assert!(rpm.error.is_none());
+
+        let temp = decode_flight_reading(0x2002, &[0x81]);
+        assert_eq!(temp.name, "Engine coolant temperature");
+        assert_eq!(temp.value, Some(89.0));
+        assert_eq!(temp.unit, "°C");
+
+        // Too-short record for a catalog signal keeps raw hex and an error.
+        let short = decode_flight_reading(0x2001, &[0x0C]);
+        assert_eq!(short.raw, "0C");
+        assert!(short.value.is_none());
+        assert!(short.error.is_some());
+
+        let raw = decode_flight_reading(0xABCD, &[0xDE, 0xAD, 0xBE, 0xEF]);
+        assert_eq!(raw.name, "DID 0xABCD");
+        assert_eq!(raw.raw, "DEADBEEF");
+        assert!(raw.value.is_none());
+        assert!(raw.raw_value.is_none());
+    }
+
+    #[test]
+    fn flight_files_write_csv_jsonl_and_meta_with_private_permissions() {
+        let dir = tmp_dir("flight-files");
+        let config = FlightConfig {
+            brand: "renault".into(),
+            dids: vec![0x2001, 0x2002],
+            trigger: FlightTrigger::Gt {
+                did: 0x2001,
+                threshold: 800.0,
+            },
+            pre: 2,
+            post: 1,
+            interval_ms: 0,
+            max_samples: 10,
+            timeout_ms: 5_000,
+        };
+        let capture = {
+            let mut buffer = FlightBuffer::new(2, 1);
+            buffer.push(flight_test_sample(1, 780.0, 89.0), false);
+            buffer.push(flight_test_sample(2, 795.0, 90.0), false);
+            buffer.push(flight_test_sample(3, 810.0, 91.0), true);
+            buffer.push(flight_test_sample(4, 825.0, 92.0), false);
+            assert!(buffer.is_triggered());
+            assert!(buffer.is_complete());
+            let triggered = buffer.is_triggered();
+            let pre_samples = buffer.pre_len();
+            let trigger_samples = buffer.trigger_len();
+            let post_samples = buffer.post_len();
+            let samples = buffer.into_samples();
+            let total_samples = samples.len();
+            FlightCapture {
+                samples,
+                triggered,
+                pre_samples,
+                trigger_samples,
+                post_samples,
+                total_samples,
+                samples_taken: 4,
+                elapsed_ms: 12,
+                stop_reason: FlightStopReason::Triggered,
+            }
+        };
+        let files = write_flight_files(&dir, &config, "sim", &capture).unwrap();
+
+        let csv = fs::read_to_string(&files.csv).unwrap();
+        let csv_lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(csv_lines.len(), 5);
+        assert_eq!(
+            csv_lines[0],
+            "t_ms,phase,triggered,dtcs,0x2001_value,0x2001_unit,0x2001_raw,0x2002_value,0x2002_unit,0x2002_raw"
+        );
+        let phases: Vec<&str> = csv_lines[1..]
+            .iter()
+            .map(|line| line.split(',').nth(1).unwrap())
+            .collect();
+        assert_eq!(phases, vec!["pre", "pre", "trigger", "post"]);
+        let trigger_fields: Vec<&str> = csv_lines[3].split(',').collect();
+        assert_eq!(trigger_fields.len(), 10);
+        assert_eq!(trigger_fields[1], "trigger");
+        assert_eq!(trigger_fields[2], "true");
+        assert_eq!(trigger_fields[4], "810");
+        assert_eq!(trigger_fields[5], "rpm");
+        assert_eq!(trigger_fields[6], "0CA8"); // 810 * 4 = 3240 = 0x0CA8
+        assert_eq!(trigger_fields[7], "91");
+        assert_eq!(trigger_fields[8], "°C");
+        assert_eq!(trigger_fields[9], "83"); // 91 + 40 = 131 = 0x83
+        assert!(csv_lines[1].contains("780"));
+        assert!(csv_lines[1].contains("0C30"));
+
+        let jsonl = fs::read_to_string(&files.jsonl).unwrap();
+        let json_lines: Vec<&str> = jsonl.lines().collect();
+        assert_eq!(json_lines.len(), 4);
+        let mut json_phases = Vec::new();
+        for (index, line) in json_lines.iter().enumerate() {
+            let value = crate::json::parse(line).expect("valid flight JSONL line");
+            assert_eq!(value.get("brand").and_then(Json::as_str), Some("renault"));
+            assert_eq!(value.get("mode").and_then(Json::as_str), Some("sim"));
+            assert_eq!(
+                value.get("vehicle_verified"),
+                Some(&Json::Bool(false))
+            );
+            let trigger = value.get("trigger").expect("trigger object");
+            assert_eq!(trigger.get("type").and_then(Json::as_str), Some("gt"));
+            assert_eq!(trigger.get("did").and_then(Json::as_str), Some("0x2001"));
+            assert_eq!(
+                trigger.get("threshold").and_then(Json::as_f64),
+                Some(800.0)
+            );
+            let triggered = value.get("triggered").expect("triggered bool");
+            assert_eq!(*triggered == Json::Bool(true), index >= 2);
+            let readings = value
+                .get("readings")
+                .and_then(Json::as_array)
+                .expect("readings array");
+            assert_eq!(readings.len(), 2);
+            assert_eq!(
+                readings[0].get("did").and_then(Json::as_str),
+                Some("0x2001")
+            );
+            assert_eq!(
+                readings[0].get("name").and_then(Json::as_str),
+                Some("Engine speed")
+            );
+            assert_eq!(
+                readings[0].get("unit").and_then(Json::as_str),
+                Some("rpm")
+            );
+            assert!(readings[0].get("raw").and_then(Json::as_str).is_some());
+            assert!(readings[0].get("value").and_then(Json::as_f64).is_some());
+            assert!(readings[0]
+                .get("raw_value")
+                .and_then(Json::as_f64)
+                .is_some());
+            json_phases.push(
+                value
+                    .get("phase")
+                    .and_then(Json::as_str)
+                    .unwrap()
+                    .to_string(),
+            );
+        }
+        assert_eq!(json_phases, vec!["pre", "pre", "trigger", "post"]);
+
+        let meta = crate::json::parse(&fs::read_to_string(&files.meta).unwrap()).unwrap();
+        assert_eq!(
+            meta.get("command").and_then(Json::as_str),
+            Some("flight-record")
+        );
+        assert_eq!(meta.get("triggered"), Some(&Json::Bool(true)));
+        assert_eq!(meta.get("read_only"), Some(&Json::Bool(true)));
+        assert_eq!(meta.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(
+            meta.get("counts")
+                .and_then(|counts| counts.get("total"))
+                .and_then(Json::as_f64),
+            Some(4.0)
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [&files.csv, &files.jsonl, &files.meta] {
+                assert_eq!(
+                    fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                    0o600,
+                    "{} must be 0600",
+                    path.display()
+                );
+            }
+        }
+
+        // Flight files use a hyphenated stem so `list_sessions` ignores them.
+        assert!(list_sessions(&dir).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    struct FailingTransport;
+
+    impl Transport for FailingTransport {
+        fn send(&mut self, _frame: &Frame) -> Result<()> {
+            Err(Error::Io("wire unplugged".into()))
+        }
+
+        fn recv(&mut self) -> Result<Option<Frame>> {
+            Ok(None)
+        }
+    }
+
+    struct SpyTransport {
+        inner: MockTransport,
+        sent: std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>,
+    }
+
+    impl Transport for SpyTransport {
+        fn send(&mut self, frame: &Frame) -> Result<()> {
+            self.sent.borrow_mut().push(frame.data.clone());
+            self.inner.send(frame)
+        }
+
+        fn recv(&mut self) -> Result<Option<Frame>> {
+            self.inner.recv()
+        }
+    }
+
+    #[test]
+    fn flight_recorder_propagates_read_failure_without_writing_files() {
+        let parent = tmp_dir("flight-fail");
+        let dir = parent.join("out");
+        let mut failing = FailingTransport;
+        let mut client = UdsClient::new(&mut failing, SafetyMode::RealReadOnly);
+        let mut config = FlightConfig::new(
+            "renault",
+            vec![0x2001],
+            FlightTrigger::Gt {
+                did: 0x2001,
+                threshold: 800.0,
+            },
+        );
+        config.interval_ms = 0;
+        config.timeout_ms = 1_000;
+        let err = run_flight_recorder(&mut client, 0x7E0, &dir, &config, "real").unwrap_err();
+        assert!(matches!(err, Error::Io(_)), "{err:?}");
+        assert!(!dir.exists(), "failed capture must not write files");
+        let _ = fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn flight_recorder_real_readonly_sends_only_read_class_frames() {
+        let brand = by_id("renault").unwrap();
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut transport = SpyTransport {
+            inner: MockTransport::new(brand),
+            sent: sent.clone(),
+        };
+        let mut client = UdsClient::new(&mut transport, SafetyMode::RealReadOnly);
+        let mut config = FlightConfig::new(
+            "renault",
+            vec![0x2001, 0x2002],
+            FlightTrigger::Gt {
+                did: 0x2001,
+                threshold: 800.0,
+            },
+        );
+        config.pre = 1;
+        config.post = 1;
+        config.interval_ms = 0;
+        config.max_samples = 10;
+        config.timeout_ms = 5_000;
+        let capture =
+            record_flight_window(&mut client, brand.ecus[0].request_id, &config).unwrap();
+        assert!(capture.triggered);
+        assert!(!sent.borrow().is_empty());
+        for data in sent.borrow().iter() {
+            if data[0] >> 4 == 3 {
+                continue; // tester Flow Control for a multi-frame ECU reply
+            }
+            assert_eq!(data[0] >> 4, 0, "single-frame request expected");
+            assert_eq!(data[1], 0x22, "only ReadDataByIdentifier allowed");
+        }
+
+        // DTC-triggered capture additionally uses only 0x19 0x02.
+        let sent_dtc = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut transport = SpyTransport {
+            inner: MockTransport::new(brand),
+            sent: sent_dtc.clone(),
+        };
+        let mut client = UdsClient::new(&mut transport, SafetyMode::RealReadOnly);
+        let mut config = FlightConfig::new("renault", vec![0x2001], FlightTrigger::Dtc);
+        config.pre = 1;
+        config.post = 1;
+        config.interval_ms = 0;
+        config.max_samples = 5;
+        config.timeout_ms = 5_000;
+        let capture =
+            record_flight_window(&mut client, brand.ecus[0].request_id, &config).unwrap();
+        assert!(capture.triggered);
+        assert!(sent_dtc
+            .borrow()
+            .iter()
+            .any(|data| data[0] >> 4 == 0 && data[1] == 0x19));
+        for data in sent_dtc.borrow().iter() {
+            if data[0] >> 4 == 3 {
+                continue; // tester Flow Control for a multi-frame ECU reply
+            }
+            assert_eq!(data[0] >> 4, 0, "single-frame request expected");
+            assert!(
+                matches!(data[1], 0x22 | 0x19),
+                "only 0x22/0x19 read-class services allowed, got 0x{:02X}",
+                data[1]
+            );
+            if data[1] == 0x19 {
+                assert_eq!(&data[2..4], &[0x02, 0xFF]);
+            }
+        }
+    }
+
+    #[test]
+    fn flight_recorder_dtc_trigger_fires_in_simulator_with_post_samples() {
+        let brand = by_id("renault").unwrap();
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
+        let mut config = FlightConfig::new("renault", vec![0x2001], FlightTrigger::Dtc);
+        config.pre = 2;
+        config.post = 2;
+        config.interval_ms = 0;
+        config.max_samples = 10;
+        config.timeout_ms = 5_000;
+        let capture =
+            record_flight_window(&mut client, brand.ecus[0].request_id, &config).unwrap();
+        assert!(capture.triggered);
+        assert_eq!(capture.stop_reason, FlightStopReason::Triggered);
+        assert_eq!(capture.pre_samples, 0);
+        assert_eq!(capture.trigger_samples, 1);
+        assert_eq!(capture.post_samples, 2);
+        assert_eq!(capture.total_samples, 3);
+        assert_eq!(capture.samples[0].phase, FlightPhase::Trigger);
+        assert!(!capture.samples[0].dtcs.is_empty());
+        assert!(capture.samples[0].dtcs.iter().any(|code| code == "P0301"));
+        assert_eq!(capture.samples[2].phase, FlightPhase::Post);
+    }
+
+    #[test]
+    fn flight_recorder_no_trigger_stops_at_max_samples_and_keeps_latest_pre() {
+        let brand = by_id("renault").unwrap();
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
+        let mut config = FlightConfig::new(
+            "renault",
+            vec![0x2001],
+            FlightTrigger::Gt {
+                did: 0x2001,
+                threshold: 100_000.0,
+            },
+        );
+        config.pre = 3;
+        config.post = 2;
+        config.interval_ms = 0;
+        config.max_samples = 7;
+        config.timeout_ms = 5_000;
+        let capture =
+            record_flight_window(&mut client, brand.ecus[0].request_id, &config).unwrap();
+        assert!(!capture.triggered);
+        assert_eq!(capture.stop_reason, FlightStopReason::MaxSamples);
+        assert_eq!(capture.samples_taken, 7);
+        assert_eq!(capture.trigger_samples, 0);
+        assert_eq!(capture.post_samples, 0);
+        assert_eq!(capture.pre_samples, 3);
+        assert_eq!(capture.total_samples, 3);
+        assert!(capture
+            .samples
+            .iter()
+            .all(|sample| sample.phase == FlightPhase::Pre && !sample.triggered));
+
+        // Bounded file output for an untriggered capture holds the pre window.
+        let dir = tmp_dir("flight-no-trigger");
+        let files = write_flight_files(&dir, &config, "sim", &capture).unwrap();
+        let jsonl = fs::read_to_string(&files.jsonl).unwrap();
+        assert_eq!(jsonl.lines().count(), 3);
+        for line in jsonl.lines() {
+            let value = crate::json::parse(line).unwrap();
+            assert_eq!(value.get("phase").and_then(Json::as_str), Some("pre"));
+            assert_eq!(value.get("triggered"), Some(&Json::Bool(false)));
+            assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flight_recorder_timeout_bounds_untriggered_loop() {
+        let brand = by_id("renault").unwrap();
+        let mut mock = MockTransport::new(brand);
+        let mut client = UdsClient::new(&mut mock, SafetyMode::Simulation);
+        let mut config = FlightConfig::new(
+            "renault",
+            vec![0x2001],
+            FlightTrigger::Gt {
+                did: 0x2001,
+                threshold: 100_000.0,
+            },
+        );
+        config.pre = 2;
+        config.post = 2;
+        config.interval_ms = 20;
+        config.max_samples = 1_000_000;
+        config.timeout_ms = 5;
+        let started = Instant::now();
+        let capture =
+            record_flight_window(&mut client, brand.ecus[0].request_id, &config).unwrap();
+        assert!(!capture.triggered);
+        assert_eq!(capture.stop_reason, FlightStopReason::Timeout);
+        assert!(capture.samples_taken < 100);
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
 }
