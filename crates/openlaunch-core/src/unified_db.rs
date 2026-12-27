@@ -217,6 +217,48 @@ ORDER BY CASE WHEN scope = '' THEN 0 ELSE 1 END, id ASC LIMIT 1";
 const BMW_SQLITE_SOURCE: &str = "data/bmw/bmw-unified-db/bmw.sqlite";
 /// Environment override for the optional read-only BMW SQLite sidecar.
 const BMW_DB_ENV: &str = "OPENLAUNCH_BMW_DB";
+/// Default filename of the runtime real-vehicle verification overlay.
+pub const VERIFIED_OVERLAY_FILENAME: &str = "verified_overlay.sqlite";
+/// Environment override for the runtime real-vehicle verification overlay.
+pub const VERIFIED_OVERLAY_ENV: &str = "OPENLAUNCH_VERIFIED_OVERLAY";
+
+/// Schema for the runtime `verified_overlay.sqlite` written only by
+/// `verify-session --promote` from real-vehicle session evidence. The base
+/// `openlaunch_unified.sqlite` tables remain untouched and unverified.
+pub const VERIFIED_OVERLAY_SCHEMA_SQL: &str = "\
+CREATE TABLE IF NOT EXISTS verified_sessions ( \
+    session_sha256 TEXT PRIMARY KEY, \
+    source_path TEXT NOT NULL, \
+    vin TEXT NOT NULL, \
+    verified_at TEXT NOT NULL, \
+    iface TEXT, \
+    os TEXT, \
+    adapter TEXT, \
+    records_promoted INTEGER NOT NULL DEFAULT 0, \
+    vehicle_verified INTEGER NOT NULL DEFAULT 1 \
+); \
+CREATE TABLE IF NOT EXISTS verified_records ( \
+    kind TEXT NOT NULL, \
+    identifier TEXT NOT NULL, \
+    brand TEXT NOT NULL, \
+    vin TEXT NOT NULL, \
+    verified_at TEXT NOT NULL, \
+    session_sha256 TEXT NOT NULL, \
+    evidence_json TEXT NOT NULL, \
+    data_hex TEXT NOT NULL, \
+    PRIMARY KEY (kind, identifier, brand, vin, session_sha256) \
+); \
+CREATE INDEX IF NOT EXISTS idx_verified_records_kind_identifier \
+    ON verified_records(kind, identifier); \
+CREATE INDEX IF NOT EXISTS idx_verified_records_vin \
+    ON verified_records(vin);";
+
+/// Initialize (or verify) the runtime verified-overlay schema on an open
+/// writable SQLite connection. Never called by `UnifiedDb` read paths.
+pub fn init_verified_overlay_schema(conn: &Connection) -> Result<()> {
+    conn.execute_batch(VERIFIED_OVERLAY_SCHEMA_SQL)?;
+    Ok(())
+}
 /// Relations that must exist in the attached `bmw` schema before it is used.
 const REQUIRED_BMW_RELATIONS: [&str; 4] = ["search", "v_did", "fdl_code", "job"];
 /// Raw `bmw.search.kind` values grouped under my unified kind names.
@@ -235,6 +277,30 @@ const BMW_GROUPS: [&str; 8] = [
 // Public row types
 // ---------------------------------------------------------------------------
 
+/// Real-vehicle proof attached to a row whose kind/identifier/brand matches a
+/// promoted record in the runtime `verified_overlay.sqlite`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerificationEvidence {
+    pub vin: String,
+    pub verified_at: String,
+    pub session_sha256: String,
+}
+
+fn push_verification_json(
+    entries: &mut Vec<(&'static str, Json)>,
+    vehicle_verified: bool,
+    verification: &Option<VerificationEvidence>,
+) {
+    entries.push(("vehicle_verified", Json::Bool(vehicle_verified)));
+    if vehicle_verified {
+        if let Some(evidence) = verification {
+            entries.push(("vin", jstr(&evidence.vin)));
+            entries.push(("verified_at", jstr(&evidence.verified_at)));
+            entries.push(("session_sha256", jstr(&evidence.session_sha256)));
+        }
+    }
+}
+
 /// One ranked hit from [`UnifiedDb::search_fts`]. `kind` is the base table
 /// name (`dtcs`, `dids_pids`, `proxi_coding`, `ecus`, `seedkey_refs`,
 /// `manuals` or `can_messages`).
@@ -248,11 +314,12 @@ pub struct SearchHit {
     pub source: String,
     pub confidence: String,
     pub vehicle_verified: bool,
+    pub verification: Option<VerificationEvidence>,
 }
 
 impl SearchHit {
     pub fn to_json(&self) -> Json {
-        jobj(vec![
+        let mut entries = vec![
             ("kind", jstr(&self.kind)),
             ("identifier", jstr(&self.identifier)),
             ("title", jstr(&self.title)),
@@ -260,8 +327,9 @@ impl SearchHit {
             ("brand", jstr(&self.brand)),
             ("source", jstr(&self.source)),
             ("confidence", jstr(&self.confidence)),
-            ("vehicle_verified", Json::Bool(false)),
-        ])
+        ];
+        push_verification_json(&mut entries, self.vehicle_verified, &self.verification);
+        jobj(entries)
     }
 }
 
@@ -277,11 +345,12 @@ pub struct DtcRow {
     pub source: String,
     pub confidence: String,
     pub vehicle_verified: bool,
+    pub verification: Option<VerificationEvidence>,
 }
 
 impl DtcRow {
     pub fn to_json(&self) -> Json {
-        jobj(vec![
+        let mut entries = vec![
             ("code", jstr(&self.code)),
             ("brand", jstr(&self.brand)),
             ("title", jopt(&self.title)),
@@ -290,8 +359,9 @@ impl DtcRow {
             ("description_tr", jopt(&self.description_tr)),
             ("source", jstr(&self.source)),
             ("confidence", jstr(&self.confidence)),
-            ("vehicle_verified", Json::Bool(false)),
-        ])
+        ];
+        push_verification_json(&mut entries, self.vehicle_verified, &self.verification);
+        jobj(entries)
     }
 }
 
@@ -701,7 +771,7 @@ impl VehicleSummary {
             ("sample_dtcs", hits_json(&self.sample_dtcs)),
             ("sample_dids", hits_json(&self.sample_dids)),
             ("sample_proxi", hits_json(&self.sample_proxi)),
-            ("vehicle_verified", Json::Bool(false)),
+            ("vehicle_verified", Json::Bool(self.vehicle_verified)),
         ])
     }
 }
@@ -726,6 +796,7 @@ pub struct EcuTopologyRow {
     pub license: String,
     pub confidence: String,
     pub vehicle_verified: bool,
+    pub verification: Option<VerificationEvidence>,
 }
 
 impl EcuTopologyRow {
@@ -746,7 +817,7 @@ impl EcuTopologyRow {
     }
 
     pub fn to_json(&self) -> Json {
-        jobj(vec![
+        let mut entries = vec![
             ("brand", jstr(&self.brand)),
             ("ecu_name", jstr(&self.ecu_name)),
             ("name", jstr(&self.ecu_name)),
@@ -761,8 +832,9 @@ impl EcuTopologyRow {
             ("source", jstr(&self.source)),
             ("license", jstr(&self.license)),
             ("confidence", jstr(&self.confidence)),
-            ("vehicle_verified", Json::Bool(false)),
-        ])
+        ];
+        push_verification_json(&mut entries, self.vehicle_verified, &self.verification);
+        jobj(entries)
     }
 }
 
@@ -788,11 +860,12 @@ pub struct LiveDidRow {
     pub license: String,
     pub confidence: String,
     pub vehicle_verified: bool,
+    pub verification: Option<VerificationEvidence>,
 }
 
 impl LiveDidRow {
     pub fn to_json(&self) -> Json {
-        jobj(vec![
+        let mut entries = vec![
             ("kind", jstr(&self.kind)),
             ("identifier", jstr(&self.identifier)),
             ("name", jopt(&self.name)),
@@ -808,8 +881,9 @@ impl LiveDidRow {
             ("source", jstr(&self.source)),
             ("license", jstr(&self.license)),
             ("confidence", jstr(&self.confidence)),
-            ("vehicle_verified", Json::Bool(false)),
-        ])
+        ];
+        push_verification_json(&mut entries, self.vehicle_verified, &self.verification);
+        jobj(entries)
     }
 }
 
@@ -822,6 +896,7 @@ impl LiveDidRow {
 pub struct UnifiedDb {
     conn: Connection,
     bmw_attached: Cell<bool>,
+    verified_overlay_attached: Cell<bool>,
 }
 
 impl UnifiedDb {
@@ -880,9 +955,13 @@ impl UnifiedDb {
         let db = UnifiedDb {
             conn,
             bmw_attached: Cell::new(false),
+            verified_overlay_attached: Cell::new(false),
         };
         if let Some(bmw_path) = default_bmw_sqlite_path(path) {
             let _ = db.attach_bmw_sqlite(&bmw_path);
+        }
+        if let Some(overlay_path) = default_verified_overlay_path(path) {
+            let _ = db.attach_verified_overlay(&overlay_path);
         }
         Ok(db)
     }
@@ -1297,6 +1376,201 @@ impl UnifiedDb {
         self.bmw_attached.get()
     }
 
+    /// Whether the runtime `verified_overlay.sqlite` proof layer is attached
+    /// read-only as schema `verified`.
+    pub fn verified_overlay_attached(&self) -> bool {
+        self.verified_overlay_attached.get()
+    }
+
+    /// Number of rows in the attached `verified.verified_records` table
+    /// (`0` when no overlay is attached).
+    pub fn verified_records_count(&self) -> Result<u64> {
+        if !self.verified_overlay_attached.get() {
+            return Ok(0);
+        }
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM verified.verified_records",
+            [],
+            |row| row.get(0),
+        )?;
+        to_u64(count, "verified_records")
+    }
+
+    /// Explicitly attach a runtime `verified_overlay.sqlite` read-only as
+    /// schema `verified`. Returns `Ok(true)` when attached/usable (including
+    /// when already attached), `Ok(false)` when the path is missing,
+    /// unreadable, not a valid SQLite DB or missing the expected overlay
+    /// schema. Never creates or mutates any file.
+    pub fn attach_verified_overlay(&self, path: &Path) -> Result<bool> {
+        if self.verified_overlay_attached.get() {
+            return Ok(true);
+        }
+        if !path.is_file() {
+            return Ok(false);
+        }
+        let uri = sqlite_read_only_uri(path);
+        if self
+            .conn
+            .execute("ATTACH DATABASE ?1 AS verified", rusqlite::params![uri])
+            .is_err()
+        {
+            return Ok(false);
+        }
+        let schema_ok = (|| -> std::result::Result<bool, rusqlite::Error> {
+            let table_count: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM verified.sqlite_master \
+                 WHERE type = 'table' AND name = 'verified_records'",
+                [],
+                |row| row.get(0),
+            )?;
+            if table_count == 0 {
+                return Ok(false);
+            }
+            let mut columns = HashSet::new();
+            {
+                let mut stmt = self.conn.prepare(
+                    "SELECT name FROM pragma_table_info('verified_records', 'verified')",
+                )?;
+                let names = stmt.query_map([], |row| row.get::<_, String>(0))?;
+                for name in names {
+                    columns.insert(name?.to_ascii_lowercase());
+                }
+            }
+            Ok([
+                "kind",
+                "identifier",
+                "brand",
+                "vin",
+                "verified_at",
+                "session_sha256",
+                "evidence_json",
+                "data_hex",
+            ]
+            .iter()
+            .all(|column| columns.contains(*column)))
+        })();
+        match schema_ok {
+            Ok(true) => {
+                self.verified_overlay_attached.set(true);
+                Ok(true)
+            }
+            _ => {
+                let _ = self.conn.execute("DETACH DATABASE verified", []);
+                Ok(false)
+            }
+        }
+    }
+
+    fn load_overlay_proofs(&self) -> Result<Vec<OverlayProof>> {
+        if !self.verified_overlay_attached.get() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT COALESCE(CAST(kind AS TEXT), ''), \
+                    COALESCE(CAST(identifier AS TEXT), ''), \
+                    COALESCE(CAST(brand AS TEXT), ''), \
+                    COALESCE(CAST(vin AS TEXT), ''), \
+                    COALESCE(CAST(verified_at AS TEXT), ''), \
+                    COALESCE(CAST(session_sha256 AS TEXT), '') \
+             FROM verified.verified_records \
+             ORDER BY verified_at DESC, session_sha256 ASC, kind ASC, identifier ASC",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut proofs = Vec::new();
+        while let Some(row) = rows.next()? {
+            let kind: String = row.get(0)?;
+            let identifier: String = row.get(1)?;
+            let brand: String = row.get(2)?;
+            let vin: String = row.get(3)?;
+            let verified_at: String = row.get(4)?;
+            let session_sha256: String = row.get(5)?;
+            if vin.trim().is_empty()
+                || verified_at.trim().is_empty()
+                || session_sha256.trim().is_empty()
+            {
+                continue;
+            }
+            proofs.push(OverlayProof {
+                kind: normalize_overlay_kind(&kind),
+                identifier_norm: normalize_overlay_identifier(&identifier),
+                brand,
+                evidence: VerificationEvidence {
+                    vin,
+                    verified_at,
+                    session_sha256,
+                },
+            });
+        }
+        Ok(proofs)
+    }
+
+    fn apply_search_verification(&self, hits: &mut [SearchHit]) -> Result<()> {
+        if hits.is_empty() || !self.verified_overlay_attached.get() {
+            return Ok(());
+        }
+        let proofs = self.load_overlay_proofs()?;
+        for hit in hits.iter_mut() {
+            let kinds: &[&str] = match hit.kind.as_str() {
+                "dtcs" => &["dtc"],
+                "dids_pids" => &["did"],
+                "ecus" => &["ecu", "topology"],
+                _ => continue,
+            };
+            if let Some(evidence) =
+                find_overlay_proof(&proofs, kinds, &hit.identifier, &hit.brand)
+            {
+                hit.vehicle_verified = true;
+                hit.verification = Some(evidence.clone());
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_dtc_verification(&self, rows: &mut [DtcRow]) -> Result<()> {
+        if rows.is_empty() || !self.verified_overlay_attached.get() {
+            return Ok(());
+        }
+        let proofs = self.load_overlay_proofs()?;
+        for row in rows.iter_mut() {
+            if let Some(evidence) = find_overlay_proof(&proofs, &["dtc"], &row.code, &row.brand)
+            {
+                row.vehicle_verified = true;
+                row.verification = Some(evidence.clone());
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_live_did_verification(&self, rows: &mut [LiveDidRow]) -> Result<()> {
+        if rows.is_empty() || !self.verified_overlay_attached.get() {
+            return Ok(());
+        }
+        let proofs = self.load_overlay_proofs()?;
+        for row in rows.iter_mut() {
+            if let Some(evidence) =
+                find_overlay_proof(&proofs, &["did"], &row.identifier, &row.brand)
+            {
+                row.vehicle_verified = true;
+                row.verification = Some(evidence.clone());
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_topology_verification(&self, rows: &mut [EcuTopologyRow]) -> Result<()> {
+        if rows.is_empty() || !self.verified_overlay_attached.get() {
+            return Ok(());
+        }
+        let proofs = self.load_overlay_proofs()?;
+        for row in rows.iter_mut() {
+            if let Some(evidence) = find_topology_proof(&proofs, row) {
+                row.vehicle_verified = true;
+                row.verification = Some(evidence.clone());
+            }
+        }
+        Ok(())
+    }
+
     /// Explicitly attach a BMW unified SQLite database read-only as schema
     /// `bmw`. Returns `Ok(true)` when attached/usable (including when already
     /// attached), `Ok(false)` when the path is missing, unreadable, not a
@@ -1518,6 +1792,7 @@ impl UnifiedDb {
                 }
             }
         }
+        self.apply_search_verification(&mut out)?;
         Ok(out)
     }
 
@@ -1563,7 +1838,9 @@ impl UnifiedDb {
                 .then_with(|| hit_a.title.cmp(&hit_b.title))
         });
         scored.truncate(limit);
-        Ok(scored.into_iter().map(|(_, hit)| hit).collect())
+        let mut out: Vec<SearchHit> = scored.into_iter().map(|(_, hit)| hit).collect();
+        self.apply_search_verification(&mut out)?;
+        Ok(out)
     }
 
     /// Exact DTC code lookup, optionally filtered by brand (case-insensitive,
@@ -1591,6 +1868,7 @@ impl UnifiedDb {
             while let Some(row) = rows.next()? {
                 out.push(map_dtc_row(row)?);
             }
+            self.apply_dtc_verification(&mut out)?;
             return Ok(out);
         }
         let sql = format!(
@@ -1604,6 +1882,7 @@ impl UnifiedDb {
         while let Some(row) = rows.next()? {
             out.push(map_dtc_row(row)?);
         }
+        self.apply_dtc_verification(&mut out)?;
         Ok(out)
     }
 
@@ -1621,6 +1900,7 @@ impl UnifiedDb {
         while let Some(row) = rows.next()? {
             out.push(map_dtc_row(row)?);
         }
+        self.apply_dtc_verification(&mut out)?;
         Ok(out)
     }
 
@@ -1779,8 +2059,10 @@ impl UnifiedDb {
                 license: row.get(9)?,
                 confidence: row.get(10)?,
                 vehicle_verified,
+                verification: None,
             });
         }
+        self.apply_topology_verification(&mut out)?;
         Ok(out)
     }
 
@@ -1876,6 +2158,7 @@ impl UnifiedDb {
         while let Some(row) = rows.next()? {
             out.push(map_live_did_row(row)?);
         }
+        self.apply_live_did_verification(&mut out)?;
         Ok(out)
     }
 
@@ -2050,6 +2333,13 @@ impl UnifiedDb {
             ),
             &filter,
         )?;
+        summary.vehicle_verified = summary
+            .sample_ecus
+            .iter()
+            .chain(summary.sample_dtcs.iter())
+            .chain(summary.sample_dids.iter())
+            .chain(summary.sample_proxi.iter())
+            .any(|hit| hit.vehicle_verified);
 
         Ok(summary)
     }
@@ -2095,8 +2385,10 @@ impl UnifiedDb {
                 source,
                 confidence,
                 vehicle_verified,
+                verification: None,
             });
         }
+        self.apply_search_verification(&mut out)?;
         Ok(out)
     }
 }
@@ -2137,6 +2429,161 @@ pub fn check_data_freshness(data_dir: &Path) -> Result<DataFreshness> {
     })?;
     let db = UnifiedDb::open_read_only(&db_path)?;
     db.check_data_freshness(data_dir)
+}
+
+#[derive(Clone, Debug)]
+struct OverlayProof {
+    kind: String,
+    identifier_norm: String,
+    brand: String,
+    evidence: VerificationEvidence,
+}
+
+fn normalize_overlay_kind(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "did" | "dids" | "pid" | "pids" | "dids_pids" => "did".to_string(),
+        "dtc" | "dtcs" => "dtc".to_string(),
+        "ecu" | "ecus" => "ecu".to_string(),
+        "topology" | "ecu_topology" | "topologies" => "topology".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn normalize_overlay_identifier(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_whitespace() && !matches!(ch, ':' | '-' | '_'))
+        .collect::<String>()
+        .to_ascii_uppercase();
+    cleaned
+        .strip_prefix("0X")
+        .unwrap_or(&cleaned)
+        .to_string()
+}
+
+fn overlay_identifier_match(kind: &str, overlay_ident: &str, query_ident: &str) -> bool {
+    if overlay_ident.is_empty() || query_ident.is_empty() {
+        return false;
+    }
+    if overlay_ident == query_ident {
+        return true;
+    }
+    // SAE/J2012 base DTC (5 chars) is a prefix of the UDS 7-char code with
+    // failure-type byte; allow matching either representation.
+    kind == "dtc"
+        && ((overlay_ident.len() == 5 && query_ident.starts_with(overlay_ident))
+            || (query_ident.len() == 5 && overlay_ident.starts_with(query_ident)))
+}
+
+fn overlay_brand_compatible(overlay_brand: &str, row_brand: &str) -> bool {
+    let row = row_brand.trim();
+    if row.is_empty() || row.eq_ignore_ascii_case("generic") {
+        return true;
+    }
+    let overlay = overlay_brand.trim();
+    if overlay.is_empty() {
+        return false;
+    }
+    if overlay.eq_ignore_ascii_case("generic") {
+        return true;
+    }
+    if let Some(filter) = brand_filter_from(overlay) {
+        if filter.matches(row) {
+            return true;
+        }
+    }
+    normalize_brand_alias(overlay) == normalize_brand_alias(row)
+}
+
+fn find_overlay_proof<'a>(
+    proofs: &'a [OverlayProof],
+    kinds: &[&str],
+    identifier: &str,
+    brand: &str,
+) -> Option<&'a VerificationEvidence> {
+    let query = normalize_overlay_identifier(identifier);
+    for proof in proofs {
+        if !kinds.iter().any(|kind| *kind == proof.kind) {
+            continue;
+        }
+        if !overlay_brand_compatible(&proof.brand, brand) {
+            continue;
+        }
+        if overlay_identifier_match(&proof.kind, &proof.identifier_norm, &query) {
+            return Some(&proof.evidence);
+        }
+    }
+    None
+}
+
+fn find_topology_proof<'a>(
+    proofs: &'a [OverlayProof],
+    row: &EcuTopologyRow,
+) -> Option<&'a VerificationEvidence> {
+    let candidates = [
+        normalize_overlay_identifier(&row.ecu_name),
+        normalize_overlay_identifier(&format!("{:X}:{:X}", row.tx_id, row.rx_id)),
+        normalize_overlay_identifier(&format!("{:X}-{:X}", row.tx_id, row.rx_id)),
+        normalize_overlay_identifier(&format!("0x{:X}:0x{:X}", row.tx_id, row.rx_id)),
+        normalize_overlay_identifier(&format!("{:X}", row.tx_id)),
+        normalize_overlay_identifier(&format!("{:X}", row.rx_id)),
+    ];
+    for proof in proofs {
+        if !matches!(proof.kind.as_str(), "topology" | "ecu") {
+            continue;
+        }
+        if !overlay_brand_compatible(&proof.brand, &row.brand) {
+            continue;
+        }
+        if candidates
+            .iter()
+            .any(|candidate| overlay_identifier_match(&proof.kind, &proof.identifier_norm, candidate))
+        {
+            return Some(&proof.evidence);
+        }
+    }
+    None
+}
+
+/// Resolve a readable runtime verified overlay: `OPENLAUNCH_VERIFIED_OVERLAY`
+/// when it points to an existing file, otherwise the existing sibling
+/// `verified_overlay.sqlite` next to the unified DB. Never creates a file.
+pub fn default_verified_overlay_path(db_path: &Path) -> Option<PathBuf> {
+    if let Some(value) = std::env::var_os(VERIFIED_OVERLAY_ENV) {
+        if !value.is_empty() {
+            let path = PathBuf::from(value);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    let parent = db_path.parent()?;
+    let candidate = parent.join(VERIFIED_OVERLAY_FILENAME);
+    if candidate.is_file() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+/// Resolve the write target for `verify-session --promote`:
+/// `$OPENLAUNCH_VERIFIED_OVERLAY` when non-empty, else the sibling
+/// `verified_overlay.sqlite` next to `db_path`, else `data/verified_overlay.sqlite`.
+pub fn verified_overlay_write_path(db_path: Option<&Path>) -> PathBuf {
+    if let Some(value) = std::env::var_os(VERIFIED_OVERLAY_ENV) {
+        if !value.is_empty() {
+            return PathBuf::from(value);
+        }
+    }
+    if let Some(db_path) = db_path {
+        if let Some(parent) = db_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                return parent.join(VERIFIED_OVERLAY_FILENAME);
+            }
+        }
+    }
+    PathBuf::from("data").join(VERIFIED_OVERLAY_FILENAME)
 }
 
 /// Resolve the optional read-only BMW sidecar: `OPENLAUNCH_BMW_DB` when it
@@ -2223,6 +2670,7 @@ fn map_union_hit(row: &Row<'_>) -> Result<SearchHit> {
         source,
         confidence,
         vehicle_verified,
+        verification: None,
     })
 }
 
@@ -2237,6 +2685,7 @@ fn map_dtc_row(row: &Row<'_>) -> Result<DtcRow> {
         source: row.get(6)?,
         confidence: row.get(7)?,
         vehicle_verified: read_vehicle_verified(row, 8)?,
+        verification: None,
     })
 }
 
@@ -2281,6 +2730,7 @@ fn map_live_did_row(row: &Row<'_>) -> Result<LiveDidRow> {
         license: row.get(13)?,
         confidence: row.get(14)?,
         vehicle_verified: read_vehicle_verified(row, 15)?,
+        verification: None,
     })
 }
 
@@ -2809,6 +3259,7 @@ fn map_bmw_hit(raw_kind: &str, key: &str, text: &str) -> SearchHit {
         source: BMW_SQLITE_SOURCE.to_string(),
         confidence: "imported_unverified".to_string(),
         vehicle_verified: false,
+        verification: None,
     }
 }
 
@@ -5676,5 +6127,284 @@ mod tests {
             }
         }
         let _ = fs::remove_file(&db_path);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_overlay_record(
+        conn: &Connection,
+        kind: &str,
+        identifier: &str,
+        brand: &str,
+        vin: &str,
+        verified_at: &str,
+        session_sha256: &str,
+        data_hex: &str,
+    ) {
+        conn.execute(
+            "INSERT INTO verified_records \
+             (kind, identifier, brand, vin, verified_at, session_sha256, evidence_json, data_hex) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, '{}', ?7)",
+            rusqlite::params![
+                kind,
+                identifier,
+                brand,
+                vin,
+                verified_at,
+                session_sha256,
+                data_hex
+            ],
+        )
+        .expect("insert verified record");
+    }
+
+    #[test]
+    fn verified_overlay_attach_marks_only_proven_records_read_only() {
+        let dir = unique_temp_dir("verified_overlay");
+        fs::create_dir_all(&dir).expect("mkdir overlay test dir");
+        let db_path = dir.join("unified.sqlite");
+        fs::copy(mini_fixture_path(), &db_path).expect("copy mini fixture");
+        {
+            let conn = Connection::open(&db_path).expect("open fixture for extra rows");
+            conn.execute_batch(
+                "INSERT INTO dids_pids(kind, identifier, name, description, brand, unit, formula, \
+                    source, confidence, vehicle_verified) \
+                 VALUES ('test_did', '010D', 'Engine oil temperature', 'Unproven DID', 'renault', \
+                    'C', 'A', 'test-fixture', 'imported_unverified', 0); \
+                 INSERT INTO dtcs(code, brand, title, description, source, confidence, vehicle_verified) \
+                 VALUES ('P0101', 'renault', 'Unproven DTC', 'Unproven DTC', 'test-fixture', \
+                    'imported_unverified', 0); \
+                 INSERT INTO dids_pids_fts(dids_pids_fts) VALUES('rebuild'); \
+                 INSERT INTO dtcs_fts(dtcs_fts) VALUES('rebuild'); \
+                 INSERT INTO ecus_fts(ecus_fts) VALUES('rebuild');",
+            )
+            .expect("insert extra base rows");
+        }
+        let base_before = fs::read(&db_path).expect("snapshot base db");
+        let overlay_path = dir.join(VERIFIED_OVERLAY_FILENAME);
+        let session_sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        {
+            let conn = Connection::open(&overlay_path).expect("create overlay");
+            init_verified_overlay_schema(&conn).expect("overlay schema");
+            conn.execute(
+                "INSERT INTO verified_sessions \
+                 (session_sha256, source_path, vin, verified_at, iface, os, adapter, \
+                  records_promoted, vehicle_verified) \
+                 VALUES (?1, '/tmp/session.jsonl', 'VF1ABC123DE456789', \
+                         '2026-12-27T12:00:00Z', 'can0', 'linux', NULL, 4, 1)",
+                rusqlite::params![session_sha],
+            )
+            .expect("insert verified session");
+            for (kind, identifier, data) in [
+                ("did", "010C", "0BB8"),
+                ("dtc", "P0100", "24"),
+                ("topology", "Engine", ""),
+                ("ecu", "EMS_VF1", ""),
+            ] {
+                insert_overlay_record(
+                    &conn,
+                    kind,
+                    identifier,
+                    "renault",
+                    "VF1ABC123DE456789",
+                    "2026-12-27T12:00:00Z",
+                    session_sha,
+                    data,
+                );
+            }
+        }
+        let overlay_before = fs::read(&overlay_path).expect("snapshot overlay db");
+
+        let db = UnifiedDb::open_read_only(&db_path).expect("open with sibling overlay");
+        assert!(db.verified_overlay_attached());
+        assert_eq!(db.verified_records_count().unwrap(), 4);
+        assert!(!db.bmw_sqlite_attached());
+
+        // Proven DID -> vehicle_verified true with VIN/date/session evidence.
+        let dids = db
+            .live_dids_for_brand("renault", "010C", 25)
+            .expect("proven DID");
+        assert_eq!(dids.len(), 1);
+        assert!(dids[0].vehicle_verified, "{:?}", dids[0]);
+        let evidence = dids[0].verification.as_ref().expect("did evidence");
+        assert_eq!(evidence.vin, "VF1ABC123DE456789");
+        assert_eq!(evidence.verified_at, "2026-12-27T12:00:00Z");
+        assert_eq!(evidence.session_sha256, session_sha);
+        let did_json = dids[0].to_json();
+        assert_eq!(did_json.get("vehicle_verified"), Some(&Json::Bool(true)));
+        assert_eq!(
+            did_json.get("vin").and_then(Json::as_str),
+            Some("VF1ABC123DE456789")
+        );
+        assert_eq!(
+            did_json.get("verified_at").and_then(Json::as_str),
+            Some("2026-12-27T12:00:00Z")
+        );
+        assert_eq!(
+            did_json.get("session_sha256").and_then(Json::as_str),
+            Some(session_sha)
+        );
+        // Unproven DID stays false with no evidence fields.
+        let unproven_did = db
+            .live_dids_for_brand("renault", "010D", 25)
+            .expect("unproven DID");
+        assert_eq!(unproven_did.len(), 1);
+        assert!(!unproven_did[0].vehicle_verified);
+        assert!(unproven_did[0].verification.is_none());
+        let unproven_json = unproven_did[0].to_json();
+        assert_eq!(
+            unproven_json.get("vehicle_verified"),
+            Some(&Json::Bool(false))
+        );
+        assert!(unproven_json.get("vin").is_none());
+
+        // Proven DTC vs unproven DTC (base table rows all remain unverified).
+        let dtc = db.lookup_dtc("P0100", None).expect("proven DTC");
+        assert_eq!(dtc.len(), 1);
+        assert!(dtc[0].vehicle_verified);
+        let dtc_json = dtc[0].to_json();
+        assert_eq!(dtc_json.get("vehicle_verified"), Some(&Json::Bool(true)));
+        assert_eq!(
+            dtc_json.get("session_sha256").and_then(Json::as_str),
+            Some(session_sha)
+        );
+        let unproven_dtc = db.lookup_dtc("P0101", None).expect("unproven DTC");
+        assert_eq!(unproven_dtc.len(), 1);
+        assert!(!unproven_dtc[0].vehicle_verified);
+        assert!(unproven_dtc[0].to_json().get("vin").is_none());
+
+        // Proven topology row vs unproven row in the same brand.
+        let topology = db
+            .ecu_topology_for_brand("renault")
+            .expect("renault topology");
+        let engine = topology
+            .iter()
+            .find(|row| row.ecu_name == "Engine")
+            .expect("Engine topology");
+        let uch = topology
+            .iter()
+            .find(|row| row.ecu_name == "UCH")
+            .expect("UCH topology");
+        assert!(engine.vehicle_verified);
+        assert_eq!(
+            engine
+                .verification
+                .as_ref()
+                .map(|ev| ev.vin.as_str()),
+            Some("VF1ABC123DE456789")
+        );
+        assert_eq!(
+            engine.to_json().get("vehicle_verified"),
+            Some(&Json::Bool(true))
+        );
+        assert_eq!(
+            engine.to_json().get("vin").and_then(Json::as_str),
+            Some("VF1ABC123DE456789")
+        );
+        assert!(!uch.vehicle_verified);
+        assert!(uch.to_json().get("vin").is_none());
+
+        // Search hits carry proof for proven identifiers only.
+        let did_hits = db
+            .search_unified("engine", Some("renault"), Some("did"), 10)
+            .expect("did search");
+        assert!(did_hits.iter().any(|hit| {
+            hit.kind == "dids_pids"
+                && hit.identifier == "010C"
+                && hit.vehicle_verified
+                && hit.to_json().get("vin").and_then(Json::as_str)
+                    == Some("VF1ABC123DE456789")
+        }));
+        assert!(did_hits.iter().any(|hit| {
+            hit.kind == "dids_pids"
+                && hit.identifier == "010D"
+                && !hit.vehicle_verified
+                && hit.to_json().get("vin").is_none()
+        }));
+        let ecu_hits = db
+            .search_unified("EMS_VF1", Some("renault"), Some("ecu"), 10)
+            .expect("ecu search");
+        assert!(ecu_hits.iter().any(|hit| {
+            hit.kind == "ecus" && hit.identifier == "EMS_VF1" && hit.vehicle_verified
+        }));
+        let summary = db.vehicle_summary("renault").expect("summary");
+        assert!(summary.vehicle_verified);
+
+        // Base-table proof remains all-zero even while overlay rows are true.
+        let stats = db.stats().expect("stats");
+        assert_eq!(stats.vehicle_verified_nonzero, 0);
+        assert!(stats.all_vehicle_verified_false);
+        for table in BASE_TABLES {
+            let count: i64 = db
+                .conn
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM {table} WHERE vehicle_verified <> 0"),
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 0, "base table {table} must stay unverified");
+        }
+
+        // Attached overlay schema is strictly read-only.
+        assert!(db
+            .conn
+            .execute("DELETE FROM verified.verified_records", [])
+            .is_err());
+        assert!(db
+            .conn
+            .execute(
+                "INSERT INTO verified.verified_records \
+                 (kind, identifier, brand, vin, verified_at, session_sha256, evidence_json, data_hex) \
+                 VALUES ('did', 'FFFF', 'renault', 'VF1ABC123DE456789', '2026-12-27T12:00:00Z', 'x', '{}', '')",
+                [],
+            )
+            .is_err());
+        assert!(db.verified_overlay_attached());
+
+        // Base and overlay files stay byte-identical.
+        drop(db);
+        assert_eq!(fs::read(&db_path).unwrap(), base_before);
+        assert_eq!(fs::read(&overlay_path).unwrap(), overlay_before);
+
+        // Missing/garbage/wrong-schema overlays silently fall back to base.
+        let cold_dir = unique_temp_dir("verified_overlay_cold");
+        fs::create_dir_all(&cold_dir).expect("mkdir cold");
+        let cold_db_path = cold_dir.join("unified.sqlite");
+        fs::copy(mini_fixture_path(), &cold_db_path).expect("copy cold fixture");
+        let cold_before = fs::read(&cold_db_path).unwrap();
+        let fresh = UnifiedDb::open_read_only(&cold_db_path).expect("open cold");
+        assert!(!fresh.verified_overlay_attached());
+        assert_eq!(fresh.verified_records_count().unwrap(), 0);
+        assert!(!cold_dir.join(VERIFIED_OVERLAY_FILENAME).exists());
+        assert!(!fresh
+            .live_dids_for_brand("renault", "010C", 25)
+            .unwrap()[0]
+            .vehicle_verified);
+        drop(fresh);
+        assert_eq!(fs::read(&cold_db_path).unwrap(), cold_before);
+
+        let garbage = cold_dir.join(VERIFIED_OVERLAY_FILENAME);
+        fs::write(&garbage, b"not a sqlite overlay").unwrap();
+        let garbage_before = fs::read(&garbage).unwrap();
+        let db = UnifiedDb::open_read_only(&cold_db_path).expect("open with garbage overlay");
+        assert!(!db.verified_overlay_attached());
+        assert_eq!(db.verified_records_count().unwrap(), 0);
+        assert!(!db.lookup_dtc("P0100", None).unwrap()[0].vehicle_verified);
+        drop(db);
+        assert_eq!(fs::read(&garbage).unwrap(), garbage_before);
+
+        fs::remove_file(&garbage).unwrap();
+        {
+            let conn = Connection::open(&garbage).unwrap();
+            conn.execute_batch("CREATE TABLE other(x INTEGER);").unwrap();
+        }
+        let db = UnifiedDb::open_read_only(&cold_db_path).expect("open with wrong-schema overlay");
+        assert!(!db.verified_overlay_attached());
+        assert!(!db.attach_verified_overlay(&cold_dir.join("missing.sqlite")).unwrap());
+        drop(db);
+        assert_eq!(fs::read(&cold_db_path).unwrap(), cold_before);
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&cold_dir);
     }
 }

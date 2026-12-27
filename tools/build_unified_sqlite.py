@@ -1039,6 +1039,8 @@ def discover_dataset_keys(data_root: Path) -> set[str]:
     for top in top_entries:
         try:
             if not top.is_dir(follow_symlinks=False):
+                if is_runtime_overlay_filename(top.name):
+                    continue
                 if top.is_file(follow_symlinks=False) or top.is_symlink():
                     has_root_files = True
                 continue
@@ -1079,6 +1081,8 @@ def scan_dataset_meta(data_root: Path, dataset: str) -> tuple[int, int, int | No
         for entry in entries:
             name = entry.name
             if name.startswith(".openlaunch_unified.sqlite.tmp"):
+                continue
+            if is_runtime_overlay_filename(name):
                 continue
             try:
                 if entry.is_file(follow_symlinks=False):
@@ -1586,6 +1590,23 @@ _FILE_LEDGER_MANIFEST_BASENAMES = {
 
 _FILE_LEDGER_CACHES: dict[tuple, object] = {}
 
+# Runtime real-vehicle verification overlay written by `verify-session
+# --promote`; never an input dataset and never part of file_ledger/dataset
+# counts. Sync/rebuild must preserve it untouched.
+VERIFIED_OVERLAY_FILENAME = "verified_overlay.sqlite"
+VERIFIED_OVERLAY_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
+
+
+def is_runtime_overlay_filename(name: str) -> bool:
+    """True for the runtime verified overlay SQLite file and its sidecars."""
+    base = str(name).replace("\\", "/").rsplit("/", 1)[-1]
+    if base == VERIFIED_OVERLAY_FILENAME:
+        return True
+    return any(
+        base == VERIFIED_OVERLAY_FILENAME + suffix
+        for suffix in VERIFIED_OVERLAY_SIDECAR_SUFFIXES
+    )
+
 
 def structured_extension(rel: str) -> str:
     """Return lowercase file extension (without dot) for a path."""
@@ -1628,6 +1649,8 @@ def iter_structured_data_files(
         )
         for filename in sorted(filenames):
             if filename.startswith(".openlaunch_unified.sqlite.tmp"):
+                continue
+            if is_runtime_overlay_filename(filename):
                 continue
             full = os.path.join(root_dir, filename)
             if os.path.islink(full) or not os.path.isfile(full):
