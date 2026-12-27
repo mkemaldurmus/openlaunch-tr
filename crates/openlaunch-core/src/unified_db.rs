@@ -7003,6 +7003,7 @@ mod tests {
             license: "CC0-1.0".into(),
             confidence: "imported_unverified".into(),
             vehicle_verified: false,
+            verification: None,
         };
         let decoded = row.decode_bytes(&[0x0F, 0xA0]);
         assert_eq!(decoded.value, Some(400.0));

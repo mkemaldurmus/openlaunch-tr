@@ -1920,6 +1920,7 @@ fn from_db_ecu_target(
         license: String::new(),
         confidence: String::new(),
         vehicle_verified: false,
+        verification: None,
     };
     Ok((row.clone(), vec![row]))
 }
