@@ -12,6 +12,7 @@ use openlaunch_core::clear_backup::{write_clear_backup, DtcClearEntry};
 use openlaunch_core::brands::{by_id, BrandProfile, EcuProfile, BRANDS};
 use openlaunch_core::ddt4all::{Ddt4allDb, Ddt4allProject};
 use openlaunch_core::doip::DoipTransport;
+use openlaunch_core::hsfz::HsfzTransport;
 use openlaunch_core::dtc::{
     describe, describe_or_generic, describe_or_generic_tr, describe_tr, describe_tr_enriched,
     failure_type_name, failure_type_name_tr,
@@ -56,7 +57,7 @@ fn version_string() -> String {
     format!("openlaunch-cli {}", env!("CARGO_PKG_VERSION"))
 }
 
-const USAGE: &str = "usage: openlaunch-cli <command> [args] [--mode sim|real] [--allow-clear-dtc] [--allow-write] [--elm addr | --can iface | --slcan port | --kline port]\n\
+const USAGE: &str = "usage: openlaunch-cli <command> [args] [--mode sim|real] [--allow-clear-dtc] [--allow-write] [--elm addr | --can iface | --slcan port | --doip host:port | --enet host:6801 | --kline port]\n\
 commands:\n\
   brands\n\
   status                                             read-only env/data/db/ports self-check JSON (alias: selfcheck)\n\
@@ -122,7 +123,8 @@ commands:\n\
   obd-clear-dtc <brand>                              OBD Mode 04 (real needs --allow-clear-dtc + JSON backup)\n\
   obd-freeze <brand>                                 Mode 02 freeze-frame DTC + PIDs\n\
   obd-info <brand>                                   Mode 09 VIN, calibration IDs, CVN, ECU name\n\
-  doip-info <brand>                                DoIP discovery: announcement, entity status, alive check (--doip required)\n\
+  doip-info <brand>                                DoIP entity status, alive check, OEM logical addresses (--doip required)\n\
+  doip-discover [brand] [timeout_ms]               UDP ISO 13400 vehicle discovery (--doip host:port; default broadcast 255.255.255.255:13400)\n\
   macro <brand> <macro.json> [ecu_index]             run a recorded TX/RX JSON macro (exit 2 if failed)\n\
   ddt4all-ecu <ecu.xml>                              parse one ddt4all ECU XML file (meta/data/requests)\n\
   live-file <ecu.json|xml> <brand> <ecu_index> [request] [samples]  live signals from an imported ECU file\n\
@@ -156,7 +158,8 @@ flags:\n\
   --slcan-bitrate <125|250|500>  SLCAN CAN bitrate in kbit/s (default 500 -> Lawicel S6; 125 -> S4, 250 -> S5)\n\
   --tp20                 enable read-only VW TP2.0 (tp20-ident/tp20-dtc; sim by default, or --can/--slcan for real CAN)\n\
   --keepalive            silent UDS TesterPresent (0x3E 0x80) after >=2000 ms idle in extended session\n\
-  --doip host:port       ISO 13400 DoIP over TCP (e.g. openlaunch-doip-sim)\n\
+  --doip host:port       ISO 13400 DoIP over TCP (e.g. openlaunch-doip-sim); doip-discover treats it as UDP target\n\
+  --enet host:6801       BMW F/G ENET HSFZ over TCP (port defaults to 6801 when omitted)\n\
   --j2534 <dll>          SAE J2534 Pass-Thru DLL over CAN (Windows only)\n\
   --fd                   CAN FD ISO-TP framing (SocketCAN FD interfaces)\n\
   --seedkey <algo[:hex]> seed-key algorithm for guided SecurityAccess (see: seedkeys)\n\
@@ -243,6 +246,7 @@ struct Parsed {
     slcan: Option<String>,
     slcan_bitrate: u32,
     doip: Option<String>,
+    enet: Option<String>,
     j2534: Option<String>,
     fd: bool,
     seedkey: Option<(String, Vec<u8>)>,
@@ -336,6 +340,7 @@ where
     let mut slcan = None;
     let mut slcan_bitrate = openlaunch_core::slcan::DEFAULT_CAN_BITRATE;
     let mut doip = None;
+    let mut enet = None;
     let mut j2534 = None;
     let mut fd = false;
     let mut seedkey: Option<(String, Vec<u8>)> = None;
@@ -448,6 +453,13 @@ where
             "--doip" => {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --doip".into()))?;
                 doip = Some(v);
+            }
+            "--enet" => {
+                let v = it.next().ok_or_else(|| Error::Protocol("missing value for --enet".into()))?;
+                if v.trim().is_empty() {
+                    return Err(Error::Protocol("missing value for --enet".into()));
+                }
+                enet = Some(v);
             }
             "--slcan" => {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --slcan".into()))?;
@@ -613,6 +625,7 @@ where
         can.is_some(),
         slcan.is_some(),
         doip.is_some(),
+        enet.is_some(),
         j2534.is_some(),
         kline.is_some(),
     ]
@@ -621,7 +634,7 @@ where
     .count();
     if transports > 1 {
         return Err(Error::Protocol(
-            "use only one transport: --elm, --can, --slcan, --doip, --j2534 or --kline".into(),
+            "use only one transport: --elm, --can, --slcan, --doip, --enet, --j2534 or --kline".into(),
         ));
     }
     if kline.is_some() && iso9141 {
@@ -647,7 +660,7 @@ where
     } else {
         SafetyMode::Simulation
     };
-    Ok(Parsed { mode, elm, can, slcan, slcan_bitrate, doip, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, backup_dir, unified_db, session_dir, no_session_log, web_token: None, report_dir: "reports".to_string(), request_id, response_id, ecu_tx, ecu_rx, ecu_name, ecu_index_flag, kline, keepalive, tp20, from_db, args })
+    Ok(Parsed { mode, elm, can, slcan, slcan_bitrate, doip, enet, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, backup_dir, unified_db, session_dir, no_session_log, web_token: None, report_dir: "reports".to_string(), request_id, response_id, ecu_tx, ecu_rx, ecu_name, ecu_index_flag, kline, keepalive, tp20, from_db, args })
 }
 
 /// Brand simulator bridged onto foreign CAN request/response ids.
@@ -844,6 +857,7 @@ enum CliTransport {
     #[cfg(target_os = "linux")]
     Can(SocketCanTransport),
     Doip(DoipTransport),
+    Hsfz(HsfzTransport),
     #[cfg(windows)]
     J2534(openlaunch_core::j2534::J2534Transport<openlaunch_core::j2534::WinJ2534>),
     Imported(Box<openlaunch_core::ddt4all_ecu::ImportedTransport>),
@@ -861,6 +875,7 @@ impl Transport for CliTransport {
             #[cfg(target_os = "linux")]
             CliTransport::Can(t) => t.send(frame),
             CliTransport::Doip(t) => t.send(frame),
+            CliTransport::Hsfz(t) => t.send(frame),
             CliTransport::Imported(t) => t.send(frame),
             CliTransport::Logged(t) => t.send(frame),
             CliTransport::Keepalive(t) => t.send(frame),
@@ -878,6 +893,7 @@ impl Transport for CliTransport {
             #[cfg(target_os = "linux")]
             CliTransport::Can(t) => t.recv(),
             CliTransport::Doip(t) => t.recv(),
+            CliTransport::Hsfz(t) => t.recv(),
             CliTransport::Imported(t) => t.recv(),
             CliTransport::Logged(t) => t.recv(),
             CliTransport::Keepalive(t) => t.recv(),
@@ -1190,6 +1206,7 @@ fn has_explicit_transport(parsed: &Parsed) -> bool {
         || parsed.can.is_some()
         || parsed.slcan.is_some()
         || parsed.doip.is_some()
+        || parsed.enet.is_some()
         || parsed.j2534.is_some()
         || parsed.kline.is_some()
 }
@@ -1256,6 +1273,10 @@ fn open_raw_transport(parsed: &Parsed, brand: &'static BrandProfile) -> Result<C
     }
     if let Some(addr) = &parsed.doip {
         return Ok(CliTransport::Doip(DoipTransport::connect(addr, brand)?));
+    }
+    if let Some(raw) = &parsed.enet {
+        let addr = normalize_enet_addr(raw)?;
+        return Ok(CliTransport::Hsfz(HsfzTransport::connect(&addr, brand)?));
     }
     if let Some(port) = &parsed.slcan {
         return Ok(CliTransport::Slcan(
@@ -1329,6 +1350,33 @@ fn open_raw_transport(parsed: &Parsed, brand: &'static BrandProfile) -> Result<C
     Ok(CliTransport::Sim(MockTransport::new(brand)))
 }
 
+fn normalize_enet_addr(raw: &str) -> Result<String> {
+    let addr = raw.trim();
+    if addr.is_empty() {
+        return Err(Error::Protocol("empty --enet address".into()));
+    }
+    if addr.contains(':') {
+        Ok(addr.to_string())
+    } else {
+        Ok(format!("{addr}:{}", openlaunch_core::hsfz::HSFZ_TCP_PORT))
+    }
+}
+
+fn normalize_doip_discovery_target(raw: Option<&str>) -> Result<String> {
+    let Some(value) = raw else {
+        return Ok(openlaunch_core::doip::DEFAULT_DISCOVERY_TARGET.to_string());
+    };
+    let addr = value.trim();
+    if addr.is_empty() {
+        return Err(Error::Protocol("empty --doip address".into()));
+    }
+    if addr.contains(':') {
+        Ok(addr.to_string())
+    } else {
+        Ok(format!("{addr}:{}", openlaunch_core::doip::DOIP_UDP_PORT))
+    }
+}
+
 fn session_iface_label(parsed: &Parsed) -> String {
     if let Some(iface) = &parsed.can {
         return iface.clone();
@@ -1341,6 +1389,9 @@ fn session_iface_label(parsed: &Parsed) -> String {
     }
     if let Some(addr) = &parsed.doip {
         return format!("doip:{addr}");
+    }
+    if let Some(addr) = &parsed.enet {
+        return format!("enet:{addr}");
     }
     if parsed.j2534.is_some() {
         return "j2534".to_string();
@@ -5188,9 +5239,13 @@ fn open_tp20_explicit_transport(parsed: &Parsed) -> Result<Option<CliTransport>>
         let transport = CliTransport::Elm(Elm327Transport::connect(&addr, baud)?);
         return Ok(Some(wrap_session_log(parsed, transport)?));
     }
-    if parsed.doip.is_some() || parsed.j2534.is_some() || parsed.kline.is_some() {
+    if parsed.doip.is_some()
+        || parsed.enet.is_some()
+        || parsed.j2534.is_some()
+        || parsed.kline.is_some()
+    {
         return Err(Error::Protocol(
-            "tp20-* supports raw 11-bit CAN transports (--can/--slcan/--elm); --doip/--j2534/--kline are not TP2.0 carriers".into(),
+            "tp20-* supports raw 11-bit CAN transports (--can/--slcan/--elm); --doip/--enet/--j2534/--kline are not TP2.0 carriers".into(),
         ));
     }
     Ok(None)
@@ -10846,7 +10901,7 @@ fn run(parsed: &Parsed) -> Result<String> {
             let mut client = make_client(&mut transport, parsed);
             let vin = client.read_vin(ecu.request_id)?;
             Ok(format!(
-                "{{\"command\":\"read-vin\",\"brand\":\"{}\",\"ecu\":\"{}\",\"vin\":\"{}\"}}",
+                "{{\"command\":\"read-vin\",\"brand\":\"{}\",\"ecu\":\"{}\",\"vin\":\"{}\",\"vehicle_verified\":false}}",
                 esc(brand.id),
                 esc(ecu.name),
                 esc(&vin)
@@ -12031,6 +12086,51 @@ fn run(parsed: &Parsed) -> Result<String> {
                 esc(&info.ecu_name)
             ))
         }
+        "doip-discover" => {
+            let mut brand_arg: Option<&'static BrandProfile> = None;
+            let mut timeout_ms = 1500u64;
+            for raw in args.iter().skip(1) {
+                if let Ok(ms) = raw.parse::<u64>() {
+                    timeout_ms = ms;
+                } else {
+                    let profile = by_id(raw).ok_or_else(|| {
+                        Error::Protocol(format!("unknown brand '{raw}' (try: brands)"))
+                    })?;
+                    brand_arg = Some(profile);
+                }
+            }
+            let target = normalize_doip_discovery_target(parsed.doip.as_deref())?;
+            let vehicles = openlaunch_core::doip::discover_vehicles(
+                &target,
+                std::time::Duration::from_millis(timeout_ms),
+            )?;
+            let items: Vec<String> = vehicles
+                .iter()
+                .map(|v| {
+                    format!(
+                        "{{\"vin\":\"{}\",\"logical_address\":\"0x{:04X}\",\"eid\":\"{}\",\"gid\":\"{}\",\"further_action\":{},\"sync_status\":{}}}",
+                        esc(&v.vin),
+                        v.logical_address,
+                        hex(&v.eid),
+                        hex(&v.gid),
+                        v.further_action,
+                        v.sync_status
+                    )
+                })
+                .collect();
+            let brand_json = match brand_arg {
+                Some(b) => format!("\"{}\"", esc(b.id)),
+                None => "null".to_string(),
+            };
+            Ok(format!(
+                "{{\"command\":\"doip-discover\",\"brand\":{},\"target\":\"{}\",\"timeout_ms\":{},\"count\":{},\"vehicles\":[{}],\"vehicle_verified\":false}}",
+                brand_json,
+                esc(&target),
+                timeout_ms,
+                items.len(),
+                items.join(",")
+            ))
+        }
         "doip-info" => {
             let brand = brand(args.get(1))?;
             let addr = parsed
@@ -12049,18 +12149,21 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .iter()
                 .enumerate()
                 .map(|(i, e)| {
+                    let logical_address =
+                        openlaunch_core::doip::logical_address_for_ecu(brand, i)
+                            .unwrap_or_else(|| openlaunch_core::doip::ecu_logical_address(i));
                     format!(
                         "{{\"index\":{},\"name\":\"{}\",\"logical_address\":\"0x{:04X}\",\"request_id\":\"0x{:03X}\",\"response_id\":\"0x{:03X}\"}}",
                         i,
                         esc(e.name),
-                        openlaunch_core::doip::ecu_logical_address(i),
+                        logical_address,
                         e.request_id,
                         e.response_id
                     )
                 })
                 .collect();
             Ok(format!(
-                "{{\"command\":\"doip-info\",\"brand\":\"{}\",\"addr\":\"{}\",\"announcement_vin\":\"{}\",\"gateway_logical_address\":{},\"entity_status\":\"0x{:02X}\",\"alive\":true,\"tester_logical_address\":\"0x{:04X}\",\"ecus\":[{}]}}",
+                "{{\"command\":\"doip-info\",\"brand\":\"{}\",\"addr\":\"{}\",\"announcement_vin\":\"{}\",\"gateway_logical_address\":{},\"entity_status\":\"0x{:02X}\",\"alive\":true,\"tester_logical_address\":\"0x{:04X}\",\"ecus\":[{}],\"vehicle_verified\":false}}",
                 esc(brand.id),
                 esc(addr),
                 esc(&vin),
@@ -15746,6 +15849,7 @@ mod tests {
             slcan: None,
             slcan_bitrate: openlaunch_core::slcan::DEFAULT_CAN_BITRATE,
             doip: None,
+            enet: None,
             j2534: None,
             fd: false,
             seedkey: None,
@@ -24603,5 +24707,135 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
         assert_eq!(meta_after.len(), len_before);
         assert_eq!(meta_after.modified().unwrap(), mtime_before);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wp27_enet_flag_parse_usage_and_loopback_read_vin() {
+        assert!(USAGE.contains("--enet host:6801"));
+        assert!(USAGE.contains("doip-discover"));
+        let parsed = parse_cli(&["read-vin", "bmw", "0", "--enet", "127.0.0.1:6801"]).unwrap();
+        assert_eq!(parsed.enet.as_deref(), Some("127.0.0.1:6801"));
+        assert_eq!(parsed.doip, None);
+        assert_eq!(normalize_enet_addr("127.0.0.1").unwrap(), "127.0.0.1:6801");
+        assert!(normalize_enet_addr("  ").is_err());
+        assert!(parse_cli(&["--enet", " ", "brands"]).is_err());
+
+        // Mutually exclusive with every other transport flag.
+        for conflict in ["--doip", "--slcan", "--elm", "--can", "--kline"] {
+            let err = match parse_cli(&["--enet", "127.0.0.1:6801", conflict, "x", "brands"]) {
+                Ok(_) => panic!("conflicting transports should be rejected: {conflict}"),
+                Err(err) => err,
+            };
+            assert!(matches!(err, Error::Protocol(_)), "{conflict}: {err:?}");
+            assert!(
+                err.to_string().contains("use only one transport"),
+                "{conflict}: {err}"
+            );
+        }
+        assert_eq!(
+            session_iface_label(
+                &parse_cli(&["--enet", "127.0.0.1:6801", "brands"]).unwrap()
+            ),
+            "enet:127.0.0.1:6801"
+        );
+
+        // Loopback HSFZ server + CLI read-vin over --enet.
+        let brand = by_id("bmw").unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            openlaunch_core::hsfz::serve_hsfz_one(stream, brand).unwrap();
+        });
+        let mut parsed =
+            parse_cli(&["--mode", "sim", "--enet", &addr, "read-vin", "bmw", "0"]).unwrap();
+        parsed.no_session_log = true;
+        let out = run(&parsed).unwrap();
+        assert!(out.contains(brand.vin), "{out}");
+        assert!(out.contains("\"vehicle_verified\":false"), "{out}");
+        handle.join().unwrap();
+
+        // Real mode keeps the read-only gate over HSFZ too.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            openlaunch_core::hsfz::serve_hsfz_one(stream, brand).unwrap();
+        });
+        let mut parsed = parse_cli(&[
+            "--mode",
+            "real",
+            "--no-session-log",
+            "--enet",
+            &addr,
+            "read-vin",
+            "bmw",
+            "0",
+        ])
+        .unwrap();
+        parsed.no_session_log = true;
+        let out = run(&parsed).unwrap();
+        assert!(out.contains(brand.vin), "{out}");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn wp27_doip_discover_and_info_cli_loopback() {
+        let brand = by_id("renault").unwrap();
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_millis(150)))
+            .unwrap();
+        let addr = socket.local_addr().unwrap().to_string();
+        let handle = std::thread::spawn(move || {
+            openlaunch_core::doip::serve_doip_discovery_udp(socket, brand).unwrap();
+        });
+        let parsed = parse_cli(&["doip-discover", "renault", "120", "--doip", &addr]).unwrap();
+        assert_eq!(parsed.doip.as_deref(), Some(addr.as_str()));
+        let out = run(&parsed).unwrap();
+        let value = json::parse(&out).expect("doip-discover JSON");
+        assert_eq!(
+            value.get("command").and_then(Json::as_str),
+            Some("doip-discover")
+        );
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(value.get("count").and_then(Json::as_u32), Some(1));
+        assert_eq!(
+            value
+                .get("vehicles")
+                .and_then(Json::as_array)
+                .map(<[Json]>::len),
+            Some(1)
+        );
+        assert!(out.contains(brand.vin), "{out}");
+        assert_eq!(
+            normalize_doip_discovery_target(None).unwrap(),
+            "255.255.255.255:13400"
+        );
+        assert_eq!(
+            normalize_doip_discovery_target(Some("127.0.0.1")).unwrap(),
+            "127.0.0.1:13400"
+        );
+        handle.join().unwrap();
+
+        // doip-info reports OEM logical addresses and vehicle_verified:false.
+        let bmw = by_id("bmw").unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp_addr = listener.local_addr().unwrap().to_string();
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            openlaunch_core::doip::serve_doip_one(stream, bmw).unwrap();
+        });
+        let parsed = parse_cli(&["doip-info", "bmw", "--doip", &tcp_addr]).unwrap();
+        let out = run(&parsed).unwrap();
+        let value = json::parse(&out).expect("doip-info JSON");
+        assert_eq!(
+            value.get("command").and_then(Json::as_str),
+            Some("doip-info")
+        );
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert!(out.contains("\"logical_address\":\"0x0012\""), "{out}");
+        assert!(out.contains("\"logical_address\":\"0x0060\""), "{out}");
+        handle.join().unwrap();
     }
 }
