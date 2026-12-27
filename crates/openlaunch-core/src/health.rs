@@ -19,8 +19,9 @@ use crate::obd::{
     PidReading, VehicleInfo,
 };
 use crate::provenance;
-use crate::transport::{SafetyMode, Transport};
+use crate::transport::{Error, SafetyMode, Transport};
 use crate::uds::{DtcRecord, UdsClient};
+use crate::unified_db::{EcuTopologyRow, UnifiedDb};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Optional local/OEM DTC resolver sources for health enrichment.
@@ -170,6 +171,129 @@ pub struct HealthReport {
     pub imported: Option<ImportedHealth>,
     /// OEM catalog summary when `--oem-dir` was supplied to `health`.
     pub oem: Option<OemHealth>,
+}
+
+/// Health of one ECU topology row read from the unified DB (`--from-db`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TopologyModuleHealth {
+    pub name: String,
+    pub request_id: u32,
+    pub response_id: u32,
+    pub online: bool,
+    pub vin: Option<String>,
+    pub dtcs: Vec<DtcRecord>,
+    pub error: Option<String>,
+    pub protocol: String,
+    pub addressing: String,
+    pub bus: String,
+    pub scope: String,
+    pub source: String,
+}
+
+/// Read-only health report over unified-DB ECU topology rows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TopologyHealthReport {
+    pub brand_id: String,
+    pub brand_display: String,
+    pub mode: SafetyMode,
+    pub generated_at_ms: u64,
+    pub overall: &'static str,
+    pub modules: Vec<TopologyModuleHealth>,
+    pub topology_source: &'static str,
+}
+
+fn topology_id_hex(addressing: &str, id: u32) -> String {
+    if addressing == "11bit" {
+        format!("0x{id:03X}")
+    } else {
+        format!("0x{id:08X}")
+    }
+}
+
+/// Build a read-only health report over the supplied unified-DB ECU
+/// topology rows using only read-class UDS services (`0x10 0x01`,
+/// `0x19 0x02`, `0x3E 0x00`, `0x22 F190`). When a [`UnifiedDb`] handle is
+/// available each DTC is enriched with its Turkish DB description.
+pub fn build_topology_health_report<T: Transport>(
+    transport: &mut T,
+    brand_id: &str,
+    brand_display: &str,
+    mode: SafetyMode,
+    topology: &[EcuTopologyRow],
+    db: Option<&UnifiedDb>,
+    brand_query: &str,
+) -> TopologyHealthReport {
+    let mut modules = Vec::with_capacity(topology.len());
+    {
+        let mut uds = UdsClient::new(&mut *transport, mode);
+        for row in topology {
+            let mut module = TopologyModuleHealth {
+                name: row.ecu_name.clone(),
+                request_id: row.tx_id,
+                response_id: row.rx_id,
+                online: false,
+                vin: None,
+                dtcs: Vec::new(),
+                error: None,
+                protocol: row.protocol.clone(),
+                addressing: row.addressing.clone(),
+                bus: row.bus.clone(),
+                scope: row.scope.clone(),
+                source: row.source.clone(),
+            };
+            uds.set_response_id(row.tx_id, row.rx_id);
+            // Read-only default session; failures are non-fatal and never
+            // escalate to programming session 0x02.
+            let _ = uds.diagnostic_session_control(row.tx_id, 0x01);
+            match uds.read_dtc_records(row.tx_id) {
+                Ok(mut records) => {
+                    module.online = true;
+                    if let Some(db) = db {
+                        for record in &mut records {
+                            enrich_dtc_from_unified_db(record, db, brand_query);
+                        }
+                    }
+                    module.dtcs = records;
+                }
+                Err(Error::Nrc { .. }) => {
+                    // Module answers but does not implement 0x19; probe alive.
+                    match uds.tester_present(row.tx_id) {
+                        Ok(()) => module.online = true,
+                        Err(e) => module.error = Some(e.to_string()),
+                    }
+                }
+                Err(e) => module.error = Some(e.to_string()),
+            }
+            if module.online {
+                if let Ok(vin) = uds.read_vin(row.tx_id) {
+                    if !vin.is_empty() {
+                        module.vin = Some(vin);
+                    }
+                }
+            }
+            modules.push(module);
+        }
+    }
+    let uds_dtc_count: usize = modules.iter().map(|m| m.dtcs.len()).sum();
+    let offline_modules = modules.iter().filter(|m| !m.online).count();
+    let overall = overall_rating(
+        uds_dtc_count,
+        0,
+        0,
+        0,
+        false,
+        true,
+        offline_modules,
+    );
+    TopologyHealthReport {
+        brand_id: brand_id.to_string(),
+        brand_display: brand_display.to_string(),
+        mode,
+        generated_at_ms: now_ms(),
+        overall,
+        modules,
+        topology_source: "unified_db",
+    }
 }
 
 fn now_ms() -> u64 {
@@ -929,24 +1053,59 @@ fn extended_json(record: &crate::uds::DtcExtendedDataRecord) -> Json {
     ])
 }
 
+/// Public JSON representation of one UDS DTC record (used by the WP25
+/// DB-backed topology scan/health commands). Every record carries a
+/// non-empty Turkish `description_tr`.
+pub fn dtc_record_json(record: &DtcRecord) -> Json {
+    uds_dtc_json(record)
+}
+
+/// Look up one DTC in the unified DB and enrich `record` with the first
+/// non-empty Turkish description (`description_tr` or `title_tr`).
+/// Returns the matched Turkish text when found.
+pub fn enrich_dtc_from_unified_db(
+    record: &mut DtcRecord,
+    db: &UnifiedDb,
+    brand_query: &str,
+) -> Option<String> {
+    let rows = db
+        .lookup_dtc(&record.code, Some(brand_query))
+        .unwrap_or_default();
+    let turkish = rows.iter().find_map(|row| {
+        let description = row
+            .description_tr
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
+        let title = row
+            .title_tr
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
+        description.or(title).map(str::to_string)
+    })?;
+    record.local_description_tr = Some(turkish.clone());
+    if record.dtc_source.is_none() {
+        record.dtc_source = Some("unified_db".to_string());
+    }
+    Some(turkish)
+}
+
 fn uds_dtc_json(record: &DtcRecord) -> Json {
+    let description_tr = record
+        .local_description_tr
+        .clone()
+        .filter(|text| !text.trim().is_empty())
+        .or_else(|| dtc::describe_tr(&record.code).map(|s| s.to_string()))
+        .or_else(|| record.obdex_title.clone())
+        .unwrap_or_else(|| dtc::describe_or_generic_tr(&record.code).to_string());
     let mut fields = vec![
         ("code".into(), Json::String(record.code.clone())),
         (
             "description".into(),
             Json::String(dtc::describe_or_generic(&record.code).to_string()),
         ),
-        (
-            "description_tr".into(),
-            Json::String(
-                dtc::describe_tr(&record.code)
-                    .map(|s| s.to_string())
-                    .or_else(|| record.obdex_title.clone())
-                    .unwrap_or_else(|| {
-                        dtc::describe_or_generic_tr(&record.code).to_string()
-                    }),
-            ),
-        ),
+        ("description_tr".into(), Json::String(description_tr)),
         (
             "failure_type".into(),
             Json::String(format!("0x{:02X}", record.failure_type)),
@@ -974,6 +1133,14 @@ fn uds_dtc_json(record: &DtcRecord) -> Json {
             },
         ),
     ];
+    if let Some(description_tr) = &record.local_description_tr {
+        if record.dtc_source.as_deref() == Some("unified_db") {
+            fields.push((
+                "db_description_tr".into(),
+                Json::String(description_tr.clone()),
+            ));
+        }
+    }
     if let Some(title) = &record.obdex_title {
         fields.push((
             "obdex_title".into(),
@@ -1809,6 +1976,151 @@ impl HealthReport {
     pub fn to_json_string(&self) -> String {
         json::stringify(&self.to_json())
     }
+}
+
+impl TopologyHealthReport {
+    /// Serialize the DB-topology health report to the core JSON tree.
+    pub fn to_json(&self) -> Json {
+        let uds_dtc_count: usize = self.modules.iter().map(|m| m.dtcs.len()).sum();
+        let modules_online = self.modules.iter().filter(|m| m.online).count();
+        let summary = Json::Object(vec![
+            ("modules_total".into(), Json::Number(self.modules.len() as f64)),
+            ("modules_online".into(), Json::Number(modules_online as f64)),
+            ("uds_dtc_count".into(), Json::Number(uds_dtc_count as f64)),
+        ]);
+        let modules: Vec<Json> = self
+            .modules
+            .iter()
+            .map(|m| {
+                let req_hex = topology_id_hex(&m.addressing, m.request_id);
+                let resp_hex = topology_id_hex(&m.addressing, m.response_id);
+                Json::Object(vec![
+                    ("name".into(), Json::String(m.name.clone())),
+                    ("request_id".into(), Json::String(req_hex.clone())),
+                    ("response_id".into(), Json::String(resp_hex.clone())),
+                    ("tx_id".into(), Json::Number(f64::from(m.request_id))),
+                    ("rx_id".into(), Json::Number(f64::from(m.response_id))),
+                    ("tx_id_hex".into(), Json::String(req_hex)),
+                    ("rx_id_hex".into(), Json::String(resp_hex)),
+                    ("protocol".into(), Json::String(m.protocol.clone())),
+                    ("addressing".into(), Json::String(m.addressing.clone())),
+                    ("bus".into(), Json::String(m.bus.clone())),
+                    ("scope".into(), Json::String(m.scope.clone())),
+                    ("online".into(), Json::Bool(m.online)),
+                    ("vin".into(), opt_string(m.vin.as_deref())),
+                    (
+                        "dtcs".into(),
+                        Json::Array(m.dtcs.iter().map(uds_dtc_json).collect()),
+                    ),
+                    ("error".into(), opt_string(m.error.as_deref())),
+                    ("source".into(), Json::String(m.source.clone())),
+                    ("vehicle_verified".into(), Json::Bool(false)),
+                ])
+            })
+            .collect();
+        Json::Object(vec![
+            ("command".into(), Json::String("health".into())),
+            ("brand".into(), Json::String(self.brand_id.clone())),
+            ("brand_profile".into(), Json::String(self.brand_id.clone())),
+            (
+                "brand_display".into(),
+                Json::String(self.brand_display.clone()),
+            ),
+            ("mode".into(), Json::String(self.mode.as_str().to_string())),
+            (
+                "provenance".into(),
+                Json::String(provenance::for_mode(self.mode).as_str().to_string()),
+            ),
+            (
+                "unconfirmed".into(),
+                Json::Bool(provenance::for_mode(self.mode).unconfirmed()),
+            ),
+            (
+                "generated_at_ms".into(),
+                Json::Number(self.generated_at_ms as f64),
+            ),
+            ("overall".into(), Json::String(self.overall.to_string())),
+            ("summary".into(), summary),
+            ("modules".into(), Json::Array(modules)),
+            (
+                "topology_source".into(),
+                Json::String(self.topology_source.to_string()),
+            ),
+            ("vehicle_verified".into(), Json::Bool(false)),
+            ("obd".into(), Json::Null),
+            ("obd_error".into(), Json::Null),
+            ("imported".into(), Json::Null),
+            ("oem".into(), Json::Null),
+        ])
+    }
+
+    /// Compact JSON text for the report.
+    pub fn to_json_string(&self) -> String {
+        json::stringify(&self.to_json())
+    }
+}
+
+/// Minimal standalone HTML rendering for a DB-topology health report.
+pub fn render_topology_html_report(report: &TopologyHealthReport) -> String {
+    let mut h = String::with_capacity(4096);
+    h.push_str("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">");
+    h.push_str("<title>OpenLaunch-TR Health Report (DB topology)</title><style>");
+    h.push_str(
+        "body{font-family:system-ui,sans-serif;margin:24px;color:#111} \
+         table{border-collapse:collapse;margin:8px 0 18px} \
+         th,td{border:1px solid #999;padding:4px 8px;text-align:left;vertical-align:top} \
+         th{background:#eee} code{font-family:monospace}",
+    );
+    h.push_str("</style></head><body>");
+    h.push_str(&format!(
+        "<h1>Vehicle Health Report — {} ({})</h1>",
+        esc_html(&report.brand_display),
+        esc_html(&report.brand_id)
+    ));
+    h.push_str(&format!(
+        "<p>Overall: <b>{}</b> &nbsp; Mode: {} &nbsp; Topology: {} &nbsp; Generated: {}</p>",
+        esc_html(report.overall),
+        esc_html(report.mode.as_str()),
+        esc_html(report.topology_source),
+        format_date_ms(report.generated_at_ms)
+    ));
+    h.push_str("<p>Unconfirmed (vehicle_verified: false) — imported DB topology and simulated/read-only scan.</p>");
+    h.push_str("<table><tr><th>Module</th><th>IDs</th><th>Online</th><th>VIN</th><th>DTCs</th></tr>");
+    for m in &report.modules {
+        let dtcs = if m.dtcs.is_empty() {
+            "<i>none</i>".to_string()
+        } else {
+            m.dtcs
+                .iter()
+                .map(|d| {
+                    let tr_text = d
+                        .local_description_tr
+                        .clone()
+                        .or_else(|| dtc::describe_tr(&d.code).map(|s| s.to_string()))
+                        .unwrap_or_else(|| dtc::describe_or_generic_tr(&d.code).to_string());
+                    format!(
+                        "<code>{}</code> {} [0x{:02X}/0x{:02X}]",
+                        esc_html(&d.code),
+                        esc_html(&tr_text),
+                        d.failure_type,
+                        d.status
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("<br>")
+        };
+        h.push_str(&format!(
+            "<tr><td>{}</td><td>{} → {}</td><td>{}</td><td><code>{}</code></td><td>{}</td></tr>",
+            esc_html(&m.name),
+            esc_html(&topology_id_hex(&m.addressing, m.request_id)),
+            esc_html(&topology_id_hex(&m.addressing, m.response_id)),
+            if m.online { "yes" } else { "no" },
+            esc_html(m.vin.as_deref().unwrap_or("")),
+            dtcs
+        ));
+    }
+    h.push_str("</table></body></html>");
+    h
 }
 
 #[cfg(test)]
@@ -2796,5 +3108,125 @@ mod tests {
             .dtcs[0]
             .dtc_source
             .is_some());
+    }
+
+    fn topology_row(ecu_name: &str, tx_id: u32, rx_id: u32) -> EcuTopologyRow {
+        EcuTopologyRow {
+            brand: "renault".into(),
+            ecu_name: ecu_name.into(),
+            protocol: "UDS".into(),
+            tx_id,
+            rx_id,
+            addressing: "11bit".into(),
+            bus: "CAN".into(),
+            scope: "fixture".into(),
+            source: "fixture".into(),
+            license: "CC0-1.0".into(),
+            confidence: "imported_unverified".into(),
+            vehicle_verified: false,
+        }
+    }
+
+    #[test]
+    fn topology_health_report_builder_online_dtcs_and_json() {
+        let brand = by_id("renault").unwrap();
+        let fixture = std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/unified_mini.sqlite"
+        ));
+        let db = UnifiedDb::open_read_only(fixture).expect("open mini fixture");
+        let rows = vec![
+            topology_row("Engine", 0x7E0, 0x7E8),
+            topology_row("UCH", 0x745, 0x765),
+        ];
+        let mut mock = MockTransport::new(brand);
+        let report = build_topology_health_report(
+            &mut mock,
+            "renault",
+            brand.display,
+            SafetyMode::Simulation,
+            &rows,
+            Some(&db),
+            "renault",
+        );
+        assert_eq!(report.modules.len(), 2);
+        assert!(report.modules[0].online);
+        assert_eq!(report.modules[0].dtcs.len(), brand.dtcs.len());
+        assert!(report.modules[0].dtcs.iter().all(|d| {
+            dtc_record_json(d)
+                .get("description_tr")
+                .and_then(Json::as_str)
+                .is_some_and(|text| !text.trim().is_empty())
+        }));
+        // The unknown 0x745 row is offline with a recorded error, not a panic.
+        assert!(!report.modules[1].online);
+        assert!(report.modules[1].error.is_some());
+        assert_eq!(report.overall, "faults");
+        assert_eq!(report.topology_source, "unified_db");
+
+        let value = json::parse(&report.to_json_string()).expect("valid report JSON");
+        assert_eq!(value.get("topology_source").and_then(Json::as_str), Some("unified_db"));
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(value.get("brand_profile").and_then(Json::as_str), Some("renault"));
+        let modules = value.get("modules").and_then(Json::as_array).unwrap();
+        assert_eq!(modules.len(), 2);
+        let dtcs = modules[0].get("dtcs").and_then(Json::as_array).unwrap();
+        assert!(!dtcs.is_empty());
+        for dtc in dtcs {
+            let tr = dtc.get("description_tr").and_then(Json::as_str).unwrap();
+            assert!(!tr.trim().is_empty(), "empty description_tr: {dtc:?}");
+            assert!(dtc.get("failure_type").is_some());
+            assert!(dtc.get("failure_type_name").is_some());
+        }
+        let html = render_topology_html_report(&report);
+        assert!(html.contains("<!DOCTYPE html>"));
+        assert!(html.contains("unified_db"));
+    }
+
+    #[test]
+    fn topology_health_report_enriches_p0100_from_unified_db() {
+        let brand = by_id("renault").unwrap();
+        let fixture = std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/unified_mini.sqlite"
+        ));
+        let db = UnifiedDb::open_read_only(fixture).expect("open mini fixture");
+        let encoded = crate::dtc::encode_uds("P0100", 0x2F).unwrap();
+        let mut dtc_response = vec![0x59, 0x02, 0xFF];
+        dtc_response.extend_from_slice(&encoded);
+        dtc_response.push(0x2F);
+        let mut transport = ScriptedTransport::new()
+            .rule(0x7E0, 0x7E8, &[0x10, 0x01], &[0x50, 0x01])
+            .rule(0x7E0, 0x7E8, &[0x19, 0x02, 0xFF], &dtc_response);
+        let rows = vec![topology_row("Engine", 0x7E0, 0x7E8)];
+        let report = build_topology_health_report(
+            &mut transport,
+            "renault",
+            brand.display,
+            SafetyMode::Simulation,
+            &rows,
+            Some(&db),
+            "renault",
+        );
+        assert!(report.modules[0].online);
+        let record = &report.modules[0].dtcs[0];
+        assert_eq!(record.code, "P0100");
+        assert_eq!(
+            record.local_description_tr.as_deref(),
+            Some("Hava kütle ölçer devresi arızası")
+        );
+        let value = report.to_json();
+        let dtc = &value.get("modules").and_then(Json::as_array).unwrap()[0]
+            .get("dtcs")
+            .and_then(Json::as_array)
+            .unwrap()[0];
+        assert_eq!(
+            dtc.get("description_tr").and_then(Json::as_str),
+            Some("Hava kütle ölçer devresi arızası")
+        );
+        assert_eq!(
+            dtc.get("db_description_tr").and_then(Json::as_str),
+            Some("Hava kütle ölçer devresi arızası")
+        );
     }
 }
