@@ -766,6 +766,53 @@ impl EcuTopologyRow {
     }
 }
 
+/// One DID/PID definition row from the unified `dids_pids` table, used by
+/// the read-only WP25 `live-db` command to build a UDS `0x22` or KWP `0x21`
+/// request and decode its response. Every row is unverified
+/// (`vehicle_verified = false`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveDidRow {
+    pub kind: String,
+    pub identifier: String,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub brand: String,
+    pub header: Option<String>,
+    pub ecu: Option<String>,
+    pub unit: Option<String>,
+    pub formula: Option<String>,
+    pub min_value: Option<String>,
+    pub max_value: Option<String>,
+    pub extra: String,
+    pub source: String,
+    pub license: String,
+    pub confidence: String,
+    pub vehicle_verified: bool,
+}
+
+impl LiveDidRow {
+    pub fn to_json(&self) -> Json {
+        jobj(vec![
+            ("kind", jstr(&self.kind)),
+            ("identifier", jstr(&self.identifier)),
+            ("name", jopt(&self.name)),
+            ("description", jopt(&self.description)),
+            ("brand", jstr(&self.brand)),
+            ("header", jopt(&self.header)),
+            ("ecu", jopt(&self.ecu)),
+            ("unit", jopt(&self.unit)),
+            ("formula", jopt(&self.formula)),
+            ("min_value", jopt(&self.min_value)),
+            ("max_value", jopt(&self.max_value)),
+            ("extra", jstr(&self.extra)),
+            ("source", jstr(&self.source)),
+            ("license", jstr(&self.license)),
+            ("confidence", jstr(&self.confidence)),
+            ("vehicle_verified", Json::Bool(false)),
+        ])
+    }
+}
+
 // ---------------------------------------------------------------------------
 // UnifiedDb
 // ---------------------------------------------------------------------------
@@ -1737,6 +1784,101 @@ impl UnifiedDb {
         Ok(out)
     }
 
+    /// Look up read-only DID/PID definitions for a brand (alias/group aware,
+    /// same expansion as [`UnifiedDb::search_unified`]).
+    ///
+    /// `query` is trimmed and matched case-insensitively as text against
+    /// `name`/`description`/`identifier` or as a hex identifier. A hex query
+    /// with optional `0x` prefix of 2, 4 or 6 characters is normalized
+    /// (a 6-hex token starting with `22`, e.g. UDS `22 10 00`, also derives
+    /// the 4-hex DID `1000`). Exact identifier matches rank first, followed
+    /// by rows with a formula, rows with a unit, shorter identifiers and
+    /// finally `id` order. Blank queries or unknown brands return an empty
+    /// vector. `limit` is clamped to `1..=200`.
+    pub fn live_dids_for_brand(
+        &self,
+        brand: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<LiveDidRow>> {
+        let Some(filter) = brand_filter_from(brand) else {
+            return Ok(Vec::new());
+        };
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let hex_candidate = {
+            let digits = trimmed
+                .strip_prefix("0x")
+                .or_else(|| trimmed.strip_prefix("0X"))
+                .unwrap_or(trimmed);
+            if !digits.is_empty()
+                && digits.chars().all(|c| c.is_ascii_hexdigit())
+                && matches!(digits.len(), 2 | 4 | 6)
+            {
+                Some(digits.to_ascii_uppercase())
+            } else {
+                None
+            }
+        };
+        let q = hex_candidate
+            .clone()
+            .unwrap_or_else(|| trimmed.to_ascii_uppercase());
+        let did4 = match &hex_candidate {
+            Some(hex) if hex.len() == 6 && hex.starts_with("22") => hex[4..].to_string(),
+            _ => String::new(),
+        };
+        let limit = limit.clamp(1, 200);
+        let sql = format!(
+            "SELECT kind, identifier, name, description, brand, header, ecu, unit, \
+                    formula, min_value, max_value, COALESCE(extra, '{{}}'), source, \
+                    COALESCE(license, 'unspecified'), confidence, vehicle_verified \
+             FROM dids_pids WHERE {} AND ( \
+                UPPER(identifier) = ? \
+                OR UPPER(identifier) = '0X' || ? \
+                OR UPPER(identifier) LIKE '%' || ? || '%' \
+                OR (? <> '' AND (UPPER(identifier) LIKE '%' || ? || '%' \
+                    OR UPPER(identifier) LIKE '%0X' || ? || '%')) \
+                OR UPPER(COALESCE(name, '')) LIKE '%' || ? || '%' \
+                OR UPPER(COALESCE(description, '')) LIKE '%' || ? || '%' \
+             ) \
+             ORDER BY CASE WHEN UPPER(identifier) = ? OR UPPER(identifier) = '0X' || ? \
+                           THEN 0 ELSE 1 END, \
+                      CASE WHEN formula IS NOT NULL AND TRIM(formula) <> '' \
+                           THEN 0 ELSE 1 END, \
+                      CASE WHEN unit IS NOT NULL AND TRIM(unit) <> '' \
+                           THEN 0 ELSE 1 END, \
+                      LENGTH(identifier) ASC, id ASC \
+             LIMIT ?",
+            brand_in_clause(&filter)
+        );
+        let mut params = brand_params(&filter);
+        let mut push_text = |value: &str| {
+            params.push(rusqlite::types::Value::Text(value.to_string()));
+        };
+        push_text(&q);
+        push_text(&q);
+        push_text(&q);
+        push_text(&did4);
+        push_text(&did4);
+        push_text(&did4);
+        push_text(&q);
+        push_text(&q);
+        push_text(&q);
+        push_text(&q);
+        params.push(rusqlite::types::Value::Integer(i64::from(
+            u32::try_from(limit).unwrap_or(u32::MAX),
+        )));
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            out.push(map_live_did_row(row)?);
+        }
+        Ok(out)
+    }
+
     /// Seed-key references matching an ECU identifier/name, provider (for
     /// example `UnlockECU`), brand or scope. Exact case-insensitive match is
     /// tried first; a bounded substring fallback (max 200 rows) handles
@@ -2118,6 +2260,27 @@ fn map_proxi_row(row: &Row<'_>) -> Result<ProxiRow> {
         source: row.get(9)?,
         confidence: row.get(10)?,
         vehicle_verified: read_vehicle_verified(row, 11)?,
+    })
+}
+
+fn map_live_did_row(row: &Row<'_>) -> Result<LiveDidRow> {
+    Ok(LiveDidRow {
+        kind: row.get(0)?,
+        identifier: row.get(1)?,
+        name: row.get(2)?,
+        description: row.get(3)?,
+        brand: row.get(4)?,
+        header: row.get(5)?,
+        ecu: row.get(6)?,
+        unit: row.get(7)?,
+        formula: row.get(8)?,
+        min_value: row.get(9)?,
+        max_value: row.get(10)?,
+        extra: row.get(11)?,
+        source: row.get(12)?,
+        license: row.get(13)?,
+        confidence: row.get(14)?,
+        vehicle_verified: read_vehicle_verified(row, 15)?,
     })
 }
 
@@ -2934,7 +3097,8 @@ mod tests {
     fn install_ledger(db_path: &Path, rows: &[TestLedgerRow]) {
         let conn = rusqlite::Connection::open(db_path).expect("open temp fixture for ledger");
         conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS dataset_ledger (\
+            "DROP TABLE IF EXISTS dataset_ledger; \
+             CREATE TABLE dataset_ledger (\
                 dataset TEXT PRIMARY KEY, \
                 status TEXT NOT NULL, \
                 ingestor TEXT, \
@@ -5419,6 +5583,96 @@ mod tests {
                     assert!(vag_real.len() >= 90, "vag rows {}", vag_real.len());
                     assert!(vag_real.iter().all(|r| !r.vehicle_verified));
                     assert!(vag_real.iter().any(|r| r.tx_id == 0x710 && r.rx_id == 0x77A));
+                }
+            }
+        }
+        let _ = fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn live_dids_for_brand_reads_fixture_and_expands_aliases() {
+        let db_path = copy_mini_fixture("live_dids");
+        let db = UnifiedDb::open_read_only(&db_path).expect("open live-did fixture");
+
+        let rows = db
+            .live_dids_for_brand("renault", "010C", 25)
+            .expect("renault 010C");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].kind, "obd_pid");
+        assert_eq!(rows[0].identifier, "010C");
+        assert_eq!(rows[0].name.as_deref(), Some("Engine speed"));
+        assert_eq!(rows[0].formula.as_deref(), Some("((A*256)+B)/4"));
+        assert_eq!(rows[0].unit.as_deref(), Some("rpm"));
+        assert_eq!(rows[0].brand, "renault");
+        assert_eq!(rows[0].license, "CC0-1.0");
+        assert!(!rows[0].vehicle_verified);
+        assert_json_roundtrip(&rows[0].to_json());
+
+        let text = db
+            .live_dids_for_brand("renault", "engine speed", 25)
+            .expect("text query");
+        assert_eq!(text, rows);
+        let prefixed = db
+            .live_dids_for_brand("renault", " 0x010c ", 25)
+            .expect("0x query");
+        assert_eq!(prefixed, rows);
+        assert_eq!(
+            db.live_dids_for_brand("renault", "010C", 0)
+                .expect("limit 0 clamps to 1")
+                .len(),
+            1
+        );
+        assert!(db
+            .live_dids_for_brand("unknownbrand", "010C", 25)
+            .expect("unknown brand")
+            .is_empty());
+        assert!(db
+            .live_dids_for_brand("renault", "   ", 25)
+            .expect("blank query")
+            .is_empty());
+
+        // Group/alias expansion: renault includes dacia rows and alfa resolves
+        // to alfaromeo.
+        let conn = rusqlite::Connection::open(&db_path).expect("open fixture for inserts");
+        conn.execute(
+            "INSERT INTO dids_pids(kind, identifier, name, brand, unit, formula, \
+             source, confidence, vehicle_verified) \
+             VALUES ('test_did', 'BEEF', 'Dacia test value', 'dacia', 'km/h', 'A', \
+             'test-fixture', 'imported_unverified', 0)",
+            [],
+        )
+        .expect("insert dacia row");
+        conn.execute(
+            "INSERT INTO dids_pids(kind, identifier, name, brand, unit, formula, \
+             source, confidence, vehicle_verified) \
+             VALUES ('test_did', 'DA10F1:221000:34', 'Motor rpm', 'alfaromeo', 'rpm', \
+             '((A*256)+B)/4', 'test-fixture', 'imported_unverified', 0)",
+            [],
+        )
+        .expect("insert alfa row");
+        drop(conn);
+
+        let group = db
+            .live_dids_for_brand("renault", "BEEF", 25)
+            .expect("renault group includes dacia");
+        assert_eq!(group.len(), 1);
+        assert_eq!(group[0].brand, "dacia");
+        let alias = db
+            .live_dids_for_brand("alfa", "221000", 25)
+            .expect("alfa alias");
+        assert_eq!(alias.len(), 1);
+        assert_eq!(alias[0].identifier, "DA10F1:221000:34");
+        assert_eq!(alias[0].formula.as_deref(), Some("((A*256)+B)/4"));
+
+        // Real DB (when present and rebuilt with WP25 tables) must resolve
+        // Alfa 22 10 00 to the CarScanner PID with the Torque RPM formula.
+        if let Some(real) = real_db() {
+            if let Ok(alfa_real) = real.live_dids_for_brand("alfa", "221000", 20) {
+                if !alfa_real.is_empty() {
+                    assert!(alfa_real.iter().any(|row| {
+                        row.kind == "alfa_carscanner_pid"
+                            && row.formula.as_deref() == Some("((A*256)+B)/4")
+                    }));
                 }
             }
         }
