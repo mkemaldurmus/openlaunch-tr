@@ -13,7 +13,9 @@ use openlaunch_core::brands::by_id;
 use openlaunch_core::dbc::DbcDatabase;
 use openlaunch_core::ddt4all::Ddt4allDb;
 use openlaunch_core::ddt4all_ecu::EcuDatabase;
-use openlaunch_core::doip::{DoipTransport, ecu_index_for_logical, ecu_logical_address};
+use openlaunch_core::doip::{
+    DoipTransport, ecu_index_for_logical, logical_address_for_ecu,
+};
 use openlaunch_core::elm327::Elm327Server;
 use openlaunch_core::equation::{Equation, evaluate, parse_torque_pid_csv};
 use openlaunch_core::isotp::{
@@ -354,7 +356,7 @@ proptest! {
     fn doip_logical_mapping_never_panics(logical in any::<u16>()) {
         let brand = by_id("renault").expect("renault brand");
         if let Some(index) = ecu_index_for_logical(brand, logical) {
-            prop_assert_eq!(ecu_logical_address(index), logical);
+            prop_assert_eq!(logical_address_for_ecu(brand, index), Some(logical));
         }
     }
 }

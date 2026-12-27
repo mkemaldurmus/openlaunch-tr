@@ -224,6 +224,231 @@ impl SlcanCodec {
     }
 }
 
+// ---------------------------------------------------------------------------
+// CAN-FD extension (CANable 2.0 / slcan_fd style ASCII framing)
+// ---------------------------------------------------------------------------
+
+/// Maximum CAN-FD payload length in bytes.
+pub const CANFD_MAX_BYTES: usize = 64;
+/// CAN-FD DLC nibble (`0`..=`F`) -> payload length:
+/// `0..=8, 12, 16, 20, 24, 32, 48, 64`.
+pub const SLCAN_FD_DLC_LENGTHS: [usize; 16] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64,
+];
+/// Longest valid CAN-FD SLCAN line including `\r` (29-bit id, 64 bytes).
+pub const SLCAN_FD_MAX_LINE_LEN: usize = 1 + 8 + 1 + CANFD_MAX_BYTES * 2 + 1;
+
+/// Map a CAN-FD payload byte length to its Lawicel FD DLC nibble.
+/// Only the standard ISO 11898-1 CAN-FD lengths are representable.
+pub fn slcan_fd_dlc_code(len: usize) -> Option<u8> {
+    SLCAN_FD_DLC_LENGTHS
+        .iter()
+        .position(|&candidate| candidate == len)
+        .map(|index| index as u8)
+}
+
+/// Map a Lawicel FD DLC nibble (`0`..=`F`) to its payload byte length.
+pub fn slcan_fd_dlc_len(code: u8) -> Option<usize> {
+    SLCAN_FD_DLC_LENGTHS.get(usize::from(code)).copied()
+}
+
+/// Map a CAN-FD data-phase bitrate in bit/s to the documented slcan-FD `Y<n>`
+/// data bitrate code (`0`=1M, `1`=2M, `2`=4M, `3`=5M, `4`=8M).
+///
+/// CANable 2.0 / CANable-FD slcan firmware uses `Y<n>` after the nominal `S<n>`
+/// arbitration bitrate and before `O` to open the channel; firmware variants
+/// differ, so this mapping is documented and software-only
+/// (`vehicle_verified: false`).
+pub fn slcan_fd_data_bitrate_code(data_bitrate: u32) -> Option<u8> {
+    match data_bitrate {
+        1_000_000 => Some(0),
+        2_000_000 => Some(1),
+        4_000_000 => Some(2),
+        5_000_000 => Some(3),
+        8_000_000 => Some(4),
+        _ => None,
+    }
+}
+
+/// Build the slcan-FD initialization sequence:
+/// `C\rS<arb_code>\r[Y<data_code>\r]O\r`.
+pub fn slcan_fd_init_sequence(
+    bitrate_code: u8,
+    data_bitrate_code: Option<u8>,
+) -> Result<Vec<u8>> {
+    if bitrate_code > 8 {
+        return Err(Error::Protocol(format!(
+            "invalid SLCAN FD arbitration bitrate code {bitrate_code}: expected 0..=8"
+        )));
+    }
+    if let Some(code) = data_bitrate_code {
+        if code > 4 {
+            return Err(Error::Protocol(format!(
+                "invalid SLCAN FD data bitrate code {code}: expected 0..=4"
+            )));
+        }
+    }
+    let mut seq = Vec::with_capacity(12);
+    seq.extend_from_slice(b"C\rS");
+    seq.push(b'0' + bitrate_code);
+    seq.extend_from_slice(b"\r");
+    if let Some(code) = data_bitrate_code {
+        seq.extend_from_slice(b"Y");
+        seq.push(b'0' + code);
+        seq.extend_from_slice(b"\r");
+    }
+    seq.extend_from_slice(b"O\r");
+    Ok(seq)
+}
+
+/// Pure ASCII CAN-FD codec for Lawicel/slcan_fd framing.
+///
+/// Frame conventions (documented):
+/// * `d`/`D`: 11-bit / 29-bit CAN-FD data frame; `b`/`B` are accepted on
+///   decode as the bit-rate-switched (BRS) variants of `d`/`D`.
+/// * `<id>`: 3 hex digits (11-bit) or 8 hex digits (29-bit).
+/// * `<dlc>`: one hex nibble mapped by [`SLCAN_FD_DLC_LENGTHS`]
+///   (`0..8, 12, 16, 20, 24, 32, 48, 64` bytes).
+/// * `<data>`: exactly `<dlc>` payload bytes as hex.
+///
+/// Classical `t`/`T` frames stay in [`SlcanCodec`]; this codec ignores them
+/// (returns [`DecodedLine::Ignored`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SlcanFdCodec;
+
+impl SlcanFdCodec {
+    /// Encode `frame` as a CAN-FD SLCAN line including the trailing `\r`.
+    pub fn encode(frame: &Frame) -> Result<Vec<u8>> {
+        Ok(Self::encode_line(frame)?.into_bytes())
+    }
+
+    /// Encode `frame` as a CAN-FD SLCAN line string including the trailing `\r`.
+    pub fn encode_line(frame: &Frame) -> Result<String> {
+        let dlc = slcan_fd_dlc_code(frame.data.len()).ok_or_else(|| {
+            Error::Protocol(format!(
+                "SLCAN-FD payload {} bytes is not a valid CAN-FD length (supported: 0-8,12,16,20,24,32,48,64)",
+                frame.data.len()
+            ))
+        })?;
+        let (prefix, id_digits) = if frame.extended {
+            if frame.id > MAX_EXTENDED_ID {
+                return Err(Error::Protocol(format!(
+                    "29-bit CAN id 0x{:X} out of range for SLCAN-FD",
+                    frame.id
+                )));
+            }
+            ('D', 8)
+        } else {
+            if frame.id > MAX_STANDARD_ID {
+                return Err(Error::Protocol(format!(
+                    "11-bit CAN id 0x{:X} out of range for SLCAN-FD",
+                    frame.id
+                )));
+            }
+            ('d', 3)
+        };
+        let mut line = String::with_capacity(1 + id_digits + 1 + frame.data.len() * 2 + 1);
+        line.push(prefix);
+        for pos in (0..id_digits).rev() {
+            let nibble = ((frame.id >> (pos * 4)) & 0x0F) as usize;
+            line.push(HEX_DIGITS[nibble] as char);
+        }
+        line.push(HEX_DIGITS[usize::from(dlc)] as char);
+        for &byte in &frame.data {
+            push_hex(&mut line, byte);
+        }
+        line.push('\r');
+        Ok(line)
+    }
+
+    /// Decode one CAN-FD SLCAN line. Classical `t`/`T`/command/echo lines
+    /// return [`DecodedLine::Ignored`]; malformed FD lines return
+    /// [`DecodedLine::Malformed`]. Never panics on arbitrary input.
+    pub fn decode_line(line: &str) -> DecodedLine {
+        let line = line.trim();
+        if line.is_empty() {
+            return DecodedLine::Ignored;
+        }
+        let bytes = line.as_bytes();
+        let (extended, id_start, id_len) = match bytes[0] {
+            b'd' | b'b' => (false, 1, 3),
+            b'D' | b'B' => (true, 1, 8),
+            _ => return DecodedLine::Ignored,
+        };
+        if !line.is_ascii() {
+            return DecodedLine::Malformed("non-ASCII SLCAN-FD line".into());
+        }
+        let dlc_index = id_start + id_len;
+        let Some(&dlc_byte) = bytes.get(dlc_index) else {
+            return DecodedLine::Malformed(format!("truncated SLCAN-FD line: {line:?}"));
+        };
+        let Some(dlc_code) = hex_digit(dlc_byte) else {
+            return DecodedLine::Malformed(format!(
+                "invalid SLCAN-FD DLC character in line: {line:?}"
+            ));
+        };
+        let Some(dlc) = slcan_fd_dlc_len(dlc_code as u8) else {
+            return DecodedLine::Malformed(format!("invalid SLCAN-FD DLC code {dlc_code}"));
+        };
+        let data_start = dlc_index + 1;
+        let expected_len = data_start + dlc * 2;
+        if bytes.len() != expected_len {
+            return DecodedLine::Malformed(format!(
+                "SLCAN-FD line length {} does not match payload length {dlc} (expected {expected_len})",
+                bytes.len()
+            ));
+        }
+        let mut id: u32 = 0;
+        for &digit in &bytes[id_start..dlc_index] {
+            let Some(value) = hex_digit(digit) else {
+                return DecodedLine::Malformed(format!(
+                    "invalid SLCAN-FD id hex digit in line: {line:?}"
+                ));
+            };
+            id = (id << 4) | value;
+        }
+        if extended {
+            if id > MAX_EXTENDED_ID {
+                return DecodedLine::Malformed(format!(
+                    "29-bit CAN id 0x{id:X} out of range for SLCAN-FD"
+                ));
+            }
+        } else if id > MAX_STANDARD_ID {
+            return DecodedLine::Malformed(format!(
+                "11-bit CAN id 0x{id:X} out of range for SLCAN-FD"
+            ));
+        }
+        let mut data = Vec::with_capacity(dlc);
+        for index in 0..dlc {
+            let hi = hex_digit(bytes[data_start + index * 2]);
+            let lo = hex_digit(bytes[data_start + index * 2 + 1]);
+            match (hi, lo) {
+                (Some(hi), Some(lo)) => data.push(((hi << 4) | lo) as u8),
+                _ => {
+                    return DecodedLine::Malformed(format!(
+                        "invalid SLCAN-FD data hex in line: {line:?}"
+                    ))
+                }
+            }
+        }
+        DecodedLine::Frame(Frame {
+            id,
+            extended,
+            data,
+        })
+    }
+}
+
+/// Free-function shorthand for [`SlcanFdCodec::encode_line`].
+pub fn encode_fd_line(frame: &Frame) -> Result<String> {
+    SlcanFdCodec::encode_line(frame)
+}
+
+/// Free-function shorthand for [`SlcanFdCodec::decode_line`].
+pub fn decode_fd_line(line: &str) -> DecodedLine {
+    SlcanFdCodec::decode_line(line)
+}
+
 /// Lawicel/SLCAN transport over any `Read + Write` line device.
 ///
 /// Defaults to [`SerialPort`] for real adapters; tests substitute an in-memory
@@ -795,5 +1020,138 @@ mod tests {
         handle.set_write_error(true);
         drop(transport);
         assert!(handle.tx().is_empty());
+    }
+
+    #[test]
+    fn slcan_fd_dlc_mapping_and_bitrate_helpers() {
+        for (code, len) in [
+            (0u8, 0usize),
+            (1, 1),
+            (8, 8),
+            (9, 12),
+            (10, 16),
+            (11, 20),
+            (12, 24),
+            (13, 32),
+            (14, 48),
+            (15, 64),
+        ] {
+            assert_eq!(slcan_fd_dlc_len(code), Some(len));
+            assert_eq!(slcan_fd_dlc_code(len), Some(code));
+        }
+        for bad_len in [9usize, 10, 11, 13, 15, 17, 25, 33, 49, 65, 100] {
+            assert_eq!(slcan_fd_dlc_code(bad_len), None, "len {bad_len}");
+        }
+        assert_eq!(slcan_fd_dlc_len(16), None);
+        assert_eq!(slcan_fd_data_bitrate_code(1_000_000), Some(0));
+        assert_eq!(slcan_fd_data_bitrate_code(2_000_000), Some(1));
+        assert_eq!(slcan_fd_data_bitrate_code(4_000_000), Some(2));
+        assert_eq!(slcan_fd_data_bitrate_code(5_000_000), Some(3));
+        assert_eq!(slcan_fd_data_bitrate_code(8_000_000), Some(4));
+        assert_eq!(slcan_fd_data_bitrate_code(3_000_000), None);
+        assert_eq!(
+            slcan_fd_init_sequence(6, Some(1)).unwrap(),
+            b"C\rS6\rY1\rO\r"
+        );
+        assert_eq!(slcan_fd_init_sequence(6, None).unwrap(), b"C\rS6\rO\r");
+        assert!(slcan_fd_init_sequence(9, Some(0)).is_err());
+        assert!(slcan_fd_init_sequence(6, Some(5)).is_err());
+    }
+
+    #[test]
+    fn slcan_fd_roundtrips_all_dlc_lengths_and_ids() {
+        for len in [0usize, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64] {
+            let data: Vec<u8> = (0..len).map(|i| (i as u8).wrapping_mul(7).wrapping_add(3)).collect();
+            for frame in [
+                Frame::standard(0x123, data.clone()),
+                Frame::extended(0x18DA00F1, data.clone()),
+            ] {
+                let line = encode_fd_line(&frame).unwrap();
+                assert!(line.ends_with('\r'));
+                assert!(line.len() <= SLCAN_FD_MAX_LINE_LEN);
+                assert_eq!(
+                    line.as_bytes()[0],
+                    if frame.extended { b'D' } else { b'd' }
+                );
+                match decode_fd_line(&line) {
+                    DecodedLine::Frame(decoded) => assert_eq!(decoded, frame, "len {len}"),
+                    other => panic!("roundtrip failed for len {len}: {other:?}"),
+                }
+            }
+        }
+        // Exact known encodings with DLC nibble mapping.
+        assert_eq!(
+            SlcanFdCodec::encode(&Frame::standard(0x123, vec![0xAA; 8])).unwrap(),
+            b"d1238AAAAAAAAAAAAAAAA\r"
+        );
+        let line12 = SlcanFdCodec::encode_line(&Frame::standard(0x123, vec![0x11; 12])).unwrap();
+        assert_eq!(line12.as_bytes()[4], b'9');
+        let line64 =
+            SlcanFdCodec::encode_line(&Frame::extended(0x1FFF_FFFF, vec![0x22; 64])).unwrap();
+        assert_eq!(line64.as_bytes()[9], b'F');
+        // BRS prefixes b/B decode identically to d/D.
+        let brs = format!("d1238{}", "AA".repeat(8));
+        assert_eq!(
+            decode_fd_line(&brs),
+            DecodedLine::Frame(Frame::standard(0x123, vec![0xAA; 8]))
+        );
+        let brs_ext = format!("b1238{}", "BB".repeat(8));
+        assert_eq!(
+            decode_fd_line(&brs_ext),
+            DecodedLine::Frame(Frame::standard(0x123, vec![0xBB; 8]))
+        );
+        let brs_ext = format!("B000001238{}", "CC".repeat(8));
+        assert_eq!(
+            decode_fd_line(&brs_ext),
+            DecodedLine::Frame(Frame::extended(0x123, vec![0xCC; 8]))
+        );
+        // Classical and command lines are ignored by the FD codec.
+        for ignored in ["", "t1230", "T000001230", "C", "S6", "r7E00200"] {
+            assert_eq!(SlcanFdCodec::decode_line(ignored), DecodedLine::Ignored);
+        }
+    }
+
+    #[test]
+    fn slcan_fd_rejects_invalid_lengths_ids_and_malformed_lines() {
+        for bad_len in [9usize, 10, 11, 13, 15, 17, 25, 33, 49, 65, 100] {
+            match SlcanFdCodec::encode(&Frame::standard(0x123, vec![0; bad_len])) {
+                Err(Error::Protocol(msg)) => assert!(msg.contains("CAN-FD"), "{msg}"),
+                other => panic!("expected protocol error for len {bad_len}, got {other:?}"),
+            }
+        }
+        assert!(SlcanFdCodec::encode(&Frame::standard(0x800, vec![0])).is_err());
+        assert!(SlcanFdCodec::encode(&Frame::extended(0x2000_0000, vec![0])).is_err());
+        for malformed in [
+            "d",
+            "d123",
+            "d1239AA",        // DLC says 12 bytes but only 1 present
+            "d1239AABBCCDDEEFF00112233", // 12? 11 bytes actually -> mismatch
+            "d1231AABB",      // DLC 1 but two data bytes
+            "d12G0",          // bad id hex
+            "d1232GG",        // bad data hex
+            "d8000",          // 11-bit id out of range
+            "D200000001AA",   // 29-bit id out of range
+            "d1230AA",        // DLC 0 must have no data
+            "d1238AAé",       // non-ASCII
+            "d123G",          // bad DLC nibble
+        ] {
+            match SlcanFdCodec::decode_line(malformed) {
+                DecodedLine::Malformed(_) => {}
+                other => panic!("expected malformed for {malformed:?}, got {other:?}"),
+            }
+        }
+        // Fuzz-ish deterministic noise never panics for either codec.
+        let mut state: u32 = 0x9E37_79B9;
+        for _ in 0..2000 {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            let len = (state % 48) as usize;
+            let mut text = String::new();
+            for i in 0..len {
+                let b = ((state >> ((i % 4) * 8)) & 0xFF) as u8;
+                text.push(b as char);
+            }
+            let _ = SlcanFdCodec::decode_line(&text);
+            let _ = SlcanCodec::decode_line(&text);
+        }
     }
 }

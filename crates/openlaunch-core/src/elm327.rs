@@ -373,6 +373,258 @@ fn parse_response_frames(resp: &str) -> Vec<Frame> {
     frames
 }
 
+// ---------------------------------------------------------------------------
+// STN22xx / vLinker CAN-FD read-only helpers
+// ---------------------------------------------------------------------------
+
+/// Maximum CAN-FD payload length in bytes.
+pub const ELM_CANFD_MAX_BYTES: usize = 64;
+/// CAN-FD DLC nibble -> payload length mapping.
+pub const ELM_CANFD_DLC_LENGTHS: [usize; 16] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64,
+];
+
+/// Map a CAN-FD payload length to its DLC nibble (`0..=8,9..=15`).
+pub fn elm_canfd_dlc_code(len: usize) -> Option<u8> {
+    ELM_CANFD_DLC_LENGTHS
+        .iter()
+        .position(|&candidate| candidate == len)
+        .map(|index| index as u8)
+}
+
+/// Map a CAN-FD DLC nibble back to its payload byte length.
+pub fn elm_canfd_dlc_len(code: u8) -> Option<usize> {
+    ELM_CANFD_DLC_LENGTHS.get(usize::from(code)).copied()
+}
+
+/// Smallest valid CAN-FD payload length (DLC step) that holds `len` bytes.
+/// `0..=8` stay as-is, larger lengths round up to `12,16,20,24,32,48,64`.
+pub fn canfd_padded_length(len: usize) -> Option<usize> {
+    if len > ELM_CANFD_MAX_BYTES {
+        return None;
+    }
+    if len <= 8 {
+        return Some(len);
+    }
+    ELM_CANFD_DLC_LENGTHS
+        .iter()
+        .copied()
+        .find(|&candidate| candidate >= len)
+}
+
+/// Extract the STN chip model token (`STN2255`, `STN2120`, ...) from an
+/// `STI` or `STDI` response string.
+pub fn parse_stn_chip(ident: &str) -> Option<String> {
+    ident.split_whitespace().find_map(|token| {
+        let cleaned = token.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        let upper = cleaned.to_ascii_uppercase();
+        let rest = upper.strip_prefix("STN")?;
+        if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+            Some(upper)
+        } else {
+            None
+        }
+    })
+}
+
+/// Whether an `STI`/`STDI` identity names an STN22xx-family chip
+/// (STN2230..STN2256, ...), the family documented as CAN-FD capable.
+/// Software-only capability hint (`vehicle_verified: false`); confirm the
+/// adapter/firmware actually accepts the FD protocol command.
+pub fn stn22xx_supports_can_fd(ident: &str) -> bool {
+    parse_stn_chip(ident).is_some_and(|chip| chip.starts_with("STN22"))
+}
+
+/// Broader adapter-level CAN-FD capability hint from `STI` + `STDI`.
+/// Recognises STN22xx chips and vLinker FS/MC/FD adapters by name.
+pub fn stn_adapter_supports_can_fd(sti: &str, stdi: &str) -> bool {
+    if stn22xx_supports_can_fd(sti) || stn22xx_supports_can_fd(stdi) {
+        return true;
+    }
+    let device = stdi.to_ascii_uppercase();
+    device.contains("VLINKER")
+        && (device.contains("FS")
+            || device.contains("MC")
+            || device.contains("CANFD")
+            || device.contains("CAN-FD")
+            || device.contains("CAN FD"))
+}
+
+/// STN CAN-FD protocol presets used by the helper.
+///
+/// The STN FRPM exposes protocol presets through `STP<n>`; firmware families
+/// differ, so these documented preset commands are a helper convention
+/// (`vehicle_verified: false`) rather than a guarantee for every adapter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StnCanFdProtocol {
+    Can11Bit500kData2M,
+    Can29Bit500kData2M,
+    Can11Bit500kData5M,
+    Can29Bit500kData5M,
+}
+
+impl StnCanFdProtocol {
+    /// `STP` command string for the preset.
+    pub fn command(self) -> &'static str {
+        match self {
+            StnCanFdProtocol::Can11Bit500kData2M => "STP41",
+            StnCanFdProtocol::Can29Bit500kData2M => "STP42",
+            StnCanFdProtocol::Can11Bit500kData5M => "STP43",
+            StnCanFdProtocol::Can29Bit500kData5M => "STP44",
+        }
+    }
+
+    pub fn extended(self) -> bool {
+        matches!(
+            self,
+            StnCanFdProtocol::Can29Bit500kData2M | StnCanFdProtocol::Can29Bit500kData5M
+        )
+    }
+
+    pub fn data_bitrate(self) -> u32 {
+        match self {
+            StnCanFdProtocol::Can11Bit500kData2M
+            | StnCanFdProtocol::Can29Bit500kData2M => 2_000_000,
+            StnCanFdProtocol::Can11Bit500kData5M
+            | StnCanFdProtocol::Can29Bit500kData5M => 5_000_000,
+        }
+    }
+}
+
+/// Choose an STN CAN-FD protocol preset for `extended` id width and nominal
+/// data-phase bitrate (2 or 5 Mbit/s).
+pub fn stn22xx_select_can_fd_protocol(
+    extended: bool,
+    data_bitrate: u32,
+) -> Option<StnCanFdProtocol> {
+    match (extended, data_bitrate) {
+        (false, 2_000_000) => Some(StnCanFdProtocol::Can11Bit500kData2M),
+        (true, 2_000_000) => Some(StnCanFdProtocol::Can29Bit500kData2M),
+        (false, 5_000_000) => Some(StnCanFdProtocol::Can11Bit500kData5M),
+        (true, 5_000_000) => Some(StnCanFdProtocol::Can29Bit500kData5M),
+        _ => None,
+    }
+}
+
+/// `STP` command string for the selected STN CAN-FD protocol preset.
+pub fn stn22xx_fd_protocol_command(extended: bool, data_bitrate: u32) -> Option<&'static str> {
+    stn22xx_select_can_fd_protocol(extended, data_bitrate).map(StnCanFdProtocol::command)
+}
+
+/// Format a CAN-FD payload as uppercase space-separated hex bytes padded to
+/// the next valid CAN-FD DLC length. Rejects payloads larger than 64 bytes.
+pub fn stn22xx_format_fd_payload(data: &[u8]) -> Result<String> {
+    let padded_len = canfd_padded_length(data.len()).ok_or_else(|| {
+        Error::Protocol(format!(
+            "CAN-FD payload {} bytes exceeds {ELM_CANFD_MAX_BYTES} bytes",
+            data.len()
+        ))
+    })?;
+    let mut padded = vec![0u8; padded_len];
+    padded[..data.len()].copy_from_slice(data);
+    Ok(padded
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+
+/// Parse a space-separated ASCII hex CAN-FD payload (max 64 bytes).
+pub fn stn22xx_parse_fd_payload(text: &str) -> Result<Vec<u8>> {
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    if tokens.len() > ELM_CANFD_MAX_BYTES {
+        return Err(Error::Protocol(format!(
+            "CAN-FD payload {} bytes exceeds {ELM_CANFD_MAX_BYTES} bytes",
+            tokens.len()
+        )));
+    }
+    let mut out = Vec::with_capacity(tokens.len());
+    for token in tokens {
+        if token.len() != 2 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Error::Protocol(format!(
+                "invalid CAN-FD hex byte '{token}'"
+            )));
+        }
+        let byte = u8::from_str_radix(token, 16)
+            .map_err(|_| Error::Protocol(format!("invalid CAN-FD hex byte '{token}'")))?;
+        out.push(byte);
+    }
+    Ok(out)
+}
+
+/// Decoded STN/ELM CAN-FD response line (`<id> <hex bytes...>`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StnFdLine {
+    pub id: u32,
+    pub extended: bool,
+    pub data: Vec<u8>,
+}
+
+/// Format one ELM/STN CAN-FD response line with headers on: 3-hex id for
+/// 11-bit frames, 8-hex id for 29-bit frames, followed by the padded FD
+/// payload. Rejects ids out of range and payloads larger than 64 bytes.
+pub fn stn22xx_format_fd_line(id: u32, extended: bool, data: &[u8]) -> Result<String> {
+    if extended {
+        if id > 0x1FFF_FFFF {
+            return Err(Error::Protocol(format!(
+                "29-bit CAN id 0x{id:X} out of range"
+            )));
+        }
+    } else if id > 0x7FF {
+        return Err(Error::Protocol(format!(
+            "11-bit CAN id 0x{id:X} out of range"
+        )));
+    }
+    let payload = stn22xx_format_fd_payload(data)?;
+    let id_text = if extended {
+        format!("{id:08X}")
+    } else {
+        format!("{id:03X}")
+    };
+    if payload.is_empty() {
+        Ok(id_text)
+    } else {
+        Ok(format!("{id_text} {payload}"))
+    }
+}
+
+/// Parse one ELM/STN CAN-FD response line (`<id> <hex bytes...>`). Rejects
+/// malformed ids/bytes and payloads larger than 64 bytes.
+pub fn stn22xx_parse_fd_line(line: &str) -> Result<StnFdLine> {
+    let mut tokens = line.split_whitespace();
+    let Some(id_token) = tokens.next() else {
+        return Err(Error::Protocol("empty STN CAN-FD line".into()));
+    };
+    if !(3..=8).contains(&id_token.len())
+        || !id_token.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(Error::Protocol(format!(
+            "invalid STN CAN-FD id '{id_token}'"
+        )));
+    }
+    let id = u32::from_str_radix(id_token, 16)
+        .map_err(|_| Error::Protocol(format!("invalid STN CAN-FD id '{id_token}'")))?;
+    if id > 0x1FFF_FFFF {
+        return Err(Error::Protocol(format!(
+            "29-bit CAN id 0x{id:X} out of range"
+        )));
+    }
+    let extended = id_token.len() > 3 || id > 0x7FF;
+    let rest: Vec<&str> = tokens.collect();
+    if rest.len() > ELM_CANFD_MAX_BYTES {
+        return Err(Error::Protocol(format!(
+            "CAN-FD payload {} bytes exceeds {ELM_CANFD_MAX_BYTES} bytes",
+            rest.len()
+        )));
+    }
+    let data = if rest.is_empty() {
+        Vec::new()
+    } else {
+        stn22xx_parse_fd_payload(&rest.join(" "))?
+    };
+    Ok(StnFdLine { id, extended, data })
+}
+
 impl<S: Read + Write> Transport for Elm327Transport<S> {
     fn send(&mut self, frame: &Frame) -> Result<()> {
         // Flow Control after a multi-frame response: when ELM already
@@ -1088,5 +1340,133 @@ mod tests {
         // crashing; the remaining CFs from the original reply stay queued.
         drop(elm);
         server.join();
+    }
+
+    #[test]
+    fn stn22xx_capability_detection_from_sti_and_stdi() {
+        assert_eq!(parse_stn_chip("STN2255 v5.10.3").as_deref(), Some("STN2255"));
+        assert_eq!(parse_stn_chip("STN2120 v5.1.0").as_deref(), Some("STN2120"));
+        assert_eq!(parse_stn_chip("ELM327 v1.5"), None);
+        assert_eq!(parse_stn_chip(""), None);
+        assert!(stn22xx_supports_can_fd("STN2255 v5.10.3"));
+        assert!(stn22xx_supports_can_fd("STN2232 v5.12.4"));
+        assert!(!stn22xx_supports_can_fd("STN2120 v5.1.0"));
+        assert!(!stn22xx_supports_can_fd("ELM327 v1.5"));
+        assert!(stn_adapter_supports_can_fd("STN2256 v5.11.4", "OBDLink MX+"));
+        assert!(stn_adapter_supports_can_fd("STN2120 v5.1.0", "vLinker FS"));
+        assert!(stn_adapter_supports_can_fd("", "vLinker MC"));
+        assert!(!stn_adapter_supports_can_fd("STN2120 v5.1.0", "OBDLink EX"));
+        assert!(!stn_adapter_supports_can_fd("", "ELM327 clone"));
+    }
+
+    #[test]
+    fn stn22xx_protocol_presets_for_can_fd() {
+        let p11 = stn22xx_select_can_fd_protocol(false, 2_000_000).unwrap();
+        assert_eq!(p11.command(), "STP41");
+        assert!(!p11.extended());
+        assert_eq!(p11.data_bitrate(), 2_000_000);
+        assert_eq!(
+            stn22xx_select_can_fd_protocol(true, 5_000_000)
+                .unwrap()
+                .command(),
+            "STP44"
+        );
+        assert_eq!(
+            stn22xx_fd_protocol_command(true, 2_000_000),
+            Some("STP42")
+        );
+        assert_eq!(
+            stn22xx_fd_protocol_command(false, 5_000_000),
+            Some("STP43")
+        );
+        assert_eq!(stn22xx_fd_protocol_command(false, 1_000_000), None);
+        assert_eq!(stn22xx_select_can_fd_protocol(true, 4_000_000), None);
+    }
+
+    #[test]
+    fn stn22xx_can_fd_payload_formatting_pads_and_rejects_gt_64() {
+        assert_eq!(elm_canfd_dlc_code(0), Some(0));
+        assert_eq!(elm_canfd_dlc_code(64), Some(15));
+        assert_eq!(elm_canfd_dlc_code(9), None);
+        assert_eq!(elm_canfd_dlc_len(9), Some(12));
+        assert_eq!(elm_canfd_dlc_len(15), Some(64));
+        assert_eq!(elm_canfd_dlc_len(16), None);
+        assert_eq!(canfd_padded_length(0), Some(0));
+        assert_eq!(canfd_padded_length(8), Some(8));
+        assert_eq!(canfd_padded_length(9), Some(12));
+        assert_eq!(canfd_padded_length(13), Some(16));
+        assert_eq!(canfd_padded_length(25), Some(32));
+        assert_eq!(canfd_padded_length(33), Some(48));
+        assert_eq!(canfd_padded_length(49), Some(64));
+        assert_eq!(canfd_padded_length(65), None);
+        // Exact/no padding for <= 8 bytes, zero padding to next FD length after.
+        assert_eq!(stn22xx_format_fd_payload(&[0xAA, 0x55]).unwrap(), "AA 55");
+        assert_eq!(
+            stn22xx_format_fd_payload(&[0x01; 8]).unwrap(),
+            "01 01 01 01 01 01 01 01"
+        );
+        let padded = stn22xx_format_fd_payload(&[0xFF; 9]).unwrap();
+        assert_eq!(padded.split_whitespace().count(), 12);
+        assert!(padded.ends_with("00 00 00"));
+        let padded64 = stn22xx_format_fd_payload(&[0xEE; 64]).unwrap();
+        assert_eq!(padded64.split_whitespace().count(), 64);
+        let err = stn22xx_format_fd_payload(&[0u8; 65]).unwrap_err();
+        assert!(matches!(err, Error::Protocol(_)));
+        assert!(stn22xx_parse_fd_payload(&"AA ".repeat(65)).is_err());
+        // Decode rejects malformed tokens and odd lengths.
+        assert!(stn22xx_parse_fd_payload("A").is_err());
+        assert!(stn22xx_parse_fd_payload("GG").is_err());
+        assert!(stn22xx_parse_fd_payload("AABB").is_err());
+        assert_eq!(
+            stn22xx_parse_fd_payload("aa 55 00").unwrap(),
+            vec![0xAA, 0x55, 0x00]
+        );
+    }
+
+    #[test]
+    fn stn22xx_can_fd_line_format_parse_and_bounds() {
+        let line = stn22xx_format_fd_line(0x7E8, false, &[0x62, 0xF1, 0x90]).unwrap();
+        assert_eq!(line, "7E8 62 F1 90");
+        let parsed = stn22xx_parse_fd_line(&line).unwrap();
+        assert_eq!(
+            parsed,
+            StnFdLine {
+                id: 0x7E8,
+                extended: false,
+                data: vec![0x62, 0xF1, 0x90],
+            }
+        );
+        let ext = stn22xx_format_fd_line(0x18DAF110, true, &[0x7E; 9]).unwrap();
+        assert!(ext.starts_with("18DAF110 "));
+        assert_eq!(ext.split_whitespace().count(), 1 + 12);
+        let parsed_ext = stn22xx_parse_fd_line(&ext).unwrap();
+        assert!(parsed_ext.extended);
+        assert_eq!(parsed_ext.id, 0x18DAF110);
+        assert_eq!(parsed_ext.data.len(), 12);
+
+        // 0 data bytes -> id-only line; 64 bytes accepted; >64 rejected.
+        assert_eq!(stn22xx_format_fd_line(0x123, false, &[]).unwrap(), "123");
+        let max_line = stn22xx_format_fd_line(0x1FFF_FFFF, true, &[0x5A; 64]).unwrap();
+        assert_eq!(stn22xx_parse_fd_line(&max_line).unwrap().data.len(), 64);
+        assert!(stn22xx_format_fd_line(0x7E8, false, &[0u8; 65]).is_err());
+        assert!(stn22xx_format_fd_line(0x800, false, &[]).is_err());
+        assert!(stn22xx_format_fd_line(0x2000_0000, true, &[]).is_err());
+        let too_many = format!("7E8 {}", "00 ".repeat(65));
+        assert!(stn22xx_parse_fd_line(&too_many).is_err());
+        assert!(stn22xx_parse_fd_line("").is_err());
+        assert!(stn22xx_parse_fd_line("ZZZZ 00").is_err());
+        assert!(stn22xx_parse_fd_line("7E8 0").is_err());
+        // Fuzz-ish: arbitrary lines never panic.
+        let mut state: u32 = 0xC0FF_EE01;
+        for _ in 0..1000 {
+            state = state.wrapping_mul(1103515245).wrapping_add(12345);
+            let len = (state % 96) as usize;
+            let mut line = String::new();
+            for i in 0..len {
+                line.push((((state >> ((i % 4) * 8)) & 0x7F) as u8 + 0x20) as char);
+            }
+            let _ = stn22xx_parse_fd_line(&line);
+            let _ = stn22xx_parse_fd_payload(&line);
+        }
     }
 }
