@@ -90,12 +90,13 @@ pub trait Transport {
 ///   services remain blocked; the CLI saves current DTCs to a JSON backup
 ///   before clearing.
 /// * [`SafetyMode::RealWrite`] (`--allow-write`): read-class/DTC-clear
-///   services plus SecurityAccess `0x27` and WriteDataByIdentifier `0x2E`
-///   only via the mandatory backup guard; the client also enforces the
-///   battery voltage / engine-off (KOEO) preflight. Unbacked mutating or
-///   control services (`0x11`, `0x28`, `0x2F`, `0x31`, `0x85`) remain blocked
-///   in RealWrite until snapshot/rollback support exists, and programming
-///   session `0x10 0x02` stays blocked in every real tier.
+///   services plus SecurityAccess `0x27`, backup-guarded WriteDataByIdentifier
+///   `0x2E`, and guarded RoutineControl `0x31` / InputOutputControl `0x2F`
+///   (callers must enforce `PreflightProfile` and `IoControlGuard`); the
+///   client also enforces the battery voltage / engine-off (KOEO) preflight.
+///   Remaining unbacked mutating/control services (`0x11`, `0x28`, `0x85`)
+///   stay blocked in RealWrite, and programming session `0x10 0x02` stays
+///   blocked in every real tier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SafetyMode {
     Simulation,
@@ -132,7 +133,7 @@ impl SafetyMode {
             }
             SafetyMode::RealWrite => {
                 Self::RealClearDtc.allows(service_id)
-                    || matches!(service_id, 0x27 | 0x2E)
+                    || matches!(service_id, 0x27 | 0x2E | 0x2F | 0x31)
             }
         }
     }
@@ -274,9 +275,16 @@ mod tests {
         assert!(!SafetyMode::RealClearDtc.allows(0x2E));
         assert!(SafetyMode::RealWrite.allows(0x2E));
         assert!(SafetyMode::RealWrite.allows(0x27));
-        // RealWrite fail-closed: unbacked mutating/control services stay
-        // blocked until snapshot/rollback exists.
-        for sid in [0x11, 0x28, 0x2F, 0x31, 0x85] {
+        // WP28: routines (0x31) and IO control (0x2F) are permitted in
+        // RealWrite only through callers that enforce PreflightProfile and
+        // IoControlGuard; the service gate itself admits them.
+        assert!(SafetyMode::RealWrite.allows(0x2F));
+        assert!(SafetyMode::RealWrite.allows(0x31));
+        assert!(SafetyMode::RealWrite.allows_request(&[0x2F, 0x00, 0x01, 0x00]));
+        assert!(SafetyMode::RealWrite.allows_request(&[0x31, 0x01, 0x00, 0x01]));
+        // RealWrite fail-closed: remaining unbacked mutating/control services
+        // stay blocked until snapshot/rollback exists.
+        for sid in [0x11, 0x28, 0x85] {
             assert!(!SafetyMode::RealWrite.allows(sid), "sid 0x{sid:02X}");
             assert!(!SafetyMode::RealWrite.allows_request(&[sid, 0x00]));
         }

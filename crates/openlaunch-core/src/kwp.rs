@@ -762,6 +762,56 @@ mod tests {
     use super::*;
     use crate::brands::by_id;
 
+    struct RecordingKwpLink {
+        sent: Vec<Vec<u8>>,
+        response: Vec<u8>,
+    }
+
+    impl KwpLink for RecordingKwpLink {
+        fn clear_receive_buffer(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn send_bytes(&mut self, bytes: &[u8]) -> Result<()> {
+            self.sent.push(bytes.to_vec());
+            Ok(())
+        }
+        fn recv_bytes(&mut self) -> Result<Vec<u8>> {
+            Ok(self.response.clone())
+        }
+    }
+
+    #[test]
+    fn kwp_clear_uses_two_byte_group_of_dtc() {
+        let response = encode_kwp_frame(TESTER_ADDRESS, DEFAULT_ECU_ADDRESS, &[0x54]).unwrap();
+        let mut link = RecordingKwpLink {
+            sent: Vec::new(),
+            response,
+        };
+        {
+            let mut client = KwpClient::new(&mut link, SafetyMode::Simulation);
+            client.clear_dtcs().unwrap();
+            client.clear_dtcs_group(0x0000).unwrap();
+            client.clear_dtcs_group(0x4000).unwrap();
+            client.clear_dtcs_group(0xFF00).unwrap();
+        }
+        let payloads: Vec<Vec<u8>> = link
+            .sent
+            .iter()
+            .map(|frame| decode_kwp_frame(frame).unwrap().2)
+            .collect();
+        assert_eq!(
+            payloads,
+            vec![
+                vec![0x14, 0xFF, 0x00],
+                vec![0x14, 0x00, 0x00],
+                vec![0x14, 0x40, 0x00],
+                vec![0x14, 0xFF, 0x00],
+            ]
+        );
+        // No 4-byte UDS-style 0x14 frame may ever be emitted on KWP.
+        assert!(payloads.iter().all(|p| p.len() == 3));
+    }
+
     #[test]
     fn frame_roundtrip_short_long_and_checksum() {
         let frame = encode_kwp_frame(0x33, 0xF1, &[0x81]).unwrap();
@@ -909,21 +959,21 @@ mod tests {
     /// Fake link that records every raw KWP frame sent and answers from a
     /// scripted queue of response payloads (encoded with the simulator's
     /// address pair).
-    struct RecordingKwpLink {
+    struct QueueRecordingKwpLink {
         sent: Vec<Vec<u8>>,
         responses: std::collections::VecDeque<Vec<u8>>,
     }
 
-    impl RecordingKwpLink {
+    impl QueueRecordingKwpLink {
         fn new(responses: Vec<Vec<u8>>) -> Self {
-            RecordingKwpLink {
+            QueueRecordingKwpLink {
                 sent: Vec::new(),
                 responses: responses.into(),
             }
         }
     }
 
-    impl KwpLink for RecordingKwpLink {
+    impl KwpLink for QueueRecordingKwpLink {
         fn send_bytes(&mut self, bytes: &[u8]) -> Result<()> {
             self.sent.push(bytes.to_vec());
             Ok(())
@@ -937,7 +987,7 @@ mod tests {
 
     #[test]
     fn kwp_clear_dtcs_uses_two_byte_group_frames() {
-        let mut link = RecordingKwpLink::new(vec![
+        let mut link = QueueRecordingKwpLink::new(vec![
             vec![0x54],
             vec![0x54],
             vec![0x54],
@@ -980,7 +1030,7 @@ mod tests {
     #[test]
     fn kwp_clear_dtcs_surfaces_nrc_and_respects_gate() {
         // NRC 0x22 conditionsNotCorrect from the ECU surfaces on the clear.
-        let mut link = RecordingKwpLink::new(vec![vec![0x7F, 0x14, 0x22]]);
+        let mut link = QueueRecordingKwpLink::new(vec![vec![0x7F, 0x14, 0x22]]);
         {
             let mut client = KwpClient::new(&mut link, SafetyMode::Simulation);
             assert_eq!(
@@ -994,7 +1044,7 @@ mod tests {
         assert_eq!(link.sent.len(), 1);
 
         // RealReadOnly blocks the clear before any frame is sent.
-        let mut link = RecordingKwpLink::new(vec![vec![0x54]]);
+        let mut link = QueueRecordingKwpLink::new(vec![vec![0x54]]);
         {
             let mut client = KwpClient::new(&mut link, SafetyMode::RealReadOnly);
             assert!(matches!(
@@ -1006,7 +1056,7 @@ mod tests {
         assert!(link.sent.is_empty());
 
         // RealClearDtc allows the clear with the exact 3-byte payload.
-        let mut link = RecordingKwpLink::new(vec![vec![0x54]]);
+        let mut link = QueueRecordingKwpLink::new(vec![vec![0x54]]);
         {
             let mut client = KwpClient::new(&mut link, SafetyMode::RealClearDtc);
             client.clear_dtcs().unwrap();

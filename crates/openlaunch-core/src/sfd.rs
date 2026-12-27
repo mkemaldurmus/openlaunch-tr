@@ -1164,10 +1164,12 @@ mod tests {
             vec![
                 vec![0x01, 0x42],
                 vec![0x01, 0x0C],
-                expected_token_payload
+                expected_token_payload,
+                vec![0x3E, 0x80]
             ]
         );
-        // Multi-frame token request (FF + CFs) plus two preflight requests.
+        // Multi-frame token request (FF + CFs), two preflight requests and a
+        // suppressed TesterPresent keepalive while handling NRC 0x78.
         assert!(transport.raw_frames_sent > 3);
 
         // General RoutineControl stays blocked in RealWrite for ordinary paths.

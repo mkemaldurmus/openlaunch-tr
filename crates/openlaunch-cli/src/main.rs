@@ -8,7 +8,9 @@ use openlaunch_core::auto_detect::{
     AutoTransport, RankedPort,
 };
 use openlaunch_core::backup_guard::{self, BackupMeta, BackupRecord};
-use openlaunch_core::clear_backup::{write_clear_backup, DtcClearEntry};
+use openlaunch_core::clear_backup::{
+    parse_clear_dtc_group, write_clear_backup, ClearDtcGroup, DtcClearEntry,
+};
 use openlaunch_core::brands::{by_id, BrandProfile, EcuProfile, BRANDS};
 use openlaunch_core::ddt4all::{Ddt4allDb, Ddt4allProject};
 use openlaunch_core::doip::DoipTransport;
@@ -38,7 +40,11 @@ use openlaunch_core::session_log::{
 };
 use openlaunch_core::signals::{self as signals, BitSignalDef, SignalDef};
 use std::path::{Path, PathBuf};
-use openlaunch_core::unified_db::{DataFreshness, EcuTopologyRow, LiveDidRow, SearchHit, UnifiedDb};
+use openlaunch_core::unified_db::{
+    DataFreshness, EcuTopologyRow, LiveDidRow, RoutineCategory, SearchHit, UnifiedDb,
+    ROUTINE_CATEGORIES,
+};
+use openlaunch_core::write_preflight::{enforce_profile_preflight, PreflightProfile};
 use openlaunch_core::sim::{
     routine_name, routine_status_name, sim_key_for_seed, MockTransport, SESSION_EXTENDED,
 };
@@ -91,10 +97,12 @@ commands:\n\
   report-diff <before.json> <after.json> <out.html>  Türkçe ön/son tarama karşılaştırma HTML raporu (çözülen/kalan DTC'ler, vehicle_verified:false)\n\
   raw <brand> <ecu_index> <hex_payload>              raw UDS request via ISO-TP (mode-gated)\n\
   obd-raw <brand> <hex_payload>                      raw OBD-II request via functional 0x7DF\n\
-  functions <brand>                                  guided service functions offered for brand\n\
-  function <brand> <function_id> [run|start|stop|status] [ecu_index]  run guided function\n\
-  actuators <brand>                                  actuation tests (bi-directional controls)\n\
-  actuate <brand> <actuator_id> <on|off|0..100|release|reset|freeze> [ecu_index]\n\
+  functions <brand>                                  guided service functions offered for brand (builtin simulator catalog)\n\
+  function <brand> <function_id> [run|start|stop|status] [ecu_index]  run guided function (builtin or DB routine fallback; --dry-run previews)\n\
+  routines-db <brand> [--category oil|dpf|epb|injector|bms|sas|tba|bleed|actuator] [--limit N] [--db <path>] [--inspect <id>] [--execute <id> [--action run|start|stop|status] [--dry-run] [--profile koeo-standard|koeo-high-voltage|koer-stationary]]  read-only unified DB routine catalog + gated 0x31 execution (vehicle_verified:false)\n\
+  actuators-db <brand> [--category actuator] [--limit N] [--db <path>]  read-only unified DB actuator/ioctl catalog (0x2F/0x30 candidates, synthetic placeholders excluded; vehicle_verified:false)\n\
+  actuators <brand>                                  actuation tests (bi-directional controls, builtin simulator catalog)\n\
+  actuate <brand> <actuator_id> <on|off|0..100|release|reset|freeze> [ecu_index]  gated 0x2F with IoControlGuard (--dry-run previews)\n\
   io-control <brand> <ecu_index> <did_hex> <return|reset|freeze|adjust> [state_hex]\n\
   ecu-reset <brand> <ecu_index> [hard|key-off-on|soft]\n\
   control-dtc <brand> <ecu_index> <on|off>           ControlDTCSetting (0x85)\n\
@@ -110,7 +118,7 @@ commands:\n\
   write-did <brand> <ecu_index> <did_hex> <hex_data> (sim or --allow-write: backup guard + voltage/RPM preflight)\n\
   routine <brand> <ecu_index> <start|stop|results> <routine_id_hex>\n\
   read-dtc <brand> <ecu_index>\n\
-  clear-dtc <brand> <ecu_index>                       UDS 0x14 clear (real needs --allow-clear-dtc + JSON backup)\n\
+  clear-dtc <brand> <ecu_index> [--group all|powertrain|chassis|hex] [--protocol uds|kwp] [--dry-run]  UDS 3-byte / KWP 2-byte 0x14 clear (real needs --allow-clear-dtc + JSON backup; preview works read-only)\n\
   did-scan <brand> <ecu_index> <start_hex> <end_hex> (0x22 read-class DID discovery)\n\
   signals                                          live-data signal catalog (DID + scale/offset)\n\
   live <brand> <ecu_index> [did_csv|all] [samples] batch-read live signals (0x22 multi-DID)\n\
@@ -143,6 +151,7 @@ flags:\n\
   --mode sim|real        sim = full write tests, real = RealReadOnly (0x10 01/03 sessions allowed, 0x10 02 blocked)\n\
   --allow-clear-dtc      RealClearDtc: only DTC clear allowed (0x14/04/KWP1281 05) + mandatory pre-clear JSON backup\n\
   --allow-write          RealWrite: explicit writes + backup guard + >=11.8 V and 0 RPM (KOEO) preflight\n\
+  --dry-run              preview planned frames/preconditions without opening a transport or sending frames (safe in --mode real)\n\
   --session-dir <dir>    real-session black box dir for <date>_<vin>.jsonl/.candump (default: $OPENLAUNCH_SESSION_DIR or per-user data dir; legacy ./sessions read fallback)\n\
   --no-session-log       disable automatic real-session logging (tests/diagnostics only)\n\
   --elm host:port        ELM327/STN ASCII over TCP (e.g. openlaunch-sim)\n\
@@ -303,6 +312,7 @@ struct Parsed {
     from_db: bool,
     promote: bool,
     overlay_db: Option<String>,
+    dry_run: bool,
     args: Vec<String>,
 }
 
@@ -407,6 +417,7 @@ where
     let mut real_flag = false;
     let mut allow_clear_dtc = false;
     let mut allow_write = false;
+    let mut dry_run = false;
     let mut elm = None;
     let mut can = None;
     let mut slcan = None;
@@ -515,6 +526,7 @@ where
             "--real" => real_flag = true,
             "--allow-clear-dtc" => allow_clear_dtc = true,
             "--allow-write" => allow_write = true,
+            "--dry-run" => dry_run = true,
             "--session-dir" => {
                 let v = it
                     .next()
@@ -796,7 +808,7 @@ where
     } else {
         SafetyMode::Simulation
     };
-    Ok(Parsed { mode, elm, can, slcan, slcan_bitrate, doip, enet, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, trigger_dtc, trigger_gt, pre_samples, post_samples, max_samples, timeout_ms, watch_pending, backup_dir, unified_db, session_dir, no_session_log, web_token: None, report_dir: "reports".to_string(), request_id, response_id, ecu_tx, ecu_rx, ecu_name, ecu_index_flag, kline, keepalive, tp20, from_db, promote, overlay_db, args })
+    Ok(Parsed { mode, elm, can, slcan, slcan_bitrate, doip, enet, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, trigger_dtc, trigger_gt, pre_samples, post_samples, max_samples, timeout_ms, watch_pending, backup_dir, unified_db, session_dir, no_session_log, web_token: None, report_dir: "reports".to_string(), request_id, response_id, ecu_tx, ecu_rx, ecu_name, ecu_index_flag, kline, keepalive, tp20, from_db, promote, overlay_db, dry_run, args })
 }
 
 /// Brand simulator bridged onto foreign CAN request/response ids.
@@ -3029,6 +3041,824 @@ fn stale_warning_json(parsed: &Parsed) -> String {
         Some(warning) => json::quote(&warning),
         None => "null".to_string(),
     }
+}
+
+struct RoutinesDbRequest {
+    brand: String,
+    category: Option<RoutineCategory>,
+    limit: Option<usize>,
+    db_path: Option<String>,
+    inspect: Option<String>,
+    execute: Option<String>,
+    action: Option<FunctionAction>,
+    profile: Option<PreflightProfile>,
+    ecu_index: Option<usize>,
+    dry_run: bool,
+}
+
+fn parse_routines_db_args(args: &[String]) -> Result<RoutinesDbRequest> {
+    let mut positionals: Vec<String> = Vec::new();
+    let mut category: Option<RoutineCategory> = None;
+    let mut limit: Option<usize> = None;
+    let mut db_path: Option<String> = None;
+    let mut inspect: Option<String> = None;
+    let mut execute: Option<String> = None;
+    let mut action: Option<FunctionAction> = None;
+    let mut profile: Option<PreflightProfile> = None;
+    let mut ecu_index: Option<usize> = None;
+    let mut dry_run = false;
+
+    let mut i = 1usize;
+    while i < args.len() {
+        let token = &args[i];
+        let (flag, inline) = match token.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f, Some(v)),
+            _ => (token.as_str(), None),
+        };
+        let mut take = |flag: &str| -> Result<String> {
+            if let Some(v) = inline {
+                return Ok(v.to_string());
+            }
+            i += 1;
+            args.get(i)
+                .cloned()
+                .ok_or_else(|| Error::Protocol(format!("missing value for {flag}")))
+        };
+        match flag {
+            "--category" => {
+                let raw = take("--category")?;
+                let lower = raw.trim().to_ascii_lowercase();
+                if lower.is_empty() || lower == "all" {
+                    category = None;
+                } else {
+                    category = Some(RoutineCategory::parse(&raw).ok_or_else(|| {
+                        Error::Protocol(format!(
+                            "unknown category '{raw}' (try: {})",
+                            ROUTINE_CATEGORIES.join("|")
+                        ))
+                    })?);
+                }
+            }
+            "--limit" => {
+                let raw = take("--limit")?;
+                limit = Some(
+                    raw.parse::<usize>()
+                        .map_err(|_| Error::Protocol(format!("bad --limit '{raw}'")))?,
+                );
+            }
+            "--db" | "--unified-db" => db_path = Some(take(flag)?),
+            "--inspect" => inspect = Some(take("--inspect")?),
+            "--execute" | "--run" => execute = Some(take(flag)?),
+            "--action" => {
+                let raw = take("--action")?;
+                action = Some(FunctionAction::parse(&raw).ok_or_else(|| {
+                    Error::Protocol(format!(
+                        "unknown routine action '{raw}' (run|start|stop|status)"
+                    ))
+                })?);
+            }
+            "--profile" => {
+                let raw = take("--profile")?;
+                profile = Some(PreflightProfile::parse(&raw).ok_or_else(|| {
+                    Error::Protocol(format!(
+                        "unknown preflight profile '{raw}' (koeo-standard|koeo-high-voltage|koer-stationary)"
+                    ))
+                })?);
+            }
+            "--ecu-index" | "--ecu" => {
+                let raw = take(flag)?;
+                ecu_index = Some(
+                    raw.parse::<usize>()
+                        .map_err(|_| Error::Protocol(format!("bad ecu_index '{raw}'")))?,
+                );
+            }
+            "--dry-run" => dry_run = true,
+            "--json" => {}
+            _ if token.starts_with("--") => {
+                return Err(Error::Protocol(format!(
+                    "unknown routines-db flag '{token}'"
+                )))
+            }
+            _ => positionals.push(token.clone()),
+        }
+        i += 1;
+    }
+    let brand = positionals.first().cloned().ok_or_else(|| {
+        Error::Protocol(format!(
+            "missing brand (usage: routines-db <brand> [--category oil|dpf|epb|injector|bms|sas|tba|bleed|actuator] [--limit N] [--db <path>] [--inspect <id>] [--execute <id> --dry-run])\n{USAGE}"
+        ))
+    })?;
+    if positionals.len() > 2 {
+        return Err(Error::Protocol(format!(
+            "unexpected extra argument '{}' for routines-db",
+            positionals[2]
+        )));
+    }
+    if let Some(raw_action) = positionals.get(1) {
+        if execute.is_some() {
+            if action.is_some() {
+                return Err(Error::Protocol(
+                    "routine action specified twice (positional and --action)".into(),
+                ));
+            }
+            action = Some(FunctionAction::parse(raw_action).ok_or_else(|| {
+                Error::Protocol(format!(
+                    "unknown routine action '{raw_action}' (run|start|stop|status)"
+                ))
+            })?);
+        } else {
+            return Err(Error::Protocol(format!(
+                "unexpected positional argument '{raw_action}' for routines-db"
+            )));
+        }
+    }
+    if inspect.is_some() && execute.is_some() {
+        return Err(Error::Protocol(
+            "--inspect and --execute cannot be combined".into(),
+        ));
+    }
+    Ok(RoutinesDbRequest {
+        brand,
+        category,
+        limit,
+        db_path,
+        inspect,
+        execute,
+        action,
+        profile,
+        ecu_index,
+        dry_run,
+    })
+}
+
+fn open_db_for_catalog_command(
+    parsed: &Parsed,
+    db_override: Option<&str>,
+) -> Result<(Option<UnifiedDb>, Option<PathBuf>, Option<String>)> {
+    let explicit = db_override.is_some() || parsed.unified_db.is_some();
+    let path = if let Some(raw) = db_override {
+        Some(PathBuf::from(raw))
+    } else if let Some(raw) = parsed.unified_db.as_deref() {
+        Some(PathBuf::from(raw))
+    } else {
+        openlaunch_core::unified_db::default_db_path()
+    };
+    match path {
+        Some(p) if p.is_file() => {
+            let db = UnifiedDb::open_read_only(&p)?;
+            Ok((Some(db), Some(p), None))
+        }
+        Some(p) if explicit => Err(Error::Io(format!(
+            "unified SQLite database not found ({})",
+            p.display()
+        ))),
+        Some(p) => Ok((
+            None,
+            None,
+            Some(format!(
+                "unified SQLite database not found ({}); using explicit builtin simulator fallback",
+                p.display()
+            )),
+        )),
+        None => Ok((
+            None,
+            None,
+            Some(
+                "unified SQLite database not found (pass --db/--unified-db or place data/openlaunch_unified.sqlite); using explicit builtin simulator fallback"
+                    .into(),
+            ),
+        )),
+    }
+}
+
+fn find_routine_in_list(
+    routines: &[functions::DbRoutine],
+    query: &str,
+) -> Option<functions::DbRoutine> {
+    let needle = query.trim().to_ascii_lowercase();
+    let digits = needle.strip_prefix("0x").unwrap_or(&needle);
+    routines
+        .iter()
+        .find(|r| {
+            r.identifier.eq_ignore_ascii_case(query)
+                || r.routine_id_raw
+                    .as_deref()
+                    .is_some_and(|raw| raw.eq_ignore_ascii_case(&needle))
+                || r.routine_id.is_some_and(|id| {
+                    format!("{id:04x}") == digits || format!("{id:04x}").eq(&needle)
+                })
+        })
+        .cloned()
+}
+
+fn json_string_array(items: &[String]) -> Json {
+    Json::Array(items.iter().map(|s| Json::String(s.clone())).collect())
+}
+
+fn hex_frame_string(frame: &[u8]) -> String {
+    frame
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn db_path_json(path: Option<&Path>) -> Json {
+    path.map(|p| Json::String(p.display().to_string()))
+        .unwrap_or(Json::Null)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn routine_preview_json(
+    parsed: &Parsed,
+    command: &str,
+    brand_raw: &str,
+    db_path: Option<&Path>,
+    routine: &functions::DbRoutine,
+    action: FunctionAction,
+    profile: PreflightProfile,
+    fallback_reason: Option<&str>,
+) -> Json {
+    let frames: Vec<Json> = if routine.executable {
+        routine
+            .routine_id
+            .map(|rid| {
+                functions::routine_action_frames(rid, action)
+                    .iter()
+                    .map(|f| Json::String(hex_frame_string(f)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let preconditions =
+        json_string_array(&routine.preconditions);
+    Json::Object(vec![
+        ("command".into(), Json::String(command.into())),
+        ("action".into(), Json::String("execute".into())),
+        ("routine_action".into(), Json::String(action.as_str().into())),
+        ("brand".into(), Json::String(brand_raw.to_string())),
+        ("mode".into(), Json::String(parsed.mode.as_str().into())),
+        ("db_path".into(), db_path_json(db_path)),
+        (
+            "catalog_source".into(),
+            Json::String(routine.catalog_source.into()),
+        ),
+        (
+            "fallback_reason".into(),
+            fallback_reason
+                .map(|s| Json::String(s.to_string()))
+                .unwrap_or(Json::Null),
+        ),
+        ("dry_run".into(), Json::Bool(true)),
+        ("executed".into(), Json::Bool(false)),
+        ("sent".into(), Json::Bool(false)),
+        (
+            "allow_write_required".into(),
+            Json::Bool(parsed.mode.is_real()),
+        ),
+        (
+            "allow_write".into(),
+            Json::Bool(parsed.mode == SafetyMode::RealWrite),
+        ),
+        (
+            "preflight_profile".into(),
+            Json::String(profile.as_str().into()),
+        ),
+        (
+            "profile_summary".into(),
+            Json::String(profile.summary().into()),
+        ),
+        ("guard".into(), Json::String(
+            "none for 0x31 RoutineControl; 0x2F actuation uses IoControlGuard auto 0x2F 0x00".into(),
+        )),
+        ("preconditions".into(), preconditions),
+        ("planned_frames".into(), Json::Array(frames)),
+        ("routine".into(), routine.to_json()),
+        (
+            "warning".into(),
+            Json::String(
+                "dry-run preview only: no transport was opened and no frames were sent; catalog rows are unverified (vehicle_verified:false)"
+                    .into(),
+            ),
+        ),
+        ("vehicle_verified".into(), Json::Bool(false)),
+    ])
+}
+
+fn routines_db_command(parsed: &Parsed, args: &[String]) -> Result<String> {
+    let cfg = parse_routines_db_args(args)?;
+    let brand_raw = cfg.brand.trim().to_string();
+    let (db, db_path, fallback_reason) =
+        open_db_for_catalog_command(parsed, cfg.db_path.as_deref())?;
+    let category = cfg.category;
+    let category_str = category.map(RoutineCategory::as_str);
+
+    if cfg.inspect.is_some() || cfg.execute.is_some() {
+        let inspect_mode = cfg.inspect.is_some();
+        let query = cfg
+            .inspect
+            .as_deref()
+            .or(cfg.execute.as_deref())
+            .unwrap_or_default();
+        let routine = match &db {
+            Some(db) => functions::find_db_routine(db, &brand_raw, query)?,
+            None => {
+                let catalog = functions::catalog_for_brand(None, &brand_raw, None)?;
+                find_routine_in_list(&catalog.routines, query)
+            }
+        }
+        .ok_or_else(|| {
+            Error::Protocol(format!(
+                "no routine matching '{query}' for brand '{brand_raw}' in {}",
+                db_path
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "builtin fallback catalog".to_string())
+            ))
+        })?;
+        let routine_fallback = fallback_reason.clone().or_else(|| {
+            if routine.catalog_source == functions::CATALOG_SOURCE_BUILTIN {
+                Some("builtin simulator fallback catalog".to_string())
+            } else {
+                None
+            }
+        });
+        if inspect_mode {
+            let out = Json::Object(vec![
+                ("command".into(), Json::String("routines-db".into())),
+                ("action".into(), Json::String("inspect".into())),
+                ("brand".into(), Json::String(brand_raw)),
+                ("mode".into(), Json::String(parsed.mode.as_str().into())),
+                ("read_only".into(), Json::Bool(true)),
+                ("db_path".into(), db_path_json(db_path.as_deref())),
+                (
+                    "catalog_source".into(),
+                    Json::String(routine.catalog_source.into()),
+                ),
+                (
+                    "fallback_reason".into(),
+                    routine_fallback
+                        .clone()
+                        .map(Json::String)
+                        .unwrap_or(Json::Null),
+                ),
+                ("routine".into(), routine.to_json()),
+                (
+                    "warning".into(),
+                    Json::String(
+                        "catalog row is unverified (vehicle_verified:false); active execution requires --allow-write/RealWrite + PreflightProfile + IoControlGuard"
+                            .into(),
+                    ),
+                ),
+                ("vehicle_verified".into(), Json::Bool(false)),
+            ]);
+            return Ok(json::stringify(&out));
+        }
+        let action = cfg.action.unwrap_or(FunctionAction::Run);
+        let profile = cfg.profile.unwrap_or(routine.preflight_profile);
+        let dry_run = parsed.dry_run || cfg.dry_run || args.iter().any(|a| a == "--dry-run");
+        if dry_run {
+            let out = routine_preview_json(
+                parsed,
+                "routines-db",
+                &brand_raw,
+                db_path.as_deref(),
+                &routine,
+                action,
+                profile,
+                routine_fallback.as_deref(),
+            );
+            return Ok(json::stringify(&out));
+        }
+        functions::ensure_routine_mode_allowed(parsed.mode)?;
+        if !routine.executable {
+            return Err(Error::Protocol(format!(
+                "routine '{}' ({}) is catalogued for inspection only (service_id {}); it has no executable 0x31 RoutineControl id",
+                routine.identifier, routine.kind, routine.service_id
+            )));
+        }
+        let brand_profile = brand_for_from_db(&brand_raw)?;
+        let mut transport = open_transport(parsed, brand_profile)?;
+        let mut client = make_client(&mut transport, parsed);
+        let run = functions::run_db_routine(
+            &mut client,
+            brand_profile,
+            &routine,
+            action,
+            cfg.ecu_index,
+            Some(profile),
+        )?;
+        let out = Json::Object(vec![
+            ("command".into(), Json::String("routines-db".into())),
+            ("action".into(), Json::String("execute".into())),
+            ("brand".into(), Json::String(brand_raw)),
+            ("mode".into(), Json::String(parsed.mode.as_str().into())),
+            ("db_path".into(), db_path_json(db_path.as_deref())),
+            (
+                "catalog_source".into(),
+                Json::String(routine.catalog_source.into()),
+            ),
+            ("executed".into(), Json::Bool(true)),
+            ("sent".into(), Json::Bool(run.sent)),
+            ("dry_run".into(), Json::Bool(false)),
+            ("routine".into(), routine.to_json()),
+            ("result".into(), run.to_json()),
+            ("vehicle_verified".into(), Json::Bool(false)),
+        ]);
+        return Ok(json::stringify(&out));
+    }
+
+    let catalog = functions::catalog_for_brand(db.as_ref(), &brand_raw, category_str)?;
+    let fallback_reason = catalog.fallback_reason.clone().or(fallback_reason);
+    let total = catalog.routines.len();
+    let limit = cfg.limit.or(parsed.oem_limit).unwrap_or(100);
+    let take = if limit == 0 { total } else { limit.min(total) };
+    let rows: Vec<Json> = catalog
+        .routines
+        .iter()
+        .take(take)
+        .map(functions::DbRoutine::to_json)
+        .collect();
+    let out = Json::Object(vec![
+        ("command".into(), Json::String("routines-db".into())),
+        ("action".into(), Json::String("list".into())),
+        ("brand".into(), Json::String(brand_raw)),
+        ("mode".into(), Json::String(parsed.mode.as_str().into())),
+        (
+            "category".into(),
+            category
+                .map(|c| Json::String(c.as_str().into()))
+                .unwrap_or(Json::Null),
+        ),
+        ("db_path".into(), db_path_json(db_path.as_deref())),
+        (
+            "catalog_source".into(),
+            Json::String(catalog.catalog_source.into()),
+        ),
+        (
+            "fallback_reason".into(),
+            fallback_reason
+                .map(Json::String)
+                .unwrap_or(Json::Null),
+        ),
+        ("read_only".into(), Json::Bool(true)),
+        ("total".into(), Json::Number(total as f64)),
+        ("count".into(), Json::Number(rows.len() as f64)),
+        ("limit".into(), Json::Number(limit as f64)),
+        ("routines".into(), Json::Array(rows)),
+        (
+            "warning".into(),
+            Json::String(
+                "all catalog rows are unverified (vehicle_verified:false); read-only listing/inspection allowed in RealReadOnly; active execution requires --allow-write/RealWrite + PreflightProfile + IoControlGuard (use --dry-run to preview)"
+                    .into(),
+            ),
+        ),
+        ("vehicle_verified".into(), Json::Bool(false)),
+    ]);
+    Ok(json::stringify(&out))
+}
+
+fn actuators_db_command(parsed: &Parsed, args: &[String]) -> Result<String> {
+    let mut positionals: Vec<String> = Vec::new();
+    let mut category: Option<RoutineCategory> = None;
+    let mut limit: Option<usize> = None;
+    let mut db_override: Option<String> = None;
+    let mut i = 1usize;
+    while i < args.len() {
+        let token = &args[i];
+        let (flag, inline) = match token.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f, Some(v)),
+            _ => (token.as_str(), None),
+        };
+        let mut take = |flag: &str| -> Result<String> {
+            if let Some(v) = inline {
+                return Ok(v.to_string());
+            }
+            i += 1;
+            args.get(i)
+                .cloned()
+                .ok_or_else(|| Error::Protocol(format!("missing value for {flag}")))
+        };
+        match flag {
+            "--category" => {
+                let raw = take("--category")?;
+                let lower = raw.trim().to_ascii_lowercase();
+                if lower.is_empty() || lower == "all" {
+                    category = None;
+                } else {
+                    category = Some(RoutineCategory::parse(&raw).ok_or_else(|| {
+                        Error::Protocol(format!(
+                            "unknown category '{raw}' (try: {})",
+                            ROUTINE_CATEGORIES.join("|")
+                        ))
+                    })?);
+                }
+            }
+            "--limit" => {
+                let raw = take("--limit")?;
+                limit = Some(
+                    raw.parse::<usize>()
+                        .map_err(|_| Error::Protocol(format!("bad --limit '{raw}'")))?,
+                );
+            }
+            "--db" | "--unified-db" => db_override = Some(take(flag)?),
+            "--json" | "--dry-run" => {}
+            _ if token.starts_with("--") => {
+                return Err(Error::Protocol(format!(
+                    "unknown actuators-db flag '{token}'"
+                )))
+            }
+            _ => positionals.push(token.clone()),
+        }
+        i += 1;
+    }
+    let brand_raw = positionals.first().cloned().ok_or_else(|| {
+        Error::Protocol(format!(
+            "missing brand (usage: actuators-db <brand> [--category actuator] [--limit N] [--db <path>])\n{USAGE}"
+        ))
+    })?;
+    if positionals.len() > 1 {
+        return Err(Error::Protocol(format!(
+            "unexpected extra argument '{}' for actuators-db",
+            positionals[1]
+        )));
+    }
+    let (db, db_path, fallback_reason) =
+        open_db_for_catalog_command(parsed, db_override.as_deref())?;
+    let category_str = category.map(RoutineCategory::as_str);
+    let (catalog_source, fallback_reason, actuators) = match &db {
+        Some(db) => (
+            actuation::ACTUATOR_SOURCE_UNIFIED_DB,
+            None,
+            actuation::db_actuators_for(db, Some(&brand_raw), category_str)?,
+        ),
+        None => {
+            let profile = brand_for_from_db(&brand_raw)?;
+            let catalog = actuation::catalog_for_brand(None, profile, category_str)?;
+            (
+                catalog.catalog_source,
+                catalog.fallback_reason.or(fallback_reason),
+                catalog.actuators,
+            )
+        }
+    };
+    let total = actuators.len();
+    let limit = limit.or(parsed.oem_limit).unwrap_or(100);
+    let take = if limit == 0 { total } else { limit.min(total) };
+    let rows: Vec<Json> = actuators
+        .iter()
+        .take(take)
+        .map(actuation::DbActuator::to_json)
+        .collect();
+    let out = Json::Object(vec![
+        ("command".into(), Json::String("actuators-db".into())),
+        ("action".into(), Json::String("list".into())),
+        ("brand".into(), Json::String(brand_raw)),
+        ("mode".into(), Json::String(parsed.mode.as_str().into())),
+        (
+            "category".into(),
+            category
+                .map(|c| Json::String(c.as_str().into()))
+                .unwrap_or(Json::Null),
+        ),
+        ("db_path".into(), db_path_json(db_path.as_deref())),
+        (
+            "catalog_source".into(),
+            Json::String(catalog_source.into()),
+        ),
+        (
+            "fallback_reason".into(),
+            fallback_reason
+                .map(Json::String)
+                .unwrap_or(Json::Null),
+        ),
+        ("read_only".into(), Json::Bool(true)),
+        ("total".into(), Json::Number(total as f64)),
+        ("count".into(), Json::Number(rows.len() as f64)),
+        ("limit".into(), Json::Number(limit as f64)),
+        ("actuators".into(), Json::Array(rows)),
+        (
+            "warning".into(),
+            Json::String(
+                "0x2F/0x30 actuator candidates are unverified (vehicle_verified:false); synthetic placeholder rows are excluded; active execution requires --allow-write/RealWrite + PreflightProfile + IoControlGuard"
+                    .into(),
+            ),
+        ),
+        ("vehicle_verified".into(), Json::Bool(false)),
+    ]);
+    Ok(json::stringify(&out))
+}
+
+fn parse_clear_dtc_tokens(
+    args: &[String],
+) -> Result<(Vec<String>, ClearDtcGroup, String, bool)> {
+    let mut positionals: Vec<String> = Vec::new();
+    let mut group_raw = "all".to_string();
+    let mut protocol = "uds".to_string();
+    let mut dry_run = false;
+    let mut i = 1usize;
+    while i < args.len() {
+        let token = &args[i];
+        let (flag, inline) = match token.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f, Some(v)),
+            _ => (token.as_str(), None),
+        };
+        let mut take = |flag: &str| -> Result<String> {
+            if let Some(v) = inline {
+                return Ok(v.to_string());
+            }
+            i += 1;
+            args.get(i)
+                .cloned()
+                .ok_or_else(|| Error::Protocol(format!("missing value for {flag}")))
+        };
+        match flag {
+            "--group" => group_raw = take("--group")?,
+            "--protocol" => protocol = take("--protocol")?.to_ascii_lowercase(),
+            "--dry-run" => dry_run = true,
+            "--json" => {}
+            _ if token.starts_with("--") => {
+                return Err(Error::Protocol(format!("unknown clear-dtc flag '{token}'")))
+            }
+            _ => positionals.push(token.clone()),
+        }
+        i += 1;
+    }
+    let group = parse_clear_dtc_group(&group_raw)?;
+    let protocol = match protocol.as_str() {
+        "uds" | "iso14229" => "uds".to_string(),
+        "kwp" | "kwp2000" | "iso14230" => "kwp2000".to_string(),
+        other => {
+            return Err(Error::Protocol(format!(
+                "unknown clear protocol '{other}' (try uds|kwp)"
+            )))
+        }
+    };
+    Ok((positionals, group, protocol, dry_run))
+}
+
+fn clear_group_json(group: ClearDtcGroup) -> Vec<(String, Json)> {
+    vec![
+        (
+            "group".into(),
+            Json::String(format!("0x{:04X}", group.kwp)),
+        ),
+        (
+            "group_kwp".into(),
+            Json::String(format!("0x{:04X}", group.kwp)),
+        ),
+        (
+            "group_uds".into(),
+            Json::String(format!(
+                "{:02X}{:02X}{:02X}",
+                group.uds[0], group.uds[1], group.uds[2]
+            )),
+        ),
+    ]
+}
+
+fn kwp_clear_with_options(
+    parsed: &Parsed,
+    brand_raw: &str,
+    group: ClearDtcGroup,
+    dry_run: bool,
+    command_name: &str,
+) -> Result<String> {
+    let profile = brand_for_from_db(brand_raw)?;
+    let request_hex = hex_frame_string(&group.kwp_request());
+    if dry_run {
+        let mut fields = vec![
+            ("command".into(), Json::String(command_name.into())),
+            ("brand".into(), Json::String(profile.id.into())),
+            ("mode".into(), Json::String(parsed.mode.as_str().into())),
+            ("protocol".into(), Json::String("kwp2000".into())),
+            ("transport".into(), Json::String("dry-run".into())),
+            ("dry_run".into(), Json::Bool(true)),
+            ("sent".into(), Json::Bool(false)),
+            ("executed".into(), Json::Bool(false)),
+            ("cleared".into(), Json::Bool(false)),
+            (
+                "allowed".into(),
+                Json::Bool(openlaunch_core::kwp::kwp_allows(parsed.mode, 0x14)),
+            ),
+            (
+                "allow_clear_dtc_required".into(),
+                Json::Bool(parsed.mode.is_real()),
+            ),
+            ("request_hex".into(), Json::String(request_hex)),
+            ("backup".into(), Json::Null),
+            ("dtcs_backed_up".into(), Json::Number(0.0)),
+            ("vehicle_verified".into(), Json::Bool(false)),
+        ];
+        fields.extend(clear_group_json(group));
+        return Ok(json::stringify(&Json::Object(fields)));
+    }
+    if !openlaunch_core::kwp::kwp_allows(parsed.mode, 0x14) {
+        return Err(Error::Blocked(format!(
+            "{command_name} is blocked in {} mode (real clearing requires --allow-clear-dtc or --allow-write with a pre-clear JSON backup; use --dry-run to preview)",
+            parsed.mode.as_str()
+        )));
+    }
+    let (mut link, transport_label): (
+        Box<dyn openlaunch_core::kwp::KwpLink>,
+        &str,
+    ) = match &parsed.kline {
+        Some(path) => (
+            Box::new(openlaunch_core::kwp::SerialKwpLink::open(
+                path,
+                std::time::Duration::from_millis(KLINE_SERIAL_TIMEOUT_MS),
+            )?),
+            "kwp-kline",
+        ),
+        None => match &parsed.elm {
+            Some(raw) => {
+                let (addr, baud) = split_elm_addr(raw, parsed.baud)?;
+                let stream = Elm327Stream::connect(&addr, baud)?;
+                let protocol = if parsed.iso9141 {
+                    openlaunch_core::kwp::ElmKwpProtocol::Iso9141
+                } else {
+                    openlaunch_core::kwp::ElmKwpProtocol::KwpFastInit
+                };
+                let mut elm = openlaunch_core::kwp::ElmKwpLink::with_protocol(
+                    stream,
+                    openlaunch_core::kwp::TESTER_ADDRESS,
+                    openlaunch_core::kwp::DEFAULT_ECU_ADDRESS,
+                    protocol,
+                );
+                elm.init()?;
+                (
+                    Box::new(elm),
+                    if parsed.iso9141 {
+                        "kwp-elm-iso9141"
+                    } else {
+                        "kwp-elm"
+                    },
+                )
+            }
+            None => {
+                if parsed.iso9141 {
+                    (
+                        Box::new(openlaunch_core::kwp::KwpSimLink::iso9141(profile))
+                            as Box<dyn openlaunch_core::kwp::KwpLink>,
+                        "kwp-sim-iso9141",
+                    )
+                } else {
+                    (
+                        Box::new(openlaunch_core::kwp::KwpSimLink::new(profile))
+                            as Box<dyn openlaunch_core::kwp::KwpLink>,
+                        "kwp-sim",
+                    )
+                }
+            }
+        },
+    };
+    let mut client = if parsed.iso9141 {
+        openlaunch_core::kwp::KwpClient::iso9141(&mut link, parsed.mode)
+    } else {
+        openlaunch_core::kwp::KwpClient::new(&mut link, parsed.mode)
+    };
+    client.start_communication()?;
+    let mut backup_path: Option<String> = None;
+    let mut backed_up = 0usize;
+    if parsed.mode.is_real() {
+        let dtcs = client.read_dtcs()?;
+        let entries: Vec<DtcClearEntry> = dtcs
+            .iter()
+            .map(|d| DtcClearEntry::new(&d.code, format!("0x{:02X}", d.status), ""))
+            .collect();
+        backed_up = entries.len();
+        let (path, _) = write_clear_backup(
+            std::path::Path::new(&parsed.backup_dir),
+            profile.id,
+            "KWP2000",
+            None,
+            "kwp2000",
+            "",
+            entries,
+        )?;
+        backup_path = Some(path.display().to_string());
+    }
+    client.clear_dtcs_group(group.kwp)?;
+    let mut fields = vec![
+        ("command".into(), Json::String(command_name.into())),
+        ("brand".into(), Json::String(profile.id.into())),
+        ("transport".into(), Json::String(transport_label.into())),
+        ("mode".into(), Json::String(parsed.mode.as_str().into())),
+        ("protocol".into(), Json::String("kwp2000".into())),
+        ("dry_run".into(), Json::Bool(false)),
+        ("cleared".into(), Json::Bool(true)),
+        (
+            "backup".into(),
+            backup_path.map(Json::String).unwrap_or(Json::Null),
+        ),
+        ("dtcs_backed_up".into(), Json::Number(backed_up as f64)),
+        ("request_hex".into(), Json::String(request_hex)),
+        ("vehicle_verified".into(), Json::Bool(false)),
+    ];
+    fields.extend(clear_group_json(group));
+    Ok(json::stringify(&Json::Object(fields)))
 }
 
 fn search_command(parsed: &Parsed, args: &[String]) -> Result<String> {
@@ -9905,6 +10735,26 @@ fn run(parsed: &Parsed) -> Result<String> {
             }
         }
         "kwp-start" | "kwp-dtc" | "kwp-live" | "kwp-clear" => {
+            if cmd == "kwp-clear" {
+                let (positionals, group, _protocol, flags_dry_run) =
+                    parse_clear_dtc_tokens(args)?;
+                let brand_raw = positionals.first().ok_or_else(|| {
+                    Error::Protocol(format!("missing brand\n{USAGE}"))
+                })?;
+                if positionals.len() > 1 {
+                    return Err(Error::Protocol(format!(
+                        "unexpected extra argument '{}' for kwp-clear",
+                        positionals[1]
+                    )));
+                }
+                return kwp_clear_with_options(
+                    parsed,
+                    brand_raw,
+                    group,
+                    flags_dry_run || parsed.dry_run,
+                    "kwp-clear",
+                );
+            }
             let brand = brand(args.get(1))?;
             if cmd == "kwp-clear"
                 && !openlaunch_core::kwp::kwp_allows(parsed.mode, 0x14)
@@ -10482,6 +11332,18 @@ fn run(parsed: &Parsed) -> Result<String> {
                                 .into(),
                         ))
                     }
+                    Some(0x2F) => {
+                        return Err(Error::Blocked(
+                            "raw 0x2F is blocked in real modes; use actuate/io-control (PreflightProfile + IoControlGuard auto-return) or --dry-run preview"
+                                .into(),
+                        ))
+                    }
+                    Some(0x31) => {
+                        return Err(Error::Blocked(
+                            "raw 0x31 is blocked in real modes; use function/routines-db (PreflightProfile + --allow-write) or --dry-run preview"
+                                .into(),
+                        ))
+                    }
                     _ => {}
                 }
             }
@@ -10521,6 +11383,8 @@ fn run(parsed: &Parsed) -> Result<String> {
                 hex_spaced(&data)
             ))
         }
+        "routines-db" => routines_db_command(parsed, args),
+        "actuators-db" => actuators_db_command(parsed, args),
         "functions" => {
             let brand = brand(args.get(1))?;
             let mut list: Vec<String> = functions::for_brand(brand.id)
@@ -10539,7 +11403,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                             None => ("null".into(), "null".into(), "null".into()),
                         };
                     format!(
-                        "{{\"id\":\"{}\",\"source\":\"builtin\",\"name\":\"{}\",\"description\":\"{}\",\"routine_id\":\"0x{:04X}\",\"ecu_role\":\"{}\",\"ecu_index\":{},\"ecu_name\":{},\"request_id\":{},\"requires_security\":{},\"notes\":\"{}\"}}",
+                        "{{\"id\":\"{}\",\"source\":\"builtin_simulator\",\"catalog_source\":\"builtin_simulator\",\"name\":\"{}\",\"description\":\"{}\",\"routine_id\":\"0x{:04X}\",\"ecu_role\":\"{}\",\"ecu_index\":{},\"ecu_name\":{},\"request_id\":{},\"requires_security\":{},\"notes\":\"{}\",\"vehicle_verified\":false,\"vehicle_verified_badge\":\"UNVERIFIED (vehicle_verified:false)\"}}",
                         esc(f.id),
                         esc(f.name),
                         esc(f.description),
@@ -10776,6 +11640,82 @@ fn run(parsed: &Parsed) -> Result<String> {
                         ));
                     }
                 }
+                // WP28 DB bridge: resolve non-builtin ids from unified
+                // SQLite `routines` before failing.
+                if let Some(db) = open_unified_auto(parsed) {
+                    if let Some(routine) = functions::find_db_routine(&db, brand.id, id)? {
+                        let action = match args.get(3) {
+                            Some(raw) if !raw.starts_with("--") => {
+                                FunctionAction::parse(raw).ok_or_else(|| {
+                                    Error::Protocol(format!(
+                                        "unknown function action '{raw}' (run|start|stop|status)"
+                                    ))
+                                })?
+                            }
+                            _ => FunctionAction::Run,
+                        };
+                        let ecu_override = match args.get(4) {
+                            Some(raw) if !raw.starts_with("--") => {
+                                Some(raw.parse::<usize>().map_err(|_| {
+                                    Error::Protocol(format!("bad ecu_index '{raw}'"))
+                                })?)
+                            }
+                            _ => None,
+                        };
+                        let profile_override = args
+                            .iter()
+                            .position(|a| a == "--profile")
+                            .and_then(|idx| args.get(idx + 1))
+                            .and_then(|raw| PreflightProfile::parse(raw));
+                        if parsed.dry_run || args.iter().any(|a| a == "--dry-run") {
+                            let profile =
+                                profile_override.unwrap_or(routine.preflight_profile);
+                            let out = routine_preview_json(
+                                parsed,
+                                "function",
+                                brand.id,
+                                None,
+                                &routine,
+                                action,
+                                profile,
+                                None,
+                            );
+                            return Ok(json::stringify(&out));
+                        }
+                        functions::ensure_routine_mode_allowed(parsed.mode)?;
+                        if !routine.executable {
+                            return Err(Error::Protocol(format!(
+                                "routine '{}' ({}) is inspection-only; no executable 0x31 routine id",
+                                routine.identifier, routine.kind
+                            )));
+                        }
+                        let mut transport = open_transport(parsed, brand)?;
+                        let mut client = make_client(&mut transport, parsed);
+                        let run = functions::run_db_routine(
+                            &mut client,
+                            brand,
+                            &routine,
+                            action,
+                            ecu_override,
+                            profile_override,
+                        )?;
+                        let out = Json::Object(vec![
+                            ("command".into(), Json::String("function".into())),
+                            ("source".into(), Json::String("unified_db".into())),
+                            ("brand".into(), Json::String(brand.id.into())),
+                            ("mode".into(), Json::String(parsed.mode.as_str().into())),
+                            ("id".into(), Json::String(routine.identifier.clone())),
+                            ("name".into(), Json::String(routine.name.clone())),
+                            (
+                                "routine".into(),
+                                Json::String(format!("0x{:04X}", run.routine_id)),
+                            ),
+                            ("result".into(), run.to_json()),
+                            ("vehicle_verified".into(), Json::Bool(false)),
+                        ]);
+                        return Ok(json::stringify(&out));
+                    }
+                }
                 return Err(Error::Protocol(format!(
                     "unknown service function '{id}' (try: functions {})",
                     brand.id
@@ -10802,6 +11742,24 @@ fn run(parsed: &Parsed) -> Result<String> {
                 })?),
                 None => None,
             };
+            if parsed.dry_run || args.iter().any(|a| a == "--dry-run") {
+                let catalog = functions::catalog_for_brand(None, brand.id, None)?;
+                if let Some(routine) =
+                    catalog.routines.iter().find(|r| r.identifier.eq_ignore_ascii_case(f.id))
+                {
+                    let out = routine_preview_json(
+                        parsed,
+                        "function",
+                        brand.id,
+                        None,
+                        routine,
+                        action,
+                        routine.preflight_profile,
+                        Some("builtin simulator catalog"),
+                    );
+                    return Ok(json::stringify(&out));
+                }
+            }
             let mut transport = open_transport(parsed, brand)?;
             let mut client = make_client(&mut transport, parsed);
             let run =
@@ -10819,8 +11777,13 @@ fn run(parsed: &Parsed) -> Result<String> {
                     )
                 })
                 .collect();
+            let preflight_json = run
+                .preflight
+                .as_ref()
+                .map(|p| json::stringify(&p.to_json()))
+                .unwrap_or_else(|| "null".to_string());
             Ok(format!(
-                "{{\"command\":\"function\",\"brand\":\"{}\",\"mode\":\"{}\",\"id\":\"{}\",\"name\":\"{}\",\"description\":\"{}\",\"routine_id\":\"0x{:04X}\",\"ecu_index\":{},\"ecu_name\":\"{}\",\"action\":\"{}\",\"status\":{},\"status_name\":\"{}\",\"record\":\"{}\",\"stages\":[{}],\"requires_security\":{},\"notes\":\"{}\"}}",
+                "{{\"command\":\"function\",\"brand\":\"{}\",\"mode\":\"{}\",\"id\":\"{}\",\"name\":\"{}\",\"description\":\"{}\",\"routine_id\":\"0x{:04X}\",\"ecu_index\":{},\"ecu_name\":\"{}\",\"action\":\"{}\",\"status\":{},\"status_name\":\"{}\",\"record\":\"{}\",\"stages\":[{}],\"requires_security\":{},\"notes\":\"{}\",\"preflight\":{},\"vehicle_verified\":false}}",
                 esc(brand.id),
                 parsed.mode.as_str(),
                 esc(run.function_id),
@@ -10835,7 +11798,8 @@ fn run(parsed: &Parsed) -> Result<String> {
                 hex_spaced(&run.record),
                 stages.join(","),
                 f.requires_security,
-                esc(f.notes)
+                esc(f.notes),
+                preflight_json
             ))
         }
         "actuators" => {
@@ -10856,7 +11820,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                             None => ("null".into(), "null".into(), "null".into()),
                         };
                     format!(
-                        "{{\"id\":\"{}\",\"name\":\"{}\",\"description\":\"{}\",\"did\":\"0x{:04X}\",\"kind\":\"{}\",\"ecu_role\":\"{}\",\"ecu_index\":{},\"ecu_name\":{},\"request_id\":{},\"notes\":\"{}\"}}",
+                        "{{\"id\":\"{}\",\"name\":\"{}\",\"description\":\"{}\",\"did\":\"0x{:04X}\",\"kind\":\"{}\",\"ecu_role\":\"{}\",\"ecu_index\":{},\"ecu_name\":{},\"request_id\":{},\"notes\":\"{}\",\"source\":\"builtin_simulator\",\"catalog_source\":\"builtin_simulator\",\"vehicle_verified\":false,\"vehicle_verified_badge\":\"UNVERIFIED (vehicle_verified:false)\"}}",
                         esc(a.id),
                         esc(a.name),
                         esc(a.description),
@@ -10892,16 +11856,43 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .get(3)
                 .ok_or_else(|| Error::Protocol(format!("missing actuator value\n{USAGE}")))?;
             let ecu_override = match args.get(4) {
-                Some(raw) => Some(raw.parse::<usize>().map_err(|_| {
+                Some(raw) if !raw.starts_with("--") => Some(raw.parse::<usize>().map_err(|_| {
                     Error::Protocol(format!("bad ecu_index '{raw}'"))
                 })?),
-                None => None,
+                _ => None,
             };
+            if parsed.dry_run || args.iter().any(|a| a == "--dry-run") {
+                let preview = actuation::preview_actuation(
+                    brand,
+                    a,
+                    command,
+                    ecu_override,
+                    None,
+                )?;
+                let mut fields = vec![
+                    ("command".into(), Json::String("actuate".into())),
+                    (
+                        "mode".into(),
+                        Json::String(parsed.mode.as_str().into()),
+                    ),
+                ];
+                if let Json::Object(entries) = preview {
+                    fields.extend(entries);
+                }
+                fields.push(("brand".into(), Json::String(brand.id.into())));
+                fields.push(("vehicle_verified".into(), Json::Bool(false)));
+                return Ok(json::stringify(&Json::Object(fields)));
+            }
             let mut transport = open_transport(parsed, brand)?;
             let mut client = make_client(&mut transport, parsed);
             let run = run_actuation(&mut client, brand, a, command, ecu_override)?;
+            let preflight_json = run
+                .preflight
+                .as_ref()
+                .map(|p| json::stringify(&p.to_json()))
+                .unwrap_or_else(|| "null".to_string());
             Ok(format!(
-                "{{\"command\":\"actuate\",\"brand\":\"{}\",\"mode\":\"{}\",\"id\":\"{}\",\"name\":\"{}\",\"did\":\"0x{:04X}\",\"ecu_index\":{},\"ecu_name\":\"{}\",\"requested\":\"{}\",\"control\":\"0x{:02X}\",\"state\":\"{}\",\"record\":\"{}\",\"notes\":\"{}\"}}",
+                "{{\"command\":\"actuate\",\"brand\":\"{}\",\"mode\":\"{}\",\"id\":\"{}\",\"name\":\"{}\",\"did\":\"0x{:04X}\",\"ecu_index\":{},\"ecu_name\":\"{}\",\"requested\":\"{}\",\"control\":\"0x{:02X}\",\"state\":\"{}\",\"record\":\"{}\",\"notes\":\"{}\",\"preflight\":{},\"guard\":\"IoControlGuard auto-return 0x2F 0x00\",\"vehicle_verified\":false}}",
                 esc(brand.id),
                 parsed.mode.as_str(),
                 esc(run.actuator_id),
@@ -10913,7 +11904,8 @@ fn run(parsed: &Parsed) -> Result<String> {
                 run.control,
                 hex_spaced(&run.state),
                 hex_spaced(&run.record),
-                esc(a.notes)
+                esc(a.notes),
+                preflight_json
             ))
         }
         "io-control" => {
@@ -10937,22 +11929,74 @@ fn run(parsed: &Parsed) -> Result<String> {
             let state = if control == 0x03 {
                 parse_hex_bytes(args, 5, "state")?
             } else {
-                if args.get(5).is_some() {
+                if args.get(5).is_some() && !args[5].starts_with("--") {
                     return Err(Error::Protocol(
                         "state bytes are only valid with the 'adjust' action".into(),
                     ));
                 }
                 Vec::new()
             };
+            if parsed.dry_run || args.iter().any(|a| a == "--dry-run") {
+                let mut first_frame = vec![0x2F, (did >> 8) as u8, did as u8, control];
+                first_frame.extend_from_slice(&state);
+                let mut frames = vec![hex_spaced(&first_frame)];
+                if control != 0x00 {
+                    frames.push(hex_spaced(&[0x2F, (did >> 8) as u8, did as u8, 0x00]));
+                }
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("io-control".into())),
+                    ("brand".into(), Json::String(brand.id.into())),
+                    ("mode".into(), Json::String(parsed.mode.as_str().into())),
+                    ("ecu".into(), Json::String(ecu.name.into())),
+                    ("did".into(), Json::String(format!("0x{did:04X}"))),
+                    ("action".into(), Json::String(action_name.into())),
+                    ("dry_run".into(), Json::Bool(true)),
+                    ("executed".into(), Json::Bool(false)),
+                    ("sent".into(), Json::Bool(false)),
+                    ("guard".into(), Json::String("IoControlGuard auto 0x2F 0x00".into())),
+                    (
+                        "preflight_profile".into(),
+                        Json::String(PreflightProfile::KoeoStandard.as_str().into()),
+                    ),
+                    (
+                        "planned_frames".into(),
+                        Json::Array(frames.into_iter().map(Json::String).collect()),
+                    ),
+                    ("vehicle_verified".into(), Json::Bool(false)),
+                ])));
+            }
+            if matches!(parsed.mode, SafetyMode::RealReadOnly | SafetyMode::RealClearDtc) {
+                return Err(Error::Blocked(format!(
+                    "io-control is blocked in {} mode (requires --allow-write/RealWrite + PreflightProfile + IoControlGuard; use --dry-run to preview)",
+                    parsed.mode.as_str()
+                )));
+            }
             let mut transport = open_transport(parsed, brand)?;
             let mut client = make_client(&mut transport, parsed);
+            let preflight = if parsed.mode == SafetyMode::RealWrite {
+                Some(enforce_profile_preflight(
+                    &mut client,
+                    PreflightProfile::KoeoStandard,
+                    ecu.request_id,
+                )?)
+            } else {
+                None
+            };
             if matches!(parsed.mode, SafetyMode::Simulation | SafetyMode::RealWrite) {
                 client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
                 client.security_access_auto(ecu.request_id, 0x01)?;
             }
-            let record = client.input_output_control(ecu.request_id, did, control, &state)?;
+            let record = {
+                let mut guard =
+                    actuation::IoControlGuard::new(&mut client, ecu.request_id, did);
+                guard.send(control, &state)?
+            };
+            let preflight_json = preflight
+                .as_ref()
+                .map(|p| json::stringify(&p.to_json()))
+                .unwrap_or_else(|| "null".to_string());
             Ok(format!(
-                "{{\"command\":\"io-control\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"did\":\"0x{:04X}\",\"did_name\":{},\"action\":\"{}\",\"control\":\"0x{:02X}\",\"state\":\"{}\",\"record\":\"{}\"}}",
+                "{{\"command\":\"io-control\",\"brand\":\"{}\",\"mode\":\"{}\",\"ecu\":\"{}\",\"did\":\"0x{:04X}\",\"did_name\":{},\"action\":\"{}\",\"control\":\"0x{:02X}\",\"state\":\"{}\",\"record\":\"{}\",\"preflight\":{},\"guard\":\"IoControlGuard auto-return 0x2F 0x00\",\"vehicle_verified\":false}}",
                 esc(brand.id),
                 parsed.mode.as_str(),
                 esc(ecu.name),
@@ -10961,7 +12005,8 @@ fn run(parsed: &Parsed) -> Result<String> {
                 action_name,
                 control,
                 hex_spaced(&state),
-                hex_spaced(&record)
+                hex_spaced(&record),
+                preflight_json
             ))
         }
         "ecu-reset" => {
@@ -11340,31 +12385,87 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .get(3)
                 .ok_or_else(|| Error::Protocol(format!("missing routine action\n{USAGE}")))?;
             let rid = parse_hex_u16(args, 4, "routine_id")?;
-            let mut transport = open_transport(parsed, brand)?;
-            let mut client = make_client(&mut transport, parsed);
-            if matches!(parsed.mode, SafetyMode::Simulation | SafetyMode::RealWrite) {
-                client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
-                client.security_access_auto(ecu.request_id, 0x01)?;
-            }
-            let record = match action.as_str() {
-                "start" => client.start_routine(ecu.request_id, rid)?,
-                "stop" => client.stop_routine(ecu.request_id, rid)?,
-                "results" => client.routine_results(ecu.request_id, rid)?,
+            let normalized_action = match action.as_str() {
+                "start" => "start",
+                "stop" => "stop",
+                "results" | "status" => "results",
                 other => {
                     return Err(Error::Protocol(format!(
                         "unknown routine action '{other}' (start|stop|results)"
                     )))
                 }
             };
+            if parsed.dry_run || args.iter().any(|a| a == "--dry-run") {
+                let sub = match normalized_action {
+                    "start" => 0x01,
+                    "stop" => 0x02,
+                    _ => 0x03,
+                };
+                return Ok(json::stringify(&Json::Object(vec![
+                    ("command".into(), Json::String("routine".into())),
+                    ("brand".into(), Json::String(brand.id.into())),
+                    ("mode".into(), Json::String(parsed.mode.as_str().into())),
+                    ("ecu".into(), Json::String(ecu.name.into())),
+                    ("action".into(), Json::String(action.clone())),
+                    ("routine_id".into(), Json::String(format!("0x{rid:04X}"))),
+                    (
+                        "routine_name".into(),
+                        Json::String(routine_name(rid).unwrap_or("unknown").into()),
+                    ),
+                    ("dry_run".into(), Json::Bool(true)),
+                    ("executed".into(), Json::Bool(false)),
+                    ("sent".into(), Json::Bool(false)),
+                    (
+                        "preflight_profile".into(),
+                        Json::String(PreflightProfile::KoeoStandard.as_str().into()),
+                    ),
+                    (
+                        "planned_frames".into(),
+                        Json::Array(vec![Json::String(hex_spaced(&[
+                            0x31,
+                            sub,
+                            (rid >> 8) as u8,
+                            rid as u8,
+                        ]))]),
+                    ),
+                    ("vehicle_verified".into(), Json::Bool(false)),
+                ])));
+            }
+            functions::ensure_routine_mode_allowed(parsed.mode)?;
+            let mut transport = open_transport(parsed, brand)?;
+            let mut client = make_client(&mut transport, parsed);
+            let preflight = if parsed.mode == SafetyMode::RealWrite {
+                Some(enforce_profile_preflight(
+                    &mut client,
+                    PreflightProfile::KoeoStandard,
+                    ecu.request_id,
+                )?)
+            } else {
+                None
+            };
+            if matches!(parsed.mode, SafetyMode::Simulation | SafetyMode::RealWrite) {
+                client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
+                client.security_access_auto(ecu.request_id, 0x01)?;
+            }
+            let record = match normalized_action {
+                "start" => client.start_routine(ecu.request_id, rid)?,
+                "stop" => client.stop_routine(ecu.request_id, rid)?,
+                _ => client.routine_results(ecu.request_id, rid)?,
+            };
             let status = record.first().copied().unwrap_or(0);
+            let preflight_json = preflight
+                .as_ref()
+                .map(|p| json::stringify(&p.to_json()))
+                .unwrap_or_else(|| "null".to_string());
             Ok(format!(
-                "{{\"command\":\"routine\",\"brand\":\"{}\",\"ecu\":\"{}\",\"action\":\"{}\",\"routine_id\":\"0x{:04X}\",\"routine_name\":\"{}\",\"status\":\"0x{:02X}\"}}",
+                "{{\"command\":\"routine\",\"brand\":\"{}\",\"ecu\":\"{}\",\"action\":\"{}\",\"routine_id\":\"0x{:04X}\",\"routine_name\":\"{}\",\"status\":\"0x{:02X}\",\"preflight\":{},\"vehicle_verified\":false}}",
                 esc(brand.id),
                 esc(ecu.name),
                 esc(action),
                 rid,
                 esc(routine_name(rid).unwrap_or("unknown")),
-                status
+                status,
+                preflight_json
             ))
         }
         "read-dtc" => {
@@ -11427,15 +12528,76 @@ fn run(parsed: &Parsed) -> Result<String> {
             ))
         }
         "clear-dtc" => {
-            let brand = brand(args.get(1))?;
-            let ecu = ecu_at(brand, args)?;
+            let (positionals, group, protocol, flags_dry_run) =
+                parse_clear_dtc_tokens(args)?;
+            let head_brand = positionals.first().ok_or_else(|| {
+                Error::Protocol(format!("missing brand\n{USAGE}"))
+            })?;
+            let dry_run = parsed.dry_run || flags_dry_run;
+            if protocol == "kwp2000" {
+                if positionals.len() > 2 {
+                    return Err(Error::Protocol(format!(
+                        "unexpected extra argument '{}' for clear-dtc",
+                        positionals[2]
+                    )));
+                }
+                return kwp_clear_with_options(
+                    parsed,
+                    head_brand,
+                    group,
+                    dry_run,
+                    "clear-dtc",
+                );
+            }
+            let brand = brand(Some(head_brand))?;
+            let ecu_index = match positionals.get(1) {
+                Some(ecu_raw) => ecu_raw
+                    .parse::<usize>()
+                    .map_err(|_| Error::Protocol(format!("bad ecu_index '{ecu_raw}'")))?,
+                None => 0,
+            };
+            let ecu = brand.ecus.get(ecu_index).ok_or_else(|| {
+                Error::Protocol(format!("ecu_index {ecu_index} out of range"))
+            })?;
+            if positionals.len() > 2 {
+                return Err(Error::Protocol(format!(
+                    "unexpected extra argument '{}' for clear-dtc",
+                    positionals[2]
+                )));
+            }
+            let ecu_index_u32 = u32::try_from(ecu_index).ok();
+            let request_hex = hex_frame_string(&group.uds_request());
+            if dry_run {
+                let mut fields = vec![
+                    ("command".into(), Json::String("clear-dtc".into())),
+                    ("brand".into(), Json::String(brand.id.into())),
+                    ("ecu".into(), Json::String(ecu.name.into())),
+                    ("ecu_index".into(), Json::Number(ecu_index as f64)),
+                    ("mode".into(), Json::String(parsed.mode.as_str().into())),
+                    ("protocol".into(), Json::String("uds".into())),
+                    ("dry_run".into(), Json::Bool(true)),
+                    ("sent".into(), Json::Bool(false)),
+                    ("executed".into(), Json::Bool(false)),
+                    ("cleared".into(), Json::Bool(false)),
+                    ("allowed".into(), Json::Bool(parsed.mode.allows(0x14))),
+                    (
+                        "allow_clear_dtc_required".into(),
+                        Json::Bool(parsed.mode.is_real()),
+                    ),
+                    ("request_hex".into(), Json::String(request_hex)),
+                    ("backup".into(), Json::Null),
+                    ("dtcs_backed_up".into(), Json::Number(0.0)),
+                    ("vehicle_verified".into(), Json::Bool(false)),
+                ];
+                fields.extend(clear_group_json(group));
+                return Ok(json::stringify(&Json::Object(fields)));
+            }
             if !parsed.mode.allows(0x14) {
                 return Err(Error::Blocked(format!(
                     "clear-dtc is blocked in {} mode (real clearing requires --allow-clear-dtc or --allow-write with a pre-clear JSON backup)",
                     parsed.mode.as_str()
                 )));
             }
-            let ecu_index = args.get(2).and_then(|s| s.parse::<u32>().ok());
             let mut transport = open_transport(parsed, brand)?;
             let mut client = make_client(&mut transport, parsed);
             let mut backup_path: Option<String> = None;
@@ -11458,19 +12620,21 @@ fn run(parsed: &Parsed) -> Result<String> {
                     std::path::Path::new(&parsed.backup_dir),
                     brand.id,
                     ecu.name,
-                    ecu_index,
+                    ecu_index_u32,
                     "uds",
                     &vin,
                     entries,
                 )?;
                 backup_path = Some(path.display().to_string());
             }
-            client.clear_dtcs(ecu.request_id)?;
-            Ok(json::stringify(&Json::Object(vec![
+            client.clear_dtcs_group(ecu.request_id, group.uds)?;
+            let mut fields = vec![
                 ("command".into(), Json::String("clear-dtc".into())),
                 ("brand".into(), Json::String(brand.id.into())),
                 ("ecu".into(), Json::String(ecu.name.into())),
                 ("mode".into(), Json::String(parsed.mode.as_str().into())),
+                ("protocol".into(), Json::String("uds".into())),
+                ("dry_run".into(), Json::Bool(false)),
                 ("cleared".into(), Json::Bool(true)),
                 (
                     "backup".into(),
@@ -11480,7 +12644,11 @@ fn run(parsed: &Parsed) -> Result<String> {
                     "dtcs_backed_up".into(),
                     Json::Number(backed_up as f64),
                 ),
-            ])))
+                ("request_hex".into(), Json::String(request_hex)),
+                ("vehicle_verified".into(), Json::Bool(false)),
+            ];
+            fields.extend(clear_group_json(group));
+            Ok(json::stringify(&Json::Object(fields)))
         }
         "did-scan" => {
             let brand = brand(args.get(1))?;
@@ -12539,14 +13707,14 @@ fn run(parsed: &Parsed) -> Result<String> {
                 .collect();
             let bypasses_real_guard = match parsed.mode {
                 SafetyMode::RealWrite => {
-                    macro_sids.iter().any(|sid| matches!(sid, 0x2E | 0x14))
+                    macro_sids.iter().any(|sid| matches!(sid, 0x2E | 0x14 | 0x2F | 0x31))
                 }
                 SafetyMode::RealClearDtc => macro_sids.contains(&0x14),
                 _ => false,
             };
             if bypasses_real_guard {
                 return Err(Error::Blocked(
-                    "macro 0x2E/0x14 steps are blocked in RealWrite/RealClearDtc; use write-did/clear-dtc (backup guard mandatory)"
+                    "macro 0x2E/0x14/0x2F/0x31 steps are blocked in RealWrite/RealClearDtc; use write-did/clear-dtc/function/routines-db/actuate (guards mandatory)"
                         .into(),
                 ));
             }
@@ -15224,7 +16392,9 @@ const MCP_READ_ONLY_COMMANDS: &[&str] = &[
     "live-odx",
     "live-db",
     "actuators",
+    "actuators-db",
     "functions",
+    "routines-db",
     "signals",
     "service-catalog",
     "ddt4all-list",
@@ -16337,6 +17507,7 @@ mod tests {
             from_db: false,
             promote: false,
             overlay_db: None,
+            dry_run: false,
             args: Vec::new(),
         }
     }
@@ -22578,6 +23749,417 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
         ));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    fn opencode_db_fixture(label: &str, sql: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let dir = std::path::PathBuf::from("/tmp/opencode");
+        std::fs::create_dir_all(&dir).expect("create /tmp/opencode");
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let db_path = dir.join(format!(
+            "openlaunch_wp28_cli_{label}_{}_{}.sqlite",
+            std::process::id(),
+            id
+        ));
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../openlaunch-core/tests/fixtures/unified_mini.sqlite");
+        std::fs::copy(&fixture, &db_path).expect("copy unified_mini.sqlite fixture");
+        let status = std::process::Command::new("python3")
+            .arg("-c")
+            .arg(
+                "import sqlite3, sys; conn = sqlite3.connect(sys.argv[1]); \
+                 conn.executescript(sys.argv[2]); conn.commit(); conn.close()",
+            )
+            .arg(&db_path)
+            .arg(sql)
+            .status()
+            .expect("run python3 sqlite fixture helper");
+        assert!(status.success(), "sqlite fixture update failed");
+        (dir, db_path)
+    }
+
+    #[test]
+    fn wp28_clear_dtc_group_mapping_dry_run_and_kwp_uds_wiring() {
+        // UDS 3-byte group mapping + dry-run preview in Simulation.
+        let mut parsed =
+            parse_cli(&["clear-dtc", "renault", "0", "--group", "chassis", "--dry-run"])
+                .expect("parse clear-dtc");
+        let out = run(&parsed).expect("clear-dtc dry-run");
+        let value = json::parse(&out).expect("clear-dtc JSON");
+        assert_eq!(
+            value.get("dry_run"),
+            Some(&Json::Bool(true)),
+            "{out}"
+        );
+        assert_eq!(
+            value.get("request_hex").and_then(Json::as_str),
+            Some("14 40 00 00"),
+            "{out}"
+        );
+        assert_eq!(value.get("group_uds").and_then(Json::as_str), Some("400000"));
+        assert_eq!(value.get("cleared"), Some(&Json::Bool(false)));
+        assert_eq!(value.get("sent"), Some(&Json::Bool(false)));
+        assert_eq!(
+            value.get("vehicle_verified"),
+            Some(&Json::Bool(false))
+        );
+
+        // RealReadOnly: preview works without --allow-clear-dtc and sends
+        // nothing; actual clear is blocked before backup/transport.
+        parsed = parse_cli(&[
+            "clear-dtc",
+            "renault",
+            "0",
+            "--group",
+            "powertrain",
+            "--dry-run",
+            "--mode",
+            "real",
+        ])
+        .expect("parse real dry-run");
+        assert_eq!(parsed.mode, SafetyMode::RealReadOnly);
+        let out = run(&parsed).expect("real readonly dry-run preview");
+        let value = json::parse(&out).expect("preview JSON");
+        assert_eq!(value.get("dry_run"), Some(&Json::Bool(true)));
+        assert_eq!(
+            value.get("request_hex").and_then(Json::as_str),
+            Some("14 FF 00 00")
+        );
+        assert_eq!(value.get("allowed"), Some(&Json::Bool(false)));
+        assert_eq!(
+            value.get("allow_clear_dtc_required"),
+            Some(&Json::Bool(true))
+        );
+
+        let backup_dir = unique_tmp_dir("wp28-real-clear-blocked");
+        parsed.args = vec!["clear-dtc".into(), "renault".into(), "0".into()];
+        parsed.dry_run = false;
+        parsed.backup_dir = backup_dir.to_string_lossy().to_string();
+        let err = run(&parsed).unwrap_err();
+        assert!(matches!(err, Error::Blocked(_)), "{err:?}");
+        assert!(
+            !backup_dir.exists()
+                || std::fs::read_dir(&backup_dir)
+                    .map(|mut rd| rd.next().is_none())
+                    .unwrap_or(true),
+            "RealReadOnly dry-run/blocked clear must not create a backup"
+        );
+
+        // Simulation actual UDS send uses the mapped group bytes.
+        parsed = parse_cli(&["clear-dtc", "renault", "0", "--group", "powertrain"])
+            .expect("parse sim clear");
+        let out = run(&parsed).expect("sim clear");
+        let value = json::parse(&out).expect("sim clear JSON");
+        assert_eq!(value.get("cleared"), Some(&Json::Bool(true)), "{out}");
+        assert_eq!(
+            value.get("request_hex").and_then(Json::as_str),
+            Some("14 FF 00 00")
+        );
+        assert_eq!(
+            value.get("vehicle_verified"),
+            Some(&Json::Bool(false))
+        );
+
+        // KWP 2-byte group via kwp-clear and clear-dtc --protocol kwp.
+        parsed = parse_cli(&["kwp-clear", "renault", "--group", "chassis"])
+            .expect("parse kwp clear");
+        let out = run(&parsed).expect("kwp clear sim");
+        let value = json::parse(&out).expect("kwp clear JSON");
+        assert_eq!(value.get("cleared"), Some(&Json::Bool(true)), "{out}");
+        assert_eq!(
+            value.get("request_hex").and_then(Json::as_str),
+            Some("14 40 00"),
+            "{out}"
+        );
+        assert_eq!(
+            value.get("protocol").and_then(Json::as_str),
+            Some("kwp2000")
+        );
+
+        parsed = parse_cli(&[
+            "clear-dtc",
+            "renault",
+            "0",
+            "--protocol",
+            "kwp",
+            "--group",
+            "0xFF00",
+            "--dry-run",
+        ])
+        .expect("parse protocol kwp");
+        let out = run(&parsed).expect("protocol kwp dry run");
+        let value = json::parse(&out).expect("kwp preview JSON");
+        assert_eq!(
+            value.get("protocol").and_then(Json::as_str),
+            Some("kwp2000")
+        );
+        assert_eq!(
+            value.get("request_hex").and_then(Json::as_str),
+            Some("14 FF 00"),
+            "{out}"
+        );
+        assert_eq!(value.get("dry_run"), Some(&Json::Bool(true)));
+
+        // RealClearDtc with group creates the mandatory backup and clears
+        // with the mapped 3-byte group.
+        let backup_dir = unique_tmp_dir("wp28-clear-chassis");
+        let mut real = test_parsed(SafetyMode::RealClearDtc);
+        real.backup_dir = backup_dir.to_string_lossy().to_string();
+        real.args = vec![
+            "clear-dtc".into(),
+            "renault".into(),
+            "0".into(),
+            "--group".into(),
+            "chassis".into(),
+        ];
+        let out = run(&real).expect("real clear-dtc chassis");
+        let value = json::parse(&out).expect("real clear JSON");
+        assert_eq!(value.get("cleared"), Some(&Json::Bool(true)), "{out}");
+        assert_eq!(
+            value.get("request_hex").and_then(Json::as_str),
+            Some("14 40 00 00")
+        );
+        let backup = value
+            .get("backup")
+            .and_then(Json::as_str)
+            .expect("backup path");
+        let record =
+            openlaunch_core::clear_backup::DtcClearBackup::from_file(std::path::Path::new(backup))
+                .expect("valid backup");
+        assert_eq!(record.protocol, "uds");
+        assert!(!record.dtcs.is_empty());
+        let _ = std::fs::remove_dir_all(&backup_dir);
+    }
+
+    #[test]
+    fn wp28_routines_db_lists_filters_synthetic_inspects_and_previews() {
+        let (dir, db_path) = opencode_db_fixture(
+            "routines",
+            "INSERT INTO routines(kind, identifier, name, description, ecu, routine_id, brand, source, confidence, tier) VALUES \
+             ('psa_re_routine','4059','Forced regeneration of the particle filter','DPF forced regeneration stationary','CMM/SID208','0x4059','fiat','fixture-wp28','imported_unverified','psa_re'), \
+             ('psa_re_routine','DPF_SIM','DPF simulator routine','DPF sim start/stop','CMM/SID208','0xFF01','fiat','fixture-wp28','imported_unverified',NULL), \
+             ('psa_re_routine','7001','Oil service reset','Oil counter reset','CMM/SID208','0x7001','fiat','fixture-wp28','imported_unverified',NULL), \
+             ('actuator_test','0301','Zzquarantine throttle placeholder','synthetic erdesigns placeholder','0x12','0x0301','fiat','data/global/erdesigns-delphi-obd/catalogs/fiat.json','imported_unverified','synthetic_placeholder'); \
+             INSERT INTO dids_pids(kind, identifier, name, description, brand, ecu, source, confidence, tier) VALUES \
+             ('psa_re_ioctl','01','Coolant pump control','real actuator test','fiat','BECH/HEATER_AUX','fixture-wp28','imported_unverified','psa_re'), \
+             ('psa_re_ioctl','0F02','Zzquarantine ioctl','synthetic ioctl placeholder','fiat','BECH/HEATER_AUX','fixture-wp28','imported_unverified','synthetic_placeholder');",
+        );
+
+        // Listing works in RealReadOnly with --db/--json and filters synthetic.
+        let mut parsed = parse_cli(&[
+            "routines-db",
+            "fiat",
+            "--category",
+            "dpf",
+            "--limit",
+            "10",
+            "--db",
+            db_path.to_str().unwrap(),
+            "--json",
+            "--mode",
+            "real",
+        ])
+        .expect("parse routines-db");
+        assert_eq!(parsed.mode, SafetyMode::RealReadOnly);
+        let out = run(&parsed).expect("routines-db list");
+        let value = json::parse(&out).expect("routines-db JSON");
+        assert_eq!(
+            value.get("command").and_then(Json::as_str),
+            Some("routines-db")
+        );
+        assert_eq!(
+            value.get("catalog_source").and_then(Json::as_str),
+            Some("unified_db")
+        );
+        assert_eq!(value.get("read_only"), Some(&Json::Bool(true)));
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        let rows = value
+            .get("routines")
+            .and_then(Json::as_array)
+            .expect("routines array");
+        assert!(rows.iter().any(|r| {
+            r.get("identifier").and_then(Json::as_str) == Some("4059")
+        }), "{out}");
+        assert!(rows.iter().all(|r| {
+            r.get("identifier").and_then(Json::as_str) != Some("0301")
+                && r.get("vehicle_verified") == Some(&Json::Bool(false))
+                && r.get("vehicle_verified_badge")
+                    .and_then(Json::as_str)
+                    .is_some_and(|b| b.contains("UNVERIFIED"))
+        }));
+        let dpf = rows
+            .iter()
+            .find(|r| r.get("identifier").and_then(Json::as_str) == Some("4059"))
+            .unwrap();
+        assert_eq!(dpf.get("ecu").and_then(Json::as_str), Some("CMM/SID208"));
+        assert_eq!(
+            dpf.get("service_id").and_then(Json::as_str),
+            Some("0x31")
+        );
+        assert_eq!(
+            dpf.get("preflight_profile").and_then(Json::as_str),
+            Some("koer-stationary")
+        );
+        assert!(dpf
+            .get("preconditions")
+            .and_then(Json::as_array)
+            .is_some_and(|p| !p.is_empty()));
+
+        // Listing all routines excludes synthetic placeholder rows.
+        parsed.args = vec![
+            "routines-db".into(),
+            "fiat".into(),
+            "--db".into(),
+            db_path.to_str().unwrap().into(),
+        ];
+        let out = run(&parsed).expect("routines-db all");
+        let value = json::parse(&out).expect("all JSON");
+        let all_rows = value.get("routines").and_then(Json::as_array).unwrap();
+        assert!(all_rows.iter().any(|r| {
+            r.get("identifier").and_then(Json::as_str) == Some("7001")
+        }));
+        assert!(all_rows.iter().all(|r| {
+            r.get("identifier").and_then(Json::as_str) != Some("0301")
+        }));
+
+        // --inspect returns one routine with ECU/service/preconditions/badge.
+        parsed.args = vec![
+            "routines-db".into(),
+            "fiat".into(),
+            "--inspect".into(),
+            "4059".into(),
+            "--db".into(),
+            db_path.to_str().unwrap().into(),
+        ];
+        let out = run(&parsed).expect("inspect");
+        assert!(out.contains("\"action\":\"inspect\""), "{out}");
+        assert!(out.contains("CMM/SID208"), "{out}");
+        assert!(out.contains("vehicle_verified_badge"), "{out}");
+
+        // Execution in RealReadOnly is blocked before transport, but dry-run
+        // preview works and sends no frames.
+        parsed.args = vec![
+            "routines-db".into(),
+            "fiat".into(),
+            "--execute".into(),
+            "4059".into(),
+            "--action".into(),
+            "start".into(),
+            "--db".into(),
+            db_path.to_str().unwrap().into(),
+        ];
+        let err = run(&parsed).unwrap_err();
+        assert!(matches!(err, Error::Blocked(_)), "{err:?}");
+
+        parsed.dry_run = true;
+        let out = run(&parsed).expect("routines-db dry-run");
+        let value = json::parse(&out).expect("preview JSON");
+        assert_eq!(value.get("dry_run"), Some(&Json::Bool(true)));
+        assert_eq!(value.get("sent"), Some(&Json::Bool(false)));
+        assert_eq!(value.get("executed"), Some(&Json::Bool(false)));
+        assert_eq!(
+            value.get("vehicle_verified"),
+            Some(&Json::Bool(false))
+        );
+        let frames: Vec<&str> = value
+            .get("planned_frames")
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(Json::as_str)
+            .collect();
+        assert_eq!(frames, vec!["31 01 40 59"]);
+
+        // Simulation execution uses the DB routine id against the simulator.
+        let mut sim = test_parsed(SafetyMode::Simulation);
+        sim.args = vec![
+            "routines-db".into(),
+            "fiat".into(),
+            "--execute".into(),
+            "DPF_SIM".into(),
+            "--action".into(),
+            "start".into(),
+            "--db".into(),
+            db_path.to_str().unwrap().into(),
+        ];
+        let out = run(&sim).expect("sim db routine execution");
+        let value = json::parse(&out).expect("sim execution JSON");
+        assert_eq!(value.get("executed"), Some(&Json::Bool(true)));
+        assert_eq!(
+            value.get("vehicle_verified"),
+            Some(&Json::Bool(false))
+        );
+        assert!(out.contains("\"0xFF01\""), "{out}");
+        assert!(out.contains("\"status_name\":\"running\""), "{out}");
+
+        // actuators-db filters synthetic_placeholder and labels source.
+        let mut act = test_parsed(SafetyMode::RealReadOnly);
+        act.args = vec![
+            "actuators-db".into(),
+            "fiat".into(),
+            "--db".into(),
+            db_path.to_str().unwrap().into(),
+        ];
+        let out = run(&act).expect("actuators-db");
+        let value = json::parse(&out).expect("actuators-db JSON");
+        assert_eq!(
+            value.get("catalog_source").and_then(Json::as_str),
+            Some("unified_db")
+        );
+        let rows = value.get("actuators").and_then(Json::as_array).unwrap();
+        assert!(rows.iter().any(|r| {
+            r.get("identifier").and_then(Json::as_str) == Some("01")
+        }));
+        assert!(rows.iter().all(|r| {
+            r.get("identifier").and_then(Json::as_str) != Some("0F02")
+                && r.get("vehicle_verified") == Some(&Json::Bool(false))
+        }));
+
+        // Invalid category is rejected cleanly.
+        parsed.dry_run = false;
+        parsed.args = vec![
+            "routines-db".into(),
+            "fiat".into(),
+            "--category".into(),
+            "bogus".into(),
+            "--db".into(),
+            db_path.to_str().unwrap().into(),
+        ];
+        let err = run(&parsed).unwrap_err();
+        assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wp28_actuate_dry_run_preview_in_real_readonly_and_mcp_flags() {
+        assert!(MCP_READ_ONLY_COMMANDS.contains(&"routines-db"));
+        assert!(MCP_READ_ONLY_COMMANDS.contains(&"actuators-db"));
+        for args in [
+            vec!["actuate", "fiat", "horn", "on", "--dry-run", "--mode", "real"],
+            vec!["io-control", "fiat", "0", "F004", "adjust", "01", "--dry-run", "--mode", "real"],
+            vec!["routine", "fiat", "0", "start", "FF01", "--dry-run", "--mode", "real"],
+        ] {
+            let parsed = parse_cli(&args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+            assert_eq!(parsed.mode, SafetyMode::RealReadOnly);
+            let out = run(&parsed).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+            let value = json::parse(&out).expect("dry-run JSON");
+            assert_eq!(value.get("dry_run"), Some(&Json::Bool(true)), "{out}");
+            assert_eq!(value.get("sent"), Some(&Json::Bool(false)), "{out}");
+            assert_eq!(
+                value.get("vehicle_verified"),
+                Some(&Json::Bool(false)),
+                "{out}"
+            );
+            assert!(
+                value.get("planned_frames").and_then(Json::as_array).is_some(),
+                "{out}"
+            );
+        }
+        // Non-dry-run in RealReadOnly blocks before opening a transport.
+        let parsed = parse_cli(&["actuate", "fiat", "horn", "on", "--mode", "real"]).unwrap();
+        assert!(matches!(run(&parsed), Err(Error::Blocked(_))));
     }
 
     #[test]

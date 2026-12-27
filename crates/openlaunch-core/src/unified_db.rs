@@ -35,6 +35,7 @@
 
 use crate::json::{self, Json};
 use crate::transport::{Error, Result};
+use crate::write_preflight::PreflightProfile;
 use rusqlite::{Connection, OpenFlags, Row};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -298,6 +299,308 @@ fn push_verification_json(
             entries.push(("verified_at", jstr(&evidence.verified_at)));
             entries.push(("session_sha256", jstr(&evidence.session_sha256)));
         }
+    }
+}
+
+/// Tier value that quarantines synthetic placeholder rows (for example the
+/// `erdesigns-delphi-obd` `0x0301..0x0305` actuator entries) from every live
+/// execution and listing path.
+pub const SYNTHETIC_PLACEHOLDER_TIER: &str = "synthetic_placeholder";
+
+/// Supported workshop routine categories used by `routines-db` and the DB
+/// catalog bridge.
+pub const ROUTINE_CATEGORIES: [&str; 9] = [
+    "oil", "dpf", "epb", "injector", "bms", "sas", "tba", "bleed", "actuator",
+];
+
+/// Workshop service category used for filtering and safety preconditions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoutineCategory {
+    Oil,
+    Dpf,
+    Epb,
+    Injector,
+    Bms,
+    Sas,
+    Tba,
+    Bleed,
+    Actuator,
+}
+
+impl RoutineCategory {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+            "oil" | "oil-reset" | "service" | "service-reset" => Some(RoutineCategory::Oil),
+            "dpf" | "dpf-regen" | "particulate" | "fap" => Some(RoutineCategory::Dpf),
+            "epb" | "epb-service" | "parking-brake" => Some(RoutineCategory::Epb),
+            "injector" | "injectors" | "ima" | "c2i" => Some(RoutineCategory::Injector),
+            "bms" | "battery" | "battery-registration" => Some(RoutineCategory::Bms),
+            "sas" | "steering-angle" | "steering" => Some(RoutineCategory::Sas),
+            "tba" | "throttle" | "throttle-relearn" => Some(RoutineCategory::Tba),
+            "bleed" | "abs-bleed" | "abs-brake-bleed" | "brake-bleed" => {
+                Some(RoutineCategory::Bleed)
+            }
+            "actuator" | "actuators" | "ioctl" | "actuation" => Some(RoutineCategory::Actuator),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RoutineCategory::Oil => "oil",
+            RoutineCategory::Dpf => "dpf",
+            RoutineCategory::Epb => "epb",
+            RoutineCategory::Injector => "injector",
+            RoutineCategory::Bms => "bms",
+            RoutineCategory::Sas => "sas",
+            RoutineCategory::Tba => "tba",
+            RoutineCategory::Bleed => "bleed",
+            RoutineCategory::Actuator => "actuator",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            RoutineCategory::Oil => "Oil / service interval reset",
+            RoutineCategory::Dpf => "DPF regeneration / reset",
+            RoutineCategory::Epb => "EPB service mode / calibration",
+            RoutineCategory::Injector => "Injector coding / test",
+            RoutineCategory::Bms => "Battery registration / BMS",
+            RoutineCategory::Sas => "Steering angle sensor calibration",
+            RoutineCategory::Tba => "Throttle / accelerator adaptation",
+            RoutineCategory::Bleed => "ABS / brake hydraulic bleed",
+            RoutineCategory::Actuator => "Actuator / bidirectional test",
+        }
+    }
+
+    pub fn keywords(self) -> &'static [&'static str] {
+        match self {
+            RoutineCategory::Oil => &[
+                "oil",
+                "huile",
+                "vidange",
+                "service interval",
+                "service_interval",
+                "service reset",
+                "service-reset",
+            ],
+            RoutineCategory::Dpf => &[
+                "dpf",
+                "particle filter",
+                "particulate filter",
+                "fap",
+                "regen",
+            ],
+            RoutineCategory::Epb => &[
+                "epb",
+                "parking brake",
+                "parking_brake",
+                "caliper",
+                "handbrake",
+                "frein de stationnement",
+            ],
+            RoutineCategory::Injector => &[
+                "injector",
+                "injecteur",
+                "injector coding",
+                "c2i",
+                "ima ",
+            ],
+            RoutineCategory::Bms => &[
+                "battery",
+                "batterie",
+                "bms",
+                "batterieregistrierung",
+            ],
+            RoutineCategory::Sas => &[
+                "steering angle",
+                "steering_angle",
+                "steering wheel angle",
+                "lenkwinkel",
+                "angle sensor",
+                " sas",
+            ],
+            RoutineCategory::Tba => &[
+                "throttle",
+                "accelerator",
+                "pedal",
+                "papillon",
+                "drossel",
+                "tba",
+            ],
+            RoutineCategory::Bleed => &[
+                "bleed",
+                "bleeding",
+                "purge",
+                "entlueft",
+                "entlüft",
+                "luft in",
+            ],
+            RoutineCategory::Actuator => &[
+                "actuator",
+                "actuation",
+                "ioctl",
+                "output control",
+                "output_control",
+                "actuator_test",
+                "gds4all_actuationtest",
+            ],
+        }
+    }
+
+    pub fn matches_text(self, text: &str) -> bool {
+        let lower = text.to_ascii_lowercase();
+        self.keywords().iter().any(|kw| lower.contains(kw))
+    }
+
+    pub fn preflight_profile(self) -> PreflightProfile {
+        match self {
+            RoutineCategory::Dpf => PreflightProfile::KoerStationary,
+            RoutineCategory::Epb | RoutineCategory::Bleed => PreflightProfile::KoeoHighVoltage,
+            _ => PreflightProfile::KoeoStandard,
+        }
+    }
+
+    pub fn preconditions(self) -> &'static [&'static str] {
+        match self {
+            RoutineCategory::Oil => &[
+                "Ignition on, engine off (KOEO), vehicle stationary",
+                "Battery voltage >= 11.8 V (KoeoStandard profile)",
+                "Perform after the oil and filter change is complete",
+                "Catalog entry is unverified (vehicle_verified:false); confirm ECU/RID on vehicle",
+            ],
+            RoutineCategory::Dpf => &[
+                "Engine running at operating temperature (RPM > 400), coolant >= 70 C",
+                "Vehicle stationary (0 km/h), park outdoors on level ground",
+                "Handbrake on, transmission in P/N, exhaust area clear (exhaust > 600 C risk)",
+                "Keep TesterPresent active and poll RoutineControl 0x31 0x03 status",
+                "Catalog entry is unverified (vehicle_verified:false); confirm ECU/RID on vehicle",
+            ],
+            RoutineCategory::Epb => &[
+                "Ignition on, engine off (KOEO) with external battery charger/support",
+                "Battery voltage >= 12.5 V (KoeoHighVoltage profile)",
+                "Vehicle level, transmission in P/N, wheels chocked; EPB released before retract",
+                "Never close/calibrate calipers while pads/calipers are removed",
+                "Catalog entry is unverified (vehicle_verified:false); confirm ECU/RID on vehicle",
+            ],
+            RoutineCategory::Injector => &[
+                "Ignition on, engine off (KOEO) unless OEM test requires running engine",
+                "Battery voltage >= 11.8 V (KoeoStandard profile)",
+                "Record injector IMA/C2I/trim codes before writing; read back and verify after write",
+                "Catalog entry is unverified (vehicle_verified:false); confirm ECU/RID on vehicle",
+            ],
+            RoutineCategory::Bms => &[
+                "Ignition on, engine off (KOEO), battery voltage >= 11.8 V",
+                "Replacement battery capacity/type/serial known before registering",
+                "Catalog entry is unverified (vehicle_verified:false); confirm ECU/RID on vehicle",
+            ],
+            RoutineCategory::Sas => &[
+                "Vehicle on level ground, wheels straight ahead",
+                "Ignition on, engine off (KOEO), battery voltage >= 11.8 V",
+                "Do not turn the steering wheel during calibration",
+                "Catalog entry is unverified (vehicle_verified:false); confirm ECU/RID on vehicle",
+            ],
+            RoutineCategory::Tba => &[
+                "Ignition on, engine off (KOEO), all consumers off",
+                "Do not touch the accelerator pedal during relearn",
+                "Battery voltage >= 11.8 V (KoeoStandard profile)",
+                "Catalog entry is unverified (vehicle_verified:false); confirm ECU/RID on vehicle",
+            ],
+            RoutineCategory::Bleed => &[
+                "Ignition on, engine off (KOEO) with battery charger/support",
+                "Battery voltage >= 12.5 V (KoeoHighVoltage profile)",
+                "Keep brake fluid reservoir topped up; bleed at calipers as instructed",
+                "Catalog entry is unverified (vehicle_verified:false); confirm ECU/RID on vehicle",
+            ],
+            RoutineCategory::Actuator => &[
+                "Ignition on, engine off (KOEO) unless OEM test requires engine running",
+                "Battery voltage >= 11.8 V; keep hands/tools clear of moving parts",
+                "Use IoControlGuard so 0x2F 0x00 ReturnControlToECU is sent on exit/error",
+                "Catalog entry is unverified (vehicle_verified:false); confirm DID/service on vehicle",
+            ],
+        }
+    }
+
+    /// SQLite `LIKE` patterns (already wrapped in `%...%`) for this category.
+    pub fn sql_patterns(self) -> Vec<String> {
+        self.keywords()
+            .iter()
+            .map(|kw| format!("%{}%", kw.to_ascii_lowercase()))
+            .collect()
+    }
+}
+
+/// Classify one routine/actuator row from its text fields. Returns the first
+/// matching category in deterministic order (specific service categories
+/// before the generic actuator bucket).
+pub fn classify_routine_category(
+    kind: &str,
+    identifier: &str,
+    name: &str,
+    description: &str,
+    options: &str,
+    procedure: &str,
+    extra: &str,
+) -> Option<RoutineCategory> {
+    let haystack = format!(
+        "{kind} {identifier} {name} {description} {options} {procedure} {extra}"
+    )
+    .to_ascii_lowercase();
+    [
+        RoutineCategory::Oil,
+        RoutineCategory::Dpf,
+        RoutineCategory::Epb,
+        RoutineCategory::Injector,
+        RoutineCategory::Bms,
+        RoutineCategory::Sas,
+        RoutineCategory::Tba,
+        RoutineCategory::Bleed,
+        RoutineCategory::Actuator,
+    ]
+    .into_iter()
+    .find(|category| category.matches_text(&haystack))
+}
+
+/// One actuator / IO-control candidate aggregated from `routines`,
+/// `dids_pids` or `proxi_coding` (0x2F/0x30-like rows). Always keeps
+/// `vehicle_verified: false`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActuationRow {
+    /// Source table: `routines`, `dids_pids` or `proxi_coding`.
+    pub source_table: String,
+    pub kind: String,
+    pub identifier: String,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub brand: String,
+    pub ecu: Option<String>,
+    pub routine_id: Option<String>,
+    pub options: Option<String>,
+    pub procedure: Option<String>,
+    pub extra: String,
+    pub source: String,
+    pub confidence: String,
+    pub vehicle_verified: bool,
+}
+
+impl ActuationRow {
+    pub fn to_json(&self) -> Json {
+        jobj(vec![
+            ("source_table", jstr(&self.source_table)),
+            ("kind", jstr(&self.kind)),
+            ("identifier", jstr(&self.identifier)),
+            ("name", jopt(&self.name)),
+            ("description", jopt(&self.description)),
+            ("brand", jstr(&self.brand)),
+            ("ecu", jopt(&self.ecu)),
+            ("routine_id", jopt(&self.routine_id)),
+            ("options", jopt(&self.options)),
+            ("procedure", jopt(&self.procedure)),
+            ("extra", jstr(&self.extra)),
+            ("source", jstr(&self.source)),
+            ("confidence", jstr(&self.confidence)),
+            ("vehicle_verified", Json::Bool(false)),
+        ])
     }
 }
 
@@ -1008,6 +1311,40 @@ impl UnifiedDb {
             let _ = db.attach_verified_overlay(&overlay_path);
         }
         Ok(db)
+    }
+
+    /// Whether an optional column exists (schema evolution tolerance; e.g.
+    /// `tier` is absent in older fixtures). Table/column names are internal
+    /// constants, never user input.
+    fn table_has_column(&self, table: &str, column: &str) -> Result<bool> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2")?;
+        let count: i64 = stmt.query_row(rusqlite::params![table, column], |row| row.get(0))?;
+        Ok(count > 0)
+    }
+
+    /// SQL predicate excluding `tier = 'synthetic_placeholder'` rows when the
+    /// table has a `tier` column; `None` when the column is absent so older
+    /// fixtures keep working.
+    fn synthetic_filter_sql(&self, table: &str, alias: &str) -> Result<Option<String>> {
+        if !self.table_has_column(table, "tier")? {
+            return Ok(None);
+        }
+        let mut clause = format!(
+            "LOWER(TRIM(COALESCE({alias}.tier, ''))) <> '{SYNTHETIC_PLACEHOLDER_TIER}'"
+        );
+        if table == "routines" {
+            // Defensive legacy quarantine before/without the tier mark: the
+            // erdesigns-delphi-obd 0x0301..0x0305 actuator placeholders are
+            // never real OEM routine ids.
+            clause.push_str(
+                " AND NOT (LOWER(COALESCE(source, '')) LIKE '%erdesigns-delphi-obd%' \
+                  AND LOWER(COALESCE(kind, '')) = 'actuator_test' \
+                  AND UPPER(COALESCE(identifier, '')) IN ('0301','0302','0303','0304','0305'))",
+            );
+        }
+        Ok(Some(clause))
     }
 
     /// Row counts per base table, total rows, confidence distribution and a
@@ -1864,7 +2201,22 @@ impl UnifiedDb {
         } else {
             i64::try_from(limit).unwrap_or(i64::MAX)
         };
-        let mut stmt = self.conn.prepare_cached(SEARCH_FTS_SQL)?;
+        let mut sql = SEARCH_FTS_SQL.to_string();
+        if self.table_has_column("dids_pids", "tier")? {
+            sql = sql.replace(
+                "JOIN dids_pids d ON d.id = r.rid",
+                "JOIN dids_pids d ON d.id = r.rid AND \
+                 LOWER(TRIM(COALESCE(d.tier, ''))) <> 'synthetic_placeholder'",
+            );
+        }
+        if self.table_has_column("proxi_coding", "tier")? {
+            sql = sql.replace(
+                "JOIN proxi_coding d ON d.id = r.rid",
+                "JOIN proxi_coding d ON d.id = r.rid AND \
+                 LOWER(TRIM(COALESCE(d.tier, ''))) <> 'synthetic_placeholder'",
+            );
+        }
+        let mut stmt = self.conn.prepare_cached(&sql)?;
         let mut rows = stmt.query(rusqlite::params![parsed.match_expr, candidates_per_table])?;
         let mut scored: Vec<(i64, SearchHit)> = Vec::new();
         while let Some(row) = rows.next()? {
@@ -1969,6 +2321,9 @@ impl UnifiedDb {
             clauses.push(brand_in_clause(filter));
             params.extend(brand_params(filter));
         }
+        if let Some(synth) = self.synthetic_filter_sql("proxi_coding", "proxi_coding")? {
+            clauses.push(synth);
+        }
         let where_sql = if clauses.is_empty() {
             String::new()
         } else {
@@ -1992,33 +2347,80 @@ impl UnifiedDb {
 
     /// Routines for one brand (aliases/groups expanded like
     /// [`UnifiedDb::search_unified`]), or every routine when `brand` is
-    /// `None`. A present blank brand still returns no rows.
+    /// `None`. A present blank brand still returns no rows. Synthetic
+    /// placeholder rows (`tier='synthetic_placeholder'`) are excluded when
+    /// the optional `tier` column exists.
     pub fn routines_for(&self, brand: Option<&str>) -> Result<Vec<RoutineRow>> {
+        self.routines_by_category(brand, None)
+    }
+
+    /// Routines filtered by brand (alias/group aware) and optional workshop
+    /// category (`oil|dpf|epb|injector|bms|sas|tba|bleed|actuator`, with
+    /// common aliases). Always excludes `tier='synthetic_placeholder'` rows
+    /// when the `tier` column is present.
+    pub fn routines_by_category(
+        &self,
+        brand: Option<&str>,
+        category: Option<&str>,
+    ) -> Result<Vec<RoutineRow>> {
+        let parsed_category = match category {
+            Some(raw) if !raw.trim().is_empty() => {
+                Some(RoutineCategory::parse(raw).ok_or_else(|| {
+                    Error::Protocol(format!(
+                        "unknown routine category '{raw}' (try: {})",
+                        ROUTINE_CATEGORIES.join("|")
+                    ))
+                })?)
+            }
+            _ => None,
+        };
         let filter = brand.and_then(brand_filter_from);
         if brand.is_some() && filter.is_none() {
             return Ok(Vec::new());
         }
-        let (sql, params) = match &filter {
-            Some(filter) => (
-                format!(
-                    "SELECT {ROUTINE_COLUMNS} FROM routines WHERE {} \
-                     ORDER BY CASE WHEN brand = ? THEN 0 ELSE 1 END, brand, \
-                              kind, identifier, id",
-                    brand_in_clause(filter)
-                ),
-                {
-                    let mut params = brand_params(filter);
-                    params.push(rusqlite::types::Value::Text(filter.primary.clone()));
-                    params
-                },
-            ),
-            None => (
-                format!(
-                    "SELECT {ROUTINE_COLUMNS} FROM routines ORDER BY brand, kind, identifier, id"
-                ),
-                Vec::new(),
-            ),
+        let mut clauses: Vec<String> = Vec::new();
+        let mut params: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(filter) = &filter {
+            clauses.push(brand_in_clause(filter));
+            params.extend(brand_params(filter));
+        }
+        if let Some(cat) = parsed_category {
+            let has_extra = self.table_has_column("routines", "extra")?;
+            let text_expr = if has_extra {
+                "LOWER(COALESCE(kind,'') || ' ' || COALESCE(identifier,'') || ' ' || \
+                 COALESCE(name,'') || ' ' || COALESCE(description,'') || ' ' || \
+                 COALESCE(options,'') || ' ' || COALESCE(procedure,'') || ' ' || \
+                 COALESCE(extra,''))"
+            } else {
+                "LOWER(COALESCE(kind,'') || ' ' || COALESCE(identifier,'') || ' ' || \
+                 COALESCE(name,'') || ' ' || COALESCE(description,'') || ' ' || \
+                 COALESCE(options,'') || ' ' || COALESCE(procedure,''))"
+            };
+            let mut ors = Vec::new();
+            for pattern in cat.sql_patterns() {
+                ors.push(format!("{text_expr} LIKE ?"));
+                params.push(rusqlite::types::Value::Text(pattern));
+            }
+            if !ors.is_empty() {
+                clauses.push(format!("({})", ors.join(" OR ")));
+            }
+        }
+        if let Some(synth) = self.synthetic_filter_sql("routines", "routines")? {
+            clauses.push(synth);
+        }
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", clauses.join(" AND "))
         };
+        let order_sql = match &filter {
+            Some(filter) => {
+                params.push(rusqlite::types::Value::Text(filter.primary.clone()));
+                " ORDER BY CASE WHEN brand = ? THEN 0 ELSE 1 END, brand, kind, identifier, id"
+            }
+            None => " ORDER BY brand, kind, identifier, id",
+        };
+        let sql = format!("SELECT {ROUTINE_COLUMNS} FROM routines{where_sql}{order_sql}");
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
         let mut out = Vec::new();
@@ -2026,6 +2428,283 @@ impl UnifiedDb {
             out.push(map_routine_row(row)?);
         }
         Ok(out)
+    }
+
+    /// Actuator / IO-control candidates aggregated from `routines`
+    /// (`actuator_test`, `gds4all_actuationtest`, ...), `dids_pids`
+    /// (`psa_re_ioctl`, ioctl/actuator kinds) and `proxi_coding` rows that
+    /// explicitly carry ioctl/actuator kinds. `tier='synthetic_placeholder'`
+    /// rows are excluded from every source table when the `tier` column
+    /// exists. All rows keep `vehicle_verified: false`.
+    pub fn actuation_rows_for(
+        &self,
+        brand: Option<&str>,
+        category: Option<&str>,
+    ) -> Result<Vec<ActuationRow>> {
+        let parsed_category = match category {
+            Some(raw) if !raw.trim().is_empty() => {
+                Some(RoutineCategory::parse(raw).ok_or_else(|| {
+                    Error::Protocol(format!(
+                        "unknown routine category '{raw}' (try: {})",
+                        ROUTINE_CATEGORIES.join("|")
+                    ))
+                })?)
+            }
+            _ => None,
+        };
+        let filter = brand.and_then(brand_filter_from);
+        if brand.is_some() && filter.is_none() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        self.collect_actuation_routines(filter.as_ref(), parsed_category, &mut out)?;
+        self.collect_actuation_dids(filter.as_ref(), parsed_category, &mut out)?;
+        self.collect_actuation_proxi(filter.as_ref(), parsed_category, &mut out)?;
+        out.sort_by(|a, b| {
+            (
+                &a.source_table,
+                &a.brand,
+                &a.kind,
+                &a.identifier,
+                &a.name,
+                &a.routine_id,
+            )
+                .cmp(&(
+                    &b.source_table,
+                    &b.brand,
+                    &b.kind,
+                    &b.identifier,
+                    &b.name,
+                    &b.routine_id,
+                ))
+        });
+        Ok(out)
+    }
+
+    fn collect_actuation_routines(
+        &self,
+        filter: Option<&BrandFilter>,
+        category: Option<RoutineCategory>,
+        out: &mut Vec<ActuationRow>,
+    ) -> Result<()> {
+        let has_extra = self.table_has_column("routines", "extra")?;
+        let extra_expr = if has_extra { "COALESCE(extra,'{}')" } else { "'{}'" };
+        let text_expr = if has_extra {
+            "LOWER(COALESCE(kind,'') || ' ' || COALESCE(identifier,'') || ' ' || \
+             COALESCE(name,'') || ' ' || COALESCE(description,'') || ' ' || \
+             COALESCE(options,'') || ' ' || COALESCE(procedure,'') || ' ' || COALESCE(extra,''))"
+        } else {
+            "LOWER(COALESCE(kind,'') || ' ' || COALESCE(identifier,'') || ' ' || \
+             COALESCE(name,'') || ' ' || COALESCE(description,'') || ' ' || \
+             COALESCE(options,'') || ' ' || COALESCE(procedure,''))"
+        };
+        let mut clauses = vec!["(LOWER(COALESCE(kind,'')) LIKE '%actuator%' \
+              OR LOWER(COALESCE(kind,'')) LIKE '%actuation%' \
+              OR LOWER(COALESCE(kind,'')) LIKE '%ioctl%' \
+              OR LOWER(COALESCE(name,'')) LIKE '%actuator%' \
+              OR LOWER(COALESCE(name,'')) LIKE '%actuation%')"
+            .to_string()];
+        let mut params: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(filter) = filter {
+            clauses.push(brand_in_clause(filter));
+            params.extend(brand_params(filter));
+        }
+        if let Some(cat) = category {
+            let patterns = cat.sql_patterns();
+            if !patterns.is_empty() {
+                let mut ors = Vec::new();
+                for pattern in patterns {
+                    ors.push(format!("{text_expr} LIKE ?"));
+                    params.push(rusqlite::types::Value::Text(pattern));
+                }
+                clauses.push(format!("({})", ors.join(" OR ")));
+            }
+        }
+        if let Some(synth) = self.synthetic_filter_sql("routines", "routines")? {
+            clauses.push(synth);
+        }
+        let order_sql = match filter {
+            Some(filter) => {
+                params.push(rusqlite::types::Value::Text(filter.primary.clone()));
+                " ORDER BY CASE WHEN brand = ? THEN 0 ELSE 1 END, brand, kind, identifier, id"
+            }
+            None => " ORDER BY brand, kind, identifier, id",
+        };
+        let sql = format!(
+            "SELECT kind, identifier, name, description, ecu, routine_id, options, \
+                    procedure, {extra_expr}, brand, source, confidence, vehicle_verified \
+             FROM routines WHERE {}{order_sql}",
+            clauses.join(" AND ")
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+        while let Some(row) = rows.next()? {
+            out.push(ActuationRow {
+                source_table: "routines".to_string(),
+                kind: row.get(0)?,
+                identifier: row.get(1)?,
+                name: row.get::<_, Option<String>>(2)?,
+                description: row.get::<_, Option<String>>(3)?,
+                brand: row.get::<_, Option<String>>(9)?.unwrap_or_default(),
+                ecu: row.get::<_, Option<String>>(4)?,
+                routine_id: row.get::<_, Option<String>>(5)?,
+                options: row.get::<_, Option<String>>(6)?,
+                procedure: row.get::<_, Option<String>>(7)?,
+                extra: row.get::<_, Option<String>>(8)?.unwrap_or_else(|| "{}".into()),
+                source: row.get::<_, Option<String>>(10)?.unwrap_or_default(),
+                confidence: row.get::<_, Option<String>>(11)?.unwrap_or_default(),
+                vehicle_verified: read_vehicle_verified(row, 12)?,
+            });
+        }
+        Ok(())
+    }
+
+    fn collect_actuation_dids(
+        &self,
+        filter: Option<&BrandFilter>,
+        category: Option<RoutineCategory>,
+        out: &mut Vec<ActuationRow>,
+    ) -> Result<()> {
+        let has_extra = self.table_has_column("dids_pids", "extra")?;
+        let extra_expr = if has_extra { "COALESCE(extra,'{}')" } else { "'{}'" };
+        let text_expr = if has_extra {
+            "LOWER(COALESCE(kind,'') || ' ' || COALESCE(identifier,'') || ' ' || \
+             COALESCE(name,'') || ' ' || COALESCE(description,'') || ' ' || COALESCE(extra,''))"
+        } else {
+            "LOWER(COALESCE(kind,'') || ' ' || COALESCE(identifier,'') || ' ' || \
+             COALESCE(name,'') || ' ' || COALESCE(description,''))"
+        };
+        let mut clauses = vec!["(LOWER(COALESCE(kind,'')) LIKE '%ioctl%' \
+              OR LOWER(COALESCE(kind,'')) LIKE '%actuator%' \
+              OR LOWER(COALESCE(kind,'')) LIKE '%actuation%')"
+            .to_string()];
+        let mut params: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(filter) = filter {
+            clauses.push(brand_in_clause(filter));
+            params.extend(brand_params(filter));
+        }
+        if let Some(cat) = category {
+            let patterns = cat.sql_patterns();
+            if !patterns.is_empty() {
+                let mut ors = Vec::new();
+                for pattern in patterns {
+                    ors.push(format!("{text_expr} LIKE ?"));
+                    params.push(rusqlite::types::Value::Text(pattern));
+                }
+                clauses.push(format!("({})", ors.join(" OR ")));
+            }
+        }
+        if let Some(synth) = self.synthetic_filter_sql("dids_pids", "dids_pids")? {
+            clauses.push(synth);
+        }
+        let order_sql = match filter {
+            Some(filter) => {
+                params.push(rusqlite::types::Value::Text(filter.primary.clone()));
+                " ORDER BY CASE WHEN brand = ? THEN 0 ELSE 1 END, brand, kind, identifier, id"
+            }
+            None => " ORDER BY brand, kind, identifier, id",
+        };
+        let sql = format!(
+            "SELECT kind, identifier, name, description, brand, ecu, {extra_expr}, \
+                    source, confidence, vehicle_verified \
+             FROM dids_pids WHERE {}{order_sql}",
+            clauses.join(" AND ")
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+        while let Some(row) = rows.next()? {
+            out.push(ActuationRow {
+                source_table: "dids_pids".to_string(),
+                kind: row.get(0)?,
+                identifier: row.get(1)?,
+                name: row.get::<_, Option<String>>(2)?,
+                description: row.get::<_, Option<String>>(3)?,
+                brand: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                ecu: row.get::<_, Option<String>>(5)?,
+                routine_id: None,
+                options: None,
+                procedure: None,
+                extra: row.get::<_, Option<String>>(6)?.unwrap_or_else(|| "{}".into()),
+                source: row.get::<_, Option<String>>(7)?.unwrap_or_default(),
+                confidence: row.get::<_, Option<String>>(8)?.unwrap_or_default(),
+                vehicle_verified: read_vehicle_verified(row, 9)?,
+            });
+        }
+        Ok(())
+    }
+
+    fn collect_actuation_proxi(
+        &self,
+        filter: Option<&BrandFilter>,
+        category: Option<RoutineCategory>,
+        out: &mut Vec<ActuationRow>,
+    ) -> Result<()> {
+        let has_extra = self.table_has_column("proxi_coding", "extra")?;
+        let extra_expr = if has_extra { "COALESCE(extra,'{}')" } else { "'{}'" };
+        let text_expr = if has_extra {
+            "LOWER(COALESCE(kind,'') || ' ' || COALESCE(identifier,'') || ' ' || \
+             COALESCE(feature,'') || ' ' || COALESCE(notes,'') || ' ' || COALESCE(extra,''))"
+        } else {
+            "LOWER(COALESCE(kind,'') || ' ' || COALESCE(identifier,'') || ' ' || \
+             COALESCE(feature,'') || ' ' || COALESCE(notes,''))"
+        };
+        let mut clauses = vec!["(LOWER(COALESCE(kind,'')) LIKE '%ioctl%' \
+              OR LOWER(COALESCE(kind,'')) LIKE '%actuator%' \
+              OR LOWER(COALESCE(kind,'')) LIKE '%actuation%')"
+            .to_string()];
+        let mut params: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(filter) = filter {
+            clauses.push(brand_in_clause(filter));
+            params.extend(brand_params(filter));
+        }
+        if let Some(cat) = category {
+            let patterns = cat.sql_patterns();
+            if !patterns.is_empty() {
+                let mut ors = Vec::new();
+                for pattern in patterns {
+                    ors.push(format!("{text_expr} LIKE ?"));
+                    params.push(rusqlite::types::Value::Text(pattern));
+                }
+                clauses.push(format!("({})", ors.join(" OR ")));
+            }
+        }
+        if let Some(synth) = self.synthetic_filter_sql("proxi_coding", "proxi_coding")? {
+            clauses.push(synth);
+        }
+        let order_sql = match filter {
+            Some(filter) => {
+                params.push(rusqlite::types::Value::Text(filter.primary.clone()));
+                " ORDER BY CASE WHEN brand = ? THEN 0 ELSE 1 END, brand, kind, identifier, id"
+            }
+            None => " ORDER BY brand, kind, identifier, id",
+        };
+        let sql = format!(
+            "SELECT kind, identifier, feature, notes, values_json, {extra_expr}, brand, \
+                    source, confidence, vehicle_verified \
+             FROM proxi_coding WHERE {}{order_sql}",
+            clauses.join(" AND ")
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+        while let Some(row) = rows.next()? {
+            out.push(ActuationRow {
+                source_table: "proxi_coding".to_string(),
+                kind: row.get(0)?,
+                identifier: row.get(1)?,
+                name: row.get::<_, Option<String>>(2)?,
+                description: row.get::<_, Option<String>>(3)?,
+                brand: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                ecu: None,
+                routine_id: None,
+                options: row.get::<_, Option<String>>(4)?,
+                procedure: None,
+                extra: row.get::<_, Option<String>>(5)?.unwrap_or_else(|| "{}".into()),
+                source: row.get::<_, Option<String>>(7)?.unwrap_or_default(),
+                confidence: row.get::<_, Option<String>>(8)?.unwrap_or_default(),
+                vehicle_verified: read_vehicle_verified(row, 9)?,
+            });
+        }
+        Ok(())
     }
 
     /// Real ECU TX/RX topology for a brand (alias/group aware).
@@ -2156,6 +2835,11 @@ impl UnifiedDb {
             _ => String::new(),
         };
         let limit = limit.clamp(1, 200);
+        let mut brand_clause = brand_in_clause(&filter);
+        if let Some(synth) = self.synthetic_filter_sql("dids_pids", "dids_pids")? {
+            brand_clause.push_str(" AND ");
+            brand_clause.push_str(&synth);
+        }
         let sql = format!(
             "SELECT kind, identifier, name, description, brand, header, ecu, unit, \
                     formula, min_value, max_value, COALESCE(extra, '{{}}'), source, \
@@ -2177,7 +2861,7 @@ impl UnifiedDb {
                            THEN 0 ELSE 1 END, \
                       LENGTH(identifier) ASC, id ASC \
              LIMIT ?",
-            brand_in_clause(&filter)
+            brand_clause
         );
         let mut params = brand_params(&filter);
         let mut push_text = |value: &str| {
@@ -2285,22 +2969,33 @@ impl UnifiedDb {
                       formula, min_value, max_value, COALESCE(extra, '{}'), source, \
                       COALESCE(license, 'unspecified'), confidence, vehicle_verified \
                       FROM dids_pids";
+        let synth_clause = self.synthetic_filter_sql("dids_pids", "dids_pids")?;
         let sql = match filter {
-            Some(filter) => format!(
-                "{select} WHERE {} AND {match_clause} {order_rank}",
-                brand_in_clause(filter)
-            ),
-            None => format!(
-                "{select} WHERE {match_clause} ORDER BY \
-                 CASE WHEN UPPER(REPLACE(TRIM(CAST(identifier AS TEXT)), ' ', '')) = ? THEN 0 \
-                      WHEN UPPER(REPLACE(TRIM(CAST(identifier AS TEXT)), ' ', '')) = ? THEN 1 \
-                      ELSE 2 END, \
-                 CASE WHEN formula IS NOT NULL AND TRIM(formula) <> '' THEN 0 ELSE 1 END, \
-                 CASE WHEN unit IS NOT NULL AND TRIM(unit) <> '' THEN 0 ELSE 1 END, \
-                 CASE WHEN name IS NOT NULL AND TRIM(name) <> '' THEN 0 ELSE 1 END, \
-                 CASE WHEN description IS NOT NULL AND TRIM(description) <> '' THEN 0 ELSE 1 END, \
-                 id ASC LIMIT 1"
-            ),
+            Some(filter) => {
+                let mut where_clause = brand_in_clause(filter);
+                if let Some(synth) = &synth_clause {
+                    where_clause.push_str(" AND ");
+                    where_clause.push_str(synth);
+                }
+                format!("{select} WHERE {where_clause} AND {match_clause} {order_rank}")
+            }
+            None => {
+                let extra = synth_clause
+                    .as_ref()
+                    .map(|synth| format!(" AND {synth}"))
+                    .unwrap_or_default();
+                format!(
+                    "{select} WHERE {match_clause}{extra} ORDER BY \
+                     CASE WHEN UPPER(REPLACE(TRIM(CAST(identifier AS TEXT)), ' ', '')) = ? THEN 0 \
+                          WHEN UPPER(REPLACE(TRIM(CAST(identifier AS TEXT)), ' ', '')) = ? THEN 1 \
+                          ELSE 2 END, \
+                     CASE WHEN formula IS NOT NULL AND TRIM(formula) <> '' THEN 0 ELSE 1 END, \
+                     CASE WHEN unit IS NOT NULL AND TRIM(unit) <> '' THEN 0 ELSE 1 END, \
+                     CASE WHEN name IS NOT NULL AND TRIM(name) <> '' THEN 0 ELSE 1 END, \
+                     CASE WHEN description IS NOT NULL AND TRIM(description) <> '' THEN 0 ELSE 1 END, \
+                     id ASC LIMIT 1"
+                )
+            }
         };
         let mut params: Vec<rusqlite::types::Value> = Vec::new();
         if let Some(filter) = filter {
@@ -2449,6 +3144,14 @@ impl UnifiedDb {
         }
 
         let brand_clause = brand_in_clause(&filter);
+        let did_synth = self
+            .synthetic_filter_sql("dids_pids", "dids_pids")?
+            .map(|s| format!(" AND {s}"))
+            .unwrap_or_default();
+        let proxi_synth = self
+            .synthetic_filter_sql("proxi_coding", "proxi_coding")?
+            .map(|s| format!(" AND {s}"))
+            .unwrap_or_default();
         summary.sample_ecus = self.summary_hits(
             "ecus",
             &format!(
@@ -2477,7 +3180,7 @@ impl UnifiedDb {
             &format!(
                 "SELECT identifier, COALESCE(NULLIF(name, ''), NULLIF(description, ''), ''), \
                         COALESCE(description, ''), brand, source, confidence, vehicle_verified \
-                 FROM dids_pids WHERE {brand_clause} \
+                 FROM dids_pids WHERE {brand_clause}{did_synth} \
                  ORDER BY CASE WHEN brand = ? THEN 0 ELSE 1 END, brand ASC, id ASC LIMIT 5"
             ),
             &filter,
@@ -2488,7 +3191,7 @@ impl UnifiedDb {
                 "SELECT identifier, COALESCE(NULLIF(feature, ''), identifier), \
                         COALESCE(NULLIF(notes, ''), values_json, ''), \
                         brand, source, confidence, vehicle_verified \
-                 FROM proxi_coding WHERE {brand_clause} \
+                 FROM proxi_coding WHERE {brand_clause}{proxi_synth} \
                  ORDER BY CASE WHEN brand = ? THEN 0 ELSE 1 END, \
                           CASE WHEN byte_index IS NULL THEN 1 ELSE 0 END, \
                           byte_index, brand ASC, id ASC LIMIT 5"
@@ -2507,10 +3210,12 @@ impl UnifiedDb {
     }
 
     fn brand_count(&self, table: &str, filter: &BrandFilter) -> Result<u64> {
-        let sql = format!(
-            "SELECT COUNT(*) FROM {table} WHERE {}",
-            brand_in_clause(filter)
-        );
+        let mut where_clause = brand_in_clause(filter);
+        if let Some(synth) = self.synthetic_filter_sql(table, table)? {
+            where_clause.push_str(" AND ");
+            where_clause.push_str(&synth);
+        }
+        let sql = format!("SELECT COUNT(*) FROM {table} WHERE {where_clause}");
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let count: i64 = stmt.query_row(
             rusqlite::params_from_iter(brand_params(filter)),
@@ -4939,6 +5644,137 @@ mod tests {
         let dir_err = UnifiedDb::open_read_only(&std::env::temp_dir())
             .expect_err("directory path must fail");
         assert!(matches!(dir_err, Error::Io(_) | Error::Protocol(_)));
+    }
+
+    fn opencode_temp_path(tag: &str) -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = PathBuf::from("/tmp/opencode");
+        fs::create_dir_all(&dir).expect("create /tmp/opencode");
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        dir.join(format!(
+            "openlaunch_wp28_{tag}_{}_{}_{nanos}.sqlite",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ))
+    }
+
+    fn copy_mini_fixture_to_opencode(tag: &str) -> PathBuf {
+        let dst = opencode_temp_path(tag);
+        fs::copy(mini_fixture_path(), &dst).expect("copy mini fixture");
+        dst
+    }
+
+    #[test]
+    fn wp28_synthetic_placeholder_rows_are_excluded_from_all_listing_paths() {
+        let db_path = copy_mini_fixture_to_opencode("synthetic_filter");
+        {
+            let conn = rusqlite::Connection::open(&db_path).expect("open fixture");
+            conn.execute_batch(
+                "INSERT INTO routines(kind, identifier, name, description, ecu, routine_id, brand, source, confidence, tier) VALUES \
+                 ('psa_re_routine','4059','Forced regeneration of the particle filter','DPF forced regen','CMM/SID208','0x4059','fiat','fixture-wp28','imported_unverified','psa_re'), \
+                 ('psa_re_routine','7001','Oil service reset','Oil counter reset','CMM/SID208','0x7001','fiat','fixture-wp28','imported_unverified',NULL), \
+                 ('actuator_test','0301','Zzquarantine throttle placeholder','synthetic erdesigns placeholder','0x12','0x0301','fiat','data/global/erdesigns-delphi-obd/catalogs/fiat.json','imported_unverified','synthetic_placeholder'), \
+                 ('actuator_test','0302','Zzlegacy throttle placeholder','legacy synthetic erdesigns placeholder','0x12','0x0302','fiat','data/global/erdesigns-delphi-obd/catalogs/fiat.json','imported_unverified','unverified'), \
+                 ('actuator_test','F002','Cooling fan test','real actuator test','0x12','0xF002','fiat','fixture-wp28','imported_unverified',NULL); \
+                 INSERT INTO proxi_coding(kind, identifier, brand, feature, source, confidence, tier) VALUES \
+                 ('proxi_byte','ZZQ_PROXI','fiat','Zzquarantineproxi','fixture-wp28','imported_unverified','synthetic_placeholder'), \
+                 ('proxi_byte','NORMAL_PROXI','fiat','Normal proxi feature','fixture-wp28','imported_unverified',NULL); \
+                 INSERT INTO dids_pids(kind, identifier, name, description, brand, source, confidence, tier) VALUES \
+                 ('psa_re_ioctl','0F02','Zzquarantineioctl','synthetic ioctl','fiat','fixture-wp28','imported_unverified','synthetic_placeholder'), \
+                 ('psa_re_ioctl','01','Coolant pump control','real ioctl actuator test','fiat','fixture-wp28','imported_unverified','psa_re'); \
+                 INSERT INTO proxi_coding_fts(proxi_coding_fts) VALUES('rebuild'); \
+                 INSERT INTO dids_pids_fts(dids_pids_fts) VALUES('rebuild');",
+            )
+            .expect("insert WP28 fixture rows");
+        }
+        let db = UnifiedDb::open_read_only(&db_path).expect("open fixture read-only");
+
+        // routines_for/list + category query exclude synthetic_placeholder.
+        let all = db.routines_for(Some("fiat")).expect("routines_for fiat");
+        assert!(all.iter().any(|r| r.identifier == "4059"));
+        assert!(all.iter().any(|r| r.identifier == "7001"));
+        assert!(all.iter().any(|r| r.identifier == "F002"));
+        assert!(
+            all.iter().all(|r| r.identifier != "0301" && r.identifier != "0302"),
+            "synthetic placeholder leaked into routines_for: {all:?}"
+        );
+        let dpf = db
+            .routines_by_category(Some("fiat"), Some("dpf"))
+            .expect("dpf category");
+        assert_eq!(dpf.len(), 1);
+        assert_eq!(dpf[0].identifier, "4059");
+        let actuator = db
+            .routines_by_category(Some("fiat"), Some("actuator"))
+            .expect("actuator category");
+        assert!(actuator.iter().any(|r| r.identifier == "F002"));
+        assert!(actuator
+            .iter()
+            .all(|r| r.identifier != "0301" && r.identifier != "0302"));
+        assert!(db
+            .routines_by_category(Some("fiat"), Some("nonsense"))
+            .is_err());
+
+        // proxi_coding listing + FTS exclude synthetic_placeholder.
+        let proxi = db.proxi_for_brand(None, Some("fiat")).expect("proxi fiat");
+        assert!(proxi.iter().any(|r| r.identifier == "NORMAL_PROXI"));
+        assert!(proxi.iter().all(|r| r.identifier != "ZZQ_PROXI"));
+        for (query, identifier) in [
+            ("Zzquarantineproxi", "ZZQ_PROXI"),
+            ("Zzquarantineioctl", "0F02"),
+        ] {
+            let search = db.search_fts(query, 20).expect("fts");
+            assert!(
+                search.iter().all(|h| h.identifier != identifier),
+                "synthetic placeholder {identifier} leaked into FTS search {query}: {search:?}"
+            );
+        }
+
+        // Actuation aggregation includes real rows from routines + dids_pids
+        // and excludes synthetic_placeholder rows from both.
+        let act = db
+            .actuation_rows_for(Some("fiat"), None)
+            .expect("actuation rows");
+        assert!(act.iter().any(|r| {
+            r.source_table == "routines" && r.identifier == "F002"
+        }));
+        assert!(act.iter().any(|r| {
+            r.source_table == "dids_pids" && r.identifier == "01"
+        }));
+        assert!(
+            act.iter().all(|r| r.identifier != "0301"
+                && r.identifier != "0302"
+                && r.identifier != "0F02"),
+            "synthetic placeholder leaked into actuation_rows_for: {act:?}"
+        );
+        assert!(act.iter().all(|r| !r.vehicle_verified));
+        // Unknown category is rejected cleanly for actuation too.
+        assert!(db.actuation_rows_for(Some("fiat"), Some("nope")).is_err());
+        drop(db);
+        let _ = fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn wp28_missing_tier_column_is_tolerated_gracefully() {
+        let db_path = copy_mini_fixture_to_opencode("missing_tier");
+        {
+            let conn = rusqlite::Connection::open(&db_path).expect("open fixture");
+            conn.execute_batch(
+                "ALTER TABLE routines DROP COLUMN tier; \
+                 INSERT INTO routines(kind, identifier, name, brand, source, confidence) \
+                 VALUES ('psa_re_routine','7001','Oil service reset','fiat','fixture-wp28','imported_unverified');",
+            )
+            .expect("drop tier column and insert routine");
+        }
+        let db = UnifiedDb::open_read_only(&db_path).expect("open old-schema fixture");
+        let rows = db.routines_for(Some("fiat")).expect("routines_for old schema");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].identifier, "7001");
+        assert!(!rows[0].vehicle_verified);
+        drop(db);
+        let _ = fs::remove_file(&db_path);
     }
 
     #[test]
