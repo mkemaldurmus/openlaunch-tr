@@ -15,7 +15,10 @@ use openlaunch_core::dtc::{
 };
 use openlaunch_core::elm327::{CanBus, Elm327Stream, Elm327Transport};
 use openlaunch_core::functions::{self as functions, FunctionAction};
-use openlaunch_core::health::{build_health_report_full_with_dtc_sources, render_html_report};
+use openlaunch_core::health::{
+    build_health_report_full_with_dtc_sources, build_topology_health_report, dtc_record_json,
+    render_html_report, render_topology_html_report,
+};
 use openlaunch_core::imported_ids::{self, IdOverrides, ResolvedIds};
 use openlaunch_core::json::{self, Json};
 use openlaunch_core::macro_runner::{run_macro, Macro, MacroRun};
@@ -30,7 +33,7 @@ use openlaunch_core::session_log::{
 };
 use openlaunch_core::signals::{self as signals, BitSignalDef, SignalDef};
 use std::path::{Path, PathBuf};
-use openlaunch_core::unified_db::{DataFreshness, SearchHit, UnifiedDb};
+use openlaunch_core::unified_db::{DataFreshness, EcuTopologyRow, SearchHit, UnifiedDb};
 use openlaunch_core::sim::{
     routine_name, routine_status_name, sim_key_for_seed, MockTransport, SESSION_EXTENDED,
 };
@@ -263,6 +266,7 @@ struct Parsed {
     kline: Option<String>,
     keepalive: bool,
     tp20: bool,
+    from_db: bool,
     args: Vec<String>,
 }
 
@@ -354,6 +358,7 @@ where
     let mut kline: Option<String> = None;
     let mut keepalive = false;
     let mut tp20 = false;
+    let mut from_db = false;
     let mut args = Vec::new();
     let mut it = raw_args.into_iter().peekable();
     while let Some(a) = it.next() {
@@ -431,6 +436,7 @@ where
                 slcan_bitrate = parse_slcan_bitrate(&v)?;
             }
             "--tp20" => tp20 = true,
+            "--from-db" => from_db = true,
             "--keepalive" => keepalive = true,
             "--fd" => fd = true,
             "--iso9141" => iso9141 = true,
@@ -614,7 +620,7 @@ where
     } else {
         SafetyMode::Simulation
     };
-    Ok(Parsed { mode, elm, can, slcan, slcan_bitrate, doip, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, backup_dir, unified_db, session_dir, no_session_log, web_token: None, report_dir: "reports".to_string(), request_id, response_id, ecu_name, ecu_index_flag, kline, keepalive, tp20, args })
+    Ok(Parsed { mode, elm, can, slcan, slcan_bitrate, doip, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, backup_dir, unified_db, session_dir, no_session_log, web_token: None, report_dir: "reports".to_string(), request_id, response_id, ecu_name, ecu_index_flag, kline, keepalive, tp20, from_db, args })
 }
 
 /// Brand simulator bridged onto foreign CAN request/response ids.
@@ -689,6 +695,85 @@ impl Transport for MappedSimTransport {
             }
             frame
         }))
+    }
+}
+
+/// Simulation responder over unified-DB ECU topology rows: each `(tx, rx)`
+/// row gets its own fresh brand simulator, requests on `tx` are remapped to
+/// the pack's primary request id and responses are rewritten to `rx`
+/// (including 29-bit extended ids such as Fiat/Alfa `18DA10F1 -> 18DAF110`).
+struct TopologySimTransport {
+    inner_req: u32,
+    inner_resp: u32,
+    pairs: Vec<(u32, u32, MockTransport)>,
+    last: Option<usize>,
+}
+
+impl TopologySimTransport {
+    fn new(profile: &'static BrandProfile, rows: &[EcuTopologyRow]) -> Self {
+        let inner_req = profile.ecus[0].request_id;
+        let inner_resp = profile.ecus[0].response_id;
+        let pairs = rows
+            .iter()
+            .map(|row| (row.tx_id, row.rx_id, MockTransport::new(profile)))
+            .collect();
+        TopologySimTransport {
+            inner_req,
+            inner_resp,
+            pairs,
+            last: None,
+        }
+    }
+}
+
+impl Transport for TopologySimTransport {
+    fn send(&mut self, frame: &Frame) -> Result<()> {
+        if let Some(idx) = self
+            .pairs
+            .iter()
+            .position(|(tx, _, _)| *tx == frame.id)
+        {
+            let mapped = Frame::standard(self.inner_req, frame.data.clone());
+            self.pairs[idx].2.send(&mapped)?;
+            self.last = Some(idx);
+        }
+        Ok(())
+    }
+
+    fn recv(&mut self) -> Result<Option<Frame>> {
+        let _ = self.inner_resp;
+        let Some(idx) = self.last else {
+            return Ok(None);
+        };
+        let (_, rx, inner) = &mut self.pairs[idx];
+        Ok(inner.recv()?.map(|mut frame| {
+            frame.id = *rx;
+            frame.extended = *rx > 0x7FF;
+            frame
+        }))
+    }
+}
+
+/// Transport used by `--from-db` scan/health: either the single real
+/// explicit transport or the per-row topology simulator.
+enum TopologyTransport {
+    Real(CliTransport),
+    Sim(TopologySimTransport),
+}
+
+impl Transport for TopologyTransport {
+    fn send(&mut self, frame: &Frame) -> Result<()> {
+        match self {
+            TopologyTransport::Real(t) => t.send(frame),
+            TopologyTransport::Sim(t) => t.send(frame),
+        }
+    }
+
+    fn recv(&mut self) -> Result<Option<Frame>> {
+        match self {
+            TopologyTransport::Real(t) => t.recv(),
+            TopologyTransport::Sim(t) => t.recv(),
+        }
     }
 }
 
@@ -1263,6 +1348,242 @@ fn open_transport(parsed: &Parsed, brand: &'static BrandProfile) -> Result<CliTr
 fn brand(id: Option<&String>) -> Result<&'static BrandProfile> {
     let id = id.ok_or_else(|| Error::Protocol("missing brand\n".to_string() + USAGE))?;
     by_id(id).ok_or_else(|| Error::Protocol(format!("unknown brand '{id}' (try: brands)")))
+}
+
+/// Resolve a brand/alias/group accepted by `--from-db` scan/health to a
+/// static brand pack (used as simulator/template profile). DB queries keep
+/// the raw lowercase brand query.
+fn brand_for_from_db(raw: &str) -> Result<&'static BrandProfile> {
+    let trimmed = raw.trim();
+    if let Some(profile) = by_id(trimmed) {
+        return Ok(profile);
+    }
+    let alias = trimmed.to_ascii_lowercase();
+    let id = match alias.as_str() {
+        "vw" | "volkswagen" | "audi" | "skoda" | "seat" | "cupra" | "porsche" => "vag",
+        "alfa" | "alfa-romeo" | "alfaromeo" | "lancia" | "jeep" | "stellantis" => "fiat",
+        "dacia" => "renault",
+        "psa" | "peugeot" | "citroen" | "ds" | "gm" | "vauxhall" => "opel",
+        "mb" | "mercedes-benz" | "merc" => "mercedes",
+        "bimmer" | "mini" => "bmw",
+        _ => {
+            return Err(Error::Protocol(format!(
+                "unknown brand '{raw}' (try: brands)"
+            )))
+        }
+    };
+    by_id(id).ok_or_else(|| Error::Protocol(format!("unknown brand '{raw}' (try: brands)")))
+}
+
+/// Open the unified SQLite DB for `--from-db` scan/health. Missing files
+/// return a clear "unified SQLite database not found" error.
+fn open_from_db_db(parsed: &Parsed) -> Result<UnifiedDb> {
+    let Some(path) = unified_db_path(parsed) else {
+        return Err(Error::Protocol(
+            "unified SQLite database not found (pass --unified-db <path>)".into(),
+        ));
+    };
+    if !path.is_file() {
+        return Err(Error::Io(format!(
+            "unified SQLite database not found ({})",
+            path.display()
+        )));
+    }
+    UnifiedDb::open_read_only(&path)
+}
+
+/// Read the topology rows for one raw brand query, rejecting empty results.
+fn topology_rows_for_db(
+    db: &UnifiedDb,
+    raw_brand: &str,
+) -> Result<Vec<EcuTopologyRow>> {
+    let rows = db.ecu_topology_for_brand(raw_brand)?;
+    if rows.is_empty() {
+        return Err(Error::Protocol(format!(
+            "no ECU topology for brand '{raw_brand}' in unified DB"
+        )));
+    }
+    Ok(rows)
+}
+
+fn open_topology_transport(
+    parsed: &Parsed,
+    profile: &'static BrandProfile,
+    rows: &[EcuTopologyRow],
+) -> Result<TopologyTransport> {
+    if has_explicit_transport(parsed) {
+        Ok(TopologyTransport::Real(open_transport(parsed, profile)?))
+    } else {
+        Ok(TopologyTransport::Sim(TopologySimTransport::new(
+            profile, rows,
+        )))
+    }
+}
+
+fn json_upsert(fields: &mut Vec<(String, Json)>, key: &str, value: Json) {
+    if let Some(slot) = fields.iter_mut().find(|(k, _)| k == key) {
+        slot.1 = value;
+    } else {
+        fields.push((key.to_string(), value));
+    }
+}
+
+fn opt_json_string(value: Option<&str>) -> Json {
+    match value {
+        Some(text) => Json::String(text.to_string()),
+        None => Json::Null,
+    }
+}
+
+fn missing_brand_arg() -> Error {
+    Error::Protocol("missing brand\n".to_string() + USAGE)
+}
+
+fn scan_from_db(parsed: &Parsed, args: &[String]) -> Result<String> {
+    let raw = args.get(1).ok_or_else(missing_brand_arg)?;
+    let profile = brand_for_from_db(raw)?;
+    let raw_brand = raw.trim().to_ascii_lowercase();
+    let db = open_from_db_db(parsed)?;
+    let rows = topology_rows_for_db(&db, &raw_brand)?;
+    let mut transport = open_topology_transport(parsed, profile, &rows)?;
+    let report = build_topology_health_report(
+        &mut transport,
+        profile.id,
+        profile.display,
+        parsed.mode,
+        &rows,
+        Some(&db),
+        &raw_brand,
+    );
+    let responded = report.modules.iter().filter(|m| m.online).count();
+    let ecus: Vec<Json> = rows
+        .iter()
+        .zip(report.modules.iter())
+        .map(|(row, module)| {
+            let tx_hex = row.tx_hex();
+            let rx_hex = row.rx_hex();
+            Json::Object(vec![
+                ("name".into(), Json::String(row.ecu_name.clone())),
+                ("ecu_name".into(), Json::String(row.ecu_name.clone())),
+                ("request_id".into(), Json::String(tx_hex.clone())),
+                ("response_id".into(), Json::String(rx_hex.clone())),
+                (
+                    "tx_id".into(),
+                    Json::Number(f64::from(row.tx_id)),
+                ),
+                (
+                    "rx_id".into(),
+                    Json::Number(f64::from(row.rx_id)),
+                ),
+                ("tx_id_hex".into(), Json::String(tx_hex)),
+                ("rx_id_hex".into(), Json::String(rx_hex)),
+                ("protocol".into(), Json::String(row.protocol.clone())),
+                ("addressing".into(), Json::String(row.addressing.clone())),
+                ("bus".into(), Json::String(row.bus.clone())),
+                ("scope".into(), Json::String(row.scope.clone())),
+                ("online".into(), Json::Bool(module.online)),
+                (
+                    "vin".into(),
+                    opt_json_string(module.vin.as_deref()),
+                ),
+                (
+                    "dtcs".into(),
+                    Json::Array(
+                        module
+                            .dtcs
+                            .iter()
+                            .map(dtc_record_json)
+                            .collect(),
+                    ),
+                ),
+                (
+                    "error".into(),
+                    opt_json_string(module.error.as_deref()),
+                ),
+                ("source".into(), Json::String(row.source.clone())),
+                ("confidence".into(), Json::String(row.confidence.clone())),
+                ("license".into(), Json::String(row.license.clone())),
+                ("vehicle_verified".into(), Json::Bool(false)),
+            ])
+        })
+        .collect();
+    let stale_warning = stale_warning_for_db(&db, parsed);
+    let json = Json::Object(vec![
+        ("command".into(), Json::String("scan".into())),
+        ("brand".into(), Json::String(raw_brand.clone())),
+        ("brand_profile".into(), Json::String(profile.id.into())),
+        ("mode".into(), Json::String(parsed.mode.as_str().into())),
+        (
+            "topology_source".into(),
+            Json::String("unified_db".into()),
+        ),
+        ("vehicle_verified".into(), Json::Bool(false)),
+        (
+            "topology_count".into(),
+            Json::Number(rows.len() as f64),
+        ),
+        ("responded".into(), Json::Number(responded as f64)),
+        ("ecus".into(), Json::Array(ecus.clone())),
+        ("modules".into(), Json::Array(ecus)),
+        (
+            "stale_data_warning".into(),
+            stale_warning
+                .map(Json::String)
+                .unwrap_or(Json::Null),
+        ),
+    ]);
+    Ok(json::stringify(&json))
+}
+
+fn health_from_db(parsed: &Parsed, args: &[String]) -> Result<String> {
+    let raw = args.get(1).ok_or_else(missing_brand_arg)?;
+    let profile = brand_for_from_db(raw)?;
+    let raw_brand = raw.trim().to_ascii_lowercase();
+    let db = open_from_db_db(parsed)?;
+    let rows = topology_rows_for_db(&db, &raw_brand)?;
+    let mut transport = open_topology_transport(parsed, profile, &rows)?;
+    let report = build_topology_health_report(
+        &mut transport,
+        profile.id,
+        profile.display,
+        parsed.mode,
+        &rows,
+        Some(&db),
+        &raw_brand,
+    );
+    let stale_warning = stale_warning_for_db(&db, parsed);
+    let mut fields = match report.to_json() {
+        Json::Object(fields) => fields,
+        _ => Vec::new(),
+    };
+    json_upsert(
+        &mut fields,
+        "brand",
+        Json::String(raw_brand.clone()),
+    );
+    json_upsert(
+        &mut fields,
+        "brand_profile",
+        Json::String(profile.id.into()),
+    );
+    if let Ok(summary) = db.vehicle_summary(&raw_brand) {
+        json_upsert(&mut fields, "unified", summary.to_json());
+    }
+    json_upsert(
+        &mut fields,
+        "stale_data_warning",
+        stale_warning.map(Json::String).unwrap_or(Json::Null),
+    );
+    let text = json::stringify(&Json::Object(fields));
+    if let Some(html_path) = &parsed.html {
+        std::fs::write(html_path, render_topology_html_report(&report))
+            .map_err(|e| Error::Io(format!("write {html_path}: {e}")))?;
+    }
+    if let Some(path) = args.get(2) {
+        std::fs::write(path, format!("{text}\n"))
+            .map_err(|e| Error::Io(format!("write {path}: {e}")))?;
+    }
+    Ok(text)
 }
 
 fn ecu_at(brand: &'static BrandProfile, args: &[String]) -> Result<&'static EcuProfile> {
@@ -8056,6 +8377,9 @@ fn run(parsed: &Parsed) -> Result<String> {
             ))
         }
         "health" => {
+            if parsed.from_db {
+                return health_from_db(parsed, args);
+            }
             let brand = brand(args.get(1))?;
             let obdex_db = match &parsed.obdex {
                 Some(p) => Some(load_obdex(p)?),
@@ -8980,6 +9304,9 @@ fn run(parsed: &Parsed) -> Result<String> {
             ))
         }
         "scan" => {
+            if parsed.from_db {
+                return scan_from_db(parsed, args);
+            }
             let brand = brand(args.get(1))?;
             let mut transport = open_transport(parsed, brand)?;
             let mut client = make_client(&mut transport, parsed);
@@ -13343,6 +13670,7 @@ mod tests {
             kline: None,
             keepalive: false,
             tp20: false,
+            from_db: false,
             args: Vec::new(),
         }
     }
@@ -19994,6 +20322,331 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
         let err = run(&parsed).unwrap_err();
         assert!(matches!(err, Error::Io(_)), "{err:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn mini_unified_fixture() -> String {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../openlaunch-core/tests/fixtures/unified_mini.sqlite")
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[test]
+    fn from_db_flag_parses_without_breaking_other_args() {
+        let parsed = parse_cli(&[
+            "scan",
+            "vag",
+            "--from-db",
+            "--unified-db",
+            "/tmp/example.sqlite",
+        ])
+        .unwrap();
+        assert!(parsed.from_db);
+        assert_eq!(
+            parsed.args,
+            vec!["scan".to_string(), "vag".to_string()]
+        );
+        assert_eq!(parsed.unified_db.as_deref(), Some("/tmp/example.sqlite"));
+        let plain = parse_cli(&["scan", "vag"]).unwrap();
+        assert!(!plain.from_db);
+    }
+
+    #[test]
+    fn from_db_scan_fixture_vag_alfa_renault_and_readonly() {
+        let fixture = mini_unified_fixture();
+        let meta_before = std::fs::metadata(&fixture).unwrap();
+        let (len_before, mod_before) = (meta_before.len(), meta_before.modified().unwrap());
+
+        let parsed = parse_cli(&[
+            "scan", "vag", "--from-db", "--unified-db", &fixture,
+        ])
+        .unwrap();
+        let value = json::parse(&run(&parsed).unwrap()).expect("scan JSON");
+        assert_eq!(value.get("command").and_then(Json::as_str), Some("scan"));
+        assert_eq!(value.get("brand").and_then(Json::as_str), Some("vag"));
+        assert_eq!(
+            value.get("brand_profile").and_then(Json::as_str),
+            Some("vag")
+        );
+        assert_eq!(
+            value.get("topology_source").and_then(Json::as_str),
+            Some("unified_db")
+        );
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(
+            value.get("topology_count").and_then(Json::as_f64),
+            Some(1.0)
+        );
+        assert_eq!(value.get("responded").and_then(Json::as_f64), Some(1.0));
+        let ecus = value.get("ecus").and_then(Json::as_array).unwrap();
+        assert_eq!(ecus.len(), 1);
+        assert_eq!(
+            ecus[0].get("name").and_then(Json::as_str),
+            Some("Gateway")
+        );
+        assert_eq!(
+            ecus[0].get("request_id").and_then(Json::as_str),
+            Some("0x710")
+        );
+        assert_eq!(
+            ecus[0].get("response_id").and_then(Json::as_str),
+            Some("0x77A")
+        );
+        assert_eq!(ecus[0].get("online"), Some(&Json::Bool(true)));
+        assert_eq!(
+            ecus[0].get("vehicle_verified"),
+            Some(&Json::Bool(false))
+        );
+        let dtcs = ecus[0].get("dtcs").and_then(Json::as_array).unwrap();
+        assert_eq!(dtcs.len(), 2);
+        for dtc in dtcs {
+            let tr = dtc
+                .get("description_tr")
+                .and_then(Json::as_str)
+                .expect("description_tr");
+            assert!(!tr.trim().is_empty(), "empty description_tr: {dtc:?}");
+            assert!(dtc.get("failure_type").is_some());
+            assert!(dtc.get("failure_type_name").is_some());
+        }
+        let modules = value.get("modules").and_then(Json::as_array).unwrap();
+        assert_eq!(modules, ecus);
+
+        // Alfa alias resolves to the fiat profile but queries the DB with
+        // the raw alias, preserving 29-bit FCA request/response ids.
+        let parsed = parse_cli(&[
+            "scan", "alfa", "--from-db", "--unified-db", &fixture,
+        ])
+        .unwrap();
+        let value = json::parse(&run(&parsed).unwrap()).expect("scan alfa JSON");
+        assert_eq!(value.get("brand").and_then(Json::as_str), Some("alfa"));
+        assert_eq!(
+            value.get("brand_profile").and_then(Json::as_str),
+            Some("fiat")
+        );
+        let ecus = value.get("ecus").and_then(Json::as_array).unwrap();
+        assert_eq!(ecus.len(), 1);
+        assert_eq!(
+            ecus[0].get("request_id").and_then(Json::as_str),
+            Some("0x18DA10F1")
+        );
+        assert_eq!(
+            ecus[0].get("response_id").and_then(Json::as_str),
+            Some("0x18DAF110")
+        );
+        assert_eq!(
+            ecus[0].get("tx_id").and_then(Json::as_f64),
+            Some(0x18DA10F1u32 as f64)
+        );
+        assert_eq!(
+            ecus[0].get("rx_id").and_then(Json::as_f64),
+            Some(0x18DAF110u32 as f64)
+        );
+        assert_eq!(
+            ecus[0].get("addressing").and_then(Json::as_str),
+            Some("29bit")
+        );
+        assert_eq!(ecus[0].get("online"), Some(&Json::Bool(true)));
+        assert_eq!(ecus[0].get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert!(!ecus[0]
+            .get("dtcs")
+            .and_then(Json::as_array)
+            .unwrap()
+            .is_empty());
+
+        // Renault has two fixture rows including the non-+8 0x745/0x765 pair.
+        let parsed = parse_cli(&[
+            "scan", "renault", "--from-db", "--unified-db", &fixture,
+        ])
+        .unwrap();
+        let value = json::parse(&run(&parsed).unwrap()).expect("scan renault JSON");
+        let ecus = value.get("ecus").and_then(Json::as_array).unwrap();
+        assert_eq!(ecus.len(), 2);
+        assert_eq!(value.get("responded").and_then(Json::as_f64), Some(2.0));
+        assert!(ecus.iter().all(|e| e.get("online") == Some(&Json::Bool(true))));
+        assert!(ecus.iter().any(|e| {
+            e.get("request_id").and_then(Json::as_str) == Some("0x745")
+                && e.get("response_id").and_then(Json::as_str) == Some("0x765")
+        }));
+
+        // RealReadOnly with no explicit transport still uses the read-only
+        // simulation responder (0x10 01 / 0x19 02 / 0x22 F190 only).
+        let parsed = parse_cli(&[
+            "scan", "vag", "--from-db", "--mode", "real", "--unified-db", &fixture,
+        ])
+        .unwrap();
+        let value = json::parse(&run(&parsed).unwrap()).expect("scan real JSON");
+        assert_eq!(value.get("mode").and_then(Json::as_str), Some("real"));
+        assert_eq!(value.get("responded").and_then(Json::as_f64), Some(1.0));
+
+        // Missing DB and empty topology errors are clear.
+        let parsed = parse_cli(&[
+            "scan", "vag", "--from-db", "--unified-db", "/nonexistent-openlaunch.sqlite",
+        ])
+        .unwrap();
+        let err = run(&parsed).unwrap_err();
+        assert!(
+            err.to_string().contains("unified SQLite database not found"),
+            "{err}"
+        );
+        let parsed = parse_cli(&[
+            "scan", "dacia", "--from-db", "--unified-db", &fixture,
+        ])
+        .unwrap();
+        let err = run(&parsed).unwrap_err();
+        assert!(
+            err.to_string().contains("no ECU topology for brand 'dacia'"),
+            "{err}"
+        );
+
+        // Read-only proof: fixture DB size/mtime unchanged.
+        let meta_after = std::fs::metadata(&fixture).unwrap();
+        assert_eq!(meta_after.len(), len_before);
+        assert_eq!(meta_after.modified().unwrap(), mod_before);
+    }
+
+    #[test]
+    fn from_db_health_fixture_and_html() {
+        let fixture = mini_unified_fixture();
+        let meta_before = std::fs::metadata(&fixture).unwrap();
+        let (len_before, mod_before) = (meta_before.len(), meta_before.modified().unwrap());
+
+        let parsed = parse_cli(&[
+            "health", "vag", "--from-db", "--unified-db", &fixture,
+        ])
+        .unwrap();
+        let out = run(&parsed).unwrap();
+        let value = json::parse(&out).expect("health JSON");
+        for key in [
+            "command",
+            "brand",
+            "brand_profile",
+            "brand_display",
+            "mode",
+            "provenance",
+            "unconfirmed",
+            "generated_at_ms",
+            "overall",
+            "summary",
+            "modules",
+            "topology_source",
+            "vehicle_verified",
+            "obd",
+            "obd_error",
+            "imported",
+            "oem",
+            "unified",
+            "stale_data_warning",
+        ] {
+            assert!(value.get(key).is_some(), "missing key {key}: {out}");
+        }
+        assert_eq!(value.get("command").and_then(Json::as_str), Some("health"));
+        assert_eq!(value.get("brand").and_then(Json::as_str), Some("vag"));
+        assert_eq!(
+            value.get("brand_profile").and_then(Json::as_str),
+            Some("vag")
+        );
+        assert_eq!(
+            value.get("brand_display").and_then(Json::as_str),
+            Some("Volkswagen Group (VAG)")
+        );
+        assert_eq!(
+            value.get("topology_source").and_then(Json::as_str),
+            Some("unified_db")
+        );
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(value.get("overall").and_then(Json::as_str), Some("faults"));
+        assert_eq!(value.get("obd"), Some(&Json::Null));
+        assert_eq!(value.get("imported"), Some(&Json::Null));
+        assert_eq!(value.get("oem"), Some(&Json::Null));
+        let summary = value.get("summary").unwrap();
+        assert_eq!(
+            summary.get("modules_total").and_then(Json::as_f64),
+            Some(1.0)
+        );
+        assert_eq!(
+            summary.get("modules_online").and_then(Json::as_f64),
+            Some(1.0)
+        );
+        assert_eq!(
+            summary.get("uds_dtc_count").and_then(Json::as_f64),
+            Some(2.0)
+        );
+        let modules = value.get("modules").and_then(Json::as_array).unwrap();
+        assert_eq!(modules.len(), 1);
+        assert_eq!(
+            modules[0].get("name").and_then(Json::as_str),
+            Some("Gateway")
+        );
+        assert_eq!(
+            modules[0].get("request_id").and_then(Json::as_str),
+            Some("0x710")
+        );
+        assert_eq!(
+            modules[0].get("response_id").and_then(Json::as_str),
+            Some("0x77A")
+        );
+        assert_eq!(modules[0].get("online"), Some(&Json::Bool(true)));
+        assert_eq!(modules[0].get("vehicle_verified"), Some(&Json::Bool(false)));
+        let dtcs = modules[0].get("dtcs").and_then(Json::as_array).unwrap();
+        assert_eq!(dtcs.len(), 2);
+        for dtc in dtcs {
+            let tr = dtc
+                .get("description_tr")
+                .and_then(Json::as_str)
+                .expect("description_tr");
+            assert!(!tr.trim().is_empty(), "empty description_tr: {dtc:?}");
+        }
+
+        // Alfa alias keeps raw brand + fiat profile and 29-bit module ids.
+        let parsed = parse_cli(&[
+            "health", "alfa", "--from-db", "--unified-db", &fixture,
+        ])
+        .unwrap();
+        let value = json::parse(&run(&parsed).unwrap()).expect("health alfa JSON");
+        assert_eq!(value.get("brand").and_then(Json::as_str), Some("alfa"));
+        assert_eq!(
+            value.get("brand_profile").and_then(Json::as_str),
+            Some("fiat")
+        );
+        let modules = value.get("modules").and_then(Json::as_array).unwrap();
+        assert_eq!(
+            modules[0].get("request_id").and_then(Json::as_str),
+            Some("0x18DA10F1")
+        );
+        assert_eq!(
+            modules[0].get("response_id").and_then(Json::as_str),
+            Some("0x18DAF110")
+        );
+
+        // Optional output path and --html render without panicking.
+        let dir = unique_tmp_dir("from-db-health");
+        std::fs::create_dir_all(&dir).unwrap();
+        let out_path = dir.join("health.json");
+        let html_path = dir.join("health.html");
+        let parsed = parse_cli(&[
+            "health",
+            "renault",
+            "--from-db",
+            "--unified-db",
+            &fixture,
+            "--html",
+            html_path.to_str().unwrap(),
+            out_path.to_str().unwrap(),
+        ])
+        .unwrap();
+        let out = run(&parsed).unwrap();
+        assert_eq!(std::fs::read_to_string(&out_path).unwrap().trim(), out);
+        let html = std::fs::read_to_string(&html_path).unwrap();
+        assert!(html.contains("<!DOCTYPE html>"));
+        assert!(html.contains("unified_db"));
+        let value = json::parse(&out).unwrap();
+        let modules = value.get("modules").and_then(Json::as_array).unwrap();
+        assert_eq!(modules.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let meta_after = std::fs::metadata(&fixture).unwrap();
+        assert_eq!(meta_after.len(), len_before);
+        assert_eq!(meta_after.modified().unwrap(), mod_before);
     }
 
 }
