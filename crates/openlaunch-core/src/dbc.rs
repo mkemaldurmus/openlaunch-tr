@@ -314,10 +314,17 @@ fn parse_sg_line(rest: &str, line_no: usize) -> Result<DbcSignal> {
             format!("invalid length '{len_token}' in signal '{name}'"),
         )
     })?;
-    if length == 0 || length > 64 {
+    // Scalar CAN signals are 1..=64 bits. Some vendor/tool DBC files also
+    // declare byte-array fields longer than 64 bits (e.g. a 128-bit
+    // `calculation_method` block); accept byte-aligned arrays up to 512 bits
+    // so the rest of the database remains usable. Decoding such a wide field
+    // still fails closed in `extract_raw` (no 64-bit raw value exists).
+    if length == 0 || length > 512 || (length > 64 && !length.is_multiple_of(8)) {
         return Err(line_err(
             line_no,
-            format!("invalid length {length} in signal '{name}': must be 1..=64"),
+            format!(
+                "invalid length {length} in signal '{name}': must be 1..=64 or a byte-aligned array <=512"
+            ),
         ));
     }
 
@@ -343,7 +350,10 @@ fn parse_sg_line(rest: &str, line_no: usize) -> Result<DbcSignal> {
 
     let little_endian = match order_ch {
         '0' => true,
-        '1' => false,
+        // Standard Motorola/big-endian ('1'). Some real-world exporter DBCs
+        // emit '@4-' for Motorola byte order (seen in Mazda 6th-gen HSCAN);
+        // accept it as big-endian while still rejecting other invalid digits.
+        '1' | '4' => false,
         other => {
             return Err(line_err(
                 line_no,
@@ -1108,7 +1118,7 @@ SG_ Big16 : 7|16@1+ (1,0) [0|65535] "" ECU
 
     #[test]
     fn rejects_invalid_signal_lengths() {
-        for length in ["0", "65", "128"] {
+        for length in ["0", "65", "129", "520"] {
             let input = format!(
                 "BO_ 500 Msg: 8 ECU\nSG_ Sig : 0|{length}@1+ (1,0) [0|255] \"\" ECU\n"
             );
@@ -1121,6 +1131,18 @@ SG_ Big16 : 7|16@1+ (1,0) [0|65535] "" ECU
             let db = parse_db(&input);
             assert_eq!(db.messages[0].signals[0].length, length);
         }
+        // Byte-aligned multi-byte array fields (>64 bits) parse but fail
+        // closed on decode (no 64-bit raw representation).
+        let wide = parse_db("BO_ 501 Wide: 8 ECU\nSG_ Arr : 0|128@0+ (1,0) [0|0] \"\" ECU\n");
+        assert_eq!(wide.messages[0].signals[0].length, 128);
+        assert!(matches!(
+            wide.messages[0].decode(&[0u8; 16]),
+            Err(Error::Protocol(_))
+        ));
+        // Nonstandard '@4' Motorola byte-order spelling is accepted as big-endian.
+        let legacy = parse_db("BO_ 502 Legacy: 8 ECU\nSG_ Vin : 23|48@4- (1,0) [0|1] \"\" ECU\n");
+        assert!(!legacy.messages[0].signals[0].little_endian);
+        assert!(legacy.messages[0].signals[0].signed);
     }
 
     #[test]

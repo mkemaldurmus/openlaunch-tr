@@ -311,6 +311,15 @@ def scalar(con: sqlite3.Connection, sql: str, params: tuple = ()):
     return row[0] if row else None
 
 
+def _test_tmp_base() -> str | None:
+    """Temp parent for test scratch dirs (override for small tmpfs hosts)."""
+    override = os.environ.get("OPENLAUNCH_TEST_TMP")
+    if override:
+        Path(override).mkdir(parents=True, exist_ok=True)
+        return override
+    return "/tmp/opencode" if Path("/tmp/opencode").is_dir() else None
+
+
 def ensure_db(ck: Checker) -> bool:
     if DB_PATH.exists():
         return True
@@ -2107,6 +2116,24 @@ def _wp19_pick_group_code(con: sqlite3.Connection, allowed: set[str]) -> tuple[s
     return str(row[0]), int(row[2] or 0)
 
 
+_WP19_BRAND_CANON = {
+    "vw": "volkswagen",
+    "vws": "volkswagen",
+    "vag": "volkswagen",
+    "merc": "mercedes",
+    "mercedesbenz": "mercedes",
+    "mb": "mercedes",
+    "alfa": "alfaromeo",
+    "vauxhall": "opel",
+    "chevy": "chevrolet",
+}
+
+
+def _wp19_canon_brand(brand: str) -> str:
+    low = str(brand or "").strip().lower()
+    return _WP19_BRAND_CANON.get(low, low)
+
+
 def verify_wp19_brand_aliases(ck: Checker) -> None:
     """WP19 lane 3: CLI search --brand alias groups return union of group brands."""
     ck.section("WP19 brand alias search regression")
@@ -2116,7 +2143,7 @@ def verify_wp19_brand_aliases(ck: Checker) -> None:
         return
     tmp_root = Path(tempfile.mkdtemp(
         prefix="openlaunch_wp19_alias_",
-        dir="/tmp/opencode" if Path("/tmp/opencode").is_dir() else None,
+        dir=_test_tmp_base(),
     ))
     tmp_data = tmp_root / "data"
     tmp_data.mkdir(parents=True)
@@ -2138,9 +2165,9 @@ def verify_wp19_brand_aliases(ck: Checker) -> None:
                 )
                 p0100_results = p0100.get("results") or []
                 p0100_brands = {
-                    str(r.get("brand") or "").strip().lower() for r in p0100_results
+                    _wp19_canon_brand(r.get("brand")) for r in p0100_results
                 }
-                subset = p0100_brands <= allowed
+                subset = p0100_brands <= {_wp19_canon_brand(b) for b in allowed}
                 nonempty_ok = bool(p0100_results) if require_p0100_hit else True
                 ck.check(
                     f"search {preferred_query} --brand {alias} returns only group brands"
@@ -2191,14 +2218,16 @@ def verify_wp19_brand_aliases(ck: Checker) -> None:
                 continue
             results = res.get("results") or []
             found_brands = {
-                str(r.get("brand") or "").strip().lower() for r in results
+                _wp19_canon_brand(r.get("brand")) for r in results
             }
+            allowed_canon = {_wp19_canon_brand(b) for b in allowed}
+            expected_canon = {_wp19_canon_brand(b) for b in expected_brands}
             all_unverified = all(r.get("vehicle_verified") is False for r in results)
-            expected_visible = expected_brands if total_rows <= 500 else expected_brands & found_brands
+            expected_visible = expected_canon if total_rows <= 500 else expected_canon & found_brands
             ck.check(
                 f"search {selected} --brand {alias} returns group brands {sorted(expected_brands)}",
                 bool(results)
-                and found_brands <= allowed
+                and found_brands <= allowed_canon
                 and expected_visible <= found_brands
                 and all_unverified
                 and res.get("count") == len(results),
@@ -2258,7 +2287,7 @@ def verify_wp19_web_unified_status(ck: Checker) -> None:
         return
     tmp_root = Path(tempfile.mkdtemp(
         prefix="openlaunch_wp19_web_",
-        dir="/tmp/opencode" if Path("/tmp/opencode").is_dir() else None,
+        dir=_test_tmp_base(),
     ))
     tmp_data = tmp_root / "data"
     tmp_data.mkdir(parents=True)
@@ -2400,7 +2429,7 @@ def verify_live_new_dataset_regression(ck: Checker) -> None:
     ck.check("CLI binary for live regression", binary is not None, str(binary))
     if binary is None:
         return
-    tmp_root = Path(tempfile.mkdtemp(prefix="openlaunch_wp18b_live_", dir="/tmp/opencode" if Path("/tmp/opencode").is_dir() else None))
+    tmp_root = Path(tempfile.mkdtemp(prefix="openlaunch_wp18b_live_", dir=_test_tmp_base()))
     try:
         tmp_data = tmp_root / "data"
         tmp_data.mkdir(parents=True)
@@ -3592,6 +3621,296 @@ def verify_wp21_data_tags(con: sqlite3.Connection, ck: Checker) -> None:
         )
 
 
+WP22B_KIND_COUNTS = {
+    ("dids_pids", "wp22_mb_w906_did"): 50,
+    ("dids_pids", "wp22_mb_w212_did"): 365,
+    ("dids_pids", "wp22_mb_w447_lin_pid"): 8,
+    ("dids_pids", "wp22_mb_nomad_w906_did"): 6,
+    ("dids_pids", "wp22_mb_smart_profile_pid"): 5,
+    ("ecus", "wp22_mb_w906_ecu"): 18,
+    ("can_messages", "wp22_mb_w907_dbc_message"): 6,
+    ("proxi_coding", "wp22_vag_coding_guide"): 2958,
+    ("proxi_coding", "vag_pr_code"): 14275,
+    ("proxi_coding", "mk60ec1_decoder_byte"): 20,
+    ("manuals", "wp22_audi_q3_ads_hexmap"): 6,
+    ("dids_pids", "wp22_opel_obdb_did"): 286,
+    ("dids_pids", "wp22_opel_obdb_signal"): 1114,
+    ("dids_pids", "wp22_gm_1a_did"): 50,
+    ("proxi_coding", "proxi_community_byte"): 22,
+    ("can_messages", "wp22_gmlan_header"): 217,
+    ("can_messages", "wp22_opel_ehu32_mscan"): 12,
+    ("can_messages", "wp22_opel_corsa_d_swc"): 1,
+    ("can_messages", "wp22_opel_astra_h_opc_can"): 2,
+    ("manuals", "wp22_ludem_alfa_doc"): 26,
+    ("manuals", "wp22_opel_astra_j_ref"): 1,
+    ("proxi_coding", "ford_asbuilt_address"): 2046,
+    ("dids_pids", "wp22_ev_obd_pid"): 157,
+    ("dids_pids", "wp22_prius_mode01_pid"): 86,
+    ("dids_pids", "wp22_nissan_consult_register"): 19,
+    ("dids_pids", "wp22_nissan_consult_command"): 8,
+    ("can_messages", "wp22_nissan_consult_can"): 9,
+    ("manuals", "wp22_nissan_juke_f15_doc"): 1,
+}
+
+WP22B_TAG_EXPECTATIONS = {
+    "mercedes/wp22_deep_hunt": ("wp22_mb_vag.py", "365 DID"),
+    "vag/wp22_deep_hunt": ("wp22_mb_vag.py", "14.275 PR-kodu"),
+    "gm/wp22_deep_hunt": ("wp22_fiat_opel.py", "286 DID"),
+    "stellantis/wp22_deep_hunt": ("wp22_fiat_opel.py", "22 PROXI"),
+    "ford/wp22_deep_hunt": ("wp22_ford_ren_toy.py", "2.046"),
+    "renault/wp22_deep_hunt": ("wp22_ford_ren_toy.py", "19 Iternio"),
+    "toyota/wp22_deep_hunt": ("wp22_ford_ren_toy.py", "51 DTC"),
+    "nissan/wp22_deep_hunt": ("wp22_ford_ren_toy.py", "cansult"),
+}
+
+
+def verify_wp22b(con: sqlite3.Connection, ck: Checker) -> None:
+    """WP22-B deep-hunt ingestion: Mercedes/VAG, GM/Opel/Stellantis, Ford/Renault/Toyota/Nissan."""
+    ck.section("WP22-B deep-hunt ingestion & file_ledger coverage")
+    for (table, kind), want in WP22B_KIND_COUNTS.items():
+        n = int(scalar(con, f"SELECT COUNT(*) FROM {table} WHERE kind=?", (kind,)) or 0)
+        ck.check(f"WP22-B {table} {kind} rows == {want}", n == want, f"rows={n}")
+
+    # W212 group breakdown (365 request entries preserved across FAST/SLOW/LIVE).
+    for scope, want in (
+        ("w212_diesel_fast", 2),
+        ("w212_diesel_slow", 14),
+        ("w212_diesel_live", 349),
+    ):
+        n = int(scalar(
+            con,
+            "SELECT COUNT(*) FROM dids_pids WHERE kind='wp22_mb_w212_did' AND scope=?",
+            (scope,),
+        ) or 0)
+        ck.check(f"WP22-B W212 {scope} rows == {want}", n == want, f"rows={n}")
+    ck.check(
+        "WP22-B W906 50 documented OM651 DIDs (>=47 target) include 5017",
+        int(scalar(
+            con,
+            "SELECT COUNT(*) FROM dids_pids WHERE kind='wp22_mb_w906_did' "
+            "AND brand='mercedes' AND scope='w906_om651'",
+        ) or 0) >= 47
+        and int(scalar(
+            con,
+            "SELECT COUNT(*) FROM dids_pids WHERE kind='wp22_mb_w906_did' "
+            "AND identifier='5017' AND formula LIKE '%[B4:B5]/4%'",
+        ) or 0) == 1,
+    )
+    row = con.execute(
+        "SELECT header, ecu, scope FROM dids_pids WHERE kind='wp22_mb_w212_did' "
+        "AND identifier='6014' AND scope LIKE 'w212_diesel_%' LIMIT 1"
+    ).fetchone()
+    ck.check(
+        "WP22-B W212 AdBlue DID 6014 present on 7EC",
+        bool(row and (row[1] or "").upper() == "7EC"),
+        f"row={row}",
+    )
+    # W907 DBC 6 messages / 12 signals inside fields_json (signals list).
+    dbc_signals = 0
+    for (fj,) in con.execute(
+        "SELECT fields_json FROM can_messages WHERE kind='wp22_mb_w907_dbc_message'"
+    ):
+        try:
+            parsed = json.loads(fj)
+            if isinstance(parsed, list):
+                dbc_signals += len(parsed)
+            elif isinstance(parsed, dict):
+                dbc_signals += len(parsed.get("signals") or [])
+        except Exception:
+            pass
+    ck.check("WP22-B W907 DBC carries 12 signals across 6 messages", dbc_signals == 12, f"signals={dbc_signals}")
+
+    # VAG / fault / PR-code samples.
+    n_vag_faults = int(scalar(
+        con,
+        "SELECT COUNT(*) FROM dtcs WHERE brand='vag' AND scope LIKE 'vag_coding_net:%'",
+    ) or 0)
+    ck.check("WP22-B VAG fault-code rows == 2075", n_vag_faults == 2075, f"rows={n_vag_faults}")
+    row = con.execute(
+        "SELECT extra FROM dtcs WHERE code='P0010' AND brand='vag' "
+        "AND scope LIKE 'vag_coding_net:%' LIMIT 1"
+    ).fetchone()
+    ck.check(
+        "WP22-B VAG fault-code cross-map P0010 <-> 5-digit 16394",
+        bool(row and "16394" in (row[0] or "")),
+        f"row={row[0][:120] if row else None}",
+    )
+    ck.check(
+        "WP22-B VAG coding guide scopes 2327 + 631",
+        int(scalar(
+            con,
+            "SELECT COUNT(*) FROM proxi_coding WHERE kind='wp22_vag_coding_guide' "
+            "AND scope='vag-coding-net'",
+        ) or 0) == 2327
+        and int(scalar(
+            con,
+            "SELECT COUNT(*) FROM proxi_coding WHERE kind='wp22_vag_coding_guide' "
+            "AND scope='vag-extras-hu'",
+        ) or 0) == 631,
+    )
+    ck.check(
+        "WP22-B PR-code sample 5AE (Velour floor covering) present",
+        int(scalar(
+            con,
+            "SELECT COUNT(*) FROM proxi_coding WHERE kind='vag_pr_code' "
+            "AND identifier='5AE' AND feature LIKE '%Velour%'",
+        ) or 0) >= 1,
+    )
+
+    # Opel / Vauxhall / Stellantis samples.
+    row = con.execute(
+        "SELECT name, header, scope FROM dids_pids WHERE kind='wp22_opel_obdb_signal' "
+        "AND identifier='22D402:CORSA_VSS' LIMIT 1"
+    ).fetchone()
+    ck.check(
+        "WP22-B Opel OBDb Corsa signal 22D402 vehicle speed present",
+        bool(row and "Vehicle speed" in (row[0] or "") and (row[1] or "") == "6A2" and row[2] == "corsa"),
+        f"row={row}",
+    )
+    row = con.execute(
+        "SELECT name, header, formula FROM dids_pids WHERE kind='wp22_gm_1a_did' "
+        "AND brand='opel' AND identifier='1A90' LIMIT 1"
+    ).fetchone()
+    ck.check(
+        "WP22-B GM/Opel 0x1A VIN DID 1A90 present",
+        bool(row and "Vehicle identification" in (row[0] or "") and (row[1] or "") == "1A"),
+        f"row={row}",
+    )
+    for brand, want in (("alfaromeo", 12), ("fiat", 10)):
+        n = int(scalar(
+            con,
+            "SELECT COUNT(*) FROM proxi_coding WHERE kind='proxi_community_byte' AND brand=?",
+            (brand,),
+        ) or 0)
+        ck.check(f"WP22-B PROXI community {brand} rows == {want}", n == want, f"rows={n}")
+    row = con.execute(
+        "SELECT feature, byte_index FROM proxi_coding WHERE kind='proxi_community_byte' "
+        "AND brand='alfaromeo' AND byte_index=88 LIMIT 1"
+    ).fetchone()
+    ck.check(
+        "WP22-B Alfa PROXI byte 88 DNA/Race mode present",
+        bool(row and "DNA" in (row[0] or "")),
+        f"row={row}",
+    )
+
+    # Ford FORScan As-Built + EV OBD PIDs + Toyota Prius + Nissan cansult.
+    ck.check(
+        "WP22-B Ford As-Built rows are exactly 2,046 unique 7xx-xx-xx addresses (no 6xx)",
+        int(scalar(
+            con,
+            "SELECT COUNT(DISTINCT identifier) FROM proxi_coding "
+            "WHERE kind='ford_asbuilt_address' AND identifier GLOB '7[0-9A-F][0-9A-F]-[0-9A-F][0-9A-F]-[0-9A-F][0-9A-F]'",
+        ) or 0) == 2046
+        and int(scalar(
+            con,
+            "SELECT COUNT(*) FROM proxi_coding WHERE kind='ford_asbuilt_address' "
+            "AND identifier NOT GLOB '7[0-9A-F][0-9A-F]-[0-9A-F][0-9A-F]-[0-9A-F][0-9A-F]'",
+        ) or 0) == 0
+        and int(scalar(
+            con,
+            "SELECT COUNT(*) FROM proxi_coding WHERE kind='ford_asbuilt_address' "
+            "AND identifier='720-07-02'",
+        ) or 0) == 1,
+    )
+    row = con.execute(
+        "SELECT formula FROM dids_pids WHERE kind='wp22_ev_obd_pid' "
+        "AND scope='renault/zoe' AND identifier='222002' LIMIT 1"
+    ).fetchone()
+    ck.check(
+        "WP22-B Iternio Renault Zoe SOC 222002 formula indexed",
+        bool(row and "0.02" in (row[0] or "")),
+        f"row={row}",
+    )
+    row = con.execute(
+        "SELECT title FROM dtcs WHERE code='P0A80' AND brand='toyota' "
+        "AND scope='prius_zvw30' LIMIT 1"
+    ).fetchone()
+    ck.check(
+        "WP22-B Prius DTC P0A80 present (51 DTCs total)",
+        bool(row and "hybrid battery" in (row[0] or "").lower())
+        and int(scalar(
+            con, "SELECT COUNT(*) FROM dtcs WHERE brand='toyota' AND scope='prius_zvw30'"
+        ) or 0) == 51,
+        f"row={row}",
+    )
+    row = con.execute(
+        "SELECT name FROM dids_pids WHERE kind='wp22_prius_mode01_pid' "
+        "AND identifier='010C' LIMIT 1"
+    ).fetchone()
+    ck.check("WP22-B Prius Mode 01 PID 010C (RPM) present", bool(row and row[0]), f"row={row}")
+    ck.check(
+        "WP22-B Nissan cansult 0x668 frame + Juke honest PDF-index doc",
+        int(scalar(
+            con,
+            "SELECT COUNT(*) FROM can_messages WHERE kind='wp22_nissan_consult_can' "
+            "AND identifier='668'",
+        ) or 0) == 1
+        and int(scalar(
+            con,
+            "SELECT COUNT(*) FROM manuals WHERE kind='wp22_nissan_juke_f15_doc' "
+            "AND content LIKE '%LAN.pdf%'",
+        ) or 0) == 1,
+    )
+
+    # Provenance + vehicle_verified=0 on every WP22-B kind row.
+    bad = 0
+    for table, kind in WP22B_KIND_COUNTS:
+        bad += int(scalar(
+            con,
+            f"SELECT COUNT(*) FROM {table} WHERE kind=? AND ("
+            "source IS NULL OR trim(source)='' OR license IS NULL OR trim(license)='' "
+            "OR confidence IS NULL OR vehicle_verified <> 0)",
+            (kind,),
+        ) or 0)
+    ck.check("WP22-B rows keep source/license/confidence and vehicle_verified=0", bad == 0, f"violations={bad}")
+
+    # file_ledger must mark WP22 structured sources INGESTED with rows > 0.
+    wp22_files = (
+        "data/mercedes/wp22_deep_hunt/wican-w906/sprinter_w906_om651.json",
+        "data/mercedes/wp22_deep_hunt/sprinter-w907-2024/sprinter_w907_2024.dbc",
+        "data/mercedes/wp22_deep_hunt/wican-smart-profiles/smart_eq.json",
+        "data/vag/wp22_deep_hunt/vag-coding-net/coding_guides_skoda_seat_cupra_audi.json",
+        "data/vag/wp22_deep_hunt/vag-coding-net/fault_codes.json",
+        "data/gm/wp22_deep_hunt/OBDb-VauxhallOpel-Corsa/signalsets/v3/default.json",
+        "data/stellantis/wp22_deep_hunt/proxi_community_map_wp22.json",
+        "data/ford/wp22_deep_hunt/forscan_spreadsheets/fiesta_st_forscan.xlsx",
+        "data/renault/wp22_deep_hunt/ev-obd-pids/renault/zoe.json",
+    )
+    missing_ingested = []
+    for rel in wp22_files:
+        row = con.execute(
+            "SELECT status, sqlite_rows FROM file_ledger WHERE rel_path=?", (rel,)
+        ).fetchone()
+        if not row or row[0] != "INGESTED" or int(row[1] or 0) <= 0:
+            missing_ingested.append((rel, row))
+    ck.check(
+        "WP22-B structured source files are INGESTED with sqlite_rows > 0 in file_ledger",
+        not missing_ingested,
+        f"bad={missing_ingested[:4]}",
+    )
+
+    # data_tags.json WP22 entries.
+    try:
+        tags = json.loads((ROOT / "tools" / "data_tags.json").read_text(encoding="utf-8")).get("tags", {})
+    except Exception:
+        tags = {}
+    tag_bad = []
+    for key, tokens in WP22B_TAG_EXPECTATIONS.items():
+        entry = tags.get(key) or {}
+        reason = str(entry.get("reason") or "")
+        if (
+            entry.get("tag") != "INTEGRATED"
+            or entry.get("updated_by") != "wp22b-integration"
+            or any(tok not in reason for tok in tokens)
+        ):
+            tag_bad.append((key, entry.get("tag"), entry.get("updated_by")))
+    ck.check(
+        "WP22-B data_tags.json 8 deep-hunt datasets INTEGRATED with ingestor evidence",
+        not tag_bad,
+        f"bad={tag_bad}",
+    )
+
+
 def verify_git_status(ck: Checker) -> None:
     ck.section("Generated DB is untracked / gitignored")
     try:
@@ -3755,7 +4074,7 @@ def verify_wp20_tr_brand_smoke(ck: Checker) -> None:
         return
     tmp_root = Path(tempfile.mkdtemp(
         prefix="openlaunch_wp20_smoke_",
-        dir="/tmp/opencode" if Path("/tmp/opencode").is_dir() else None,
+        dir=_test_tmp_base(),
     ))
     tmp_data = tmp_root / "data"
     tmp_data.mkdir(parents=True)
@@ -4153,6 +4472,7 @@ def main() -> int:
         verify_wp19b_ledger_tags(ck)
         verify_wp21_ext_mined(con, ck)
         verify_wp21_data_tags(con, ck)
+        verify_wp22b(con, ck)
         verify_dataset_ledger(con, ck)
         verify_file_ledger(con, ck)
         verify_fts(con, ck)
