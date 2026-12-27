@@ -197,6 +197,7 @@ flags:\n\
   mqb-extra <dir> summary | mdf [filter] [limit] | j533 [code]  VAG MQB MDF_VW XML + J533 DTC catalog + KW1281 reference inventory\n\
   unified <sqlite_path> stats | search <q> [limit] | dtc <code> [brand] | vehicle <brand> | proxi [byte] | routines [brand] | seedkey <ecu> | wmi <vin>  read-only unified SQLite/FTS5 queries\n\
   search <query> [--brand <brand>] [--kind <dtc|did|ecu|coding|can|manual>] [--limit N]  WP18-B single-source unified search (all local corpora)\n\
+  topology <brand>                                   read-only DB ECU topology (tx/rx/addressing, vehicle_verified:false)\n\
   data-status                                        WP18-B dataset_ledger reconciliation + 2 ms stale-data freshness check\n\
   data-sync [--strict]                               run python3 tools/sync_data.py to rebuild unified SQLite + dataset_ledger\n\
   byo-import <file|dir> [--db <path>] [--selftest]   index local user-supplied .odx/.pdx/.cbf/.ddb/.lbl into unified SQLite (vehicle_verified:false)\n\
@@ -2129,6 +2130,50 @@ fn data_status_command(parsed: &Parsed) -> Result<String> {
     ])))
 }
 
+fn topology_command(parsed: &Parsed, args: &[String]) -> Result<String> {
+    let raw_brand = args
+        .get(1)
+        .ok_or_else(|| Error::Protocol(format!("missing brand\n{USAGE}")))?;
+    let path = unified_db_path(parsed).ok_or_else(|| {
+        Error::Protocol(
+            "unified SQLite database not found (set --unified-db or place data/openlaunch_unified.sqlite)".into(),
+        )
+    })?;
+    if !path.is_file() {
+        return Err(Error::Protocol(
+            "unified SQLite database not found (set --unified-db or place data/openlaunch_unified.sqlite)".into(),
+        ));
+    }
+    let db = UnifiedDb::open_read_only(&path).map_err(|e| {
+        Error::Protocol(format!(
+            "cannot open unified SQLite database {}: {e}",
+            path.display()
+        ))
+    })?;
+    let rows = db.ecu_topology_for_brand(raw_brand)?;
+    let ecus: Vec<Json> = rows.iter().map(|row| row.to_json()).collect();
+    let warning = stale_warning_for_db(&db, parsed);
+    Ok(json::stringify(&Json::Object(vec![
+        ("command".into(), Json::String("topology".into())),
+        (
+            "brand".into(),
+            Json::String(raw_brand.trim().to_ascii_lowercase()),
+        ),
+        (
+            "topology_source".into(),
+            Json::String("unified_db".into()),
+        ),
+        ("vehicle_verified".into(), Json::Bool(false)),
+        ("count".into(), Json::Number(rows.len() as f64)),
+        ("ecus".into(), Json::Array(ecus.clone())),
+        ("rows".into(), Json::Array(ecus)),
+        (
+            "stale_data_warning".into(),
+            warning.map(Json::String).unwrap_or(Json::Null),
+        ),
+    ])))
+}
+
 fn data_sync_command(parsed: &Parsed, args: &[String]) -> Result<String> {
     let strict = args.iter().skip(1).any(|a| a == "--strict");
     let script = if Path::new("tools/sync_data.py").is_file() {
@@ -3549,6 +3594,7 @@ fn run(parsed: &Parsed) -> Result<String> {
         "sessions" => sessions_command(parsed, args),
         "unified" => run_unified_cmd(args),
         "search" => search_command(parsed, args),
+        "topology" => topology_command(parsed, args),
         "data-status" => data_status_command(parsed),
         "data-sync" => data_sync_command(parsed, args),
         "byo-import" => byo_import_command(parsed, args),
@@ -11846,6 +11892,18 @@ Request <input id="reqname" size="24" placeholder="request/service name (run-fil
 <h3>Veri Durumu / Data Status <span class="badge unverified">vehicle_verified: false</span></h3>
 <div id="unifiedStatus">Loading data status...</div>
 </section>
+<h2>DB ECU Topolojisi &amp; DB Canlı Veri / DB Topology &amp; Live Data</h2>
+<section id="dbTopoPanel">
+<div class="warn unverifiedNotice" role="alert">Salt-okunur / read-only — vehicle_verified:false — DB topolojisi ve canlı veri yalnızca okuma yapar (0x22/0x21), yazma yoktur / no writes</div>
+<div class="row">
+<input id="dbBrand" size="14" value="vag" placeholder="marka / brand (vag, fiat, alfa...)">
+<button id="btnDbFromDbScan" title="DB ECU topolojisi ile read-only tarama: scan --from-db">DB Topoloji ile Tara (scan --from-db)</button>
+<button id="btnDbLive" title="Salt-okunur 0x22/0x21 canlı veri: live-db">DB Canlı Veri (live-db)</button>
+<input id="dbLiveQuery" size="16" value="F190" placeholder="DID hex / PID (F190, rpm...)">
+<button id="btnDbTopology">DB Topolojisini Göster</button>
+</div>
+<pre id="dbTopoOut">DB topolojisi yüklenmedi / not loaded (salt-okunur / read-only, vehicle_verified:false)</pre>
+</section>
 <pre id="out">Loading brands...</pre>
 <script>
 const $=id=>document.getElementById(id);
@@ -12071,6 +12129,20 @@ async function unifiedStatus(){
     renderUnifiedStatus(d);
   }catch(e){clearNode(box);box.textContent='Hata / Error: '+String(e);}
 }
+function dbBrandValue(){
+  const raw=($('dbBrand')?.value||'').trim();
+  return raw||'vag';
+}
+async function dbTopology(){
+  const out=$('dbTopoOut'); if(!out)return;
+  out.textContent='Yükleniyor... / Loading...';
+  const brand=dbBrandValue();
+  try{
+    const r=await authGet('/api/unified/topology?brand='+encodeURIComponent(brand));
+    let d; try{d=await r.json();}catch(_){d={ok:false,error:'HTTP '+r.status};}
+    out.textContent=JSON.stringify(d,null,2);
+  }catch(e){out.textContent='Hata / Error: '+String(e);}
+}
 async function run(args){
   const payload={args};
   const ef=($('ecufile')&&$('ecufile').value.trim())||'';
@@ -12136,6 +12208,15 @@ async function init(){
     uq.addEventListener('keydown',e=>{if(e.key==='Enter')unifiedSearch();});
     unifiedStatus();
   }
+  const dbTopoBtn=$('btnDbTopology');
+  if(dbTopoBtn){
+    dbTopoBtn.onclick=()=>dbTopology();
+    $('btnDbFromDbScan').onclick=()=>run(['scan', dbBrandValue(), '--from-db']);
+    $('btnDbLive').onclick=()=>{
+      const queryValue=($('dbLiveQuery')?.value||'F190').trim()||'F190';
+      run(['live-db', dbBrandValue(), queryValue]);
+    };
+  }
   run(['health',sel()]);
 }
 init();
@@ -12195,6 +12276,7 @@ const MCP_READ_ONLY_COMMANDS: &[&str] = &[
     "live",
     "live-file",
     "live-odx",
+    "live-db",
     "actuators",
     "functions",
     "signals",
@@ -12250,6 +12332,7 @@ const MCP_READ_ONLY_COMMANDS: &[&str] = &[
     "mqb-extra",
     "unified",
     "search",
+    "topology",
     "data-status",
     "ports",
     "doctor",
@@ -12899,6 +12982,51 @@ fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
                 Err(e) => http_json_error(500, &e.to_string()),
             }
         }
+        ("GET", p) if p == "/api/unified/topology" || p.starts_with("/api/unified/topology?") => {
+            if let Some(err) = authorize_http_api(head, base) {
+                return err;
+            }
+            let raw_query = p.split_once('?').map(|(_, q)| q).unwrap_or("");
+            let mut brand = String::new();
+            for part in raw_query.split('&') {
+                if let Some((k, v)) = part.split_once('=') {
+                    if k == "brand" {
+                        brand = url_decode_query(v).trim().to_string();
+                    }
+                }
+            }
+            if brand.is_empty() {
+                return http_json_error(400, "missing brand query parameter");
+            }
+            let (db, _path) = match open_unified_http(base) {
+                Ok(opened) => opened,
+                Err(err) => return err,
+            };
+            match db.ecu_topology_for_brand(&brand) {
+                Ok(rows) => {
+                    let ecus: Vec<Json> = rows.iter().map(|row| row.to_json()).collect();
+                    let warning = stale_warning_for_db(&db, base);
+                    let value = Json::Object(vec![
+                        ("ok".into(), Json::Bool(true)),
+                        ("brand".into(), Json::String(brand.to_ascii_lowercase())),
+                        (
+                            "topology_source".into(),
+                            Json::String("unified_db".into()),
+                        ),
+                        ("vehicle_verified".into(), Json::Bool(false)),
+                        ("count".into(), Json::Number(rows.len() as f64)),
+                        ("ecus".into(), Json::Array(ecus.clone())),
+                        ("rows".into(), Json::Array(ecus)),
+                        (
+                            "stale_data_warning".into(),
+                            warning.map(Json::String).unwrap_or(Json::Null),
+                        ),
+                    ]);
+                    (200, json::stringify(&value))
+                }
+                Err(e) => http_json_error(500, &e.to_string()),
+            }
+        }
         ("POST", "/api/run") => {
             if let Some(err) = authorize_http_api(head, base) {
                 return err;
@@ -13446,6 +13574,51 @@ mod tests {
         assert!(
             !WEB_HTML.contains("innerHTML=r."),
             "UI must not inject result rows via innerHTML"
+        );
+    }
+
+    #[test]
+    fn web_html_has_db_topology_and_live_db_panel() {
+        for marker in [
+            "DB Topoloji ile Tara",
+            "scan --from-db",
+            "--from-db",
+            "DB Canlı Veri",
+            "live-db",
+            "/api/unified/topology?brand=",
+            "id=\"dbTopoPanel\"",
+            "id=\"dbBrand\"",
+            "id=\"btnDbFromDbScan\"",
+            "id=\"btnDbLive\"",
+            "id=\"dbLiveQuery\"",
+            "id=\"btnDbTopology\"",
+            "id=\"dbTopoOut\"",
+            "function dbBrandValue",
+            "function dbTopology",
+            "Salt-okunur / read-only",
+            "vehicle_verified:false",
+            "__OPENLAUNCH_TOKEN__",
+        ] {
+            assert!(
+                WEB_HTML.contains(marker),
+                "UI missing DB topology panel marker: {marker}"
+            );
+        }
+        assert!(
+            WEB_HTML.contains("run(['scan', dbBrandValue(), '--from-db'])"),
+            "UI missing DB topology scan --from-db action"
+        );
+        assert!(
+            WEB_HTML.contains("run(['live-db', dbBrandValue(), queryValue])"),
+            "UI missing live-db action"
+        );
+        assert!(
+            WEB_HTML.contains("authGet('/api/unified/topology?brand='+encodeURIComponent(brand))"),
+            "UI missing /api/unified/topology fetch"
+        );
+        assert!(
+            WEB_HTML.contains("out.textContent=JSON.stringify(d,null,2)"),
+            "DB topology output must render via textContent"
         );
     }
 
@@ -14741,6 +14914,263 @@ mod tests {
         assert_eq!(status, 400, "{body}");
         assert!(body.contains("\"ok\":false"), "{body}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_unified_topology_fixture_and_auth_guards() {
+        let (dir, db_path) = unified_fixture_for_web("unified-web-topology");
+        let mut base = test_parsed(SafetyMode::Simulation);
+        base.unified_db = Some(db_path.to_string_lossy().into_owned());
+        base.web_token = Some("test-token".into());
+        let headers = "Host: 127.0.0.1:8080\r\nX-OpenLaunch-Token: test-token\r\n";
+
+        let (status, body) =
+            http_get_with_headers(&base, "/api/unified/topology?brand=vag", headers);
+        assert_eq!(status, 200, "{body}");
+        let value = json::parse(&body).expect("topology JSON");
+        assert_eq!(value.get("ok"), Some(&Json::Bool(true)));
+        assert_eq!(value.get("brand").and_then(Json::as_str), Some("vag"));
+        assert_eq!(
+            value.get("topology_source").and_then(Json::as_str),
+            Some("unified_db")
+        );
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(value.get("count").and_then(Json::as_f64), Some(1.0));
+        let ecus = value.get("ecus").and_then(Json::as_array).expect("ecus");
+        assert_eq!(ecus.len(), 1);
+        assert_eq!(
+            ecus[0].get("ecu_name").and_then(Json::as_str),
+            Some("Gateway")
+        );
+        assert_eq!(ecus[0].get("tx_id").and_then(Json::as_u32), Some(0x710));
+        assert_eq!(ecus[0].get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(
+            value.get("rows").and_then(Json::as_array).map(|rows| rows.len()),
+            Some(1)
+        );
+        assert!(value.get("stale_data_warning").is_some(), "{body}");
+
+        // alfa returns the 29-bit alfaromeo row.
+        let (status, body) =
+            http_get_with_headers(&base, "/api/unified/topology?brand=alfa", headers);
+        assert_eq!(status, 200, "{body}");
+        let value = json::parse(&body).expect("alfa topology JSON");
+        assert_eq!(value.get("count").and_then(Json::as_f64), Some(1.0));
+        let ecus = value.get("ecus").and_then(Json::as_array).expect("alfa ecus");
+        assert_eq!(
+            ecus[0].get("brand").and_then(Json::as_str),
+            Some("alfaromeo")
+        );
+        assert_eq!(
+            ecus[0].get("addressing").and_then(Json::as_str),
+            Some("29bit")
+        );
+        assert_eq!(
+            ecus[0].get("tx_id").and_then(Json::as_u32),
+            Some(0x18DA10F1)
+        );
+        assert_eq!(
+            ecus[0].get("rx_id").and_then(Json::as_u32),
+            Some(0x18DAF110)
+        );
+
+        // Extra query params still match; unknown brands return 200 count 0.
+        let (status, body) = http_get_with_headers(
+            &base,
+            "/api/unified/topology?brand=fiat&extra=1&limit=5",
+            headers,
+        );
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("\"count\":2"), "{body}");
+        let (status, body) = http_get_with_headers(
+            &base,
+            "/api/unified/topology?brand=unknownbrand",
+            headers,
+        );
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("\"count\":0"), "{body}");
+        assert!(body.contains("\"ok\":true"), "{body}");
+
+        // Missing/empty brand -> 400 with valid auth.
+        for path in [
+            "/api/unified/topology",
+            "/api/unified/topology?",
+            "/api/unified/topology?brand=",
+        ] {
+            let (status, body) = http_get_with_headers(&base, path, headers);
+            assert_eq!(status, 400, "{path}: {body}");
+            assert!(
+                body.contains("missing brand query parameter"),
+                "{path}: {body}"
+            );
+        }
+
+        // Auth guards match the other unified endpoints.
+        let path = "/api/unified/topology?brand=vag";
+        let (status, body) =
+            http_get_with_headers(&base, path, "Host: 127.0.0.1:8080\r\n");
+        assert_eq!(status, 401, "{body}");
+        let (status, body) = http_get_with_headers(
+            &base,
+            path,
+            "Host: 127.0.0.1:8080\r\nX-OpenLaunch-Token: test-token\r\nOrigin: http://evil.example\r\n",
+        );
+        assert_eq!(status, 403, "{body}");
+        let (status, body) = http_get_with_headers(
+            &base,
+            path,
+            "Host: 127.0.0.1:8080\r\nHost: 127.0.0.1:8080\r\nX-OpenLaunch-Token: test-token\r\n",
+        );
+        assert_eq!(status, 403, "{body}");
+        let (status, body) = http_get_with_headers(
+            &base,
+            path,
+            "Host: 127.0.0.1:8080\r\nX-OpenLaunch-Token: test-token\r\nOrigin: http://127.0.0.1:8080\r\n",
+        );
+        assert_eq!(status, 200, "{body}");
+
+        // Missing DB -> 404, invalid DB -> 500 (after auth/brand checks).
+        let dir2 = unique_tmp_dir("unified-web-topology-missing");
+        std::fs::create_dir_all(&dir2).unwrap();
+        let mut missing = base.clone();
+        missing.unified_db = Some(
+            dir2.join("missing.sqlite")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        let (status, body) = http_get_with_headers(&missing, path, headers);
+        assert_eq!(status, 404, "{body}");
+        let invalid = dir2.join("invalid.sqlite");
+        std::fs::write(&invalid, b"not sqlite").unwrap();
+        missing.unified_db = Some(invalid.to_string_lossy().into_owned());
+        let (status, body) = http_get_with_headers(&missing, path, headers);
+        assert_eq!(status, 500, "{body}");
+        let _ = std::fs::remove_dir_all(&dir2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn topology_cli_mcp_and_whitelist_read_fixture() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../openlaunch-core/tests/fixtures/unified_mini.sqlite");
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.unified_db = Some(fixture.to_string_lossy().into_owned());
+
+        parsed.args = vec!["topology".into(), "vag".into()];
+        let out = run(&parsed).expect("topology vag");
+        let value = json::parse(&out).expect("topology JSON");
+        assert_eq!(
+            value.get("command").and_then(Json::as_str),
+            Some("topology")
+        );
+        assert_eq!(value.get("brand").and_then(Json::as_str), Some("vag"));
+        assert_eq!(
+            value.get("topology_source").and_then(Json::as_str),
+            Some("unified_db")
+        );
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(value.get("count").and_then(Json::as_f64), Some(1.0));
+        let ecus = value.get("ecus").and_then(Json::as_array).expect("ecus");
+        assert_eq!(ecus.len(), 1);
+        assert_eq!(
+            ecus[0].get("ecu_name").and_then(Json::as_str),
+            Some("Gateway")
+        );
+        assert_eq!(ecus[0].get("tx_id").and_then(Json::as_u32), Some(0x710));
+        assert_eq!(
+            value
+                .get("rows")
+                .and_then(Json::as_array)
+                .map(|rows| rows.len()),
+            Some(1)
+        );
+        assert!(value.get("stale_data_warning").is_some(), "{out}");
+
+        parsed.args = vec!["topology".into(), "fiat".into()];
+        let out = run(&parsed).expect("topology fiat");
+        let value = json::parse(&out).expect("topology fiat JSON");
+        assert_eq!(value.get("count").and_then(Json::as_f64), Some(2.0));
+        let ecus = value
+            .get("ecus")
+            .and_then(Json::as_array)
+            .expect("fiat ecus");
+        assert_eq!(ecus.len(), 2);
+        for row in ecus {
+            assert_eq!(
+                row.get("addressing").and_then(Json::as_str),
+                Some("29bit")
+            );
+            assert_eq!(
+                row.get("tx_id").and_then(Json::as_u32),
+                Some(0x18DA10F1)
+            );
+            assert_eq!(
+                row.get("rx_id").and_then(Json::as_u32),
+                Some(0x18DAF110)
+            );
+            assert_eq!(row.get("vehicle_verified"), Some(&Json::Bool(false)));
+        }
+
+        parsed.args = vec!["topology".into(), "alfa".into()];
+        let out = run(&parsed).expect("topology alfa");
+        let value = json::parse(&out).expect("topology alfa JSON");
+        assert_eq!(value.get("count").and_then(Json::as_f64), Some(1.0));
+        let ecus = value
+            .get("ecus")
+            .and_then(Json::as_array)
+            .expect("alfa ecus");
+        assert_eq!(
+            ecus[0].get("brand").and_then(Json::as_str),
+            Some("alfaromeo")
+        );
+
+        // Missing brand and missing DB are protocol errors.
+        parsed.args = vec!["topology".into()];
+        assert!(run(&parsed).is_err());
+        let mut missing = test_parsed(SafetyMode::Simulation);
+        missing.unified_db = Some("/nonexistent-wp25-topology.sqlite".into());
+        missing.args = vec!["topology".into(), "vag".into()];
+        let err = run(&missing).expect_err("missing DB must fail");
+        assert!(
+            err.to_string().contains("unified SQLite database not found"),
+            "{err}"
+        );
+
+        // MCP whitelist includes topology and live-db; topology call returns JSON.
+        assert!(MCP_READ_ONLY_COMMANDS.contains(&"topology"));
+        assert!(MCP_READ_ONLY_COMMANDS.contains(&"live-db"));
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"openlaunch","arguments":{"args":["topology","vag"]}}}"#;
+        let (status, response) = mcp_handle(body, &parsed);
+        assert_eq!(status, 200, "{response}");
+        let envelope = json::parse(&response).expect("mcp envelope JSON");
+        assert_eq!(
+            envelope
+                .get("result")
+                .and_then(|result| result.get("isError")),
+            Some(&Json::Bool(false))
+        );
+        let text = envelope
+            .get("result")
+            .and_then(|result| result.get("content"))
+            .and_then(Json::as_array)
+            .and_then(|items| items.first())
+            .and_then(|item| item.get("text"))
+            .and_then(Json::as_str)
+            .expect("mcp text content");
+        assert!(
+            text.contains("\"topology_source\":\"unified_db\""),
+            "{text}"
+        );
+        assert!(text.contains("\"vehicle_verified\":false"), "{text}");
+        assert!(text.contains("\"count\":1"), "{text}");
+        assert!(text.contains("Gateway"), "{text}");
+
+        // Blocked flags still apply to topology in MCP.
+        let blocked = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"openlaunch","arguments":{"args":["topology","vag","--mode","sim"]}}}"#;
+        let (status, response) = mcp_handle(blocked, &parsed);
+        assert_eq!(status, 200, "{response}");
+        assert!(response.contains("\"isError\":true"), "{response}");
+        assert!(response.contains("--mode"), "{response}");
     }
 
     #[test]
