@@ -4797,6 +4797,171 @@ def verify_wp20_tr_brand_smoke(ck: Checker) -> None:
         shutil.rmtree(tmp_root, ignore_errors=True)
 
 
+
+def verify_wp25_ecu_topology(con: sqlite3.Connection, ck: Checker) -> None:
+    """WP25 DB-driven ECU topology table: real TX/RX maps for 14 brand families."""
+    ck.section("WP25 ECU topology (ecu_topology)")
+    if not table_exists(con, "ecu_topology"):
+        ck.check("WP25 ecu_topology table exists", False, "missing table")
+        return
+    required = {
+        "brand",
+        "ecu_name",
+        "protocol",
+        "tx_id",
+        "rx_id",
+        "addressing",
+        "bus",
+        "source",
+        "license",
+        "confidence",
+        "vehicle_verified",
+    }
+    cols = table_columns(con, "ecu_topology")
+    ck.check(
+        "WP25 ecu_topology has required columns",
+        required <= cols,
+        f"missing={sorted(required - cols)}",
+    )
+    total = int(scalar(con, "SELECT COUNT(*) FROM ecu_topology") or 0)
+    ck.check("WP25 ecu_topology rows >= 220", total >= 220, f"rows={total}")
+    bad_vv = int(scalar(
+        con, "SELECT COUNT(*) FROM ecu_topology WHERE vehicle_verified IS NULL OR vehicle_verified <> 0"
+    ) or 0)
+    ck.check("WP25 ecu_topology every row vehicle_verified == 0", bad_vv == 0, f"violations={bad_vv}")
+    allowed_conf = ",".join(f"'{c}'" for c in sorted(ALLOWED_CONFIDENCE))
+    bad_prov = int(scalar(
+        con,
+        "SELECT COUNT(*) FROM ecu_topology WHERE source IS NULL OR trim(source)='' "
+        "OR license IS NULL OR trim(license)='' OR confidence IS NULL "
+        f"OR confidence NOT IN ({allowed_conf})",
+    ) or 0)
+    ck.check("WP25 ecu_topology provenance/license/confidence non-empty", bad_prov == 0, f"violations={bad_prov}")
+    bad_addr = int(scalar(
+        con,
+        "SELECT COUNT(*) FROM ecu_topology WHERE addressing NOT IN ('11bit','29bit','bmw_ext') "
+        "OR (addressing='11bit' AND (tx_id < 0 OR tx_id > 2047 OR rx_id < 0 OR rx_id > 2047)) "
+        "OR (addressing IN ('29bit','bmw_ext') AND (tx_id < 0 OR tx_id > 536870911 OR rx_id < 0 OR rx_id > 536870911))",
+    ) or 0)
+    ck.check("WP25 ecu_topology addressing/ID ranges valid", bad_addr == 0, f"violations={bad_addr}")
+
+    brand_min = {
+        "volkswagen": 90,
+        "ford": 20,
+        "fiat": 7,
+        "alfaromeo": 7,
+        "jeep": 7,
+        "psa": 9,
+        "opel": 10,
+        "renault": 7,
+        "mercedes": 21,
+        "hyundai": 13,
+        "kia": 6,
+        "bmw": 7,
+        "toyota": 5,
+        "honda": 5,
+        "nissan": 5,
+    }
+    counts = {
+        brand: int(scalar(con, "SELECT COUNT(*) FROM ecu_topology WHERE brand=?", (brand,)) or 0)
+        for brand in brand_min
+    }
+    for brand, minimum in brand_min.items():
+        ck.check(
+            f"WP25 ecu_topology brand {brand} >= {minimum}",
+            counts[brand] >= minimum,
+            f"rows={counts[brand]}",
+        )
+    ck.check(
+        "WP25 ecu_topology covers 11bit/29bit/bmw_ext",
+        all(
+            int(scalar(con, "SELECT COUNT(*) FROM ecu_topology WHERE addressing=?", (a,)) or 0) > 0
+            for a in ("11bit", "29bit", "bmw_ext")
+        ),
+    )
+
+    def has(brand: str, tx: int, rx: int, addressing: str | None = None) -> bool:
+        if addressing is None:
+            n = scalar(
+                con,
+                "SELECT COUNT(*) FROM ecu_topology WHERE brand=? AND tx_id=? AND rx_id=?",
+                (brand, tx, rx),
+            )
+        else:
+            n = scalar(
+                con,
+                "SELECT COUNT(*) FROM ecu_topology WHERE brand=? AND tx_id=? AND rx_id=? AND addressing=?",
+                (brand, tx, rx, addressing),
+            )
+        return int(n or 0) > 0
+
+    spot_checks = [
+        ("VAG Gateway 0x710/0x77A", has("volkswagen", 0x710, 0x77A)),
+        ("VAG ABS 0x713/0x77D", has("volkswagen", 0x713, 0x77D)),
+        ("VAG BCM 0x70E/0x778", has("volkswagen", 0x70E, 0x778)),
+        ("VAG Cluster 0x714/0x77E", has("volkswagen", 0x714, 0x77E)),
+        ("VAG Airbag 0x715/0x77F", has("volkswagen", 0x715, 0x77F)),
+        ("VAG Engine 0x7E0/0x7E8", has("volkswagen", 0x7E0, 0x7E8)),
+        ("VAG DSG 0x7E1/0x7E9", has("volkswagen", 0x7E1, 0x7E9)),
+        ("Fiat 29bit Engine 18DA10F1/18DAF110", has("fiat", 0x18DA10F1, 0x18DAF110, "29bit")),
+        ("Fiat 29bit BCM 18DA40F1/18DAF140", has("fiat", 0x18DA40F1, 0x18DAF140, "29bit")),
+        ("Alfa 29bit Engine 18DA10F1/18DAF110", has("alfaromeo", 0x18DA10F1, 0x18DAF110, "29bit")),
+        ("Jeep 29bit TPMS 18DAC7F1/18DAF1C7", has("jeep", 0x18DAC7F1, 0x18DAF1C7, "29bit")),
+        ("Ford PCM 0x7E0/0x7E8", has("ford", 0x7E0, 0x7E8)),
+        ("Ford BCM 0x726/0x72E", has("ford", 0x726, 0x72E)),
+        ("Ford IPC 0x720/0x728", has("ford", 0x720, 0x728)),
+        ("Ford APIM 0x7D0/0x7D8", has("ford", 0x7D0, 0x7D8)),
+        ("Ford RCM 0x737/0x73F", has("ford", 0x737, 0x73F)),
+        ("PSA BSI 0x752/0x652", has("psa", 0x752, 0x652)),
+        ("PSA ABS 0x6AD/0x68D", has("psa", 0x6AD, 0x68D)),
+        ("PSA Engine 0x6A8/0x688", has("psa", 0x6A8, 0x688)),
+        ("PSA BMS 0x6B4/0x694", has("psa", 0x6B4, 0x694)),
+        ("Renault UCH 0x745/0x765", has("renault", 0x745, 0x765)),
+        ("Renault ABS 0x740/0x760", has("renault", 0x740, 0x760)),
+        ("Renault Cluster 0x743/0x763", has("renault", 0x743, 0x763)),
+        ("Renault Airbag 0x752/0x772", has("renault", 0x752, 0x772)),
+        ("MB W212 Engine 0x7E0/0x7E8", has("mercedes", 0x7E0, 0x7E8)),
+        ("MB W212 AdBlue 0x7E4/0x7EC", has("mercedes", 0x7E4, 0x7EC)),
+        ("Hyundai i20 ABS 0x7D1/0x7D9", has("hyundai", 0x7D1, 0x7D9)),
+        ("Hyundai i20 Airbag 0x7D2/0x7DA", has("hyundai", 0x7D2, 0x7DA)),
+        ("Hyundai i20 Cluster 0x7C6/0x7CE", has("hyundai", 0x7C6, 0x7CE)),
+        ("Hyundai i20 BCM 0x770/0x778", has("hyundai", 0x770, 0x778)),
+        ("BMW DME 0x6F1/0x612 bmw_ext", has("bmw", 0x6F1, 0x612, "bmw_ext")),
+        ("BMW KOMBI 0x6F1/0x660 bmw_ext", has("bmw", 0x6F1, 0x660, "bmw_ext")),
+        ("Toyota Engine 0x7E0/0x7E8", has("toyota", 0x7E0, 0x7E8)),
+        ("Honda ABS 0x7B0/0x7B8", has("honda", 0x7B0, 0x7B8)),
+        ("Opel Engine 0x7E0/0x7E8", has("opel", 0x7E0, 0x7E8)),
+        ("Nissan Cluster 0x7C0/0x7C8", has("nissan", 0x7C0, 0x7C8)),
+    ]
+    for label, ok in spot_checks:
+        ck.check(f"WP25 topology {label}", ok)
+
+    # Source paths must be real local files (existing data/ corpora).
+    missing_sources = [
+        src
+        for (src,) in con.execute("SELECT DISTINCT source FROM ecu_topology")
+        if not src or not (ROOT / str(src)).exists()
+    ]
+    ck.check(
+        "WP25 ecu_topology sources exist on disk",
+        not missing_sources,
+        f"missing={missing_sources[:5]}",
+    )
+    # WP25 ingestor selftest.
+    proc = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "tools" / "ingestors" / "wp25_ecu_topology.py"), "--selftest"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    ck.check(
+        "WP25 wp25_ecu_topology.py --selftest",
+        proc.returncode == 0 and "selftest OK" in proc.stdout,
+        (proc.stdout + proc.stderr).strip().splitlines()[-1] if (proc.stdout + proc.stderr).strip() else "no output",
+    )
+
+
 def main() -> int:
     t_start = time.perf_counter()
     ck = Checker()
@@ -4836,6 +5001,7 @@ def main() -> int:
         verify_wp21_data_tags(con, ck)
         verify_wp22b(con, ck)
         verify_wp23_wp24(con, ck)
+        verify_wp25_ecu_topology(con, ck)
         verify_dataset_ledger(con, ck)
         verify_file_ledger(con, ck)
         verify_fts(con, ck)

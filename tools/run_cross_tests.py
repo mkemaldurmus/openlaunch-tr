@@ -2154,6 +2154,33 @@ def suite_slcan(td: Path) -> None:
             record(suite, name, status == "PASS", detail)
 
 
+def suite_wp25_db(td: Path) -> None:
+    del td
+    suite = "WP25-DB"
+    script = TOOLS / "cross_suites" / "wp25_db_suite.py"
+    if not script.is_file():
+        skip(suite, "suite", f"missing {script}")
+        return
+    try:
+        spec = importlib.util.spec_from_file_location("openlaunch_wp25_db_suite", script)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"cannot load {script}")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        results = mod.run_checks(ROOT)
+    except Exception as exc:  # noqa: BLE001
+        record(suite, "suite-error", False, repr(exc))
+        return
+    for result in results:
+        name = str(result.get("name", "check"))
+        detail = str(result.get("detail", ""))
+        status = result.get("status")
+        if status == "SKIP":
+            skip(suite, name, detail)
+        else:
+            record(suite, name, status == "PASS", detail)
+
+
 def suite_realtrace_corpus(td: Path) -> None:
     del td
     suite = "RealTrace-Corpus"
@@ -2290,6 +2317,11 @@ SUITES: dict[str, dict[str, Any]] = {
         "binaries": ("cli",),
         "run": lambda td, _launcher: suite_slcan(td),
     },
+    "wp25-db-scan": {
+        "description": "WP25 scan/health --from-db and live-db simulator + ELM/SLCAN loopback cross-tests",
+        "binaries": ("cli",),
+        "run": lambda td, _launcher: suite_wp25_db(td),
+    },
 }
 
 SUITE_ORDER = [
@@ -2305,6 +2337,7 @@ SUITE_ORDER = [
     "realtrace-corpus",
     "j2534-mock",
     "slcan",
+    "wp25-db-scan",
 ]
 
 
