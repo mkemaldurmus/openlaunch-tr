@@ -296,9 +296,20 @@ impl<'a, L: KwpLink> KwpClient<'a, L> {
         Ok(response[3..].to_vec())
     }
 
-    /// Clear DTCs (`0x14`). Blocked in RealReadOnly mode by the KWP gate.
+    /// Clear DTCs (`0x14`) for all groups using ISO 14230-3 2-byte
+    /// `groupOfDTC` `[0xFF, 0x00]`. Blocked in RealReadOnly mode by the KWP
+    /// gate.
     pub fn clear_dtcs(&mut self) -> Result<()> {
-        self.request(&[0x14, 0xFF, 0xFF, 0xFF])?;
+        self.clear_dtcs_group(0xFF00)
+    }
+
+    /// Clear DTCs (`0x14`) for a specific ISO 14230-3 2-byte group:
+    /// `0xFF00` all, `0x0000` powertrain/alt, `0x4000` chassis/Hyundai, or a
+    /// caller-supplied 16-bit group. The request is the 3-byte
+    /// `[0x14, hi, lo]` frame (NOT the 4-byte UDS form).
+    pub fn clear_dtcs_group(&mut self, group: u16) -> Result<()> {
+        let [hi, lo] = group.to_be_bytes();
+        self.request(&[0x14, hi, lo])?;
         Ok(())
     }
 
@@ -717,6 +728,61 @@ impl KwpLink for Box<dyn KwpLink> {
 mod tests {
     use super::*;
     use crate::brands::by_id;
+
+    struct RecordingKwpLink {
+        sent: Vec<Vec<u8>>,
+        response: Vec<u8>,
+    }
+
+    impl KwpLink for RecordingKwpLink {
+        fn clear_receive_buffer(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn send_bytes(&mut self, bytes: &[u8]) -> Result<()> {
+            self.sent.push(bytes.to_vec());
+            Ok(())
+        }
+        fn recv_bytes(&mut self) -> Result<Vec<u8>> {
+            Ok(self.response.clone())
+        }
+    }
+
+    #[test]
+    fn kwp_clear_uses_two_byte_group_of_dtc() {
+        let response = encode_kwp_frame(
+            TESTER_ADDRESS,
+            DEFAULT_ECU_ADDRESS,
+            &[0x54, 0xFF, 0x00],
+        )
+        .unwrap();
+        let mut link = RecordingKwpLink {
+            sent: Vec::new(),
+            response,
+        };
+        {
+            let mut client = KwpClient::new(&mut link, SafetyMode::Simulation);
+            client.clear_dtcs().unwrap();
+            client.clear_dtcs_group(0x0000).unwrap();
+            client.clear_dtcs_group(0x4000).unwrap();
+            client.clear_dtcs_group(0xFF00).unwrap();
+        }
+        let payloads: Vec<Vec<u8>> = link
+            .sent
+            .iter()
+            .map(|frame| decode_kwp_frame(frame).unwrap().2)
+            .collect();
+        assert_eq!(
+            payloads,
+            vec![
+                vec![0x14, 0xFF, 0x00],
+                vec![0x14, 0x00, 0x00],
+                vec![0x14, 0x40, 0x00],
+                vec![0x14, 0xFF, 0x00],
+            ]
+        );
+        // No 4-byte UDS-style 0x14 frame may ever be emitted on KWP.
+        assert!(payloads.iter().all(|p| p.len() == 3));
+    }
 
     #[test]
     fn frame_roundtrip_short_long_and_checksum() {

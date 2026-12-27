@@ -69,6 +69,10 @@ pub struct UdsClient<'a, T: Transport> {
     unlocked: Vec<(u32, u8)>,
     /// Cached successful RealWrite battery/RPM preflight (once per client).
     write_preflight: Option<WritePreflight>,
+    /// Set once a profile-specific RealWrite preflight (KOEO/KOER) passed,
+    /// so subsequent 0x27/0x2E steps in the same gated flow do not re-run the
+    /// legacy KOEO-only preflight and reject a valid KOER routine.
+    profile_preflight_passed: bool,
     /// Explicit request_id -> response_id overrides for OEM/custom CAN id
     /// pairs that do not follow the standard +8 / normal-fixed mapping.
     response_ids: Vec<(u32, u32)>,
@@ -106,6 +110,7 @@ impl<'a, T: Transport> UdsClient<'a, T> {
             desired_session: Vec::new(),
             unlocked: Vec::new(),
             write_preflight: None,
+            profile_preflight_passed: false,
             response_ids: Vec::new(),
         }
     }
@@ -187,12 +192,12 @@ impl<'a, T: Transport> UdsClient<'a, T> {
                 )));
             }
             return Err(Error::Blocked(format!(
-                "service 0x{sid:02X} is blocked in {:?} mode ({}; RealReadOnly permits UDS 0x01/02/03/06/07/09/0A/10(01,03)/19/21/22/3E, --allow-clear-dtc adds 0x14/OBD 04, and RealWrite only permits reads/clear, explicit SecurityAccess 0x27 and backup-guarded 0x2E (other write/control services blocked until snapshot/rollback exists))",
+                "service 0x{sid:02X} is blocked in {:?} mode ({}; RealReadOnly permits UDS 0x01/02/03/06/07/09/0A/10(01,03)/19/21/22/3E, --allow-clear-dtc adds 0x14/OBD 04, and RealWrite only permits reads/clear, explicit SecurityAccess 0x27, backup-guarded 0x2E, and guarded 0x2F/0x31 (PreflightProfile + IoControlGuard required); other write/control services blocked until snapshot/rollback exists)",
                 self.mode,
                 self.mode.as_str()
             )));
         }
-        if service_requires_preflight(self.mode, sid) {
+        if service_requires_preflight(self.mode, sid) && !self.profile_preflight_passed {
             self.enforce_write_preflight()?;
         }
         match self.request_once(request_id, payload) {
@@ -212,6 +217,13 @@ impl<'a, T: Transport> UdsClient<'a, T> {
     /// Return the cached RealWrite preflight report, if it has run.
     pub fn write_preflight_report(&self) -> Option<&WritePreflight> {
         self.write_preflight.as_ref()
+    }
+
+    /// Mark that a stricter/appropriate [`PreflightProfile`] already passed
+    /// for this client; internal gated helpers call this after
+    /// `enforce_profile_preflight` succeeds.
+    pub(crate) fn mark_profile_preflight_passed(&mut self) {
+        self.profile_preflight_passed = true;
     }
 
     /// Enforce the RealWrite battery/RPM (KOEO) preflight once for this
@@ -689,9 +701,18 @@ impl<'a, T: Transport> UdsClient<'a, T> {
             .collect())
     }
 
-    /// Clear DTCs (0x14). Blocked in RealReadOnly mode by the core gate.
+    /// Clear DTCs (0x14) for all groups using the 3-byte ISO 14229-1
+    /// `groupOfDTC` `[0xFF, 0xFF, 0xFF]`. Blocked in RealReadOnly mode by
+    /// the core gate.
     pub fn clear_dtcs(&mut self, request_id: u32) -> Result<()> {
-        self.request(request_id, &[0x14, 0xFF, 0xFF, 0xFF])?;
+        self.clear_dtcs_group(request_id, [0xFF, 0xFF, 0xFF])
+    }
+
+    /// Clear DTCs (0x14) for a specific 3-byte UDS `groupOfDTC`, e.g.
+    /// `[0xFF, 0xFF, 0xFF]` all, `[0xFF, 0x00, 0x00]` powertrain or
+    /// `[0x40, 0x00, 0x00]` chassis.
+    pub fn clear_dtcs_group(&mut self, request_id: u32, group: [u8; 3]) -> Result<()> {
+        self.request(request_id, &[0x14, group[0], group[1], group[2]])?;
         Ok(())
     }
 
@@ -1055,6 +1076,37 @@ mod tests {
         fn recv(&mut self) -> Result<Option<Frame>> {
             Ok(self.queue.pop_front())
         }
+    }
+
+    #[test]
+    fn clear_dtcs_group_sends_three_byte_group_on_wire() {
+        let mut scripted = ScriptedUds::new(vec![
+            vec![0x54],
+            vec![0x54],
+            vec![0x54],
+            vec![0x54],
+        ]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            client.clear_dtcs(0x7E0).unwrap();
+            client.clear_dtcs_group(0x7E0, [0xFF, 0x00, 0x00]).unwrap();
+            client.clear_dtcs_group(0x7E0, [0x40, 0x00, 0x00]).unwrap();
+            client.clear_dtcs_group(0x7E0, [0x12, 0x34, 0x56]).unwrap();
+        }
+        let payloads: Vec<Vec<u8>> = scripted
+            .frames
+            .iter()
+            .map(|f| crate::isotp::decode_single_frame(&f.data).unwrap())
+            .collect();
+        assert_eq!(
+            payloads,
+            vec![
+                vec![0x14, 0xFF, 0xFF, 0xFF],
+                vec![0x14, 0xFF, 0x00, 0x00],
+                vec![0x14, 0x40, 0x00, 0x00],
+                vec![0x14, 0x12, 0x34, 0x56],
+            ]
+        );
     }
 
     #[test]

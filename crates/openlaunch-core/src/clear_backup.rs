@@ -38,6 +38,102 @@ const RECORD_FIELDS: &[&str] = &[
     "source",
 ];
 
+/// Wire-level DTC clear group for both KWP2000 (2-byte `groupOfDTC`) and
+/// UDS (3-byte `groupOfDTC`). Named groups translate to the protocol-native
+/// values; custom hex values are zero-padded on the right to 2/3 bytes so
+/// `0x40`/`0x4000` stay high-byte group selectors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClearDtcGroup {
+    /// ISO 14230-3 KWP2000 2-byte group (`0xFF00` all, `0x0000`
+    /// powertrain, `0x4000` chassis).
+    pub kwp: u16,
+    /// ISO 14229-1 UDS 3-byte group (`0xFFFFFF` all, `0xFF0000`
+    /// powertrain, `0x400000` chassis).
+    pub uds: [u8; 3],
+}
+
+impl ClearDtcGroup {
+    pub fn kwp_bytes(self) -> [u8; 2] {
+        self.kwp.to_be_bytes()
+    }
+
+    pub fn kwp_request(self) -> [u8; 3] {
+        let [hi, lo] = self.kwp_bytes();
+        [0x14, hi, lo]
+    }
+
+    pub fn uds_request(self) -> [u8; 4] {
+        [0x14, self.uds[0], self.uds[1], self.uds[2]]
+    }
+}
+
+/// Parse `all|powertrain|chassis` or a custom hex group such as `0xFF00`,
+/// `0x4000`, `0x010000`. Invalid names/hex or overlong custom values return
+/// a protocol error instead of silently clearing the wrong DTC group.
+pub fn parse_clear_dtc_group(raw: &str) -> Result<ClearDtcGroup> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    match trimmed.as_str() {
+        "all" => {
+            return Ok(ClearDtcGroup {
+                kwp: 0xFF00,
+                uds: [0xFF, 0xFF, 0xFF],
+            })
+        }
+        "powertrain" | "pt" => {
+            return Ok(ClearDtcGroup {
+                kwp: 0x0000,
+                uds: [0xFF, 0x00, 0x00],
+            })
+        }
+        "chassis" | "abs" => {
+            return Ok(ClearDtcGroup {
+                kwp: 0x4000,
+                uds: [0x40, 0x00, 0x00],
+            })
+        }
+        "" => return Err(Error::Protocol("empty clear-DTC group".into())),
+        _ => {}
+    }
+    let digits = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(&trimmed)
+        .replace(['_', ' ', ':'], "");
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(Error::Protocol(format!(
+            "bad DTC clear group '{raw}' (expected all|powertrain|chassis or hex like 0xFF00 / 0x400000)"
+        )));
+    }
+    if digits.len() > 4 {
+        // UDS-only 3-byte group form (5..=6 digits); KWP still gets a 2-byte
+        // truncation error unless the caller requested <= 4 hex digits.
+        if digits.len() > 6 {
+            return Err(Error::Protocol(format!(
+                "DTC clear group hex '{raw}' is longer than 3 bytes"
+            )));
+        }
+        let padded = format!("{digits:0<6}");
+        let uds = [
+            u8::from_str_radix(&padded[0..2], 16).unwrap_or(0),
+            u8::from_str_radix(&padded[2..4], 16).unwrap_or(0),
+            u8::from_str_radix(&padded[4..6], 16).unwrap_or(0),
+        ];
+        // Keep the high 2 bytes as the KWP group when possible.
+        let kwp = u16::from_str_radix(&padded[0..4], 16).unwrap_or(0);
+        return Ok(ClearDtcGroup { kwp, uds });
+    }
+    let padded = format!("{digits:0<4}");
+    let kwp = u16::from_str_radix(&padded, 16)
+        .map_err(|_| Error::Protocol(format!("bad DTC clear group hex '{raw}'")))?;
+    let uds_hex = format!("{digits:0<6}");
+    let uds = [
+        u8::from_str_radix(&uds_hex[0..2], 16).unwrap_or(0),
+        u8::from_str_radix(&uds_hex[2..4], 16).unwrap_or(0),
+        u8::from_str_radix(&uds_hex[4..6], 16).unwrap_or(0),
+    ];
+    Ok(ClearDtcGroup { kwp, uds })
+}
+
 /// One stored DTC captured before clearing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DtcClearEntry {
@@ -444,6 +540,44 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn clear_dtc_group_mapping_covers_kwp_2byte_and_uds_3byte() {
+        let all = parse_clear_dtc_group("all").unwrap();
+        assert_eq!(all.kwp, 0xFF00);
+        assert_eq!(all.kwp_bytes(), [0xFF, 0x00]);
+        assert_eq!(all.uds, [0xFF, 0xFF, 0xFF]);
+        assert_eq!(all.kwp_request(), [0x14, 0xFF, 0x00]);
+        assert_eq!(all.uds_request(), [0x14, 0xFF, 0xFF, 0xFF]);
+
+        let pt = parse_clear_dtc_group("powertrain").unwrap();
+        assert_eq!(pt.kwp, 0x0000);
+        assert_eq!(pt.kwp_request(), [0x14, 0x00, 0x00]);
+        assert_eq!(pt.uds, [0xFF, 0x00, 0x00]);
+        assert_eq!(pt.uds_request(), [0x14, 0xFF, 0x00, 0x00]);
+
+        let chassis = parse_clear_dtc_group("chassis").unwrap();
+        assert_eq!(chassis.kwp, 0x4000);
+        assert_eq!(chassis.kwp_request(), [0x14, 0x40, 0x00]);
+        assert_eq!(chassis.uds, [0x40, 0x00, 0x00]);
+        assert_eq!(chassis.uds_request(), [0x14, 0x40, 0x00, 0x00]);
+
+        // Custom hex groups keep the protocol-native width.
+        let custom = parse_clear_dtc_group("0x4000").unwrap();
+        assert_eq!(custom.kwp_bytes(), [0x40, 0x00]);
+        assert_eq!(custom.uds, [0x40, 0x00, 0x00]);
+        let custom_short = parse_clear_dtc_group("40").unwrap();
+        assert_eq!(custom_short.kwp_request(), [0x14, 0x40, 0x00]);
+        assert_eq!(custom_short.uds_request(), [0x14, 0x40, 0x00, 0x00]);
+        let custom_uds = parse_clear_dtc_group("0x123456").unwrap();
+        assert_eq!(custom_uds.uds_request(), [0x14, 0x12, 0x34, 0x56]);
+        let custom_hex = parse_clear_dtc_group("FF00").unwrap();
+        assert_eq!(custom_hex.kwp, 0xFF00);
+
+        assert!(parse_clear_dtc_group("").is_err());
+        assert!(parse_clear_dtc_group("nonsense").is_err());
+        assert!(parse_clear_dtc_group("0x12345678").is_err());
     }
 
     #[test]

@@ -28,8 +28,8 @@
 //! * The slice runner is simulation-only. [`run_imported_slice_in_mode`]
 //!   rejects every non-`Simulation` mode before creating a transport or
 //!   sending a frame, and routine execution is additionally gated on
-//!   `mode.allows(0x31)` (which is false in every real tier). There is no
-//!   path here that weakens the real-vehicle safety gates.
+//!   `mode.allows(0x31)` (WP28 admits guarded 0x31 in RealWrite, but this
+//!   slice remains simulation-only and never weakens real-vehicle gates).
 //!
 //! ## Source quirks kept verbatim
 //!
@@ -1118,12 +1118,16 @@ mod tests {
     fn non_simulation_modes_never_attempt_routine() {
         let db = fixture_db();
         assert!(SafetyMode::Simulation.allows(0x31));
+        // WP28: guarded 0x31 is admitted at the service gate only in
+        // RealWrite; the slice runner itself stays simulation-only.
+        assert!(!SafetyMode::RealReadOnly.allows(0x31));
+        assert!(!SafetyMode::RealClearDtc.allows(0x31));
+        assert!(SafetyMode::RealWrite.allows(0x31));
         for mode in [
             SafetyMode::RealReadOnly,
             SafetyMode::RealClearDtc,
             SafetyMode::RealWrite,
         ] {
-            assert!(!mode.allows(0x31), "{mode:?} must not allow routine 0x31");
             let err = run_imported_slice_in_mode(&CLIO_IV_X98_EMS3140, &db, mode).unwrap_err();
             assert!(matches!(err, Error::Blocked(_)), "unexpected: {err:?}");
             assert!(err.to_string().contains("simulation-only"));
