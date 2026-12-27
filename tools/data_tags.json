@@ -1,7 +1,7 @@
 {
   "schema": "openlaunch.data_tags.v1",
   "generated": "2026-12-27",
-  "updated_by": "wp22b-integration",
+  "updated_by": "wp23-wp24-integration",
   "allowed_tags": [
     "INTEGRATED",
     "UNLINKED_DATA",
@@ -185,10 +185,10 @@
     },
     "bmw/wp24_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 588 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "reason": "wp24_rising_hkmc_bmw_mb.py ile 15 BMW/MINI DBC (585 CAN), N47/B47/N57 46 DID + 105 DTC, B38/B48/B58 OPF 44 DID, MK60E5 coding = 804 satır indekslendi; vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 588,
-      "updated_by": "wp22b-file-ledger"
+      "records": 804,
+      "updated_by": "wp23-wp24-integration"
     },
     "ddt4all": {
       "tag": "INTEGRATED",
@@ -465,10 +465,10 @@
     },
     "ford/wp24_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 1204 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "reason": "wp24_toy_ford_ren.py ile 12 FORScan .xlsx (2.512 As-Built adresi), Ford-EcoSport OBDb, 195 Ford DTC, WiCAN profilleri, Mazda3 9 .kcd (524 CAN) ve Nissan xlsx = 3.995 satır indekslendi; vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 1204,
-      "updated_by": "wp22b-file-ledger"
+      "records": 3995,
+      "updated_by": "wp23-wp24-integration"
     },
     "global/automotive9-dtc-codes": {
       "tag": "NO_USABLE_DATA",
@@ -731,17 +731,17 @@
     },
     "gm/wp23_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 44 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "reason": "wp23_opel_ren_psa.py ile Volt_BMS/charger_ampera DBC + OpenHaldex-C6/GMLAN/CAN Stereo/Insignia CAN kaynaklarından 441 satır (439 can_messages + 2 manuals) indekslendi; vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 44,
-      "updated_by": "wp22b-file-ledger"
+      "records": 441,
+      "updated_by": "wp23-wp24-integration"
     },
     "gm/wp24_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 193 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "reason": "wp24_fiat_opel.py ile Opel Zafira LSCAN DBC (88 mesaj), Corsa-e 47 DID, Astra H OPC xlsx, 98 Opel P1xxx DTC, Ampera 6 BECM PID = 279 satır indekslendi; vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 193,
-      "updated_by": "wp22b-file-ledger"
+      "records": 279,
+      "updated_by": "wp23-wp24-integration"
     },
     "honda/caruspex": {
       "tag": "INTEGRATED",
@@ -794,10 +794,10 @@
     },
     "honda/wp23_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 292 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "reason": "wp23_asian_rising.py ile Civic FL5 111 sinyal + Accord 2003/2007 16 CAN mesajı = 127 satır (dids_pids 111 + can_messages 16) indekslendi; vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 292,
-      "updated_by": "wp22b-file-ledger"
+      "records": 127,
+      "updated_by": "wp23-wp24-integration"
     },
     "hyundai": {
       "tag": "INTEGRATED",
@@ -829,10 +829,10 @@
     },
     "hyundai/gds4all": {
       "tag": "INTEGRATED",
-      "reason": "WP18-B unified SQLite ingestor/auto-sniffer tarafından indekslendi (dataset_ledger IN_SQLITE); vehicle_verified=false.",
-      "date": "2026-12-26",
-      "records": 3601,
-      "updated_by": "wp18b-ssot-integration"
+      "reason": "wp23_asian_rising.py ile decrypted_xef altındaki 2.975 XML'den 24.779 actuation + 7.923 addfunction = 32.702 read-only routines satırı (hyundai 20.455 + kia 4.324 vb.) indekslendi; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 32702,
+      "updated_by": "wp23-wp24-integration"
     },
     "hyundai/hyundai-can": {
       "tag": "EXTERNAL_TOOL",
@@ -892,17 +892,17 @@
     },
     "hyundai/wp23_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 36 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "reason": "wp23_asian_rising.py ile Ioniq 5 CAN-FD DBC + universal-diagnostic-tool 72 ECU/3.014 DTC + 29 CAN mesajı + 68 referans = 3.184 satır indekslendi; vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 36,
-      "updated_by": "wp22b-file-ledger"
+      "records": 3184,
+      "updated_by": "wp23-wp24-integration"
     },
     "hyundai/wp24_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 100 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "reason": "wp24_rising_hkmc_bmw_mb.py ile HKMC CRDi DPF + Tucson NX4 DPF monitor + 4 CAN-FD radar DBC + 5 Hyundai DBC = 133 satır (dids_pids 36 + can_messages 97) indekslendi; vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 100,
-      "updated_by": "wp22b-file-ledger"
+      "records": 133,
+      "updated_by": "wp23-wp24-integration"
     },
     "lada": {
       "tag": "NO_USABLE_DATA",
@@ -1067,10 +1067,10 @@
     },
     "mercedes/wp24_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 30 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "reason": "wp24_rising_hkmc_bmw_mb.py ile MB OM642 + 4 MB DBC (29 CAN), EDC16CP31/OM642 referansları ve 22 DID = 54 satır indekslendi; vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 30,
-      "updated_by": "wp22b-file-ledger"
+      "records": 54,
+      "updated_by": "wp23-wp24-integration"
     },
     "mitsubishi/caruspex": {
       "tag": "INTEGRATED",
@@ -1186,10 +1186,10 @@
     },
     "nissan/wp24_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 24 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "reason": "wp24_toy_ford_ren.py ile Infiniti G37 DBC, Qashqai 1.5 dCi + WiCAN profili + Nissan CAN xlsx = 334 satır (dids_pids 115, can_messages 218, manuals 1) indekslendi; vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 24,
-      "updated_by": "wp22b-file-ledger"
+      "records": 334,
+      "updated_by": "wp23-wp24-integration"
     },
     "obdb": {
       "tag": "INTEGRATED",
@@ -1228,10 +1228,10 @@
     },
     "renault/canze-plus": {
       "tag": "INTEGRATED",
-      "reason": "Spring CanZE+ asset CSV'leri renault_wp9 tarafından okunur; kalan uygulama kaynağı referans.",
-      "date": "2026-12-26",
-      "records": 627,
-      "updated_by": "wp18b-ssot-integration"
+      "reason": "wp23_opel_ren_psa.py ile Spring eksik *_Fields.csv satırlarından 16.119 dids_pids satırı eklendi (mevcut renault_wp9 kayıtları korunur); vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 16119,
+      "updated_by": "wp23-wp24-integration"
     },
     "renault/caruspex": {
       "tag": "INTEGRATED",
@@ -1298,17 +1298,17 @@
     },
     "renault/wp23_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 3 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "reason": "wp23_opel_ren_psa.py ile ZE40 DBC/Fluence ODS, Zoe Ph2 xlsx, E-Tech 51 DTC, Twizy (81), Zoe/Kangoo batarya ve 449 s. Movano PDF manifesti = 751 satır indekslendi; vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 3,
-      "updated_by": "wp22b-file-ledger"
+      "records": 751,
+      "updated_by": "wp23-wp24-integration"
     },
     "renault/wp24_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 741 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "reason": "wp24_toy_ford_ren.py ile Renault K9K 832/836 255 PID, SID_305 DDT2000 XML (1.166 Data/819 Request), Dacia Spring 2025 LFP ve WiCAN profili = 2.323 dids_pids satırı indekslendi; vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 741,
-      "updated_by": "wp22b-file-ledger"
+      "records": 2323,
+      "updated_by": "wp23-wp24-integration"
     },
     "rising/caruspex": {
       "tag": "INTEGRATED",
@@ -1354,17 +1354,17 @@
     },
     "rising/wp23_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 434 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "reason": "wp23_asian_rising.py ile Jaecoo J7 DBC, MG4 EV 261 + ZS/EV pid CSV'leri, MGV2LCharger DBC, BYD DBC/PID = 427 satır (dids_pids 375 + can_messages 52) indekslendi; vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 434,
-      "updated_by": "wp22b-file-ledger"
+      "records": 427,
+      "updated_by": "wp23-wp24-integration"
     },
     "rising/wp24_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 507 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "reason": "wp24_rising_hkmc_bmw_mb.py ile 6 BYD DBC, Geely, SAIC/GWM, Suzuki Swift, Outlander, telltale 221 EV profili/157 DID/28 DTC vektörü = 911 satır indekslendi; vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 507,
-      "updated_by": "wp22b-file-ledger"
+      "records": 911,
+      "updated_by": "wp23-wp24-integration"
     },
     "staged/awesome-automotive-can-id": {
       "tag": "NO_USABLE_DATA",
@@ -1557,17 +1557,17 @@
     },
     "stellantis/wp23_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 5866 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "reason": "wp23_vag_fiat.py + wp23_opel_ren_psa.py ile Fiat/Iveco/Jeep DBC'leri, Alfa BACCAble 71 DID, Ducato X250, Fiorino MJD 6F3, XJ 232 DTC, PSA 38 .nac/.cmb PROXI haritası (1.538), can_confort/can_is DBC ve 5 OEM PDF manifesti = 7.481 satır indekslendi; vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 5866,
-      "updated_by": "wp22b-file-ledger"
+      "records": 7481,
+      "updated_by": "wp23-wp24-integration"
     },
     "stellantis/wp24_deep_hunt": {
-      "tag": "EXTERNAL_TOOL",
-      "reason": "Parallel WP24 research corpus (external dashboard firmware source + proxi JSON quarantined in file_ledger); 0 rows indexed by this branch loaders, dataset tag keeps strict gate clean pending WP24 ingestion.",
+      "tag": "INTEGRATED",
+      "reason": "wp24_fiat_opel.py ile Fiat Egea/Tipo DashboardFAP 7 DPF PID + proxi_tipo356_wp24.json 4 PROXI baytı = 11 satır indekslendi; vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 0,
-      "updated_by": "wp22b-file-ledger"
+      "records": 11,
+      "updated_by": "wp23-wp24-integration"
     },
     "stellantis/x290-body-can": {
       "tag": "INTEGRATED",
@@ -1746,17 +1746,17 @@
     },
     "toyota/wp23_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 9685 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "reason": "wp23_asian_rising.py ile BETSY Prius DTC/PID, Mazda 6. Nesil 183 msg DBC, Mazda3 51 PID, TSS2 radar ve Toyota DTC/UDT = 9.747 satır (dtcs 9.486, dids_pids 51, can_messages 209, manuals 1) indekslendi; vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 9685,
-      "updated_by": "wp22b-file-ledger"
+      "records": 9747,
+      "updated_by": "wp23-wp24-integration"
     },
     "toyota/wp24_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 100 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "reason": "wp24_toy_ford_ren.py ile OBDb Toyota bZ4X, WiCAN profil, OVMS bZ4X/eTNGA ve Lexus CAN ID = 323 satır (dids_pids 278, can_messages 30, manuals 15) indekslendi; vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 100,
-      "updated_by": "wp22b-file-ledger"
+      "records": 323,
+      "updated_by": "wp23-wp24-integration"
     },
     "toyota/yaris-xp90-repair": {
       "tag": "INTEGRATED",
@@ -1942,17 +1942,17 @@
     },
     "vag/wp23_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 1197 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "reason": "wp23_vag_fiat.py ile B8/Q5 MLB + C6 A-CAN DBC'leri (7.821 CAN), 4 OEM Excel K-Matrix, vag-bap-re 2.234 BAP + 210 MIB2, Golf7 40 DID, DQ250 216 tablo, KWP1281 182 formül, 13 SSP PDF manifesti = 10.844 satır indekslendi; vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 1197,
-      "updated_by": "wp22b-file-ledger"
+      "records": 10844,
+      "updated_by": "wp23-wp24-integration"
     },
     "vag/wp24_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 110 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "reason": "wp24_vag.py ile 29 modern SSP PDF, Skoda Octavia EA288 26 DID, Audi e-tron GT 40 DID, vag-ecu-re 33 CSV/9.280 satır, 6 xdf/753 tablo, Bosch pinout 111, Audi MLB LIN ve tcu-frf-sgo = 12.101 satır indekslendi; vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 110,
-      "updated_by": "wp22b-file-ledger"
+      "records": 12101,
+      "updated_by": "wp23-wp24-integration"
     }
   }
 }

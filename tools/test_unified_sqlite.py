@@ -3668,7 +3668,20 @@ def verify_wp22b(con: sqlite3.Connection, ck: Checker) -> None:
     """WP22-B deep-hunt ingestion: Mercedes/VAG, GM/Opel/Stellantis, Ford/Renault/Toyota/Nissan."""
     ck.section("WP22-B deep-hunt ingestion & file_ledger coverage")
     for (table, kind), want in WP22B_KIND_COUNTS.items():
-        n = int(scalar(con, f"SELECT COUNT(*) FROM {table} WHERE kind=?", (kind,)) or 0)
+        # WP24-B later contributes the same generic kinds (Fiat Tipo PROXI bytes,
+        # Ford As-Built addresses); scope these to WP22 files for the WP22-B check.
+        if (table, kind) in {
+            ("proxi_coding", "proxi_community_byte"),
+            ("proxi_coding", "ford_asbuilt_address"),
+        }:
+            n = int(scalar(
+                con,
+                f"SELECT COUNT(*) FROM {table} WHERE kind=? "
+                "AND source LIKE 'data/%/wp22_deep_hunt/%'",
+                (kind,),
+            ) or 0)
+        else:
+            n = int(scalar(con, f"SELECT COUNT(*) FROM {table} WHERE kind=?", (kind,)) or 0)
         ck.check(f"WP22-B {table} {kind} rows == {want}", n == want, f"rows={n}")
 
     # W212 group breakdown (365 request entries preserved across FAST/SLOW/LIVE).
@@ -3779,13 +3792,15 @@ def verify_wp22b(con: sqlite3.Connection, ck: Checker) -> None:
     for brand, want in (("alfaromeo", 12), ("fiat", 10)):
         n = int(scalar(
             con,
-            "SELECT COUNT(*) FROM proxi_coding WHERE kind='proxi_community_byte' AND brand=?",
+            "SELECT COUNT(*) FROM proxi_coding WHERE kind='proxi_community_byte' AND brand=? "
+            "AND source LIKE 'data/%/wp22_deep_hunt/%'",
             (brand,),
         ) or 0)
         ck.check(f"WP22-B PROXI community {brand} rows == {want}", n == want, f"rows={n}")
     row = con.execute(
         "SELECT feature, byte_index FROM proxi_coding WHERE kind='proxi_community_byte' "
-        "AND brand='alfaromeo' AND byte_index=88 LIMIT 1"
+        "AND brand='alfaromeo' AND byte_index=88 "
+        "AND source LIKE 'data/%/wp22_deep_hunt/%' LIMIT 1"
     ).fetchone()
     ck.check(
         "WP22-B Alfa PROXI byte 88 DNA/Race mode present",
@@ -3799,17 +3814,19 @@ def verify_wp22b(con: sqlite3.Connection, ck: Checker) -> None:
         int(scalar(
             con,
             "SELECT COUNT(DISTINCT identifier) FROM proxi_coding "
-            "WHERE kind='ford_asbuilt_address' AND identifier GLOB '7[0-9A-F][0-9A-F]-[0-9A-F][0-9A-F]-[0-9A-F][0-9A-F]'",
+            "WHERE kind='ford_asbuilt_address' AND source LIKE 'data/%/wp22_deep_hunt/%' "
+            "AND identifier GLOB '7[0-9A-F][0-9A-F]-[0-9A-F][0-9A-F]-[0-9A-F][0-9A-F]'",
         ) or 0) == 2046
         and int(scalar(
             con,
             "SELECT COUNT(*) FROM proxi_coding WHERE kind='ford_asbuilt_address' "
+            "AND source LIKE 'data/%/wp22_deep_hunt/%' "
             "AND identifier NOT GLOB '7[0-9A-F][0-9A-F]-[0-9A-F][0-9A-F]-[0-9A-F][0-9A-F]'",
         ) or 0) == 0
         and int(scalar(
             con,
             "SELECT COUNT(*) FROM proxi_coding WHERE kind='ford_asbuilt_address' "
-            "AND identifier='720-07-02'",
+            "AND source LIKE 'data/%/wp22_deep_hunt/%' AND identifier='720-07-02'",
         ) or 0) == 1,
     )
     row = con.execute(
@@ -3908,6 +3925,351 @@ def verify_wp22b(con: sqlite3.Connection, ck: Checker) -> None:
         "WP22-B data_tags.json 8 deep-hunt datasets INTEGRATED with ingestor evidence",
         not tag_bad,
         f"bad={tag_bad}",
+    )
+
+
+WP23_WP24_DTC_SCOPE_COUNTS = {
+    "chrysler_sci_obd1": 232,
+    "captur_bms_etech_1_2kwh": 51,
+    "betsy_generic_obd": 9415,
+    "hybrid_inf": 71,
+    "udt_dtc_gaz-mikas": 156,
+    "udt_dtc_honda-moto": 21,
+    "udt_dtc_kawasaki": 29,
+    "udt_dtc_ru-kwp": 84,
+    "udt_dtc_ru-r83": 4,
+    "udt_dtc_sae": 1032,
+    "udt_dtc_sae_p2": 926,
+    "udt_dtc_sae_ubc": 739,
+    "udt_dtc_vag": 23,
+    "gm_opel_p1xxx": 122,
+    "ford_obd2_smart_gauge": 704,
+    "bmw_dde_fault_codes": 105,
+}
+
+WP23_WP24_KIND_COUNTS = {
+    "dids_pids": {
+        "alfa_uds22_read": 71,
+        "dq250_constant": 26,
+        "dq250_tcu_conv_map": 98,
+        "dq250_tcu_table": 216,
+        "fiat_fiorino_read_command": 20,
+        "vag_bap_asg_request": 210,
+        "vag_bap_function": 2234,
+        "vag_mqb_did_candidate": 40,
+        "vag_mqb_torque_pid": 2,
+        "spring_field": 16119,
+        "wp23_renault_ze40_isotp_field": 360,
+        "wp23_renault_ze50_bms_mode": 10,
+        "wp23_byd_private_did": 3,
+        "wp23_honda_fl5_signal": 111,
+        "wp23_mazda3_torque_pid": 51,
+        "wp23_mg_torque_pid": 372,
+        "simos18_xdf_constant": 28,
+        "simos18_xdf_table": 753,
+        "wp24_audi_etron_gt_did": 40,
+        "wp24_skoda_ea288_uds_did": 26,
+        "wp24_vag_ecu_re_a2l_map": 69,
+        "wp24_vag_ecu_re_cal_object": 971,
+        "wp24_ampera_becm_pid": 6,
+        "wp24_astra_h_gmw3110_dpid": 16,
+        "wp24_corsa_e_ecmp_pid": 47,
+        "wp24_fiat_edc17c69_dpf_pid": 7,
+        "renault_sid305_data": 1166,
+        "renault_sid305_request": 819,
+        "wp24_dacia_lodgy_k9k_torque_pid": 26,
+        "wp24_nissan_xlsx_isotp": 86,
+        "wp24_obdb_v3_command": 301,
+        "wp24_obdb_v3_signal": 376,
+        "wp24_qashqai_k9k_mode01_pid": 18,
+        "wp24_renault_k9k_torque_pid": 255,
+        "wp24_wican_pid": 170,
+        "telltale_ev_signal": 157,
+        "wp24_bmw_dde_dpf_reading": 46,
+        "wp24_bmw_dme_opf_petrol_did": 44,
+        "wp24_bmw_hsfz_did": 21,
+        "wp24_hkmc_crdi_dpf_param": 21,
+        "wp24_hkmc_crdi_dpf_request": 5,
+        "wp24_hkmc_nx4_dpf_cmd": 10,
+        "wp24_mb_om642_dashboard_pid": 4,
+        "wp24_mb_om642_kwp_record": 1,
+        "wp24_mb_om642_standard_pid": 17,
+    },
+    "routines": {
+        "kwp1281_formula": 182,
+        "gds4all_actuationtest": 24779,
+        "gds4all_addfunction": 7923,
+    },
+    "proxi_coding": {
+        "psa_nac_zone": 1538,
+    },
+    "ecus": {
+        "wp23_udt_ecu_def": 1,
+        "wp23_udt_scan_address": 72,
+        "bosch_ecu_pinout": 110,
+        "telltale_ev_profile": 221,
+    },
+    "seedkey_refs": {
+        "wp24_mb_edc16cp31_seedkey_ref": 1,
+    },
+    "can_messages": {
+        "ducato_x250_wican_message": 7,
+        "ducato_x250_wican_signal": 17,
+        "giulia_can_message": 26,
+        "giulia_can_signal": 29,
+        "jeep_ods_can_id": 182,
+        "xlsx_can_matrix_message": 135,
+        "xlsx_can_matrix_signal": 877,
+        "xlsx_kmatrix_message": 239,
+        "xlsx_kmatrix_signal": 2222,
+        "wp23_citroen_ami_can_frame": 59,
+        "wp23_citroen_ami_dbc": 12,
+        "wp23_haldex_canid_macro": 329,
+        "wp23_opel_ampera_bms_dbc": 39,
+        "wp23_opel_ampera_bms_trace_frame": 3,
+        "wp23_opel_ampera_charger_dbc": 2,
+        "wp23_opel_corsa_d_stereo_frame": 4,
+        "wp23_opel_gmlan_can_id": 58,
+        "wp23_opel_insignia_lin_frame": 4,
+        "wp23_peugeot_207_dbc": 4,
+        "wp23_psa_autowp_can_message": 2,
+        "wp23_psa_dbc": 74,
+        "wp23_renault_battery_can_id": 45,
+        "wp23_renault_twizy_can_frame": 26,
+        "wp23_renault_ze40_battery_can": 27,
+        "wp23_renault_ze40_dbc": 3,
+        "wp23_renault_ze40_free_frame": 76,
+        "wp23_renault_ze50_can_frame": 152,
+        "wp23_stellantis_ecmp_can_id": 65,
+        "wp23_dbc_message": 280,
+        "wp23_tss2_can_id": 26,
+        "wp24_vag_ecu_re_can": 660,
+        "wp24_zafira_lscan_dbc": 88,
+        "wp24_infiniti_g37_dbc": 22,
+        "wp24_lexus_canbus_md": 30,
+        "wp24_mazda3_2g_xlsx_can": 53,
+        "wp24_mazda_kcd": 223,
+        "wp24_nissan_xlsx_can": 196,
+        "wp24_dbc": 1216,
+    },
+    "manuals": {
+        "oem_manual_pdf": 5,
+        "oem_ssp_pdf": 13,
+        "oem_xlsx_pinout": 2,
+        "reference_doc": 4,
+        "wp23_renault_oem_manual_pdf": 1,
+        "protocol_doc": 1,
+        "wp23_udt_repair_hint": 68,
+        "audi_mlb_evo_lin_ref": 5,
+        "bosch_ecu_pinout": 110,
+        "bosch_ecu_pinout_index": 1,
+        "vag_ecu_re_csv": 9212,
+        "vag_ssp_modern_pdf": 29,
+        "vag_tcu_unpacker_ref": 19,
+        "wp24_ford_document": 2,
+        "wp24_ovms_toyota_ev_ref": 12,
+        "wp24_qashqai_readme_ref": 1,
+        "telltale_uds_dtc_vector": 28,
+        "wp24_bmw_reference": 3,
+        "wp24_mb_om642_edc16cp31_ref": 2,
+    },
+}
+
+WP23_WP24_TAG_EXPECTATIONS = {
+    "gm/wp23_deep_hunt": ("wp23_opel_ren_psa.py", "441 satır"),
+    "honda/wp23_deep_hunt": ("wp23_asian_rising.py", "127 satır"),
+    "hyundai/wp23_deep_hunt": ("wp23_asian_rising.py", "3.184 satır"),
+    "renault/wp23_deep_hunt": ("wp23_opel_ren_psa.py", "751 satır"),
+    "rising/wp23_deep_hunt": ("wp23_asian_rising.py", "427 satır"),
+    "stellantis/wp23_deep_hunt": ("wp23_vag_fiat.py + wp23_opel_ren_psa.py", "7.481 satır"),
+    "toyota/wp23_deep_hunt": ("wp23_asian_rising.py", "9.747 satır"),
+    "vag/wp23_deep_hunt": ("wp23_vag_fiat.py", "10.844 satır"),
+    "bmw/wp24_deep_hunt": ("wp24_rising_hkmc_bmw_mb.py", "804 satır"),
+    "ford/wp24_deep_hunt": ("wp24_toy_ford_ren.py", "3.995 satır"),
+    "gm/wp24_deep_hunt": ("wp24_fiat_opel.py", "279 satır"),
+    "hyundai/wp24_deep_hunt": ("wp24_rising_hkmc_bmw_mb.py", "133 satır"),
+    "mercedes/wp24_deep_hunt": ("wp24_rising_hkmc_bmw_mb.py", "54 satır"),
+    "nissan/wp24_deep_hunt": ("wp24_toy_ford_ren.py", "334 satır"),
+    "renault/wp24_deep_hunt": ("wp24_toy_ford_ren.py", "2.323 dids_pids"),
+    "rising/wp24_deep_hunt": ("wp24_rising_hkmc_bmw_mb.py", "911 satır"),
+    "stellantis/wp24_deep_hunt": ("wp24_fiat_opel.py", "11 satır"),
+    "toyota/wp24_deep_hunt": ("wp24_toy_ford_ren.py", "323 satır"),
+    "vag/wp24_deep_hunt": ("wp24_vag.py", "12.101 satır"),
+    "hyundai/gds4all": ("wp23_asian_rising.py", "32.702"),
+    "renault/canze-plus": ("wp23_opel_ren_psa.py", "16.119"),
+}
+
+
+def verify_wp23_wp24(con: sqlite3.Connection, ck: Checker) -> None:
+    """WP23 + WP24-B ingestors: tp20/BYO artifacts are Rust-tested; data rows live here."""
+    ck.section("WP23 + WP24-B deep-hunt ingestion, file_ledger & tags")
+    for scope, want in WP23_WP24_DTC_SCOPE_COUNTS.items():
+        n = int(scalar(con, "SELECT COUNT(*) FROM dtcs WHERE scope=?", (scope,)) or 0)
+        ck.check(f"WP23/24 dtcs scope {scope} rows == {want}", n == want, f"rows={n}")
+    for table, kind_map in WP23_WP24_KIND_COUNTS.items():
+        for kind, want in kind_map.items():
+            n = int(scalar(con, f"SELECT COUNT(*) FROM {table} WHERE kind=?", (kind,)) or 0)
+            ck.check(f"WP23/24 {table} {kind} rows == {want}", n == want, f"rows={n}")
+
+    # Generic kinds shared with legacy loaders: assert total + scoped contributions.
+    n_dbc_msg = int(scalar(con, "SELECT COUNT(*) FROM can_messages WHERE kind='dbc_message'") or 0)
+    n_dbc_sig = int(scalar(con, "SELECT COUNT(*) FROM can_messages WHERE kind='dbc_signal'") or 0)
+    ck.check(
+        "WP23 WP23-BAN DBC messages/signals contributed 1,420 + 8,064 (totals 27,567 / 8,650)",
+        n_dbc_msg == 27567 and n_dbc_sig == 8650,
+        f"dbc_message={n_dbc_msg} dbc_signal={n_dbc_sig}",
+    )
+    n_proxi = int(scalar(con, "SELECT COUNT(*) FROM proxi_coding WHERE kind='proxi_community_byte'") or 0)
+    n_tipo = int(scalar(
+        con,
+        "SELECT COUNT(*) FROM proxi_coding WHERE kind='proxi_community_byte' "
+        "AND identifier='COMMUNITY_FIAT_BYTE_60' AND byte_index=60 "
+        "AND source='data/stellantis/wp24_deep_hunt/proxi_tipo356_wp24.json'",
+    ) or 0)
+    ck.check(
+        "WP24 Tipo 356 adds 4 PROXI bytes to shared kind (22 + 4 = 26)",
+        n_proxi == 26 and n_tipo == 1,
+        f"total={n_proxi} byte60={n_tipo}",
+    )
+    n_ford_total = int(scalar(
+        con, "SELECT COUNT(*) FROM proxi_coding WHERE kind='ford_asbuilt_address'"
+    ) or 0)
+    n_ford_wp24_net = int(scalar(
+        con,
+        "SELECT COUNT(*) FROM proxi_coding WHERE kind='ford_asbuilt_address' "
+        "AND source LIKE 'data/%/wp24_deep_hunt/%'",
+    ) or 0)
+    n_ford_wp24_src = int(scalar(
+        con,
+        "SELECT COUNT(*) FROM proxi_coding WHERE kind='ford_asbuilt_address' "
+        "AND sources LIKE '%/wp24_deep_hunt/%'",
+    ) or 0)
+    ck.check(
+        "WP24 FORScan adds 933 net-new As-Built addresses (2,046 -> 2,979 rows; 2,512 merged rows reference WP24)",
+        n_ford_total == 2979 and n_ford_wp24_net == 933 and n_ford_wp24_src == 2512,
+        f"total={n_ford_total} net_new={n_ford_wp24_net} merged_wp24={n_ford_wp24_src}",
+    )
+
+    # Representative content samples across all 7 new ingestors.
+    row = con.execute(
+        "SELECT name, scope FROM dids_pids WHERE kind='wp23_honda_fl5_signal' "
+        "AND identifier='0X2610:AC_REQUEST:32'"
+    ).fetchone()
+    ck.check(
+        "WP23 Honda FL5 signal 0X2610:AC_REQUEST:32 present",
+        bool(row and row[0] == "A/C request" and row[1] == "civic_fl5_signals"),
+        f"row={row}",
+    )
+    ck.check(
+        "WP23 GDS4ALL 9001.xml contributes actuation routines (read-only metadata)",
+        int(scalar(
+            con,
+            "SELECT COUNT(*) FROM routines WHERE kind='gds4all_actuationtest' "
+            "AND source='data/hyundai/gds4all/decrypted_xef/9001.xml'",
+        ) or 0) > 0,
+    )
+    row = con.execute(
+        "SELECT brand, title FROM dtcs WHERE code='P1B00-16' AND scope='captur_bms_etech_1_2kwh'"
+    ).fetchone()
+    ck.check(
+        "WP23 Renault E-Tech DTC P1B00-16 present with brand renault",
+        bool(row and row[0] == "renault" and "voltage" in (row[1] or "").lower()),
+        f"row={row}",
+    )
+    row = con.execute(
+        "SELECT brand, title FROM dtcs WHERE code='P1031' AND scope='gm_opel_p1xxx'"
+    ).fetchone()
+    ck.check(
+        "WP24 Opel P1031 DTC present with brand opel",
+        bool(row and row[0] == "opel" and "O2" in (row[1] or "")),
+        f"row={row}",
+    )
+    ck.check(
+        "WP24 Corsa-e 22D402 PID + Audi e-tron GT 22028C DID + Renault SID305 request/data",
+        int(scalar(
+            con, "SELECT COUNT(*) FROM dids_pids WHERE kind='wp24_corsa_e_ecmp_pid' AND identifier='22D402'"
+        ) or 0) == 1
+        and int(scalar(
+            con, "SELECT COUNT(*) FROM dids_pids WHERE kind='wp24_audi_etron_gt_did' AND identifier='22028C'"
+        ) or 0) == 1
+        and int(scalar(
+            con,
+            "SELECT COUNT(*) FROM dids_pids WHERE kind='renault_sid305_request' "
+            "AND scope='renault_k9k_sid305_ddt2000'",
+        ) or 0) == 819,
+    )
+    ck.check(
+        "WP23/24 vehicle_verified=0 and provenance complete on every row from new datasets",
+        int(scalar(
+            con,
+            "SELECT COUNT(*) FROM dtcs WHERE (source LIKE 'data/%/wp23_deep_hunt/%' "
+            "OR source LIKE 'data/%/wp24_deep_hunt/%' OR source LIKE 'data/hyundai/gds4all/decrypted_xef/%') "
+            "AND (vehicle_verified <> 0 OR trim(source)='' OR trim(license)='' OR trim(confidence)='')",
+        ) or 0) == 0,
+    )
+
+    # file_ledger: new structured sources are INGESTED with rows; zero-row GDS4ALL XML is accounted.
+    new_files = (
+        "data/vag/wp23_deep_hunt/vag-bap-re/data/asg_requests_mib2.json",
+        "data/renault/wp23_deep_hunt/renault-etech-1.2kwh-pack/data/captur_bms_dtcs.csv",
+        "data/hyundai/gds4all/decrypted_xef/9001.xml",
+        "data/vag/wp24_deep_hunt/vag-ecu-re/ecus/al551/analysis/can_descriptors.csv",
+        "data/stellantis/wp24_deep_hunt/proxi_tipo356_wp24.json",
+        "data/ford/wp24_deep_hunt/forscan_spreadsheets/bronco_6g_community.xlsx",
+        "data/rising/wp24_deep_hunt/telltale-ev-catalog/powertrain_battery_catalog.json",
+    )
+    bad_new_files = []
+    for rel in new_files:
+        row = con.execute(
+            "SELECT status, sqlite_rows FROM file_ledger WHERE rel_path=?", (rel,)
+        ).fetchone()
+        if not row or row[0] != "INGESTED" or int(row[1] or 0) <= 0:
+            bad_new_files.append((rel, row))
+    ck.check(
+        "WP23/24 representative sources are INGESTED with sqlite_rows > 0 in file_ledger",
+        not bad_new_files,
+        f"bad={bad_new_files[:4]}",
+    )
+    zero_row = con.execute(
+        "SELECT status, reason FROM file_ledger "
+        "WHERE rel_path='data/hyundai/gds4all/decrypted_xef/6001.xml'"
+    ).fetchone()
+    ck.check(
+        "WP23 GDS4ALL zero-row XML is accounted QUARANTINED with reason",
+        bool(zero_row and zero_row[0] == "QUARANTINED" and str(zero_row[1] or "").strip()),
+        f"row={zero_row}",
+    )
+
+    # data_tags.json + dataset_ledger for the 19 WP23/WP24 datasets (+2 shared datasets).
+    try:
+        tags = json.loads((ROOT / "tools" / "data_tags.json").read_text(encoding="utf-8")).get("tags", {})
+    except Exception:
+        tags = {}
+    tag_bad = []
+    ledger_bad = []
+    for key, tokens in WP23_WP24_TAG_EXPECTATIONS.items():
+        entry = tags.get(key) or {}
+        reason = str(entry.get("reason") or "")
+        if (
+            entry.get("tag") != "INTEGRATED"
+            or entry.get("updated_by") != "wp23-wp24-integration"
+            or any(tok not in reason for tok in tokens)
+        ):
+            tag_bad.append((key, entry.get("tag"), entry.get("updated_by")))
+        ln = con.execute(
+            "SELECT status, sqlite_rows FROM dataset_ledger WHERE dataset=?", (key,)
+        ).fetchone()
+        if not ln or ln[0] != "IN_SQLITE" or int(ln[1] or 0) <= 0:
+            ledger_bad.append((key, ln))
+    ck.check(
+        "WP23/24 data_tags.json 19 deep-hunt + 2 shared datasets INTEGRATED with ingestor evidence",
+        not tag_bad,
+        f"bad={tag_bad[:4]}",
+    )
+    ck.check(
+        "WP23/24 dataset_ledger IN_SQLITE with sqlite_rows > 0",
+        not ledger_bad,
+        f"bad={ledger_bad[:4]}",
     )
 
 
@@ -4473,6 +4835,7 @@ def main() -> int:
         verify_wp21_ext_mined(con, ck)
         verify_wp21_data_tags(con, ck)
         verify_wp22b(con, ck)
+        verify_wp23_wp24(con, ck)
         verify_dataset_ledger(con, ck)
         verify_file_ledger(con, ck)
         verify_fts(con, ck)

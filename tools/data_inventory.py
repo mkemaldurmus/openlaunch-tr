@@ -772,6 +772,154 @@ def consumer_for(rel: str):
         }
     ):
         return "wp22_ford_ren_toy"
+    # WP23 deep-hunt ingestors (tools/ingestors/wp23_*.py).
+    if low.startswith("hyundai/gds4all/decrypted_xef/") or any(
+        low.startswith(prefix)
+        for prefix in (
+            "rising/wp23_deep_hunt/jaecoo-j7-2026-1.6t-openpilot/",
+            "rising/wp23_deep_hunt/mg4-ev-obd-pid/",
+            "rising/wp23_deep_hunt/mg-ev-charger-dbc/",
+            "rising/wp23_deep_hunt/byd-h-sma-can/",
+            "rising/wp23_deep_hunt/byd-tang-dbc/",
+            "rising/wp23_deep_hunt/byd-obdgauge-pids/",
+            "hyundai/wp23_deep_hunt/egmpdbc/",
+            "hyundai/wp23_deep_hunt/universal-diagnostic-tool/",
+            "toyota/wp23_deep_hunt/betsy/",
+            "toyota/wp23_deep_hunt/can_dbc_6thgenmazda/",
+            "toyota/wp23_deep_hunt/toyota-tss2-radar-can/",
+            "honda/wp23_deep_hunt/fl5-can-signals/",
+            "honda/wp23_deep_hunt/accord-can-research/",
+        )
+    ) or low == "toyota/wp23_deep_hunt/mazda3_uds_pids_gist.csv":
+        return "wp23_asian_rising"
+    if any(
+        low.startswith(prefix)
+        for prefix in (
+            "gm/wp23_deep_hunt/forbes-openhaldex-c6/",
+            "gm/wp23_deep_hunt/adamczykpiotr-can_stereo_adapter/",
+            "gm/wp23_deep_hunt/damienmaguire-amperabattery/",
+            "gm/wp23_deep_hunt/damienmaguire-amperacharger/",
+            "gm/wp23_deep_hunt/karlyamashita-gmlan/",
+            "gm/wp23_deep_hunt/ufnalski-insignia-climatronic/",
+            "renault/canze-plus/app/src/main/assets/spring/",
+            "renault/wp23_deep_hunt/renault-zoe-ph2-ze50-canbus-lbc/",
+            "renault/wp23_deep_hunt/zoe-ph1-ev-can-data/",
+            "renault/wp23_deep_hunt/bodybuilder_pdfs/",
+            "renault/wp23_deep_hunt/dalathegreat-renault-batteries/",
+            "renault/wp23_deep_hunt/renault-etech-1.2kwh-pack/",
+            "renault/wp23_deep_hunt/twizy-dbc-for-torque-pro/",
+            "stellantis/wp23_deep_hunt/citroen-ami-opel-rocks-e-obd/",
+            "stellantis/wp23_deep_hunt/autowp-psa-can/",
+            "stellantis/wp23_deep_hunt/dalathegreat-ecmp-battery/",
+            "stellantis/wp23_deep_hunt/flrahe-ami-display/",
+            "stellantis/wp23_deep_hunt/ludwig-v-psa-nac-rcc/",
+            "stellantis/wp23_deep_hunt/prototux-psa-can-re-old/",
+            "stellantis/wp23_deep_hunt/ufnalski-peugeot-207-ipc/",
+        )
+    ):
+        return "wp23_opel_ren_psa"
+    if any(
+        low.startswith(prefix)
+        for prefix in (
+            "stellantis/wp23_deep_hunt/biggranger__canbus-vehicle-reverse-engineering/",
+            "stellantis/wp23_deep_hunt/danieleone__iveco-daily-can-exporter/",
+            "stellantis/wp23_deep_hunt/mzulali__xj-scanner/",
+            "stellantis/wp23_deep_hunt/alierguney1__fiorino-obd/",
+            "stellantis/wp23_deep_hunt/danderik88__fiat-ducato-x250-wican/",
+            "stellantis/wp23_deep_hunt/gaucho1978__baccable/",
+            "stellantis/wp23_deep_hunt/latonita__jeep-canbus/",
+            "stellantis/wp23_deep_hunt/oem_bodybuilder_pdfs/",
+            "stellantis/wp23_deep_hunt/robbiebyrd__cantou/",
+            "stellantis/wp23_deep_hunt/serverkuznetsov-afk__alfa-giulia-can-ids/",
+            "vag/wp23_deep_hunt/dq250-defs/",
+            "vag/wp23_deep_hunt/golf7-gtd-dsg-pids/",
+            "vag/wp23_deep_hunt/kline-kwp1281-lib/",
+            "vag/wp23_deep_hunt/pq35-cluster-simulator/",
+            "vag/wp23_deep_hunt/rusefi-vag-oem-docs/",
+            "vag/wp23_deep_hunt/vag-bap-re/",
+            "vag/wp23_deep_hunt/vag-ssp-pdfs/",
+        )
+    ):
+        return "wp23_vag_fiat"
+    # WP24-B deep-hunt ingestors (tools/ingestors/wp24_*.py).
+    if any(
+        low.startswith(prefix)
+        for prefix in (
+            "vag/wp24_deep_hunt/audi-etron-gt-obd-ref/",
+            "vag/wp24_deep_hunt/audi-mlb-evo-lin/",
+            "vag/wp24_deep_hunt/bosch-ecu-pinout/",
+            "vag/wp24_deep_hunt/can-octy-ea288/",
+            "vag/wp24_deep_hunt/simos-definitions/",
+            "vag/wp24_deep_hunt/tcu-frf-sgo-unpacker/",
+            "vag/wp24_deep_hunt/vag-ecu-re/",
+            "vag/wp24_deep_hunt/vag-ssp-pdfs-modern/",
+        )
+    ):
+        return "wp24_vag"
+    if any(
+        low.startswith(prefix)
+        for prefix in (
+            "gm/wp24_deep_hunt/gershy13__dtc-lookup/",
+            "gm/wp24_deep_hunt/leonsuv__elmdash/",
+            "gm/wp24_deep_hunt/sepp89117__opel_astra_h_opc_can-gaugev2/",
+            "gm/wp24_deep_hunt/spidgorny__ampera-soc/",
+            "gm/wp24_deep_hunt/xymetox__opelzafirab_canbus_dbc/",
+            "stellantis/wp24_deep_hunt/drkontos__dashboard-fap-esp32-fiat-diesel/",
+        )
+    ) or low == "stellantis/wp24_deep_hunt/proxi_tipo356_wp24.json":
+        return "wp24_fiat_opel"
+    if any(
+        low.startswith(prefix)
+        for prefix in (
+            "ford/wp24_deep_hunt/obdb-ford-ecosport/",
+            "ford/wp24_deep_hunt/anthonysecco-wican-ford-transit/",
+            "ford/wp24_deep_hunt/forscan_spreadsheets/",
+            "ford/wp24_deep_hunt/kotchasaan-ford_obd2_smart_gauge/",
+            "ford/wp24_deep_hunt/mazda_can_sheets/",
+            "ford/wp24_deep_hunt/silverchris-mazda3_canbus_messages/",
+            "ford/wp24_deep_hunt/wican_vehicle_profiles_ford.json",
+            "nissan/wp24_deep_hunt/infinitig37_icecube45.dbc",
+            "nissan/wp24_deep_hunt/milos-silni-qashqai-obd/",
+            "nissan/wp24_deep_hunt/nissan_various_models_can.xlsx",
+            "nissan/wp24_deep_hunt/wican_vehicle_profiles_nissan.json",
+            "renault/wp24_deep_hunt/gdincu-dacialodgy-k9k-obd2-pids/",
+            "renault/wp24_deep_hunt/seninp-r-torque/",
+            "renault/wp24_deep_hunt/wican_vehicle_profiles_renault.json",
+            "toyota/wp24_deep_hunt/obdb-toyota-bz4x/",
+            "toyota/wp24_deep_hunt/paucpauc-lexus_canbus_id/",
+            "toyota/wp24_deep_hunt/ovms-toyota-ev/",
+            "toyota/wp24_deep_hunt/wican_vehicle_profiles_toyota.json",
+        )
+    ):
+        return "wp24_toy_ford_ren"
+    if any(
+        low.startswith(prefix)
+        for prefix in (
+            "bmw/wp24_deep_hunt/aim-bmw-mini-dbcs/",
+            "bmw/wp24_deep_hunt/bmw-dbc-e39-e90/",
+            "bmw/wp24_deep_hunt/bmw-phev-hv-battery-dbc/",
+            "bmw/wp24_deep_hunt/boostline-b48-b58/",
+            "bmw/wp24_deep_hunt/idrive7-dpf-opf/",
+            "bmw/wp24_deep_hunt/mk60e5-e9x-dbcs/",
+            "bmw/wp24_deep_hunt/nbt-drivestats/",
+            "bmw/wp24_deep_hunt/nbtmonitor-diesel/",
+            "hyundai/wp24_deep_hunt/aim-hyundai-dbcs/",
+            "hyundai/wp24_deep_hunt/dpfsentinel-crdi/",
+            "hyundai/wp24_deep_hunt/hkmc-canfd-radars-dbc/",
+            "hyundai/wp24_deep_hunt/hyundai-nx4-dpf-monitor/",
+            "mercedes/wp24_deep_hunt/aim-mercedes-dbcs/",
+            "mercedes/wp24_deep_hunt/om642-edc16cp31/",
+            "mercedes/wp24_deep_hunt/om642-sprinter-gauge/",
+            "rising/wp24_deep_hunt/aim-suzuki-mitsubishi-dbcs/",
+            "rising/wp24_deep_hunt/brownpanda-cn-dbc/",
+            "rising/wp24_deep_hunt/byd-mypilot-dbcs/",
+            "rising/wp24_deep_hunt/geely-geometry-c-dbc/",
+            "rising/wp24_deep_hunt/mitsubishi-outlander-dbcs/",
+            "rising/wp24_deep_hunt/saic-gwm-can-matrices/",
+            "rising/wp24_deep_hunt/telltale-ev-catalog/",
+        )
+    ):
+        return "wp24_rising_hkmc_bmw_mb"
     return None
 
 
@@ -3001,6 +3149,13 @@ def run_selftest() -> int:
         assert consumer_for("ford/wp22_deep_hunt/forscan_spreadsheets/fiesta_st_forscan.xlsx") == "wp22_ford_ren_toy"
         assert consumer_for("toyota/wp22_deep_hunt/prius-obd/js/dtc.js") == "wp22_ford_ren_toy"
         assert consumer_for("nissan/wp22_deep_hunt/nissan_juke_f15_can_ref.md") == "wp22_ford_ren_toy"
+        assert consumer_for("vag/wp23_deep_hunt/rusefi-vag-oem-docs/OEM-Docs/VAG/B8_Q5_D4_C7_MLB.dbc") == "wp23_vag_fiat"
+        assert consumer_for("stellantis/wp23_deep_hunt/ludwig-v-psa-nac-rcc/Configs/2008_I.nac") == "wp23_opel_ren_psa"
+        assert consumer_for("hyundai/gds4all/decrypted_xef/6001.xml") == "wp23_asian_rising"
+        assert consumer_for("vag/wp24_deep_hunt/vag-ssp-pdfs-modern/manifest.json") == "wp24_vag"
+        assert consumer_for("stellantis/wp24_deep_hunt/proxi_tipo356_wp24.json") == "wp24_fiat_opel"
+        assert consumer_for("ford/wp24_deep_hunt/forscan_spreadsheets/bronco_6g_community.xlsx") == "wp24_toy_ford_ren"
+        assert consumer_for("bmw/wp24_deep_hunt/mk60e5-e9x-dbcs/BMW_E9x_F-CAN_full.dbc") == "wp24_rising_hkmc_bmw_mb"
         assert is_non_runtime_reference("global/automotive9-dtc-codes/BMW.json")
         assert not is_dtc_candidate("global/automotive9-dtc-codes/BMW.json")
         assert is_non_runtime_reference("global/lucasveneno-dtc/data/raw/batches/x.json")
