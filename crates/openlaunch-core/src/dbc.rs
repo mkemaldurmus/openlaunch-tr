@@ -86,6 +86,22 @@ impl DbcDatabase {
     /// invalid byte-order/sign characters and `SG_` lines before any `BO_`
     /// return [`Error::Protocol`].
     pub fn parse(input: &str) -> Result<Self> {
+        Self::parse_impl(input, true)
+    }
+
+    /// Parse real-world community DBC files leniently.
+    ///
+    /// Vendor/community files occasionally contain a single unsupported
+    /// signal (for example a 128-bit field this decoder cannot represent)
+    /// next to hundreds of valid signals.  Lenient mode keeps every valid
+    /// `BO_`/`SG_` definition but skips an individual malformed/unsupported
+    /// `SG_` line instead of failing the whole file.  Malformed `BO_` lines
+    /// still return an explicit error.
+    pub fn parse_lenient(input: &str) -> Result<Self> {
+        Self::parse_impl(input, false)
+    }
+
+    fn parse_impl(input: &str, strict: bool) -> Result<Self> {
         let mut db = DbcDatabase::default();
         let mut current_message: Option<usize> = None;
 
@@ -108,10 +124,18 @@ impl DbcDatabase {
                 if rest.chars().next().is_some_and(|c| !c.is_whitespace()) {
                     continue;
                 }
-                let signal = parse_sg_line(rest, line_no)?;
                 let msg_index = current_message
                     .ok_or_else(|| line_err(line_no, "SG_ signal appears before any BO_ message"))?;
-                db.messages[msg_index].signals.push(signal);
+                match parse_sg_line(rest, line_no) {
+                    Ok(signal) => db.messages[msg_index].signals.push(signal),
+                    Err(err) if !strict => {
+                        // Community DBCs may carry >64-bit or otherwise
+                        // unsupported signal definitions; keep the rest of
+                        // the file usable rather than discarding it.
+                        let _ = err;
+                    }
+                    Err(err) => return Err(err),
+                }
             }
             // All other statements (VERSION, NS_, BS_, CM_, BA_, VAL_, ...)
             // are ignored; `SG_` still attaches to the most recent `BO_`.
@@ -344,6 +368,9 @@ fn parse_sg_line(rest: &str, line_no: usize) -> Result<DbcSignal> {
     let little_endian = match order_ch {
         '0' => true,
         '1' => false,
+        // Some community DBC exports carry `@4` for big-endian (Motorola)
+        // signals; treat it like the standard `@1` representation.
+        '4' => false,
         other => {
             return Err(line_err(
                 line_no,
@@ -1121,6 +1148,21 @@ SG_ Big16 : 7|16@1+ (1,0) [0|65535] "" ECU
             let db = parse_db(&input);
             assert_eq!(db.messages[0].signals[0].length, length);
         }
+    }
+
+    #[test]
+    fn lenient_parse_skips_unsupported_signals_and_accepts_byte_order_4() {
+        let src = "BO_ 500 Msg: 8 ECU\n\
+                   SG_ Good : 0|8@0+ (1,0) [0|255] \"\" ECU\n\
+                   SG_ Wide : 0|128@0+ (1,0) [0|0] \"\" ECU\n\
+                   SG_ Vin : 23|48@4- (1,0) [0|1] \"\" ECU\n";
+        assert!(DbcDatabase::parse(src).is_err());
+        let db = DbcDatabase::parse_lenient(src).expect("lenient parse");
+        assert_eq!(db.messages.len(), 1);
+        assert_eq!(db.messages[0].signals.len(), 2);
+        assert_eq!(db.messages[0].signals[0].name, "Good");
+        assert_eq!(db.messages[0].signals[1].name, "Vin");
+        assert!(!db.messages[0].signals[1].little_endian);
     }
 
     #[test]
