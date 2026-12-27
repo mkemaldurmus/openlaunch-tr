@@ -249,6 +249,7 @@ class ElmLoopback:
         header = 0x7E0
         extended = False
         protocol = 6
+        priority = 0x18
         buf = bytearray()
         conn.settimeout(0.2)
         while not self.stop_evt.is_set():
@@ -272,10 +273,10 @@ class ElmLoopback:
                     continue
                 compact = re.sub(r"\s+", "", line).upper()
                 reply = self._handle_command(
-                    line, compact, header, extended, protocol
+                    line, compact, header, extended, protocol, priority
                 )
                 if reply is not None:
-                    text, header, extended, protocol = reply
+                    text, header, extended, protocol, priority = reply
                 else:
                     text = "?\r>"
                 try:
@@ -290,55 +291,64 @@ class ElmLoopback:
         header: int,
         extended: bool,
         protocol: int,
-    ) -> tuple[str, int, bool, int] | None:
+        priority: int,
+    ) -> tuple[str, int, bool, int, int] | None:
         if compact == "ATZ":
-            return "ELM327 v1.5\r\r>", header, extended, protocol
+            return "ELM327 v1.5\r\r>", header, extended, protocol, priority
         if compact.startswith("AT"):
             cmd = compact[2:]
             if cmd in ("E0", "L0", "S1", "H1", "CAF0"):
-                return "OK\r\r>", header, extended, protocol
+                return "OK\r\r>", header, extended, protocol, priority
             if cmd.startswith("SP"):
                 try:
                     protocol = int(cmd[2:], 16)
                 except ValueError:
-                    return "?\r\r>", header, extended, protocol
+                    return "?\r\r>", header, extended, protocol, priority
                 extended = protocol in (7, 9)
-                return "OK\r\r>", header, extended, protocol
+                return "OK\r\r>", header, extended, protocol, priority
             if cmd.startswith("CP"):
-                return "OK\r\r>", header, extended, protocol
+                try:
+                    priority = int(cmd[2:], 16) & 0x1F
+                except ValueError:
+                    return "?\r\r>", header, extended, protocol, priority
+                return "OK\r\r>", header, extended, protocol, priority
             if cmd.startswith("SH"):
                 raw = cmd[2:]
                 try:
                     if len(raw) <= 3:
                         header = int(raw, 16)
                         extended = False
+                    elif len(raw) <= 6:
+                        # ELM 29-bit form: ATCP <priority> + ATSH <b2><b1><b0>.
+                        header = (priority << 24) | int(raw, 16)
+                        extended = True
                     elif len(raw) <= 8:
                         header = int(raw, 16)
                         extended = True
                     else:
-                        return "?\r\r>", header, extended, protocol
+                        return "?\r\r>", header, extended, protocol, priority
                 except ValueError:
-                    return "?\r\r>", header, extended, protocol
-                return "OK\r\r>", header, extended, protocol
-            return "OK\r\r>", header, extended, protocol
+                    return "?\r\r>", header, extended, protocol, priority
+                return "OK\r\r>", header, extended, protocol, priority
+            return "OK\r\r>", header, extended, protocol, priority
         if compact.startswith("ST"):
             if compact == "STI":
-                return "STN1170 v5.5.1\r\r>", header, extended, protocol
-            return "?\r\r>", header, extended, protocol
+                return "STN1170 v5.5.1\r\r>", header, extended, protocol, priority
+            return "?\r\r>", header, extended, protocol, priority
         if not re.fullmatch(r"[0-9A-F]+", compact) or len(compact) % 2:
-            return "?\r\r>", header, extended, protocol
+            return "?\r\r>", header, extended, protocol, priority
         data = bytes.fromhex(compact)
         self.requests.append((header, data))
         response_frames = _response_can_frames(data)
         if not response_frames:
-            return "NO DATA\r\r>", header, extended, protocol
+            return "NO DATA\r\r>", header, extended, protocol, priority
         rx = self.topology.get(header)
         rx_id = rx[0] if rx else (header + 8 if header <= 0x7F7 else header)
         lines: list[str] = []
         for frame in response_frames:
             id_fmt = f"{rx_id:08X}" if (extended or rx_id > 0x7FF) else f"{rx_id:03X}"
             lines.append(id_fmt + " " + " ".join(f"{b:02X}" for b in frame))
-        return "\r".join(lines) + "\r\r>", header, extended, protocol
+        return "\r".join(lines) + "\r\r>", header, extended, protocol, priority
 
 
 # ---------------------------------------------------------------------------
@@ -551,7 +561,7 @@ def run_checks(root: Path = ROOT) -> list[dict]:
         return results
 
     before = _snapshot(db_path)
-    topologies = {brand: _load_topology(db_path, db_brand) for _, db_brand, _ in BRANDS}
+    topologies = {db_brand: _load_topology(db_path, db_brand) for _, db_brand, _ in BRANDS}
 
     # 1) Built-in simulator checks: scan --from-db, health --from-db, live-db.
     for brand, db_brand, addressing in BRANDS:
@@ -587,14 +597,17 @@ def run_checks(root: Path = ROOT) -> list[dict]:
         ok, detail = _expect_live(data, brand)
         ok = ok and rc == 0
         if ok:
+            topo_for_brand = topologies[db_brand]
+            want_ext = addressing != "11bit"
+            valid_ids = {
+                (f"0x{tx:08X}" if want_ext else f"0x{tx:03X}").upper()
+                for tx in topo_for_brand
+            }
+            ok = str(data.get("request_id", "")).upper() in valid_ids
             if brand in ("fiat", "alfa"):
-                ok = "0x18DA10F1" in str(data.get("request_id")) and "0x18DAF110" in str(
-                    data.get("response_id")
+                ok = ok and str(data.get("request_id", "")).lower() == "0x18da10f1" and (
+                    str(data.get("response_id", "")).lower() == "0x18daf110"
                 )
-            elif brand in ("vag", "ford"):
-                ok = ok and str(data.get("request_id", "")).lower() in ("0x7e0",)
-            elif brand == "renault":
-                ok = ok and str(data.get("request_id", "")).lower() == "0x7e0"
         _record(results, f"wp25-sim-live-db-{brand}", ok, f"rc={rc} {detail} {_one_line(err, 120)}")
 
     # Explicit --ecu-tx/--ecu-rx override in simulator.

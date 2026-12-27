@@ -1953,6 +1953,13 @@
       "date": "2026-12-27",
       "records": 12101,
       "updated_by": "wp23-wp24-integration"
+    },
+    "global/wp25_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "WP25 paralel avcı ekibinin indirdiği veri seti; global_ev_auto Auto-Sniffer Ldalvik__HondaCAN finished.dbc (7) + wip.dbc (8) = 15 CAN mesajı (toplam 27 otomatik satır) indeksledi; diğer Chery/Jaecoo/Opel/MG dosyaları deep_hunt_deferred olarak dosya bazında hesaba katıldı, upstream data/ baytlarına dokunulmadı; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 27,
+      "updated_by": "wp25-integration"
     }
   }
 }

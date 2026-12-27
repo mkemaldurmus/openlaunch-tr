@@ -662,7 +662,14 @@ def _find_cli_binary() -> Path | None:
 
 def _cli_source_mtime_ns() -> int:
     newest = 0
-    for path in [ROOT / "Cargo.toml", ROOT / "Cargo.lock", *ROOT.glob("crates/**/*.rs"), *ROOT.glob("crates/**/Cargo.toml")]:
+    # Only binary source inputs (src/**, workspace manifests) count: adding an
+    # integration test under crates/*/tests/ does not require rebuilding the CLI.
+    for path in [
+        ROOT / "Cargo.toml",
+        ROOT / "Cargo.lock",
+        *ROOT.glob("crates/*/src/**/*.rs"),
+        *ROOT.glob("crates/*/Cargo.toml"),
+    ]:
         try:
             newest = max(newest, path.stat().st_mtime_ns)
         except OSError:
@@ -4114,10 +4121,19 @@ def verify_wp23_wp24(con: sqlite3.Connection, ck: Checker) -> None:
     # Generic kinds shared with legacy loaders: assert total + scoped contributions.
     n_dbc_msg = int(scalar(con, "SELECT COUNT(*) FROM can_messages WHERE kind='dbc_message'") or 0)
     n_dbc_sig = int(scalar(con, "SELECT COUNT(*) FROM can_messages WHERE kind='dbc_signal'") or 0)
+    n_dbc_msg_wp25_hunt = int(scalar(
+        con,
+        "SELECT COUNT(*) FROM can_messages WHERE kind='dbc_message' "
+        "AND source LIKE 'data/global/wp25_deep_hunt/%'",
+    ) or 0)
+    # WP25 parallel hunter corpus leaves 15 auto-sniffed DBC messages
+    # (Ldalvik__HondaCAN finished.dbc 7 + wip.dbc 8) in the global Auto-Sniffer;
+    # the WP23-BAN contribution itself stays 27,567 + 15 = 27,582.
     ck.check(
-        "WP23 WP23-BAN DBC messages/signals contributed 1,420 + 8,064 (totals 27,567 / 8,650)",
-        n_dbc_msg == 27567 and n_dbc_sig == 8650,
-        f"dbc_message={n_dbc_msg} dbc_signal={n_dbc_sig}",
+        "WP23 WP23-BAN DBC messages/signals contributed 1,420 + 8,064 "
+        "(totals 27,582 / 8,650 incl. 15 WP25-hunt auto-sniff DBC messages)",
+        n_dbc_msg == 27582 and n_dbc_sig == 8650 and n_dbc_msg_wp25_hunt == 15,
+        f"dbc_message={n_dbc_msg} dbc_signal={n_dbc_sig} wp25_hunt={n_dbc_msg_wp25_hunt}",
     )
     n_proxi = int(scalar(con, "SELECT COUNT(*) FROM proxi_coding WHERE kind='proxi_community_byte'") or 0)
     n_tipo = int(scalar(
