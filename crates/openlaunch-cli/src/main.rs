@@ -3,7 +3,10 @@ use openlaunch_core::adapter_doctor::{
     cable_guide, detect_security_gate, doctor_report_json, probe_adapter_default_clock,
     probe_gate_uds, StreamProbeLink,
 };
-use openlaunch_core::auto_detect::{auto_detect_vin, AutoPhase, AutoTransport};
+use openlaunch_core::auto_detect::{
+    auto_detect_vin, rank_diagnostic_ports, select_preferred_port, sgw_sfd_warning, AutoPhase,
+    AutoTransport, RankedPort,
+};
 use openlaunch_core::backup_guard::{self, BackupMeta, BackupRecord};
 use openlaunch_core::clear_backup::{write_clear_backup, DtcClearEntry};
 use openlaunch_core::brands::{by_id, BrandProfile, EcuProfile, BRANDS};
@@ -60,6 +63,7 @@ commands:\n\
   web [host:port]                                    HTTP GUI server + read-only MCP at POST /mcp (default 127.0.0.1:8080)\n\
   decode-vin <vin>                                   decode a VIN and match its brand pack (WMI)\n\
   auto                                               brand-less Auto-VIN: 11-bit/29-bit 500k -> 250k/K-Line, unified WMI+VDS+brand/ECUs\n\
+  auto-connect                                       single-tap read-only: rank serial ports, probe adapter, auto-VIN, SGW/SFD warning + cable guide JSON\n\
   identify <brand>                                   sweep ECUs, read VIN, auto-match brand profile (+ ecu file with --ecu-dir)\n\
   ecu-index <dir> [out.json]                         scan a ddt4all data dir into a part-number index\n\
   kwp-start <brand>                                  KWP2000 StartCommunication (0x10) via kwp-sim\n\
@@ -3922,53 +3926,87 @@ fn live_db_command(parsed: &Parsed, args: &[String]) -> Result<String> {
     Ok(json::stringify(&Json::Object(fields)))
 }
 
+fn serial_port_json(
+    p: &serial::SerialPortInfo,
+    priority: Option<u8>,
+    reason: Option<&str>,
+    selected: Option<bool>,
+) -> Json {
+    let mut fields: Vec<(String, Json)> = vec![
+        ("port".into(), Json::String(p.port_name.clone())),
+        ("type".into(), Json::String(p.port_type.as_str().into())),
+        (
+            "vid".into(),
+            p.vid.map(|v| Json::Number(v as f64)).unwrap_or(Json::Null),
+        ),
+        (
+            "pid".into(),
+            p.pid.map(|v| Json::Number(v as f64)).unwrap_or(Json::Null),
+        ),
+        (
+            "vid_pid".into(),
+            p.vid_pid_string()
+                .map(Json::String)
+                .unwrap_or(Json::Null),
+        ),
+        (
+            "adapter_class".into(),
+            Json::String(p.classify().label().into()),
+        ),
+        (
+            "likely_diagnostic".into(),
+            Json::Bool(p.is_likely_diagnostic()),
+        ),
+        (
+            "serial_number".into(),
+            p.serial_number
+                .clone()
+                .map(Json::String)
+                .unwrap_or(Json::Null),
+        ),
+        (
+            "manufacturer".into(),
+            p.manufacturer.clone().map(Json::String).unwrap_or(Json::Null),
+        ),
+        (
+            "product".into(),
+            p.product.clone().map(Json::String).unwrap_or(Json::Null),
+        ),
+    ];
+    if let Some(priority) = priority {
+        fields.push(("priority".into(), Json::Number(priority as f64)));
+    }
+    if let Some(reason) = reason {
+        fields.push(("reason".into(), Json::String(reason.to_string())));
+    }
+    if let Some(selected) = selected {
+        fields.push(("selected".into(), Json::Bool(selected)));
+    }
+    Json::Object(fields)
+}
+
+fn ranked_port_json(ranked: &RankedPort, selected: bool, source: Option<&str>) -> Json {
+    match serial_port_json(
+        &ranked.port,
+        Some(ranked.priority),
+        Some(ranked.reason),
+        Some(selected),
+    ) {
+        Json::Object(mut fields) => {
+            if let Some(source) = source {
+                fields.push(("source".into(), Json::String(source.to_string())));
+            }
+            Json::Object(fields)
+        }
+        other => other,
+    }
+}
+
 fn run_ports_cmd() -> Result<String> {
     let ports = serial::list_diagnostic_ports()?;
     let items: Vec<Json> = ports
         .iter()
-        .map(|p| {
-            Json::Object(vec![
-                ("port".into(), Json::String(p.port_name.clone())),
-                ("type".into(), Json::String(p.port_type.as_str().into())),
-                (
-                    "vid".into(),
-                    p.vid.map(|v| Json::Number(v as f64)).unwrap_or(Json::Null),
-                ),
-                (
-                    "pid".into(),
-                    p.pid.map(|v| Json::Number(v as f64)).unwrap_or(Json::Null),
-                ),
-                (
-                    "vid_pid".into(),
-                    p.vid_pid_string()
-                        .map(Json::String)
-                        .unwrap_or(Json::Null),
-                ),
-                (
-                    "adapter_class".into(),
-                    Json::String(p.classify().label().into()),
-                ),
-                (
-                    "likely_diagnostic".into(),
-                    Json::Bool(p.is_likely_diagnostic()),
-                ),
-                (
-                    "serial_number".into(),
-                    p.serial_number
-                        .clone()
-                        .map(Json::String)
-                        .unwrap_or(Json::Null),
-                ),
-                (
-                    "manufacturer".into(),
-                    p.manufacturer.clone().map(Json::String).unwrap_or(Json::Null),
-                ),
-                (
-                    "product".into(),
-                    p.product.clone().map(Json::String).unwrap_or(Json::Null),
-                ),
-            ])
-        })
+        .map(|p| serial_port_json(p, None, None, None))
         .collect();
     let count = items.len();
     Ok(json::stringify(&Json::Object(vec![
@@ -4266,6 +4304,426 @@ fn run_doctor_cmd(parsed: &Parsed, args: &[String]) -> Result<String> {
         ),
         ("vehicle_verified".into(), Json::Bool(false)),
         ("report".into(), report),
+    ])))
+}
+
+fn run_auto_connect_cmd(parsed: &Parsed) -> Result<String> {
+    // 1) Enumerate and rank serial ports. Missing ports / enumeration errors
+    // never fail the command: the rest of the JSON is still useful offline.
+    let (raw_ports, ports_error) = match serial::list_diagnostic_ports() {
+        Ok(ports) => (ports, None),
+        Err(err) => (Vec::new(), Some(err.to_string())),
+    };
+    let ranked = rank_diagnostic_ports(&raw_ports);
+    let auto_selected = select_preferred_port(&ranked).cloned();
+
+    // Explicit `--elm` wins over the ranked serial port.
+    let explicit_target: Option<(String, u32)> = match &parsed.elm {
+        Some(raw) => split_elm_addr(raw, parsed.baud).ok(),
+        None => None,
+    };
+    let explicit_parse_error: Option<String> = match &parsed.elm {
+        Some(raw) => split_elm_addr(raw, parsed.baud).err().map(|err| err.to_string()),
+        None => None,
+    };
+    let explicit_addr: Option<String> = match (&parsed.elm, &explicit_target) {
+        (Some(_), Some((addr, _))) => Some(addr.clone()),
+        (Some(raw), None) => Some(raw.clone()),
+        _ => None,
+    };
+    let selected_name_for_ports = explicit_addr
+        .clone()
+        .or_else(|| auto_selected.as_ref().map(|entry| entry.port.port_name.clone()));
+    let port_items: Vec<Json> = ranked
+        .iter()
+        .map(|entry| {
+            let selected = selected_name_for_ports
+                .as_deref()
+                .is_some_and(|name| name == entry.port.port_name);
+            ranked_port_json(entry, selected, None)
+        })
+        .collect();
+    let ports_count = port_items.len();
+
+    let explicit_reason = "--elm ile açıkça seçilen taşıma (kullanıcı tercihi)";
+    let selected_port_json = if parsed.elm.is_some() {
+        let addr = explicit_addr.clone().unwrap_or_default();
+        if let Some(entry) = ranked.iter().find(|entry| entry.port.port_name == addr) {
+            match ranked_port_json(entry, true, Some("explicit_elm")) {
+                Json::Object(mut fields) => {
+                    for (key, value) in fields.iter_mut() {
+                        if key == "priority" {
+                            *value = Json::Number(255.0);
+                        } else if key == "reason" {
+                            *value = Json::String(explicit_reason.to_string());
+                        }
+                    }
+                    fields.push(("explicit".into(), Json::Bool(true)));
+                    Json::Object(fields)
+                }
+                other => other,
+            }
+        } else {
+            Json::Object(vec![
+                ("port".into(), Json::String(addr)),
+                ("type".into(), Json::Null),
+                ("vid".into(), Json::Null),
+                ("pid".into(), Json::Null),
+                ("vid_pid".into(), Json::Null),
+                (
+                    "adapter_class".into(),
+                    Json::String("explicit --elm transport".into()),
+                ),
+                ("likely_diagnostic".into(), Json::Bool(true)),
+                ("serial_number".into(), Json::Null),
+                ("manufacturer".into(), Json::Null),
+                ("product".into(), Json::Null),
+                ("priority".into(), Json::Number(255.0)),
+                ("reason".into(), Json::String(explicit_reason.to_string())),
+                ("selected".into(), Json::Bool(true)),
+                ("source".into(), Json::String("explicit_elm".into())),
+            ])
+        }
+    } else if let Some(entry) = &auto_selected {
+        ranked_port_json(entry, true, Some("auto_ranked"))
+    } else {
+        Json::Null
+    };
+
+    // 2) Adapter doctor probe on explicit `--elm` or the selected serial port.
+    // Failures are captured non-fatally.
+    let adapter_target: Option<(String, u32)> = if parsed.elm.is_some() {
+        if explicit_parse_error.is_none() {
+            explicit_target.clone()
+        } else {
+            None
+        }
+    } else {
+        auto_selected
+            .as_ref()
+            .map(|entry| (entry.port.port_name.clone(), parsed.baud))
+    };
+    let mut adapter = None;
+    let mut adapter_error: Option<String> = explicit_parse_error.clone();
+    let mut adapter_target_json = Json::Null;
+    if let Some((addr, baud)) = adapter_target {
+        adapter_target_json = Json::String(format!("{addr}@{baud}"));
+        match Elm327Stream::connect(&addr, baud) {
+            Ok(stream) => {
+                let mut link = StreamProbeLink::new(stream);
+                adapter = Some(probe_adapter_default_clock(&mut link));
+            }
+            Err(err) => adapter_error = Some(format!("adapter probe {addr}: {err}")),
+        }
+    } else if adapter_error.is_none() {
+        adapter_error =
+            Some("no --elm or likely diagnostic serial port; adapter probe skipped".to_string());
+    }
+
+    // 3) VIN auto-detection through the same transport stack as `auto`. When no
+    // explicit transport is given, the top-ranked serial port is used as the
+    // ELM transport; with no port, `open_transport` falls back to the
+    // read-only in-memory simulator (existing `auto` behavior).
+    let mut effective = parsed.clone();
+    if !has_explicit_transport(parsed) {
+        if let Some(entry) = &auto_selected {
+            effective.elm = Some(entry.port.port_name.clone());
+        }
+    }
+    let mut transport: Option<CliTransport> = None;
+    let mut detection: Option<openlaunch_core::auto_detect::AutoDetection> = None;
+    let mut vin_detection_error: Option<String> = None;
+    match open_transport(&effective, &BRANDS[0]) {
+        Ok(mut opened) => {
+            match auto_detect_vin(&mut opened, std::time::Duration::from_secs(3)) {
+                Ok(det) => detection = Some(det),
+                Err(err) => vin_detection_error = Some(err.to_string()),
+            }
+            transport = Some(opened);
+        }
+        Err(err) => {
+            vin_detection_error = Some(format!("transport open failed: {err}"));
+        }
+    }
+
+    // 4) Decode VIN + resolve the brand pack (builtin WMI, then unified WMI).
+    let db = open_unified_auto(parsed);
+    let mut vin_info: Option<openlaunch_core::vin::VinInfo> = None;
+    let mut brand_profile: Option<&'static BrandProfile> = None;
+    let mut brand_source = if detection.is_some() {
+        "unmatched".to_string()
+    } else if transport.is_none() {
+        "transport_unavailable".to_string()
+    } else {
+        "vin_not_detected".to_string()
+    };
+    let mut wmi_record_json = Json::Null;
+    if let Some(det) = &detection {
+        match decode_vin(&det.vin) {
+            Ok(info) => {
+                let wmi_row = db
+                    .as_ref()
+                    .and_then(|db| db.wmi_lookup(&info.vin).ok().flatten());
+                let (resolved, source) = if let Some(brand) = info.brand {
+                    (Some(brand), "builtin_wmi".to_string())
+                } else if let Some(name) = wmi_row.as_ref().and_then(|row| row.name.as_deref()) {
+                    match brand_for_manufacturer(name) {
+                        Some(brand) => (Some(brand), "unified_wmi".to_string()),
+                        None => (None, "unified_wmi_no_brand_pack".to_string()),
+                    }
+                } else {
+                    (None, "unmatched".to_string())
+                };
+                brand_profile = resolved;
+                brand_source = source;
+                wmi_record_json = wmi_row
+                    .as_ref()
+                    .map(|row| row.to_json())
+                    .unwrap_or(Json::Null);
+                vin_info = Some(info);
+            }
+            Err(err) => {
+                vin_detection_error = Some(format!("decode_vin: {err}"));
+                brand_source = "decode_error".to_string();
+            }
+        }
+    }
+
+    // 5) Live SGW/SFD probe. Always read-only on anything that is not the
+    // in-memory simulator: even if the launch mode is RealClearDtc/RealWrite
+    // (or Simulation is pointed at a real adapter), only 0x22 and 0x10 0x03
+    // may reach the vehicle; 0x27/0x14/0x31 stay blocked/NotRun.
+    let live_probe_mode = if parsed.mode == SafetyMode::Simulation
+        && transport.as_ref().is_some_and(is_sim_transport)
+    {
+        SafetyMode::Simulation
+    } else {
+        SafetyMode::RealReadOnly
+    };
+    let mut gate_report = None;
+    let mut gate_skip_reason: Option<&'static str> = None;
+    if let (Some(profile), Some(t)) = (brand_profile, transport.as_mut()) {
+        let request_id = profile
+            .ecus
+            .first()
+            .map(|ecu| ecu.request_id)
+            .unwrap_or(0x7E0);
+        let results = probe_gate_uds(t, live_probe_mode, request_id, 0xF190, 0x0201);
+        gate_report = Some(detect_security_gate(profile.id, &results));
+    } else if brand_profile.is_none() {
+        gate_skip_reason =
+            Some("brand profile unresolved; live SGW/SFD probe skipped (read-only)");
+    } else {
+        gate_skip_reason =
+            Some("transport unavailable; live SGW/SFD probe skipped (read-only)");
+    }
+    let session_paths = transport.as_ref().and_then(|t| t.session_log_paths());
+    drop(transport);
+
+    // 6) Cable guide + proactive SGW/SFD warning (always present).
+    let guide = brand_profile.map(|profile| {
+        cable_guide(
+            profile.id,
+            "genel",
+            gate_report.as_ref().map(|report| report.gate),
+        )
+    });
+    let warning = sgw_sfd_warning(brand_profile.map(|profile| profile.id), gate_report.as_ref());
+
+    let attempts: Vec<Json> = detection
+        .as_ref()
+        .map(|det| det.attempts.iter().map(|attempt| attempt.to_json()).collect())
+        .unwrap_or_default();
+    let vin_json = vin_info
+        .as_ref()
+        .map(|info| Json::String(info.vin.clone()))
+        .unwrap_or(Json::Null);
+    let phase_json = detection
+        .as_ref()
+        .map(|det| Json::String(det.phase.label().to_string()))
+        .unwrap_or(Json::Null);
+    let protocol_json = detection
+        .as_ref()
+        .map(|det| Json::String(det.phase.protocol_description().to_string()))
+        .unwrap_or(Json::Null);
+    let method_json = detection
+        .as_ref()
+        .map(|det| Json::String(det.method.to_string()))
+        .unwrap_or(Json::Null);
+    let request_id_json = detection
+        .as_ref()
+        .and_then(|det| det.request_id)
+        .map(|id| Json::String(format!("0x{id:X}")))
+        .unwrap_or(Json::Null);
+    let elapsed_json = detection
+        .as_ref()
+        .map(|det| Json::Number(det.elapsed_ms as f64))
+        .unwrap_or(Json::Null);
+    let brand_json = brand_profile
+        .map(|profile| Json::String(profile.id.to_string()))
+        .unwrap_or(Json::Null);
+    let brand_display_json = brand_profile
+        .map(|profile| Json::String(profile.display.to_string()))
+        .unwrap_or(Json::Null);
+    let brand_source_json = Json::String(brand_source);
+    let vin_detection_ok = detection.is_some() && vin_info.is_some() && vin_detection_error.is_none();
+    let vin_detection = Json::Object(vec![
+        ("ok".into(), Json::Bool(vin_detection_ok)),
+        ("vin".into(), vin_json.clone()),
+        ("brand".into(), brand_json.clone()),
+        ("brand_display".into(), brand_display_json.clone()),
+        ("brand_source".into(), brand_source_json.clone()),
+        ("phase".into(), phase_json.clone()),
+        ("protocol".into(), protocol_json.clone()),
+        ("method".into(), method_json.clone()),
+        ("request_id".into(), request_id_json.clone()),
+        ("elapsed_ms".into(), elapsed_json.clone()),
+        ("attempts".into(), Json::Array(attempts.clone())),
+        (
+            "error".into(),
+            vin_detection_error
+                .clone()
+                .map(Json::String)
+                .unwrap_or(Json::Null),
+        ),
+    ]);
+
+    let mut next_steps: Vec<Json> = vec![
+        Json::String(
+            "Salt-okunur başlayın: bu komut yalnızca 0x22 DID okuma, 0x10 0x01/0x03 oturum ve 0x3E TesterPresent gibi okuma servisleri gönderir; 0x27/0x14/0x31/0x2E/0x11 asla gönderilmez.".into(),
+        ),
+        Json::String(
+            "SGW/SFD uyarısını dikkate alın: FCA/Stellantis 12+8, Renault/Dacia 16+32, VAG SFD; yetkisiz bypass veya onaysız yazma denemeyin.".into(),
+        ),
+        Json::String(
+            "Yazma/silme/kodlama işlemleri için yetkili prosedür, araç doğrulaması (vehicle_verified:false) ve yedekleme gerekir.".into(),
+        ),
+    ];
+    if vin_info.is_none() {
+        next_steps.push(Json::String(
+            "VIN algılanamadı: kontağı açın, OBD soketini/adaptörü kontrol edin ve --elm host:port veya seri port ile salt-okunur tekrar deneyin.".into(),
+        ));
+    }
+    if let Some(profile) = brand_profile {
+        next_steps.push(Json::String(format!(
+            "Marka profili {}: security_gate ve cable_guide alanlarını kontrol edin; canlı SGW/SFD değerlendirmesi yazılımsaldır (vehicle_verified:false).",
+            profile.id
+        )));
+    }
+    let session_log = session_paths
+        .map(|paths| {
+            Json::Object(vec![
+                (
+                    "jsonl".into(),
+                    Json::String(paths.jsonl.display().to_string()),
+                ),
+                (
+                    "candump".into(),
+                    Json::String(paths.candump.display().to_string()),
+                ),
+            ])
+        })
+        .unwrap_or(Json::Null);
+
+    Ok(json::stringify(&Json::Object(vec![
+        ("command".into(), Json::String("auto-connect".into())),
+        ("mode".into(), Json::String(parsed.mode.as_str().into())),
+        ("read_only".into(), Json::Bool(true)),
+        ("vehicle_verified".into(), Json::Bool(false)),
+        (
+            "live_probe_mode".into(),
+            Json::String(live_probe_mode.as_str().into()),
+        ),
+        ("ports_count".into(), Json::Number(ports_count as f64)),
+        ("count".into(), Json::Number(ports_count as f64)),
+        ("ports".into(), Json::Array(port_items)),
+        (
+            "ports_error".into(),
+            ports_error.map(Json::String).unwrap_or(Json::Null),
+        ),
+        ("selected_port".into(), selected_port_json),
+        (
+            "adapter".into(),
+            adapter
+                .as_ref()
+                .map(|report| report.to_json())
+                .unwrap_or(Json::Null),
+        ),
+        ("adapter_target".into(), adapter_target_json),
+        (
+            "adapter_error".into(),
+            adapter_error.map(Json::String).unwrap_or(Json::Null),
+        ),
+        ("vin_detection".into(), vin_detection),
+        ("vin".into(), vin_json),
+        (
+            "wmi".into(),
+            vin_info
+                .as_ref()
+                .map(|info| Json::String(info.wmi.clone()))
+                .unwrap_or(Json::Null),
+        ),
+        (
+            "vds".into(),
+            vin_info
+                .as_ref()
+                .map(|info| Json::String(info.vds.clone()))
+                .unwrap_or(Json::Null),
+        ),
+        (
+            "model_year".into(),
+            vin_info
+                .as_ref()
+                .map(|info| Json::Number(info.model_year as f64))
+                .unwrap_or(Json::Null),
+        ),
+        (
+            "plant".into(),
+            vin_info
+                .as_ref()
+                .map(|info| Json::String(info.plant.to_string()))
+                .unwrap_or(Json::Null),
+        ),
+        (
+            "serial".into(),
+            vin_info
+                .as_ref()
+                .map(|info| Json::String(info.serial.clone()))
+                .unwrap_or(Json::Null),
+        ),
+        ("brand".into(), brand_json),
+        ("brand_display".into(), brand_display_json),
+        ("brand_source".into(), brand_source_json),
+        ("phase".into(), phase_json),
+        ("protocol".into(), protocol_json),
+        ("method".into(), method_json),
+        ("request_id".into(), request_id_json),
+        ("elapsed_ms".into(), elapsed_json),
+        ("attempts".into(), Json::Array(attempts)),
+        ("wmi_record".into(), wmi_record_json),
+        (
+            "security_gate".into(),
+            gate_report
+                .as_ref()
+                .map(|report| report.to_json())
+                .unwrap_or(Json::Null),
+        ),
+        (
+            "security_gate_skip_reason".into(),
+            gate_skip_reason
+                .map(|reason| Json::String(reason.to_string()))
+                .unwrap_or(Json::Null),
+        ),
+        (
+            "cable_guide".into(),
+            guide
+                .as_ref()
+                .map(|guide| guide.to_json())
+                .unwrap_or(Json::Null),
+        ),
+        ("sgw_sfd_warning".into(), warning.to_json()),
+        ("next_steps_tr".into(), Json::Array(next_steps)),
+        ("session_log".into(), session_log),
     ])))
 }
 
@@ -5078,6 +5536,7 @@ fn run(parsed: &Parsed) -> Result<String> {
         "byo-import" => byo_import_command(parsed, args),
         "verify-session" => verify_session_command(parsed, args),
         "auto" => run_auto_cmd(parsed),
+        "auto-connect" => run_auto_connect_cmd(parsed),
         "ports" => run_ports_cmd(),
         "doctor" => run_doctor_cmd(parsed, args),
         "rollback" => {
@@ -13734,6 +14193,7 @@ const MCP_READ_ONLY_COMMANDS: &[&str] = &[
     "sweep",
     "identify",
     "auto",
+    "auto-connect",
     "decode-vin",
     "health",
     "read-vin",
@@ -20771,6 +21231,258 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
         let (_, out) = call(r#"{"args":["auto","--allow-write"]}"#);
         assert!(out.contains("\"isError\":true"), "{out}");
         assert!(out.contains("--allow-write"), "{out}");
+    }
+
+    #[test]
+    fn auto_connect_sim_json_warning_ports_and_mcp_are_read_only() {
+        let parsed = parse_cli(&["auto-connect"]).unwrap();
+        assert_eq!(parsed.mode, SafetyMode::Simulation);
+        assert_eq!(parsed.args, vec!["auto-connect".to_string()]);
+        let out = run(&parsed).expect("auto-connect sim output");
+        let value = json::parse(&out).expect("auto-connect JSON");
+        assert_eq!(
+            value.get("command").and_then(Json::as_str),
+            Some("auto-connect")
+        );
+        assert_eq!(value.get("mode").and_then(Json::as_str), Some("sim"));
+        assert_eq!(value.get("read_only"), Some(&Json::Bool(true)));
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        let ports = value
+            .get("ports")
+            .and_then(Json::as_array)
+            .expect("ports array");
+        assert_eq!(
+            value.get("ports_count").and_then(Json::as_f64),
+            Some(ports.len() as f64)
+        );
+        for port in ports {
+            assert!(port.get("port").and_then(Json::as_str).is_some());
+            assert!(port.get("priority").and_then(Json::as_u32).is_some());
+            assert!(port.get("reason").and_then(Json::as_str).is_some());
+            assert!(port.get("selected").is_some());
+            assert!(port.get("adapter_class").and_then(Json::as_str).is_some());
+            assert!(port.get("likely_diagnostic").is_some());
+        }
+        let priorities: Vec<u32> = ports
+            .iter()
+            .filter_map(|port| port.get("priority").and_then(Json::as_u32))
+            .collect();
+        assert!(
+            priorities.windows(2).all(|pair| pair[0] >= pair[1]),
+            "{priorities:?}"
+        );
+        assert!(value.get("selected_port").is_some());
+        assert!(value.get("adapter").is_some());
+        assert!(value.get("adapter_error").is_some());
+
+        // VIN auto-detect succeeds offline in sim mode (no hardware needed).
+        assert_eq!(
+            value.get("vin").and_then(Json::as_str),
+            Some("VF112345678901234")
+        );
+        assert_eq!(
+            value.get("brand").and_then(Json::as_str),
+            Some("renault")
+        );
+        assert_eq!(
+            value.get("brand_display").and_then(Json::as_str),
+            Some("Renault / Dacia")
+        );
+        assert!(value.get("phase").and_then(Json::as_str).is_some());
+        assert!(value.get("protocol").and_then(Json::as_str).is_some());
+        assert!(value.get("method").and_then(Json::as_str).is_some());
+        let attempts = value
+            .get("attempts")
+            .and_then(Json::as_array)
+            .expect("attempts");
+        assert!(!attempts.is_empty());
+        assert!(attempts
+            .iter()
+            .any(|attempt| attempt.get("ok") == Some(&Json::Bool(true))));
+        let vin_detection = value.get("vin_detection").expect("vin_detection");
+        assert_eq!(vin_detection.get("ok"), Some(&Json::Bool(true)));
+        assert_eq!(vin_detection.get("error"), Some(&Json::Null));
+
+        let warning = value.get("sgw_sfd_warning").expect("sgw_sfd_warning");
+        assert_eq!(warning.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(warning.get("read_only"), Some(&Json::Bool(true)));
+        let warning_tr = warning
+            .get("warning_tr")
+            .and_then(Json::as_str)
+            .expect("warning_tr");
+        for needle in ["12+8", "16+32", "SFD"] {
+            assert!(
+                warning_tr.contains(needle),
+                "missing {needle} in {warning_tr}"
+            );
+        }
+        assert!(warning
+            .get("wires")
+            .and_then(Json::as_array)
+            .is_some_and(|wires| !wires.is_empty()));
+        assert!(warning
+            .get("adapter")
+            .and_then(Json::as_str)
+            .is_some_and(|adapter| !adapter.is_empty()));
+        let guide = value.get("cable_guide").expect("cable_guide");
+        assert_eq!(guide.get("brand").and_then(Json::as_str), Some("renault"));
+        assert_eq!(guide.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert!(value.get("security_gate").is_some());
+        assert!(value
+            .get("next_steps_tr")
+            .and_then(Json::as_array)
+            .is_some_and(|steps| !steps.is_empty()));
+
+        // Real mode: live probe is clamped to RealReadOnly; write/control
+        // probes become NotRun and never reach a vehicle.
+        let mut real = parse_cli(&["auto-connect", "--mode", "real"]).unwrap();
+        real.no_session_log = true;
+        let out = run(&real).expect("auto-connect real output");
+        let value = json::parse(&out).expect("auto-connect real JSON");
+        assert_eq!(value.get("mode").and_then(Json::as_str), Some("real"));
+        assert_eq!(value.get("read_only"), Some(&Json::Bool(true)));
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(
+            value.get("live_probe_mode").and_then(Json::as_str),
+            Some("real")
+        );
+        let gate = value.get("security_gate").expect("real security_gate");
+        let evidence: Vec<&str> = gate
+            .get("evidence")
+            .and_then(Json::as_array)
+            .expect("evidence")
+            .iter()
+            .filter_map(Json::as_str)
+            .collect();
+        for prefix in ["0x27", "0x14", "0x31"] {
+            let line = evidence
+                .iter()
+                .find(|line| line.starts_with(prefix))
+                .unwrap_or_else(|| panic!("missing {prefix} evidence in {evidence:?}"));
+            assert!(
+                line.contains("çalıştırılmadı"),
+                "{prefix} probe should be NotRun: {line}"
+            );
+        }
+
+        // Even with --allow-write, auto-connect stays strictly read-only.
+        let mut write_mode =
+            parse_cli(&["auto-connect", "--mode", "real", "--allow-write"]).unwrap();
+        write_mode.no_session_log = true;
+        let out = run(&write_mode).expect("auto-connect write-mode output");
+        let value = json::parse(&out).expect("auto-connect write-mode JSON");
+        assert_eq!(value.get("read_only"), Some(&Json::Bool(true)));
+        assert_eq!(
+            value.get("live_probe_mode").and_then(Json::as_str),
+            Some("real")
+        );
+        let gate = value
+            .get("security_gate")
+            .expect("write-mode security_gate");
+        let evidence: Vec<&str> = gate
+            .get("evidence")
+            .and_then(Json::as_array)
+            .expect("evidence")
+            .iter()
+            .filter_map(Json::as_str)
+            .collect();
+        for prefix in ["0x27", "0x14", "0x31"] {
+            let line = evidence
+                .iter()
+                .find(|line| line.starts_with(prefix))
+                .unwrap_or_else(|| panic!("missing {prefix} evidence in {evidence:?}"));
+            assert!(
+                line.contains("çalıştırılmadı"),
+                "{prefix}: {line}"
+            );
+        }
+
+        // MCP exposes auto-connect as read-only and still blocks elevation flags.
+        assert!(MCP_READ_ONLY_COMMANDS.contains(&"auto-connect"));
+        let base = test_parsed(SafetyMode::RealReadOnly);
+        let call = |args: &str| {
+            let body = format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"openlaunch\",\"arguments\":{args}}}}}"
+            );
+            let req = format!(
+                "POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            handle_http_request(req.as_bytes(), &base)
+        };
+        let (_, out) = call(r#"{"args":["auto-connect"]}"#);
+        assert!(out.contains("\"isError\":false"), "{out}");
+        assert!(out.contains("auto-connect"), "{out}");
+        assert!(out.contains("read_only"), "{out}");
+        let (_, out) = call(r#"{"args":["auto-connect","--allow-write"]}"#);
+        assert!(out.contains("\"isError\":true"), "{out}");
+        assert!(out.contains("--allow-write"), "{out}");
+    }
+
+    #[test]
+    fn auto_connect_captures_transport_and_adapter_errors_non_fatally() {
+        let mut parsed = parse_cli(&["auto-connect", "--elm", "/nonexistent-openlaunch-auto-connect"])
+            .unwrap();
+        parsed.no_session_log = true;
+        let out = run(&parsed).expect("auto-connect survives unavailable transport");
+        let value = json::parse(&out).expect("auto-connect error JSON");
+        assert_eq!(
+            value.get("command").and_then(Json::as_str),
+            Some("auto-connect")
+        );
+        assert_eq!(value.get("read_only"), Some(&Json::Bool(true)));
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(value.get("vin"), Some(&Json::Null));
+        assert_eq!(value.get("brand"), Some(&Json::Null));
+        assert_eq!(
+            value.get("brand_source").and_then(Json::as_str),
+            Some("transport_unavailable")
+        );
+        assert_eq!(value.get("adapter"), Some(&Json::Null));
+        assert!(
+            value
+                .get("adapter_error")
+                .and_then(Json::as_str)
+                .is_some_and(|msg| msg.contains("/nonexistent-openlaunch-auto-connect")),
+            "{out}"
+        );
+        assert_eq!(value.get("security_gate"), Some(&Json::Null));
+        assert!(
+            value
+                .get("security_gate_skip_reason")
+                .and_then(Json::as_str)
+                .is_some_and(|msg| msg.contains("skipped")),
+            "{out}"
+        );
+        let selected = value.get("selected_port").expect("selected_port");
+        assert_eq!(
+            selected.get("port").and_then(Json::as_str),
+            Some("/nonexistent-openlaunch-auto-connect")
+        );
+        assert_eq!(
+            selected.get("source").and_then(Json::as_str),
+            Some("explicit_elm")
+        );
+        assert_eq!(selected.get("priority").and_then(Json::as_u32), Some(255));
+        let vin_detection = value.get("vin_detection").expect("vin_detection");
+        assert_eq!(vin_detection.get("ok"), Some(&Json::Bool(false)));
+        assert!(
+            vin_detection
+                .get("error")
+                .and_then(Json::as_str)
+                .is_some_and(|msg| msg.contains("transport open failed")),
+            "{out}"
+        );
+        let warning = value.get("sgw_sfd_warning").expect("sgw_sfd_warning");
+        assert_eq!(
+            warning.get("family").and_then(Json::as_str),
+            Some("generic")
+        );
+        let warning_tr = warning.get("warning_tr").and_then(Json::as_str).unwrap();
+        for needle in ["12+8", "16+32", "SFD"] {
+            assert!(warning_tr.contains(needle), "missing {needle}: {warning_tr}");
+        }
     }
 
     #[test]
