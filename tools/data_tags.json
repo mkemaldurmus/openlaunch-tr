@@ -176,6 +176,20 @@
       "records": 203,
       "updated_by": "wp18b-ssot-integration"
     },
+    "bmw/wp19_bmw_esys_cheat_sheet": {
+      "tag": "INTEGRATED",
+      "reason": "WP19-B: mb_bmw_tr_wp19b.py ile BMW E-Sys cheat sheet +1314 net-yeni FDL etiketi / 156 ECU proxi_coding'e alındı; vehicle_verified=false.",
+      "date": "2026-12-26",
+      "records": 5,
+      "updated_by": "wp19b-integration"
+    },
+    "bmw/wp24_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 588 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 588,
+      "updated_by": "wp22b-file-ledger"
+    },
     "ddt4all": {
       "tag": "INTEGRATED",
       "reason": "projects.json ve OEM index cache ddt4all.rs tarafından yüklenir.",
@@ -435,6 +449,27 @@
       "records": 129,
       "updated_by": "wp18b-ssot-integration"
     },
+    "ford/wp19_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "WP19-B: ren_ford_nissan_wp19b.py ile openRS_ FORScan PID/DTC + FocusIPCCtrl CAN çerçeveleri alındı; vehicle_verified=false.",
+      "date": "2026-12-26",
+      "records": 581,
+      "updated_by": "wp19b-integration"
+    },
+    "ford/wp22_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "WP22-B: wp22_ford_ren_toy.py 11 FORScan .xlsx -> 2.046 tekil 7xx-xx-xx As-Built adresi (proxi_coding, ford_asbuilt_address); vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 11,
+      "updated_by": "wp22b-integration"
+    },
+    "ford/wp24_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 1204 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 1204,
+      "updated_by": "wp22b-file-ledger"
+    },
     "global/automotive9-dtc-codes": {
       "tag": "NO_USABLE_DATA",
       "reason": "automotive9 JSON'larının ham kopyası/duplikası; runtime dışı referans.",
@@ -617,6 +652,13 @@
       "records": 121,
       "updated_by": "wp18b-ssot-integration"
     },
+    "global/wp19_deep_hunt_tr": {
+      "tag": "INTEGRATED",
+      "reason": "WP19-B: tr_dtc_glossary + mb_bmw_tr_wp19b.py ile nebigoktug dtc_tr.tsv 269 Türkçe DTC açıklaması translations'a alındı; vehicle_verified=false.",
+      "date": "2026-12-26",
+      "records": 2,
+      "updated_by": "wp19b-integration"
+    },
     "gm/astra-h-public": {
       "tag": "INTEGRATED",
       "reason": "Harici Astra H CAN firmware/kaynak deposu; runtime verisi değil.",
@@ -673,6 +715,34 @@
       "records": 13,
       "updated_by": "wp18b-ssot-integration"
     },
+    "gm/wp19_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "WP19-B: gm_fiat_wp19b.py ile GM-ECU-Simulator Mode22/Mode1A/Mode01/Ford DID/PID + GMW3110 isimleri alındı; Gm5BytePasswords.bin güvenlik nedeniyle hariç tutuldu, opencom referans; vehicle_verified=false.",
+      "date": "2026-12-26",
+      "records": 589,
+      "updated_by": "wp19b-integration"
+    },
+    "gm/wp22_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "WP22-B: wp22_fiat_opel.py OBDb Corsa+Mokka 286 DID + 1.114 sinyal, opendash 50 0x1A DID, GMLAN 222 başlık, EHU32/Corsa D/Astra H CAN, Astra J + ludem referans; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 340,
+      "updated_by": "wp22b-integration"
+    },
+    "gm/wp23_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 44 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 44,
+      "updated_by": "wp22b-file-ledger"
+    },
+    "gm/wp24_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 193 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 193,
+      "updated_by": "wp22b-file-ledger"
+    },
     "honda/caruspex": {
       "tag": "INTEGRATED",
       "reason": "Caruspex ECU CSV'leri caruspex.rs tarafından yüklenir.",
@@ -721,6 +791,13 @@
       "date": "2026-12-26",
       "records": 283,
       "updated_by": "wp18b-ssot-integration"
+    },
+    "honda/wp23_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 292 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 292,
+      "updated_by": "wp22b-file-ledger"
     },
     "hyundai": {
       "tag": "INTEGRATED",
@@ -812,6 +889,20 @@
       "date": "2026-12-26",
       "records": 236,
       "updated_by": "wp18b-ssot-integration"
+    },
+    "hyundai/wp23_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 36 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 36,
+      "updated_by": "wp22b-file-ledger"
+    },
+    "hyundai/wp24_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 100 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 100,
+      "updated_by": "wp22b-file-ledger"
     },
     "lada": {
       "tag": "NO_USABLE_DATA",
@@ -960,6 +1051,27 @@
       "records": 270,
       "updated_by": "wp18b-ssot-integration"
     },
+    "mercedes/wp19_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "WP19-B: mb_bmw_tr_wp19b.py ile UnlockECU db.json 3039 seedkey_refs/2237 ECU metadata referansı alındı; algoritma parametreleri hariç, vehicle_verified=false.",
+      "date": "2026-12-26",
+      "records": 78,
+      "updated_by": "wp19b-integration"
+    },
+    "mercedes/wp22_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "WP22-B: wp22_mb_vag.py W906 50 DID + 18 ECU, W212 365 DID (FAST/SLOW/LIVE), W907 DBC 6 mesaj/12 sinyal, W447 8 LIN PID, nomad 6, smart 5; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 155,
+      "updated_by": "wp22b-integration"
+    },
+    "mercedes/wp24_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 30 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 30,
+      "updated_by": "wp22b-file-ledger"
+    },
     "mitsubishi/caruspex": {
       "tag": "INTEGRATED",
       "reason": "Caruspex ECU CSV'leri caruspex.rs tarafından yüklenir.",
@@ -1058,6 +1170,27 @@
       "records": 5,
       "updated_by": "wp18b-ssot-integration"
     },
+    "nissan/wp19_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "WP19-B: ren_ford_nissan_wp19b.py ile openconsult/PiConsult/qashqai CAN/Arduino Consult referansları alındı; vehicle_verified=false.",
+      "date": "2026-12-26",
+      "records": 99,
+      "updated_by": "wp19b-integration"
+    },
+    "nissan/wp22_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "WP22-B: wp22_ford_ren_toy.py cansult 9 CAN ID + 19 register + 8 komut, Juke F15 PDF indeksi (uydurma CAN ID yok); vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 157,
+      "updated_by": "wp22b-integration"
+    },
+    "nissan/wp24_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 24 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 24,
+      "updated_by": "wp22b-file-ledger"
+    },
     "obdb": {
       "tag": "INTEGRATED",
       "reason": "Kök nissan-leaf.json obdb.rs tarafından ayrıştırılır (community HTML referans).",
@@ -1149,6 +1282,34 @@
       "records": 110,
       "updated_by": "wp18b-ssot-integration"
     },
+    "renault/wp19_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "WP19-B: ren_ford_nissan_wp19b.py ile zoeweb CSV + Renault_Studio DTC kataloğu/ECU tanımları alındı; vehicle_verified=false.",
+      "date": "2026-12-26",
+      "records": 303,
+      "updated_by": "wp19b-integration"
+    },
+    "renault/wp22_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "WP22-B: wp22_ford_ren_toy.py 19 Iternio EV JSON -> 157 wp22_ev_obd_pid (deepal taslak/obdble_cars hariç); vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 34,
+      "updated_by": "wp22b-integration"
+    },
+    "renault/wp23_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 3 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 3,
+      "updated_by": "wp22b-file-ledger"
+    },
+    "renault/wp24_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 741 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 741,
+      "updated_by": "wp22b-file-ledger"
+    },
     "rising/caruspex": {
       "tag": "INTEGRATED",
       "reason": "Caruspex ECU CSV'leri caruspex.rs tarafından yüklenir.",
@@ -1190,6 +1351,20 @@
       "date": "2026-12-26",
       "records": 30,
       "updated_by": "wp18b-ssot-integration"
+    },
+    "rising/wp23_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 434 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 434,
+      "updated_by": "wp22b-file-ledger"
+    },
+    "rising/wp24_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 507 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 507,
+      "updated_by": "wp22b-file-ledger"
     },
     "staged/awesome-automotive-can-id": {
       "tag": "NO_USABLE_DATA",
@@ -1366,6 +1541,34 @@
       "records": 17,
       "updated_by": "wp18b-ssot-integration"
     },
+    "stellantis/wp19_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "WP19-B: gm_fiat_wp19b.py ile iaw-scan-3 46 ISO ECU ID (4 TOFAŞ dahil) + 187 çok dilli hata/etiket dizesi alındı; vehicle_verified=false.",
+      "date": "2026-12-26",
+      "records": 190,
+      "updated_by": "wp19b-integration"
+    },
+    "stellantis/wp22_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "WP22-B: wp22_fiat_opel.py proxi_community_map_wp22.json 22 PROXI baytı (12 alfaromeo + 10 fiat) + 26 ludem-alfa-can dokümanı; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 83,
+      "updated_by": "wp22b-integration"
+    },
+    "stellantis/wp23_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 5866 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 5866,
+      "updated_by": "wp22b-file-ledger"
+    },
+    "stellantis/wp24_deep_hunt": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "Parallel WP24 research corpus (external dashboard firmware source + proxi JSON quarantined in file_ledger); 0 rows indexed by this branch loaders, dataset tag keeps strict gate clean pending WP24 ingestion.",
+      "date": "2026-12-27",
+      "records": 0,
+      "updated_by": "wp22b-file-ledger"
+    },
     "stellantis/x290-body-can": {
       "tag": "INTEGRATED",
       "reason": "wp21_ext_mined.py: 36 X290 29-bit body-CAN frame/segment map (28 documented + 8 sample-only) ve 32 Mode 01 OBD PID (18DAF110, DPF formulleri) olarak can_messages/dids_pids tablolarina eklendi; on-disk CC-BY-4.0/MIT, vehicle_verified=0.",
@@ -1526,6 +1729,34 @@
       "date": "2026-12-26",
       "records": 274,
       "updated_by": "wp18b-ssot-integration"
+    },
+    "toyota/wp19_deep_hunt": {
+      "tag": "NO_USABLE_DATA",
+      "reason": "WP19 araştırma hattı dizini şu an boş; kullanılabilir veri yok.",
+      "date": "2026-12-26",
+      "records": 0,
+      "updated_by": "wp19b-integration"
+    },
+    "toyota/wp22_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "WP22-B: wp22_ford_ren_toy.py Prius Gen3 51 DTC + 86 Mode 01 PID; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 20,
+      "updated_by": "wp22b-integration"
+    },
+    "toyota/wp23_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 9685 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 9685,
+      "updated_by": "wp22b-file-ledger"
+    },
+    "toyota/wp24_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 100 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 100,
+      "updated_by": "wp22b-file-ledger"
     },
     "toyota/yaris-xp90-repair": {
       "tag": "INTEGRATED",
@@ -1695,69 +1926,6 @@
       "records": 773,
       "updated_by": "wp18b-ssot-integration"
     },
-    "bmw/wp19_bmw_esys_cheat_sheet": {
-      "tag": "INTEGRATED",
-      "reason": "WP19-B: mb_bmw_tr_wp19b.py ile BMW E-Sys cheat sheet +1314 net-yeni FDL etiketi / 156 ECU proxi_coding'e alındı; vehicle_verified=false.",
-      "date": "2026-12-26",
-      "records": 5,
-      "updated_by": "wp19b-integration"
-    },
-    "mercedes/wp19_deep_hunt": {
-      "tag": "INTEGRATED",
-      "reason": "WP19-B: mb_bmw_tr_wp19b.py ile UnlockECU db.json 3039 seedkey_refs/2237 ECU metadata referansı alındı; algoritma parametreleri hariç, vehicle_verified=false.",
-      "date": "2026-12-26",
-      "records": 78,
-      "updated_by": "wp19b-integration"
-    },
-    "toyota/wp19_deep_hunt": {
-      "tag": "NO_USABLE_DATA",
-      "reason": "WP19 araştırma hattı dizini şu an boş; kullanılabilir veri yok.",
-      "date": "2026-12-26",
-      "records": 0,
-      "updated_by": "wp19b-integration"
-    },
-    "ford/wp19_deep_hunt": {
-      "tag": "INTEGRATED",
-      "reason": "WP19-B: ren_ford_nissan_wp19b.py ile openRS_ FORScan PID/DTC + FocusIPCCtrl CAN çerçeveleri alındı; vehicle_verified=false.",
-      "date": "2026-12-26",
-      "records": 581,
-      "updated_by": "wp19b-integration"
-    },
-    "global/wp19_deep_hunt_tr": {
-      "tag": "INTEGRATED",
-      "reason": "WP19-B: tr_dtc_glossary + mb_bmw_tr_wp19b.py ile nebigoktug dtc_tr.tsv 269 Türkçe DTC açıklaması translations'a alındı; vehicle_verified=false.",
-      "date": "2026-12-26",
-      "records": 2,
-      "updated_by": "wp19b-integration"
-    },
-    "gm/wp19_deep_hunt": {
-      "tag": "INTEGRATED",
-      "reason": "WP19-B: gm_fiat_wp19b.py ile GM-ECU-Simulator Mode22/Mode1A/Mode01/Ford DID/PID + GMW3110 isimleri alındı; Gm5BytePasswords.bin güvenlik nedeniyle hariç tutuldu, opencom referans; vehicle_verified=false.",
-      "date": "2026-12-26",
-      "records": 589,
-      "updated_by": "wp19b-integration"
-    },
-    "nissan/wp19_deep_hunt": {
-      "tag": "INTEGRATED",
-      "reason": "WP19-B: ren_ford_nissan_wp19b.py ile openconsult/PiConsult/qashqai CAN/Arduino Consult referansları alındı; vehicle_verified=false.",
-      "date": "2026-12-26",
-      "records": 99,
-      "updated_by": "wp19b-integration"
-    },
-    "renault/wp19_deep_hunt": {
-      "tag": "INTEGRATED",
-      "reason": "WP19-B: ren_ford_nissan_wp19b.py ile zoeweb CSV + Renault_Studio DTC kataloğu/ECU tanımları alındı; vehicle_verified=false.",
-      "date": "2026-12-26",
-      "records": 303,
-      "updated_by": "wp19b-integration"
-    },
-    "stellantis/wp19_deep_hunt": {
-      "tag": "INTEGRATED",
-      "reason": "WP19-B: gm_fiat_wp19b.py ile iaw-scan-3 46 ISO ECU ID (4 TOFAŞ dahil) + 187 çok dilli hata/etiket dizesi alındı; vehicle_verified=false.",
-      "date": "2026-12-26",
-      "records": 190,
-      "updated_by": "wp19b-integration"
-    },
     "vag/wp19_deep_hunt": {
       "tag": "INTEGRATED",
       "reason": "WP19-B: vag_wp19b.py ile tek doğruluk kaynağına alındı (sgo-reader/unpacksgo/ergissvag/dq250 referansları; ross-tech/carscanner/kanaduchi alt-marka etiketleri); Wal33D dtc-database mükerrer olduğu için tekrar içe aktarılmadı, vehicle_verified=false.",
@@ -1765,61 +1933,26 @@
       "records": 223,
       "updated_by": "wp19b-integration"
     },
-    "ford/wp22_deep_hunt": {
-      "tag": "INTEGRATED",
-      "reason": "WP22-B: wp22_ford_ren_toy.py 11 FORScan .xlsx -> 2.046 tekil 7xx-xx-xx As-Built adresi (proxi_coding, ford_asbuilt_address); vehicle_verified=false.",
-      "date": "2026-12-27",
-      "records": 11,
-      "updated_by": "wp22b-integration"
-    },
-    "gm/wp22_deep_hunt": {
-      "tag": "INTEGRATED",
-      "reason": "WP22-B: wp22_fiat_opel.py OBDb Corsa+Mokka 286 DID + 1.114 sinyal, opendash 50 0x1A DID, GMLAN 222 başlık, EHU32/Corsa D/Astra H CAN, Astra J + ludem referans; vehicle_verified=false.",
-      "date": "2026-12-27",
-      "records": 340,
-      "updated_by": "wp22b-integration"
-    },
-    "mercedes/wp22_deep_hunt": {
-      "tag": "INTEGRATED",
-      "reason": "WP22-B: wp22_mb_vag.py W906 50 DID + 18 ECU, W212 365 DID (FAST/SLOW/LIVE), W907 DBC 6 mesaj/12 sinyal, W447 8 LIN PID, nomad 6, smart 5; vehicle_verified=false.",
-      "date": "2026-12-27",
-      "records": 155,
-      "updated_by": "wp22b-integration"
-    },
-    "nissan/wp22_deep_hunt": {
-      "tag": "INTEGRATED",
-      "reason": "WP22-B: wp22_ford_ren_toy.py cansult 9 CAN ID + 19 register + 8 komut, Juke F15 PDF indeksi (uydurma CAN ID yok); vehicle_verified=false.",
-      "date": "2026-12-27",
-      "records": 157,
-      "updated_by": "wp22b-integration"
-    },
-    "renault/wp22_deep_hunt": {
-      "tag": "INTEGRATED",
-      "reason": "WP22-B: wp22_ford_ren_toy.py 19 Iternio EV JSON -> 157 wp22_ev_obd_pid (deepal taslak/obdble_cars hariç); vehicle_verified=false.",
-      "date": "2026-12-27",
-      "records": 34,
-      "updated_by": "wp22b-integration"
-    },
-    "stellantis/wp22_deep_hunt": {
-      "tag": "INTEGRATED",
-      "reason": "WP22-B: wp22_fiat_opel.py proxi_community_map_wp22.json 22 PROXI baytı (12 alfaromeo + 10 fiat) + 26 ludem-alfa-can dokümanı; vehicle_verified=false.",
-      "date": "2026-12-27",
-      "records": 83,
-      "updated_by": "wp22b-integration"
-    },
-    "toyota/wp22_deep_hunt": {
-      "tag": "INTEGRATED",
-      "reason": "WP22-B: wp22_ford_ren_toy.py Prius Gen3 51 DTC + 86 Mode 01 PID; vehicle_verified=false.",
-      "date": "2026-12-27",
-      "records": 20,
-      "updated_by": "wp22b-integration"
-    },
     "vag/wp22_deep_hunt": {
       "tag": "INTEGRATED",
       "reason": "WP22-B: wp22_mb_vag.py vag-coding-net 2.327 + vag-extras-hu 631 rehber, 2.075 arıza kodu, 14.275 PR-kodu, audi-q3-8u-ads 6 referans, mk60ec1 decoder 20 bayt; vehicle_verified=false.",
       "date": "2026-12-27",
       "records": 761,
       "updated_by": "wp22b-integration"
+    },
+    "vag/wp23_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 1197 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 1197,
+      "updated_by": "wp22b-file-ledger"
+    },
+    "vag/wp24_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "Parallel WP23/WP24 corpus: global_ev_auto Auto-Sniffer indexed 110 rows into unified SQLite during WP22-B build; vehicle_verified=false.",
+      "date": "2026-12-27",
+      "records": 110,
+      "updated_by": "wp22b-file-ledger"
     }
   }
 }

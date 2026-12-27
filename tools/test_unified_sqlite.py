@@ -473,6 +473,167 @@ def verify_dataset_ledger(con: sqlite3.Connection, ck: Checker) -> None:
     )
 
 
+def verify_file_ledger(con: sqlite3.Connection, ck: Checker) -> None:
+    ck.section("WP22-B file_ledger file-level proof ledger")
+    exists = table_exists(con, "file_ledger")
+    ck.check("file_ledger table exists", exists)
+    if not exists:
+        return
+    required_cols = {
+        "rel_path",
+        "dataset",
+        "ext",
+        "size_bytes",
+        "status",
+        "sqlite_rows",
+        "ingestor",
+        "reason",
+        "synced_at",
+    }
+    cols = table_columns(con, "file_ledger")
+    ck.check(
+        "file_ledger has required columns",
+        required_cols <= cols,
+        f"missing={sorted(required_cols - cols)}",
+    )
+    rows = con.execute(
+        "SELECT rel_path, dataset, ext, size_bytes, status, sqlite_rows, ingestor, "
+        "reason, synced_at FROM file_ledger ORDER BY rel_path"
+    ).fetchall()
+    ck.check("file_ledger has rows", bool(rows), f"rows={len(rows)}")
+    valid_simple = {"INGESTED", "NON_DATA_CODE", "RAW_TRACE", "QUARANTINED"}
+    buckets = {
+        "INGESTED": 0,
+        "DUPLICATE_OF": 0,
+        "NON_DATA_CODE": 0,
+        "RAW_TRACE": 0,
+        "QUARANTINED": 0,
+    }
+    invalid_status: list[str] = []
+    ingested_zero_rows: list[str] = []
+    missing_reason: list[str] = []
+    bad_paths: list[str] = []
+    ledger_keys: set[str] = set()
+    for rel_path, dataset, ext, size_bytes, status, sqlite_rows, ingestor, reason, synced in rows:
+        rel_path = str(rel_path or "")
+        ledger_keys.add(rel_path)
+        status_str = str(status or "")
+        if not rel_path.startswith("data/"):
+            bad_paths.append(rel_path)
+        if status_str == "INGESTED":
+            buckets["INGESTED"] += 1
+            if int(sqlite_rows or 0) <= 0:
+                ingested_zero_rows.append(rel_path)
+        elif status_str.startswith("DUPLICATE_OF:"):
+            buckets["DUPLICATE_OF"] += 1
+            if len(status_str) <= len("DUPLICATE_OF:"):
+                invalid_status.append(f"{rel_path} ({status_str})")
+        elif status_str in valid_simple:
+            buckets[status_str] += 1
+        else:
+            invalid_status.append(f"{rel_path} ({status_str})")
+        if status_str != "INGESTED" and not str(reason or "").strip():
+            missing_reason.append(rel_path)
+        if not str(dataset or "").strip() or not str(ext or "").strip():
+            bad_paths.append(rel_path)
+        if not str(synced or "").strip() or int(size_bytes or 0) < 0:
+            bad_paths.append(rel_path)
+    print("  file_ledger status counts: " + ", ".join(
+        f"{k}={v}" for k, v in buckets.items()
+    ) + f" total={len(rows)}")
+    ck.check(
+        "file_ledger statuses are valid",
+        not invalid_status,
+        f"invalid={invalid_status[:5]}",
+    )
+    ck.check(
+        "file_ledger counts sum to total row count",
+        sum(buckets.values()) + len(invalid_status) == len(rows),
+        f"sum={sum(buckets.values()) + len(invalid_status)} rows={len(rows)}",
+    )
+    ck.check(
+        "file_ledger has ingested rows",
+        buckets["INGESTED"] > 0,
+        f"ingested={buckets['INGESTED']}",
+    )
+    ck.check(
+        "file_ledger has duplicate rows (DUPLICATE_OF:*)",
+        buckets["DUPLICATE_OF"] > 0,
+        f"duplicate={buckets['DUPLICATE_OF']}",
+    )
+    ck.check(
+        "file_ledger every INGESTED row has sqlite_rows > 0",
+        not ingested_zero_rows,
+        f"zero_rows={ingested_zero_rows[:5]}",
+    )
+    ck.check(
+        "file_ledger every non-INGESTED row has non-empty reason",
+        not missing_reason,
+        f"missing_reason={missing_reason[:5]}",
+    )
+    ck.check(
+        "file_ledger rel_path/dataset/ext/synced/size fields are well-formed",
+        not bad_paths,
+        f"bad={bad_paths[:5]}",
+    )
+
+    sys.path.insert(0, str(ROOT / "tools"))
+    import build_unified_sqlite as builder  # noqa: E402
+
+    disk_rel_paths = [
+        rel
+        for rel, _ in builder.iter_structured_data_files(DATA_DIR, refresh=True)
+    ]
+    unaccounted = sorted(rel for rel in disk_rel_paths if rel not in ledger_keys)
+    ck.check(
+        "file_ledger every structured disk file is present in ledger (unaccounted_data_files == 0)",
+        not unaccounted,
+        f"disk={len(disk_rel_paths)} ledger={len(rows)} "
+        f"unaccounted={len(unaccounted)} sample={unaccounted[:5]}",
+    )
+
+    known = con.execute(
+        "SELECT status, sqlite_rows FROM file_ledger WHERE rel_path='data/automotive9/BMW.json'"
+    ).fetchone()
+    wp22_ingested = scalar(
+        con,
+        "SELECT COUNT(*) FROM file_ledger WHERE status='INGESTED' "
+        "AND rel_path LIKE 'data/%/wp22_deep_hunt/%' AND sqlite_rows > 0",
+    ) or 0
+    ck.check(
+        "file_ledger sample known ingested file has status INGESTED and rows > 0 (WP22 wp22 rows reported)",
+        bool(known) and known[0] == "INGESTED" and int(known[1] or 0) > 0,
+        f"known={known} wp22_ingested={wp22_ingested}",
+    )
+    dup_sample = con.execute(
+        "SELECT rel_path, status FROM file_ledger WHERE status LIKE 'DUPLICATE_OF:%' ORDER BY rel_path LIMIT 1"
+    ).fetchone()
+    ck.check(
+        "file_ledger has a sample DUPLICATE_OF row with concrete target",
+        bool(dup_sample) and dup_sample[1].startswith("DUPLICATE_OF:")
+        and len(dup_sample[1]) > len("DUPLICATE_OF:"),
+        f"sample={dup_sample}",
+    )
+    hollow_quarantined = scalar(
+        con,
+        "SELECT COUNT(*) FROM file_ledger WHERE status='QUARANTINED' "
+        "AND rel_path LIKE '%/signalsets/v3/default.json'",
+    ) or 0
+    ck.check(
+        "file_ledger OBDb hollow signalsets are QUARANTINED (not INGESTED)",
+        hollow_quarantined > 0,
+        f"hollow_quarantined={hollow_quarantined}",
+    )
+    malformed = con.execute(
+        "SELECT status FROM file_ledger WHERE rel_path='data/mitsubishi/refs/libmut/requestID.xml'"
+    ).fetchone()
+    ck.check(
+        "file_ledger malformed requestID.xml is QUARANTINED",
+        bool(malformed) and malformed[0] == "QUARANTINED",
+        f"status={malformed[0] if malformed else None}",
+    )
+
+
 def _find_cli_binary() -> Path | None:
     roots: list[Path] = []
     env_target = os.environ.get("CARGO_TARGET_DIR")
@@ -3993,6 +4154,7 @@ def main() -> int:
         verify_wp21_ext_mined(con, ck)
         verify_wp21_data_tags(con, ck)
         verify_dataset_ledger(con, ck)
+        verify_file_ledger(con, ck)
         verify_fts(con, ck)
         verify_latency(con, ck)
         verify_git_status(ck)

@@ -704,6 +704,22 @@ SCHEMA: dict[str, str] = {
             synced_at TEXT NOT NULL
         )
     """,
+    "file_ledger": """
+        CREATE TABLE file_ledger (
+            rel_path TEXT PRIMARY KEY,
+            dataset TEXT NOT NULL,
+            ext TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL CHECK (
+                status IN ('INGESTED','NON_DATA_CODE','RAW_TRACE','QUARANTINED')
+                OR (status LIKE 'DUPLICATE_OF:%' AND length(status) > 13)
+            ),
+            sqlite_rows INTEGER NOT NULL DEFAULT 0,
+            ingestor TEXT,
+            reason TEXT NOT NULL DEFAULT '',
+            synced_at TEXT NOT NULL
+        )
+    """,
 }
 
 TABLE_COLUMNS: dict[str, list[str]] = {
@@ -908,6 +924,9 @@ INDEXES = [
     "CREATE INDEX idx_translations_key ON translations(key)",
     "CREATE INDEX idx_wmi_code ON wmi(code)",
     "CREATE INDEX idx_dataset_ledger_status ON dataset_ledger(status)",
+    "CREATE INDEX idx_file_ledger_dataset ON file_ledger(dataset)",
+    "CREATE INDEX idx_file_ledger_status ON file_ledger(status)",
+    "CREATE INDEX idx_file_ledger_ext ON file_ledger(ext)",
 ]
 
 
@@ -1412,6 +1431,1306 @@ def write_dataset_ledger(
         "  dataset_ledger "
         + " ".join(f"{k}={v}" for k, v in sorted(status_counts.items()))
     )
+    return len(rows)
+
+
+# ---------------------------------------------------------------------------
+# WP22-B file-level proof ledger (file_ledger)
+# ---------------------------------------------------------------------------
+# Structured data file extensions covered by the file-level gate (lowercase).
+STRUCTURED_EXTENSIONS = frozenset(
+    {
+        "dbc",
+        "csv",
+        "tsv",
+        "json",
+        "xml",
+        "xlsx",
+        "lbl",
+        "xpl",
+        "cbf",
+        "odx",
+        "pdx",
+        "sqlite",
+        "sql",
+    }
+)
+
+_FILE_LEDGER_NON_DATA_BASENAMES = {
+    "package.json",
+    "package-lock.json",
+    "composer.json",
+    "manifest.json",
+    "angular.json",
+    "nx.json",
+    "lerna.json",
+    "cmakepresets.json",
+    "jsconfig.json",
+    "androidmanifest.xml",
+    "pom.xml",
+    "license.xml",
+}
+_FILE_LEDGER_NON_DATA_DIRS = {
+    ".vscode",
+    ".idea",
+    ".github",
+    ".devcontainer",
+    ".metadata",
+    ".cursor",
+    ".claude",
+    ".planning",
+    ".trust-lsp",
+    "node_modules",
+    ".venv",
+    "site-packages",
+    ".settings",
+    ".cache",
+}
+_FILE_LEDGER_I18N_DIRS = {
+    "translations",
+    "i18n",
+    "strings",
+    "languages",
+    "localization",
+    "locales",
+}
+_FILE_LEDGER_DOC_DIRS = {"docs", "doc", "site", "wiki", "website", "www"}
+_FILE_LEDGER_CONFIG_BASENAMES = {
+    "launchsettings.json",
+    "servicedependencies.local.json",
+    "extensions.json",
+    "settings.json",
+    "launch.json",
+    "tasks.json",
+    "arduino.json",
+    "c_cpp_properties.json",
+    "appsettings.json",
+    "tauri.conf.json",
+    "appsscript.json",
+    "clasp.json",
+    ".prettierrc.json",
+    ".eslintrc.json",
+    "renovate.json",
+    "release-candidate.json",
+    "updater.json",
+    "hardware.json",
+    "version.json",
+    "library.json",
+    "typedoc.json",
+    ".mcp.json",
+    "configjson.json",
+    "capacitor.config.json",
+    "capacitor.plugins.json",
+    "allowed-licenses.json",
+}
+_FILE_LEDGER_MANIFEST_BASENAMES = {
+    "releases.json",
+    "sources.lock.json",
+    "sources.json",
+    "build-manifest.json",
+    "project_manifest.json",
+}
+
+_FILE_LEDGER_CACHES: dict[tuple, object] = {}
+
+
+def structured_extension(rel: str) -> str:
+    """Return lowercase file extension (without dot) for a path."""
+    name = str(rel).replace("\\", "/").rsplit("/", 1)[-1]
+    if "." not in name or name.startswith(".") and name.count(".") == 1:
+        return ""
+    return name.rsplit(".", 1)[-1].lower()
+
+
+def is_structured_data_path(rel: str) -> bool:
+    """True when rel has one of the WP22-B structured data extensions."""
+    return structured_extension(rel) in STRUCTURED_EXTENSIONS
+
+
+def iter_structured_data_files(
+    data_root: Path | None = None, *, refresh: bool = False
+) -> list[tuple[str, Path]]:
+    """Enumerate every structured data file under ``data_root`` deterministically.
+
+    Returns ``(repo_rel_path, absolute_path)`` sorted by ``rel_path``; rel_path
+    always starts with ``data/`` (matching sources/file_ledger conventions).
+    Excludes ``.git`` metadata trees, symlinks, the generated unified SQLite DB
+    and its ``.openlaunch_unified.sqlite.tmp*`` temporary files.
+    """
+    data_dir = Path(data_root) if data_root is not None else DATA
+    cache_key = ("scan", os.path.abspath(str(data_dir)))
+    cached = None if refresh else _FILE_LEDGER_CACHES.get(cache_key)
+    if cached is not None:
+        return cached  # type: ignore[return-value]
+    out: list[tuple[str, Path]] = []
+    if not data_dir.is_dir():
+        _FILE_LEDGER_CACHES[cache_key] = out
+        return out
+    abs_data = os.path.abspath(str(data_dir))
+    for root_dir, dirnames, filenames in os.walk(data_dir, followlinks=False):
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if d != ".git" and not os.path.islink(os.path.join(root_dir, d))
+        )
+        for filename in sorted(filenames):
+            if filename.startswith(".openlaunch_unified.sqlite.tmp"):
+                continue
+            full = os.path.join(root_dir, filename)
+            if os.path.islink(full) or not os.path.isfile(full):
+                continue
+            if os.path.abspath(root_dir) == abs_data and filename == "openlaunch_unified.sqlite":
+                continue
+            rel = "data/" + os.path.relpath(full, data_dir).replace(os.sep, "/")
+            if not is_structured_data_path(rel):
+                continue
+            out.append((rel, Path(full)))
+    out.sort(key=lambda item: item[0])
+    _FILE_LEDGER_CACHES[cache_key] = out
+    return out
+
+
+def _file_ledger_sha256(path: Path) -> str | None:
+    try:
+        digest = hashlib.sha256()
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def _file_ledger_norm_registry(source_records) -> dict[str, dict]:
+    """Normalize {path: records|(kind,records)|{kind,records}} to dicts."""
+    if not source_records:
+        return {}
+    cache_key = ("file_ledger_src", id(source_records), len(source_records))
+    cached = _FILE_LEDGER_CACHES.get(cache_key)
+    if cached is not None:
+        return cached[1]  # type: ignore[return-value]
+    normalized = True
+    out: dict[str, dict] = {}
+    for key, value in source_records.items():
+        if isinstance(value, dict) and "kind" in value and "records" in value:
+            out[key] = value
+            continue
+        normalized = False
+        if isinstance(value, dict):
+            out[key] = {
+                "kind": value.get("kind") or "source",
+                "records": int(value.get("records") or 0),
+            }
+        elif isinstance(value, (tuple, list)):
+            out[key] = {
+                "kind": str(value[0]) if value else "source",
+                "records": int(value[1]) if len(value) > 1 else 0,
+            }
+        elif isinstance(value, int):
+            out[key] = {"kind": "source", "records": value}
+        else:
+            out[key] = {"kind": str(value), "records": 0}
+    if normalized:
+        out = source_records
+    _FILE_LEDGER_CACHES[cache_key] = (source_records, out)
+    return out
+
+
+def _file_ledger_resolve(rel: str, root: Path, data_root: Path | None) -> Path:
+    if data_root is not None:
+        if rel.startswith("data/"):
+            return Path(data_root) / rel[len("data/") :]
+        return Path(root) / rel
+    return Path(root) / rel
+
+
+def _file_ledger_hash_index(
+    source_map: dict[str, dict], root: Path, data_root: Path | None
+) -> dict:
+    cache_key = (
+        "file_ledger_hashidx",
+        os.path.abspath(str(root)),
+        os.path.abspath(str(data_root)) if data_root is not None else "",
+        id(source_map),
+    )
+    cached = _FILE_LEDGER_CACHES.get(cache_key)
+    if cached is not None:
+        return cached[1]  # type: ignore[return-value]
+    by_size: dict[int, list[str]] = {}
+    for rel, info in source_map.items():
+        if info["records"] <= 0 or not rel.startswith("data/"):
+            continue
+        if not is_structured_data_path(rel):
+            continue
+        path = _file_ledger_resolve(rel, root, data_root)
+        try:
+            if not path.is_file():
+                continue
+            size = path.stat().st_size
+        except OSError:
+            continue
+        if size <= 0 or size > 8_000_000:
+            continue
+        by_size.setdefault(size, []).append(rel)
+    index = {"by_size": by_size, "hash_map": {}}
+    _FILE_LEDGER_CACHES[cache_key] = (source_map, index)
+    return index
+
+
+def _file_ledger_find_duplicate_target(
+    rel: str, source_map: dict[str, dict], root: Path, data_root: Path | None
+) -> str | None:
+    if not rel.startswith("data/") or not is_structured_data_path(rel):
+        return None
+    path = _file_ledger_resolve(rel, root, data_root)
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return None
+    if size <= 0 or size > 8_000_000:
+        return None
+    index = _file_ledger_hash_index(source_map, root, data_root)
+    candidates = index["by_size"].get(size)
+    if not candidates:
+        return None
+    hash_map = index["hash_map"]
+    if size not in hash_map:
+        mapping: dict[str, list[str]] = {}
+        for source_rel in candidates:
+            digest = _file_ledger_sha256(
+                _file_ledger_resolve(source_rel, root, data_root)
+            )
+            if digest:
+                mapping.setdefault(digest, []).append(source_rel)
+        hash_map[size] = mapping
+    digest = _file_ledger_sha256(path)
+    if not digest:
+        return None
+    matches = [item for item in hash_map[size].get(digest, []) if item != rel]
+    return sorted(matches)[0] if matches else None
+
+
+def _file_ledger_empty_canze_csv(path: Path) -> bool:
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return False
+    if size <= 2:
+        return True
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    meaningful = [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    return not meaningful
+
+
+def _file_ledger_count_structured_under(
+    drel: str, root: Path, data_root: Path | None
+) -> int:
+    data_dir = Path(data_root) if data_root is not None else Path(root) / "data"
+    cache_key = ("file_ledger_count", os.path.abspath(str(data_dir)), drel)
+    cached = _FILE_LEDGER_CACHES.get(cache_key)
+    if cached is not None:
+        return cached[1]  # type: ignore[return-value]
+    prefix = drel.rstrip("/") + "/"
+    count = sum(
+        1 for rel, _ in iter_structured_data_files(data_dir) if rel.startswith(prefix)
+    )
+    _FILE_LEDGER_CACHES[cache_key] = (data_dir, count)
+    return count
+
+
+def _file_ledger_read_json(path: Path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return None
+
+
+def classify_file_ledger_path(
+    rel: str,
+    source_records=None,
+    dir_source_records=None,
+    *,
+    root: Path | None = None,
+    data_root: Path | None = None,
+) -> dict | None:
+    """Classify one structured file for ``file_ledger`` (pure/file-level).
+
+    Returns ``None`` for unaccounted paths (caller must not insert a row).
+    ``source_records`` / ``dir_source_records`` accept ``{path: records}``,
+    ``{path: (kind, records)}`` or ``{path: {kind, records}}`` maps.  The
+    optional ``root`` / ``data_root`` keywords allow offline temp fixtures.
+    """
+    root = Path(root) if root is not None else ROOT
+    data_dir = Path(data_root) if data_root is not None else None
+    rel = str(rel).replace("\\", "/")
+    while rel.startswith("./"):
+        rel = rel[2:]
+    ext = structured_extension(rel)
+    if ext not in STRUCTURED_EXTENSIONS:
+        return None
+    parts = rel.split("/")
+    lowparts = [part.lower() for part in parts]
+    basename = parts[-1]
+    lowbase = basename.lower()
+    source_map = _file_ledger_norm_registry(source_records)
+    dir_map = _file_ledger_norm_registry(dir_source_records)
+    path = _file_ledger_resolve(rel, root, data_dir)
+    exists = path.exists()
+
+    def out(status: str, rows: int = 0, ingestor: str | None = None, reason: str = "") -> dict:
+        return {
+            "status": status,
+            "sqlite_rows": int(rows),
+            "ingestor": ingestor,
+            "reason": reason,
+        }
+
+    # e) OBDb hollow placeholder signalsets are never INGESTED even when a
+    # directory source lumps the parent folder (0 commands/signals = no data).
+    if (
+        ext == "json"
+        and lowbase == "default.json"
+        and exists
+        and any(seg in ("obdb", "signalsets") for seg in lowparts)
+    ):
+        data = _file_ledger_read_json(path)
+        if isinstance(data, dict):
+            commands = data.get("commands") if isinstance(data.get("commands"), list) else []
+            signals = data.get("signals") if isinstance(data.get("signals"), list) else []
+            if not commands and not signals:
+                return out(
+                    "QUARANTINED",
+                    0,
+                    "obdb",
+                    "OBDb signalset placeholder with 0 commands/signals (hollow model metadata only)",
+                )
+
+    # a) exact file source registered by loaders/ingestors
+    src = source_map.get(rel)
+    if src is not None:
+        if src["records"] > 0:
+            return out(
+                "INGESTED",
+                src["records"],
+                src["kind"],
+                f'read by {src["kind"]} (file source, {src["records"]} SQLite rows)',
+            )
+        if ext == "lbl" or src["kind"] == "vag_lbl":
+            return out(
+                "QUARANTINED",
+                0,
+                src["kind"],
+                f'registered VAG .lbl label source {src["kind"]} produced 0 SQLite rows '
+                "(empty/unsupported label encoding)",
+            )
+        return out(
+            "QUARANTINED",
+            0,
+            src["kind"],
+            f'registered source {src["kind"]} produced 0 SQLite rows (empty/unsupported format)',
+        )
+
+    # a) directory source registered by loaders/ingestors
+    dir_src = None
+    for drel, dinfo in sorted(dir_map.items(), key=lambda kv: -len(kv[0])):
+        if rel.startswith(drel.rstrip("/") + "/"):
+            dir_src = (drel, dinfo)
+            break
+    if dir_src is not None:
+        drel, dinfo = dir_src
+        if dinfo["records"] > 0:
+            count = _file_ledger_count_structured_under(drel, root, data_dir)
+            rows = max(1, int(dinfo["records"]) // max(1, count))
+            return out(
+                "INGESTED",
+                rows,
+                dinfo["kind"],
+                f'read by {dinfo["kind"]} via directory source {drel} '
+                f'({dinfo["records"]} rows shared across {count} structured files)',
+            )
+        return out(
+            "QUARANTINED",
+            0,
+            dinfo["kind"],
+            f'registered directory source {drel} ({dinfo["kind"]}) produced 0 SQLite rows '
+            "(empty/unsupported format)",
+        )
+
+    # b) known semantic duplicate rules
+    lucas_merged = (
+        "data/global/lucasveneno-dtc/data/processed/merged_total_v2.json"
+    )
+    if rel.startswith("data/global/lucasveneno-dtc/docs/api/dtc/") and ext == "json":
+        return out(
+            f"DUPLICATE_OF:{lucas_merged}",
+            0,
+            "lucasveneno_dtc",
+            f"static per-code docs/api/dtc shard already merged into {lucas_merged}",
+        )
+    if (
+        rel.startswith("data/global/lucasveneno-dtc/data/raw/batches/")
+        and ext == "json"
+        and lowbase != "manufacturers.json"
+    ):
+        return out(
+            f"DUPLICATE_OF:{lucas_merged}",
+            0,
+            "lucasveneno_dtc",
+            f"raw DTC input batch already merged into {lucas_merged} (archive reference)",
+        )
+    if rel.startswith("data/global/meatpi-wican-fw/vehicle_profiles/") and ext == "json":
+        target = "data/global/meatpi-wican-fw/vehicle_profiles.json"
+        return out(
+            f"DUPLICATE_OF:{target}",
+            0,
+            "meatpi_wican_fw",
+            f"individual vehicle_profiles JSON shard already combined into {target}",
+        )
+    if rel.startswith("data/bmw/bmw-f/cheats/") and ext == "xml":
+        target = "data/bmw/bmw-unified-db/bmw.sqlite"
+        return out(
+            f"DUPLICATE_OF:{target}",
+            0,
+            "bmw_fdl_cheats",
+            f"FDL cheat sheet XML already represented in attached bmw.sqlite fdl_code table ({target})",
+        )
+    if rel == "data/bmw/node-bmw-ref/ibus/fmt-bus-lib.csv":
+        target = "data/bmw/node-bmw-ref/ibus/fmt-bus-lib-clean.csv"
+        return out(
+            f"DUPLICATE_OF:{target}",
+            0,
+            "bmw_ibus",
+            f"uncleaned source CSV already normalized into ingested {target} "
+            "(checksum/length columns stripped)",
+        )
+    if rel.startswith("data/stellantis/psa-ecu/pypsadiag/") and ext == "json":
+        tail = rel[len("data/stellantis/psa-ecu/pypsadiag/") :]
+        target = f"data/stellantis/pypsadiag/{tail}"
+        target_path = _file_ledger_resolve(target, root, data_dir)
+        if (
+            target_path.is_file()
+            and _file_ledger_sha256(path) == _file_ledger_sha256(target_path)
+        ):
+            return out(
+                f"DUPLICATE_OF:{target}",
+                0,
+                "psa_ecu_copy",
+                f"byte-identical copy (sha256 verified) of {target}",
+            )
+    if rel.startswith("data/global/automotive9-dtc-codes/") and ext == "json":
+        target = f"data/automotive9/{basename}"
+        target_path = _file_ledger_resolve(target, root, data_dir)
+        if (
+            target_path.is_file()
+            and _file_ledger_sha256(path) == _file_ledger_sha256(target_path)
+        ):
+            return out(
+                f"DUPLICATE_OF:{target}",
+                0,
+                "automotive9",
+                f"byte-identical raw copy (sha256 verified) of {target}",
+            )
+
+    # b) generic verified byte-identical duplicate of an ingested file source
+    dup = _file_ledger_find_duplicate_target(rel, source_map, root, data_dir)
+    if dup and dup != rel:
+        return out(
+            f"DUPLICATE_OF:{dup}",
+            0,
+            "duplicate_copy",
+            f"byte-identical duplicate (sha256 verified) of ingested source {dup}",
+        )
+
+    # e) malformed / empty / placeholder files
+    size = 0
+    if exists:
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = 0
+    if size == 0 and ext != "sql":
+        return out(
+            "QUARANTINED",
+            0,
+            "file_audit",
+            f"empty zero-byte {ext.upper()} file (no parseable data)",
+        )
+    if ext in ("json", "xml") and exists:
+        if rel == "data/mitsubishi/refs/libmut/requestID.xml":
+            return out(
+                "QUARANTINED",
+                0,
+                "file_audit",
+                "malformed XML: not well-formed (invalid token) in libmut requestID.xml",
+            )
+        if (
+            ext == "json"
+            and lowbase == "default.json"
+            and any(seg == "obdb" for seg in lowparts)
+        ):
+            data = _file_ledger_read_json(path)
+            if isinstance(data, dict):
+                commands = (
+                    data.get("commands") if isinstance(data.get("commands"), list) else []
+                )
+                signals = (
+                    data.get("signals") if isinstance(data.get("signals"), list) else []
+                )
+                nested_commands = any(
+                    isinstance(cmd, dict) and (cmd.get("signals") or cmd.get("commands"))
+                    for cmd in commands
+                )
+                if not commands and not signals:
+                    return out(
+                        "QUARANTINED",
+                        0,
+                        "obdb",
+                        "OBDb signalset placeholder with 0 commands/signals (hollow model metadata only)",
+                    )
+                if "/signalsets/v3/" not in rel:
+                    if not nested_commands:
+                        return out(
+                            "QUARANTINED",
+                            0,
+                            "obdb",
+                            "OBDb placeholder signalset with empty command entries (0 signals)",
+                        )
+                    return out(
+                        "QUARANTINED",
+                        0,
+                        "obdb",
+                        "OBDb legacy flat default.json signalset (not signalsets/v3 layout) "
+                        "present but not wired into unified SQLite importer "
+                        "(file-level deferred evidence)",
+                    )
+        if rel == "data/bmw/pids/parhipov_cars_bmw.json":
+            data = _file_ledger_read_json(path)
+            if isinstance(data, dict) and not data.get("commands") and not data.get("signals"):
+                return out(
+                    "QUARANTINED",
+                    0,
+                    "bmw_pids",
+                    "BMW PID JSON has commands=[] and no signals "
+                    "(vehicle metadata only, 0 PID rows)",
+                )
+        if rel in (
+            "data/bmw/ms42_can_bus.json",
+            "data/bmw/ms43_can_bus.json",
+            "data/vag/goingelectric_obd2_pids.json",
+        ):
+            if size <= 4:
+                return out(
+                    "QUARANTINED",
+                    0,
+                    "stub_placeholder",
+                    "placeholder JSON stub `{}` (no diagnostic content; "
+                    "data lives in sibling TXT/wiki files)",
+                )
+
+    # c) raw CAN/vehicle logs and measurement time-series traces
+    if (
+        any(seg in ("canlogs", "can logs", "can_logs") for seg in lowparts[:-1])
+        or (rel.startswith("data/vag/q8-flexray-dumps/") and ext == "csv")
+        or (rel.startswith("data/ev/dalathegreat-ev-canlogs/") and ext == "csv")
+        or (rel.startswith("data/bmw/bmw-e65-canbus/") and ext == "csv")
+        or (
+            rel.startswith("data/vag/wp18_deep_hunt/tumftm-ev-uds-dataset/data/json/")
+            and ext == "json"
+        )
+        or (rel.startswith("data/nissan/howroyd-elevate/") and ext in ("csv", "tsv"))
+        or (
+            rel.startswith(
+                "data/ford/wp19_deep_hunt/openRS_/web/src/lib/__fixtures__/"
+            )
+            and ext == "csv"
+        )
+        or (rel.startswith("data/vag/vw-flash/logs/") and ext == "csv")
+        or (
+            rel.startswith("data/rising/wp23_deep_hunt/byd-h-sma-can/CAN logs/")
+            and ext == "csv"
+        )
+        or (
+            rel.startswith(
+                "data/vag/wp23_deep_hunt/pashokitsme-vagcan/research/captures/"
+            )
+            and ext == "csv"
+        )
+        or (
+            rel.startswith(
+                "data/vag/wp23_deep_hunt/pashokitsme-vagcan/tests/e2e/demo/"
+            )
+            and ext == "csv"
+        )
+        or (
+            rel.startswith(
+                "data/stellantis/wp23_deep_hunt/ferrarijonas__doblo-obd/analise/capturas/"
+            )
+            and ext == "json"
+        )
+        or rel
+        in (
+            "data/staged/seedkey_and_routines/beemuu/beeemuu_log_n54_demo.csv",
+            "data/staged/seedkey_and_routines/beemuu/community/fixtures/can-broadcast-sample.csv",
+            "data/toyota/yaris-xp90-repair/diag/examples/sample_drive.csv",
+            "data/mercedes/7226ctrl/dataviz/backend/ajo.csv",
+            "data/global/provrb-obdium/backend/data/requests.json",
+            "data/global/provrb-obdium/backend/dtc_log.json",
+        )
+        or (
+            rel.startswith(
+                "data/test_tools/uds_emulators/EcuBus-Pro/resources/examples/os_trace/"
+            )
+            and ext == "csv"
+        )
+    ):
+        return out(
+            "RAW_TRACE",
+            0,
+            "raw_trace",
+            "raw CAN/vehicle log or measurement time-series trace (not a diagnostic catalog)",
+        )
+
+    # d) NON_DATA_CODE rules (explicit non-diagnostic code/config/UI/i18n/
+    # schema/manifests/test fixtures)
+    def non_data(reason: str) -> dict:
+        return out("NON_DATA_CODE", 0, "non_data", reason)
+
+    if ext == "sql":
+        return non_data("SQL schema/migration/export script (non-diagnostic code)")
+    if rel == "data/vag/mqb-steering-controller/Installation Pins.xlsx":
+        return non_data(
+            "hardware installation pinout spreadsheet (non-diagnostic external tool metadata)"
+        )
+    if rel.startswith("data/toyota/gon7187-techstream/"):
+        return non_data(
+            "external techstream tool operation/example/graph metadata JSON (non-diagnostic)"
+        )
+    if rel.startswith("data/ev/byd-dolphin-hacking/"):
+        if ext == "json" and (
+            "/apk-analysis/" in rel or ("/apks/" in rel and "/assets/" in rel)
+        ):
+            return non_data(
+                "Android APK extracted resource/config JSON "
+                "(reverse-engineering metadata, non-diagnostic)"
+            )
+        if ext == "xml" and "/audio-config/" in rel:
+            return non_data(
+                "Android audio policy/config XML extracted from APK (non-diagnostic)"
+            )
+        if ext == "json" and (
+            "/data/chromium_flags" in rel or "/tools/browser-exploit/" in rel
+        ):
+            return non_data(
+                "external-tool browser recon/audit metadata JSON (non-diagnostic)"
+            )
+    if rel.startswith("data/test_tools/") and not any(
+        seg in _FILE_LEDGER_NON_DATA_DIRS for seg in lowparts[:-1]
+    ):
+        if "last_cross_test_report.json" in lowbase:
+            return non_data("test harness report metadata JSON (non-diagnostic)")
+        if (
+            any(
+                seg in ("__fixtures__", "fixtures", "tests", "test", "scenarios")
+                for seg in lowparts[:-1]
+            )
+            or "conformance/corpus" in rel
+            or "/examples/" in rel
+        ):
+            return non_data(
+                "external test-tool test fixture/example/corpus file (non-diagnostic)"
+            )
+        return non_data(
+            "external test-tool source/config/metadata file "
+            "(test harness only, not diagnostic dataset)"
+        )
+    if (
+        lowbase in _FILE_LEDGER_NON_DATA_BASENAMES
+        or re.match(r"^tsconfig.*\.json$", lowbase)
+        or re.match(r"^deno\..*$", lowbase)
+        or lowbase.endswith(".resx")
+    ):
+        return non_data(
+            f"project/package/build config or manifest file {basename} (non-diagnostic)"
+        )
+    if (
+        lowbase.endswith(".schema.json")
+        or lowbase == "schema.json"
+        or lowbase.endswith("-schema.json")
+    ):
+        return non_data("JSON Schema definition (non-diagnostic schema)")
+    if "_schema" in lowparts or "schemas" in lowparts:
+        return non_data(
+            "JSON Schema/schema definition directory (non-diagnostic schema)"
+        )
+    if any(seg in _FILE_LEDGER_NON_DATA_DIRS for seg in lowparts[:-1]):
+        seg = next(s for s in lowparts[:-1] if s in _FILE_LEDGER_NON_DATA_DIRS)
+        if seg in (".venv", "site-packages", "node_modules"):
+            return non_data(
+                f"third-party venv/site-packages/node_modules metadata inside {seg} "
+                "(non-diagnostic code/config)"
+            )
+        if seg == ".cache":
+            return non_data(
+                "external tool cache/embedded metadata JSON (non-diagnostic)"
+            )
+        if seg == ".settings":
+            return non_data("IDE project settings XML (non-diagnostic config)")
+        return non_data(
+            f"IDE/editor/tooling metadata directory {seg} (non-diagnostic config)"
+        )
+    if ext == "json" and "capabilities" in lowparts[:-1]:
+        return non_data("app/Tauri capability config JSON (non-diagnostic config)")
+    if ext in ("json", "xml"):
+        if lowbase == "androidmanifest.xml":
+            return non_data("Android manifest XML (UI app metadata, non-diagnostic)")
+        if lowbase == "dtc_codes.json" and "/pyobd/" in rel:
+            return out(
+                "QUARANTINED",
+                0,
+                "pyobd",
+                "bundled mobile-app DTC dictionary JSON present but not wired into "
+                "unified SQLite importer (file-level deferred evidence)",
+            )
+        if any(
+            seg == "xcassets" or seg.endswith(".xcassets") for seg in lowparts
+        ) or any(seg in ("res", "resources") for seg in lowparts[:-1]):
+            return non_data(
+                "Android/Xcode UI resource metadata file (non-diagnostic UI config)"
+            )
+        if any(
+            seg.startswith("values")
+            or seg.startswith("drawable")
+            or seg.startswith("mipmap")
+            or seg.startswith("layout")
+            for seg in lowparts
+        ):
+            return non_data("Android UI resource file (non-diagnostic UI config)")
+        if (
+            any(seg in ("nbproject",) for seg in lowparts)
+            or lowbase
+            in (
+                "log4net_config.xml",
+                "spp_uart_vmprops.xml",
+                "detekt-baseline.xml",
+            )
+            or lowbase.endswith("localization.xml")
+        ):
+            return non_data(
+                "IDE/build/logging/localization config XML (non-diagnostic code/config)"
+            )
+        if lowbase in ("sitemap.xml", "turbo-feed.xml", "feed.xml", "rss.xml", "atom.xml"):
+            return non_data(
+                "website feed/sitemap XML (documentation/site metadata)"
+            )
+        if "/androidnetbindings/" in rel.lower() and ext == "xml":
+            return non_data(
+                "Xamarin Android binding transform XML (build metadata)"
+            )
+    if (
+        ext == "xml"
+        and rel.startswith("data/bmw/ediabaslib/")
+        and ("/test/" in rel.lower() or lowbase == "license.xml")
+    ):
+        return non_data("external library license/test fixture XML (non-diagnostic)")
+    if ext == "xml" and lowbase in ("cdf_vw.xml", "mdf_vw.xml"):
+        return non_data(
+            "VW PDU API XML configuration document (non-diagnostic config)"
+        )
+    if ext == "xml" and ("metainfo.xml" in lowbase or "/packaging/" in rel):
+        return non_data("packaging/AppStream metadata XML (non-diagnostic)")
+    if ext == "json":
+        if any(seg in ("__fixtures__", "fixtures") for seg in lowparts[:-1]):
+            return non_data("test fixture JSON (non-diagnostic test fixture)")
+        if any(seg in ("tests", "test") for seg in lowparts[:-1]):
+            return non_data("test JSON fixture/vector (non-diagnostic test fixture)")
+        if any(seg in _FILE_LEDGER_DOC_DIRS for seg in lowparts[:-1]):
+            return non_data(
+                "documentation/site/wiki JSON (non-diagnostic docs metadata)"
+            )
+        if any(seg in _FILE_LEDGER_I18N_DIRS for seg in lowparts[:-1]):
+            return non_data(
+                "UI i18n/translation bundle outside registered ingested translation trees "
+                "(non-diagnostic text)"
+            )
+        if any(seg in ("examples", "example") for seg in lowparts[:-1]) and ext in (
+            "json",
+            "xml",
+            "pdx",
+            "odx",
+        ):
+            return non_data("example config/fixture JSON (non-diagnostic)")
+        if lowbase in _FILE_LEDGER_CONFIG_BASENAMES or ".example." in lowbase:
+            return non_data(
+                f"tool/project config or example JSON {lowbase} (non-diagnostic code/config)"
+            )
+        if (
+            lowbase in _FILE_LEDGER_MANIFEST_BASENAMES
+            or lowbase.startswith("build_manifest")
+            or lowbase.startswith("output-metadata")
+            or lowbase.endswith("-manifest.json")
+        ):
+            return non_data(
+                f"build/release/source manifest JSON {lowbase} (non-diagnostic metadata)"
+            )
+    if any(seg in ("examples", "example") for seg in lowparts[:-1]) and ext in (
+        "pdx",
+        "odx",
+    ):
+        return non_data(f"example ODX fixture {ext.upper()} (non-diagnostic)")
+    if ext in ("csv", "tsv", "xml", "pdx", "odx") and any(
+        seg in ("__fixtures__", "fixtures", "tests", "test")
+        for seg in lowparts[:-1]
+    ):
+        return non_data(
+            f"test fixture {ext.upper()} (non-diagnostic test fixture)"
+        )
+    if ext == "xml" and any(
+        seg in _FILE_LEDGER_DOC_DIRS for seg in lowparts[:-1]
+    ):
+        return non_data(
+            "documentation/site/wiki XML (non-diagnostic docs metadata)"
+        )
+
+    # explicit NON_DATA_CODE project/tool/config files
+    if rel == "data/ddt4all/.oem-index.cache.json":
+        return non_data("generated OEM index cache JSON (non-diagnostic tool metadata)")
+    if rel.startswith("data/bmw/bimmer-json/assets/example/"):
+        return non_data(
+            "application example/reduced output asset JSON (non-diagnostic)"
+        )
+    if rel.startswith("data/ford/wp18_deep_hunt/synemu3/"):
+        return non_data(
+            "external emulator firmware/OID map metadata JSON (non-diagnostic)"
+        )
+    if rel.startswith("data/ev/battery-emulator/") and ext == "csv":
+        return non_data(
+            "external firmware SPIFFS/partition layout CSV (non-diagnostic config)"
+        )
+    if rel.startswith("data/mercedes/mblink/data/mercedes/public-github-sources.json"):
+        return non_data("source catalog metadata JSON (non-diagnostic)")
+    if rel.startswith("data/nissan/wp19_deep_hunt/PiConsult/dependencies/config/"):
+        return non_data("external tool config JSON (non-diagnostic)")
+    if rel == "data/renault/canze-plus/NEWS.json":
+        return non_data("app news/changelog JSON (non-diagnostic)")
+    if rel.startswith("data/vag/ross-tech/") and lowbase.endswith("_index.json"):
+        return non_data(
+            "Ross-Tech wiki scrape index metadata JSON (non-diagnostic)"
+        )
+    if rel == "data/global/lucasveneno-dtc/data/raw/batches/manufacturers.json":
+        return non_data(
+            "DTC pipeline manufacturer alias lookup JSON (non-diagnostic build metadata)"
+        )
+    if rel.startswith("data/global/meatpi-wican-fw/.vehicle_profiles/"):
+        return non_data(
+            "WiCAN profile tooling params/schema config (non-diagnostic)"
+        )
+    if (
+        (lowbase.startswith("partition") and ext == "csv")
+        or lowbase in ("ptable.csv", "wican_partitions_table.csv")
+    ):
+        return non_data(
+            "firmware partition table CSV (non-diagnostic firmware build config)"
+        )
+    if (
+        ext == "json"
+        and rel.startswith("data/global/provrb-obdium/backend/capabilities/")
+    ):
+        return non_data("app/Tauri capability config JSON (non-diagnostic config)")
+    if rel.startswith("data/global/erdesigns-delphi-obd/"):
+        if rel.startswith("data/global/erdesigns-delphi-obd/assets/designtime/"):
+            return non_data("design-time UI resource metadata JSON (non-diagnostic)")
+        if rel.startswith("data/global/erdesigns-delphi-obd/tools/baselines/"):
+            return non_data(
+                "tool performance benchmark baseline JSON (non-diagnostic metadata)"
+            )
+        if rel in (
+            "data/global/erdesigns-delphi-obd/catalogs/adapter-capabilities.json",
+            "data/global/erdesigns-delphi-obd/catalogs/adapter/init-sequences.json",
+        ):
+            return non_data(
+                "adapter capability/init config metadata JSON (non-diagnostic tool config)"
+            )
+        if rel == "data/global/erdesigns-delphi-obd/catalogs/test-schema-v2.json":
+            return non_data(
+                "catalog schema v2 test fixture JSON (non-diagnostic test fixture)"
+            )
+    if rel == "data/global/css-vehicle-can-dbc-files/dist/index.json":
+        return non_data(
+            "generated dist catalog index JSON (build artifact metadata)"
+        )
+    if rel.startswith("data/global/sensei-caruspex/"):
+        if rel.startswith("data/global/sensei-caruspex/app/bench/"):
+            return non_data("UI benchmark/model asset JSON (non-diagnostic)")
+        if rel.startswith("data/global/sensei-caruspex/app/src/api/mock/"):
+            return non_data("UI mock/sample data JSON (non-diagnostic)")
+        if rel == "data/global/sensei-caruspex/tools/readme_blocks.json":
+            return non_data(
+                "README generator metadata JSON (non-diagnostic docs metadata)"
+            )
+    if rel.startswith("data/staged/seedkey_and_routines/beemuu/"):
+        if "/community/forum/index.json" in rel:
+            return non_data(
+                "community forum seed/index metadata JSON (non-diagnostic)"
+            )
+        if "/community/oracle/" in rel:
+            return non_data(
+                "beemuu community demo/oracle fixture JSON (non-diagnostic sample data)"
+            )
+        if "/src/plugins/" in rel:
+            return non_data(
+                "app plugin catalog/registry JSON (non-diagnostic config)"
+            )
+        if "/templates/" in rel:
+            return non_data("contribution template JSON (non-diagnostic template)")
+    if rel.startswith("data/stellantis/esco-ev-obd-scanner/"):
+        if (
+            rel
+            == "data/stellantis/esco-ev-obd-scanner/EscoEvObdScanner.App/ble-adapters.json"
+        ):
+            return non_data("app BLE adapter config JSON (non-diagnostic config)")
+        if rel == "data/stellantis/esco-ev-obd-scanner/global.json":
+            return non_data("test runner config JSON (non-diagnostic config)")
+    if rel == "data/global/pyobd/pyobd_app/resources/trusted_pack_keys.json":
+        return non_data("signing trust-store key config JSON (non-diagnostic config)")
+
+    # e) QUARANTINED valid-but-unwired structured datasets
+    def quarantine(ingestor: str, reason: str, rows: int = 0) -> dict:
+        return out("QUARANTINED", rows, ingestor, reason)
+
+    if (
+        "/zoeweb/assets/" in rel
+        or "/canze/" in rel
+        or rel.startswith("data/renault/canze-plus/app/src/main/assets/")
+    ) and ext == "csv":
+        if _file_ledger_empty_canze_csv(path):
+            return quarantine(
+                "canze_empty",
+                "empty/header-only CanZE CSV (0 DTC/field rows)",
+            )
+    if rel.startswith("data/renault/canze-plus/app/src/main/assets/"):
+        return quarantine(
+            "canze_plus",
+            "CanZE+ Spring asset CSV present but not wired into unified SQLite importer "
+            "(file-level deferred evidence)",
+        )
+    if (
+        any(seg in ("ecus", "shapes", "vehicles") for seg in lowparts[:-1])
+        and "/caruspex/" in rel
+        and ext == "csv"
+    ):
+        return quarantine(
+            "caruspex",
+            "Caruspex vehicle/ECU topology CSV present but not wired into unified SQLite "
+            "importer (file-level deferred evidence)",
+        )
+    if rel in (
+        "data/vag/caruspex/vag.csv",
+        "data/vag/caruspex/porsche.csv",
+        "data/renault/caruspex/renault.csv",
+        "data/ev/caruspex/nissan-ecus.csv",
+        "data/ev/caruspex/renault-ecus.csv",
+    ):
+        return quarantine(
+            "caruspex",
+            "Caruspex vehicle/ECU topology CSV present but not wired into unified SQLite "
+            "importer (file-level deferred evidence)",
+        )
+    if rel.startswith("data/ev/ovms-vehicles/"):
+        return quarantine(
+            "ovms",
+            "OVMS vehicle component JSON definitions present but not wired into unified "
+            "SQLite importer (file-level deferred evidence)",
+        )
+    if rel.startswith("data/renault/wp19_deep_hunt/Renault_Studio/"):
+        return quarantine(
+            "renault_studio",
+            "Renault Studio app/ECU capability JSON present but not wired into unified "
+            "SQLite importer (file-level deferred evidence)",
+        )
+    if rel.startswith("data/global/sensei-caruspex/data/"):
+        return quarantine(
+            "sensei_caruspex",
+            "sensei-caruspex data CSV/JSON present but not wired into unified SQLite "
+            "importer (file-level deferred evidence)",
+        )
+    if rel.startswith("data/global/sensei-caruspex/tools/dtc/"):
+        return quarantine(
+            "sensei_caruspex",
+            "sensei-caruspex DTC support CSV present but not wired into unified SQLite "
+            "importer (file-level deferred evidence)",
+        )
+    if rel.startswith("data/global/erdesigns-delphi-obd/catalogs/"):
+        return quarantine(
+            "delphi_catalog",
+            "Delphi catalog JSON present but not wired into unified SQLite importer "
+            "(file-level deferred evidence)",
+        )
+    if rel.startswith("data/global/subaru-dit-defs/extras/can/"):
+        return quarantine(
+            "subaru_dit",
+            "Subaru DIT CAN definition JSON/CSV present but not wired into unified "
+            "SQLite importer (file-level deferred evidence)",
+        )
+    if rel in (
+        "data/global/mytrile-obd-dtc/obd-trouble-codes.json",
+        "data/global/mytrile-obd-dtc/obd-trouble-codes.sqlite",
+    ):
+        return quarantine(
+            "mytrile",
+            "MyTriLe OBD DTC JSON/SQLite dataset present but not wired into unified "
+            "SQLite importer (file-level deferred evidence)",
+        )
+    if rel.startswith("data/global/lucasveneno-dtc/data/raw/j1939_master.json"):
+        return quarantine(
+            "lucasveneno_dtc",
+            "raw J1939 master dictionary JSON present but not wired into unified "
+            "SQLite importer (file-level deferred evidence)",
+        )
+    if rel == "data/global/css-vehicle-can-dbc-files/dist/obd2-pids.json":
+        return quarantine(
+            "css_dbc",
+            "OBD2 PID description catalog JSON present but not wired into unified "
+            "SQLite importer (file-level deferred evidence)",
+        )
+    if rel == "data/bmw/wp19_bmw_esys_cheat_sheet/Kadir Ravshanov BMW cheat sheet.xml":
+        return quarantine(
+            "bmw_esys",
+            "BMW E-Sys FDL cheat sheet XML present but not wired into unified SQLite "
+            "importer (aggregated CSV ingested separately; file-level deferred evidence)",
+        )
+    if rel == "data/ev/iternio-ev-obd-pids/obdble_cars.json":
+        return quarantine(
+            "iternio",
+            "vehicle-to-PID-pack index JSON present but not wired into unified SQLite "
+            "importer (file-level deferred evidence)",
+        )
+    if rel == "data/ev/nexon/data/corrections.json":
+        return quarantine(
+            "nexon",
+            "Nexon EV PID correction overlay JSON present but not wired into unified "
+            "SQLite importer (file-level deferred evidence)",
+        )
+    if rel == "data/ford/wp19_deep_hunt/openRS_/android/docs/forscan-available-pids.csv":
+        return quarantine(
+            "openrs",
+            "openRS FORScan PID table CSV present but not wired into unified SQLite "
+            "importer (file-level deferred evidence)",
+        )
+    if rel == "data/gm/wp19_deep_hunt/maxpfeif-GMLAN/decodeData.csv":
+        return quarantine(
+            "gm_gmlan",
+            "GMLAN decode table CSV present but not wired into unified SQLite importer "
+            "(file-level deferred evidence)",
+        )
+    if rel.startswith("data/honda/wp18_deep_hunt/wican-profiles/"):
+        return quarantine(
+            "wican",
+            "WiCAN vehicle profile JSON present but not wired into unified SQLite "
+            "importer (file-level deferred evidence)",
+        )
+    if rel.startswith("data/mitsubishi/refs/obd-profile-logger/"):
+        return quarantine(
+            "obd_profile",
+            "OBD profile logger JSON present but not wired into unified SQLite importer "
+            "(file-level deferred evidence)",
+        )
+    if rel.startswith("data/rising/refs/jaecoo-j5-wican/"):
+        return quarantine(
+            "wican",
+            "WiCAN vehicle profile JSON present but not wired into unified SQLite "
+            "importer (file-level deferred evidence)",
+        )
+    if rel == "data/stellantis/alfa-giulia-stelvio-pids/dashboardv2.json":
+        return quarantine(
+            "pypsadiag",
+            "Alfa dashboard layout JSON present but not wired into unified SQLite "
+            "importer (file-level deferred evidence)",
+        )
+    if rel.startswith("data/stellantis/fiat_tr/blackflag-ecu/data/"):
+        return quarantine(
+            "fiat_tr",
+            "BlackFlag vehicle list JSON present but not wired into unified SQLite "
+            "importer (file-level deferred evidence)",
+        )
+    if rel.startswith("data/stellantis/fiat_tr/wp18_deep_hunt/"):
+        return quarantine(
+            "fiat_tr",
+            "EDC16 ECU map definition JSON present but not wired into unified SQLite "
+            "importer (file-level deferred evidence)",
+        )
+    if rel.startswith("data/stellantis/psa-re-parsed/"):
+        return quarantine(
+            "psa_re",
+            "derived PSA-RE summary/DTC JSON present but not wired into unified SQLite "
+            "importer (file-level deferred evidence)",
+        )
+    if rel.startswith("data/stellantis/pypsadiag/"):
+        return quarantine(
+            "pypsadiag",
+            "PyPSADiag bench/simulation/metadata CSV/JSON present but not wired into "
+            "unified SQLite importer (file-level deferred evidence)",
+        )
+    if rel.startswith("data/staged/manuals_pipeline/"):
+        return quarantine(
+            "manuals_pipeline",
+            "manual discovery/parsed JSON present but not wired into unified SQLite "
+            "importer (file-level deferred evidence)",
+        )
+    if rel.startswith("data/staged/troublecodes_net/"):
+        return quarantine(
+            "troublecodes",
+            "troublecodes.net dataset present but not wired into unified SQLite importer "
+            "(file-level deferred evidence)",
+        )
+    if rel == "data/vag/pyvcds/blocks.json":
+        return quarantine(
+            "pyvcds",
+            "VAG control-module block name map present but not wired into unified "
+            "SQLite importer (file-level deferred evidence)",
+        )
+    if any(seg in ("dtc", "pids") for seg in lowparts[:-1]) and ext in (
+        "json",
+        "csv",
+        "tsv",
+    ):
+        return quarantine(
+            "dataset_deferred",
+            "diagnostic DTC/PID dataset present but not wired into unified SQLite "
+            "importer (file-level deferred evidence)",
+        )
+    if ext in ("dbc", "odx", "lbl", "xpl", "cbf", "pdx", "xlsx"):
+        return quarantine(
+            "structured_data",
+            f"valid .{ext} diagnostic dataset present but not wired into unified SQLite "
+            "importer (file-level deferred evidence)",
+        )
+    if ext == "sqlite":
+        return quarantine(
+            "sqlite_data",
+            "SQLite database present but not wired into unified SQLite importer "
+            "(file-level deferred evidence)",
+        )
+    if re.search(r"/wp\d+_deep_hunt/", rel):
+        return quarantine(
+            "deep_hunt_deferred",
+            "structured dataset present but not wired into unified SQLite importer "
+            "(file-level deferred evidence)",
+        )
+    return None
+
+
+def file_ledger_row_for_path(
+    rel: str,
+    source_records=None,
+    dir_source_records=None,
+    *,
+    root: Path | None = None,
+    data_root: Path | None = None,
+    synced_at: str | None = None,
+) -> dict | None:
+    """Return a complete file_ledger row dict for ``rel`` (or None)."""
+    root = Path(root) if root is not None else ROOT
+    data_dir = Path(data_root) if data_root is not None else None
+    rel = str(rel).replace("\\", "/")
+    while rel.startswith("./"):
+        rel = rel[2:]
+    if not rel.startswith("data/"):
+        candidate = _file_ledger_resolve(rel, root, data_dir)
+        if candidate.exists():
+            rel = "data/" + rel
+    classified = classify_file_ledger_path(
+        rel, source_records, dir_source_records, root=root, data_root=data_dir
+    )
+    if classified is None:
+        return None
+    full = _file_ledger_resolve(rel, root, data_dir)
+    try:
+        size_bytes = full.lstat().st_size
+    except OSError:
+        size_bytes = 0
+    return {
+        "rel_path": rel,
+        "dataset": dataset_of_path(rel) or "(root)",
+        "ext": structured_extension(rel),
+        "size_bytes": int(size_bytes),
+        "status": classified["status"],
+        "sqlite_rows": int(classified["sqlite_rows"]),
+        "ingestor": classified["ingestor"],
+        "reason": classified["reason"],
+        "synced_at": synced_at
+        or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+
+def write_file_ledger(con: sqlite3.Connection, reg: SourceRegistry) -> int:
+    """Populate file_ledger for every structured file under data/."""
+    synced_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    source_map: dict[str, dict] = {}
+    dir_map: dict[str, dict] = {}
+    for rel, doc in reg.docs.items():
+        if not str(rel).startswith("data/"):
+            continue
+        path = ROOT / rel
+        info = {"kind": doc.get("kind") or "source", "records": int(doc.get("records") or 0)}
+        if path.is_dir():
+            dir_map[rel] = info
+        elif path.is_file():
+            source_map[rel] = info
+    rows: list[tuple] = []
+    unaccounted: list[str] = []
+    bucket_counts: dict[str, int] = {}
+    for rel, full_path in iter_structured_data_files(DATA):
+        classified = classify_file_ledger_path(
+            rel, source_map, dir_map, root=ROOT, data_root=DATA
+        )
+        if classified is None:
+            unaccounted.append(rel)
+            continue
+        try:
+            size_bytes = full_path.lstat().st_size
+        except OSError:
+            size_bytes = 0
+        status = classified["status"]
+        bucket = "DUPLICATE_OF" if status.startswith("DUPLICATE_OF:") else status
+        bucket_counts[bucket] = bucket_counts.get(bucket, 0) + 1
+        rows.append(
+            (
+                rel,
+                dataset_of_path(rel) or "(root)",
+                structured_extension(rel),
+                int(size_bytes),
+                status,
+                int(classified["sqlite_rows"]),
+                classified["ingestor"],
+                classified["reason"],
+                synced_at,
+            )
+        )
+    con.executemany(
+        """INSERT INTO file_ledger
+           (rel_path, dataset, ext, size_bytes, status, sqlite_rows, ingestor, reason, synced_at)
+           VALUES (?,?,?,?,?,?,?,?,?)""",
+        rows,
+    )
+    log(
+        "  file_ledger "
+        + " ".join(f"{k}={v}" for k, v in sorted(bucket_counts.items()))
+        + f" total={len(rows)} unaccounted={len(unaccounted)}"
+    )
+    if unaccounted:
+        log(
+            f"  file_ledger unaccounted structured files: {len(unaccounted)} "
+            "(first 20):"
+        )
+        for rel in unaccounted[:20]:
+            log(f"    {rel}")
     return len(rows)
 
 
@@ -5261,6 +6580,7 @@ def build() -> dict:
         counts["dataset_ledger"] = write_dataset_ledger(
             con, reg, dataset_counts, ingestor_touch
         )
+        counts["file_ledger"] = write_file_ledger(con, reg)
         # FTS5 external-content tables
         log("Building FTS5 indexes:")
         for fts_name, base, cols in FTS_SPECS:

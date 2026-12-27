@@ -2061,7 +2061,9 @@ fn data_status_command(parsed: &Parsed) -> Result<String> {
         .ok_or_else(|| Error::Protocol("unified SQLite database not found (set --unified-db or place data/openlaunch_unified.sqlite)".into()))?;
     let db = UnifiedDb::open_read_only(&path)?;
     let ledger = db.ledger_summary()?;
-    let freshness = db.check_data_freshness(&data_dir_for_parsed(parsed))?;
+    let data_dir = data_dir_for_parsed(parsed);
+    let freshness = db.check_data_freshness(&data_dir)?;
+    let file_ledger = db.file_ledger_summary_with_data_dir(&data_dir)?;
     let warning = stale_warning_from_freshness(&freshness);
     Ok(json::stringify(&Json::Object(vec![
         ("command".into(), Json::String("data-status".into())),
@@ -2070,6 +2072,7 @@ fn data_status_command(parsed: &Parsed) -> Result<String> {
             Json::String(path.to_string_lossy().into_owned()),
         ),
         ("ledger".into(), ledger.to_json()),
+        ("file_ledger".into(), file_ledger.to_json()),
         ("freshness".into(), freshness.to_json()),
         (
             "unlinked_data".into(),
@@ -12344,6 +12347,7 @@ fn unified_status_json(db: &UnifiedDb, base: &Parsed, path: &Path) -> Result<Jso
     let ledger = db.ledger_summary()?;
     let data_dir = data_dir_for_parsed(base);
     let freshness = db.check_data_freshness(&data_dir)?;
+    let file_ledger = db.file_ledger_summary_with_data_dir(&data_dir)?;
     let warning = stale_warning_from_freshness(&freshness);
     let stats = db.stats()?;
     let total_rows = stats.total_rows;
@@ -12359,6 +12363,7 @@ fn unified_status_json(db: &UnifiedDb, base: &Parsed, path: &Path) -> Result<Jso
             Json::String(data_dir.to_string_lossy().into_owned()),
         ),
         ("ledger".into(), ledger.to_json()),
+        ("file_ledger".into(), file_ledger.to_json()),
         ("freshness".into(), freshness.to_json()),
         (
             "stale_data_warning".into(),
@@ -14507,6 +14512,91 @@ mod tests {
             );
             assert_eq!(hit.get("vehicle_verified"), Some(&Json::Bool(false)));
         }
+    }
+
+    #[test]
+    fn data_status_reports_file_ledger_summary() {
+        let Some(db_path) = ["../../data/openlaunch_unified.sqlite", "data/openlaunch_unified.sqlite"]
+            .iter()
+            .map(std::path::Path::new)
+            .find(|path| path.is_file())
+        else {
+            return;
+        };
+        let db = openlaunch_core::unified_db::UnifiedDb::open_read_only(db_path)
+            .expect("open real unified DB");
+        let summary = db.file_ledger_summary().expect("file_ledger summary");
+        if summary.total_files == 0 {
+            eprintln!("skip: file_ledger table not present in current real DB (pre-WP22-B)");
+            return;
+        }
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.unified_db = Some(db_path.to_string_lossy().into_owned());
+        parsed.args = vec!["data-status".into()];
+        let out = run(&parsed).expect("data-status run");
+        let value = json::parse(&out).expect("data-status JSON");
+        assert_eq!(value.get("command").and_then(Json::as_str), Some("data-status"));
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        let ledger = value.get("ledger").expect("ledger object");
+        assert!(ledger.get("total").is_some(), "{out}");
+        let file_ledger = value.get("file_ledger").expect("file_ledger object");
+        for key in [
+            "total_files",
+            "ingested",
+            "duplicate",
+            "non_data_code",
+            "raw_trace",
+            "quarantined",
+            "unaccounted",
+            "unaccounted_data_files",
+            "all_accounted",
+        ] {
+            assert!(
+                file_ledger.get(key).is_some(),
+                "file_ledger missing {key}: {out}"
+            );
+        }
+        assert!(
+            file_ledger
+                .get("total_files")
+                .and_then(Json::as_f64)
+                .unwrap_or(0.0)
+                >= 1.0,
+            "{out}"
+        );
+        assert!(
+            file_ledger
+                .get("ingested")
+                .and_then(Json::as_f64)
+                .unwrap_or(0.0)
+                >= 1.0,
+            "{out}"
+        );
+        assert!(
+            file_ledger
+                .get("duplicate")
+                .and_then(Json::as_f64)
+                .unwrap_or(0.0)
+                >= 1.0,
+            "{out}"
+        );
+        assert_eq!(
+            file_ledger.get("unaccounted").and_then(Json::as_f64),
+            Some(0.0),
+            "{out}"
+        );
+        assert_eq!(
+            file_ledger
+                .get("unaccounted_data_files")
+                .and_then(Json::as_f64),
+            Some(0.0),
+            "{out}"
+        );
+        assert_eq!(
+            file_ledger.get("all_accounted"),
+            Some(&Json::Bool(true)),
+            "{out}"
+        );
     }
 
     #[test]
