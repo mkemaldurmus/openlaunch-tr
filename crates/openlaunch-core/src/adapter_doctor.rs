@@ -1904,6 +1904,40 @@ pub fn cable_guide(
                     "2018+ FCA modellerinde SGW olabilir; 0x22 okunurken 0x10 0x03/0x27/0x14/0x31 NRC 0x33/0x7F veya zaman aşımı verirse 12+8 SGW bypass kablosu gerekir.",
                 );
             }
+            push_unique(
+                &mut warnings,
+                "Fiat MultiECUScan 6-kablolu renk seti (WP29): A1 Yeşil = ABS/EPS/Xenon/K-Line, A2 Kırmızı = eski K-Line Airbag, A3 Sarı = B-CAN gövde/gösterge/PROXI, A4 Mor = Alfa 159/Brera/Delta TPMS & Thesis EPB, A5 Mavi = ikincil MS/BH-CAN (Giulia/Stelvio/500X/Renegade/Tipo-Egea/Ducato MCA), A6 Gri = ikincil HS-CAN C2-CAN (Giulia/Stelvio/500X/Renegade/Ducato 290MCA ABS/Tonale).",
+            );
+            if module_matches(&module, &["doblo", "k9"]) {
+                push_unique(
+                    &mut warnings,
+                    "Doblo K9 = PSA EMP2 (AEE2010.ev) platformu; FCA B-CAN renkli kablo düzeni yerine PSA/PyPSADiag teşhis hattını kullanın.",
+                );
+            }
+            if module_matches(&module, &["movano", "ducato"]) {
+                push_unique(
+                    &mut warnings,
+                    "Movano C = Fiat Ducato X290 + FCA 12+8 SGW; Ducato 290MCA için A5 Mavi (ikincil MS-CAN) / A6 Gri (C2-CAN ABS) kablolarını ve 12+8 SGW bypass'ını kontrol edin.",
+                );
+            }
+            if module_matches(
+                &module,
+                &["epb", "tpms", "thesis", "spider", "159", "brera", "delta"],
+            ) {
+                push_unique(
+                    &mut cables,
+                    "Fiat MultiECUScan renkli ara kablo: A4 Mor (Alfa 159/Brera/Delta TPMS, Thesis EPB/CDC)",
+                );
+            }
+            if module_matches(
+                &module,
+                &["giulia", "stelvio", "500x", "renegade", "tipo", "egea", "tonale", "secondary", "c2-can"],
+            ) {
+                push_unique(
+                    &mut cables,
+                    "Fiat MultiECUScan renkli ara kablo: A5 Mavi (ikincil MS/BH-CAN) veya A6 Gri (ikincil HS-CAN C2-CAN)",
+                );
+            }
             push_unique(&mut steps, STEP_SOCKETCAN);
         }
         BrandFamily::Renault => {
@@ -1932,6 +1966,16 @@ pub fn cable_guide(
                 &mut steps,
                 "Renault/Dacia için OBDLink EX veya vLinker FS ile HS-CAN üzerinden salt-okunur teşhisle başlayın.",
             );
+            if module_matches(&module, &["townstar"]) {
+                push_unique(
+                    &mut cables,
+                    "Renault/Nissan Townstar için 16+32 SGW adaptörü (OBD2 araya adaptör)",
+                );
+                push_unique(
+                    &mut warnings,
+                    "Townstar = Renault (Kangoo tabanlı) platformu; 16+32 SGW adaptörü gerekir.",
+                );
+            }
             push_unique(&mut steps, STEP_SOCKETCAN);
         }
         BrandFamily::Bmw => {
@@ -2057,6 +2101,16 @@ pub fn cable_guide(
                     "Ford araçlarda BCM/IPC/APIM/HVAC gibi MS-CAN modülleri için STP53 destekli STN adaptör (OBDLink EX / vLinker FS) gerekir; motor/PCM HS-CAN üzerindedir.",
                 );
             }
+            if module_matches(&module, &["transit connect", "transitconnect"]) {
+                push_unique(
+                    &mut warnings,
+                    "Transit Connect 2022+ = VW MQB + SFD (VAG tabanlı); Ford MS-CAN (STP53) ve Ford UDS profili yerine VW MQB/SFD prosedürü gerekir.",
+                );
+                push_unique(
+                    &mut steps,
+                    "Transit Connect 2022+ için VW MQB HS-CAN ve yetkili SFD onayı gerekir; onay yoksa salt-okunur kalın.",
+                );
+            }
             push_unique(&mut steps, STEP_SOCKETCAN);
         }
         BrandFamily::Standard => {
@@ -2071,6 +2125,40 @@ pub fn cable_guide(
                 &mut warnings,
                 "Standart OBD2/CAN markası: ek renkli kablo gerekmez; 7 byte üstü UDS ve çoklu-çerçeve için STN tabanlı adaptör (OBDLink EX / vLinker FS) tercih edin.",
             );
+            if has_any_token(&tokens, &["opel", "vauxhall", "peugeot", "citroen", "ds", "psa"]) {
+                push_unique(
+                    &mut warnings,
+                    "Opel/PSA platform eşleşmeleri (WP29): Corsa F / Astra L / Mokka B / Combo E = PSA (AEE2010.ev, PyPSADiag/psa-re; FCA renkli kablo kullanılmaz); Doblo K9 = PSA EMP2; Movano C = Fiat Ducato X290 + FCA 12+8 SGW.",
+                );
+                if module_matches(&module, &["movano"]) {
+                    push_unique(
+                        &mut cables,
+                        "FCA 12+8 SGW bypass kablosu (Movano C = Fiat Ducato X290 tabanlı)",
+                    );
+                    push_unique(
+                        &mut steps,
+                        "Movano C için FCA 12+8 SGW bypass kablosunu takın; PSA/PyPSADiag teşhis hattını 12+8 sonrası kullanın.",
+                    );
+                }
+                if module_matches(&module, &["corsa", "astra", "mokka", "combo", "doblo"]) {
+                    push_unique(
+                        &mut steps,
+                        "Corsa F / Astra L / Mokka B / Combo E / Doblo K9 PSA grubudur; PyPSADiag/psa-re BSI2010/EMP2 hattını kullanın, FCA B-CAN renkli kablo takmayın.",
+                    );
+                }
+            }
+            if has_any_token(&tokens, &["toyota", "lexus"]) && module_matches(&module, &["proace"]) {
+                push_unique(
+                    &mut warnings,
+                    "Toyota Proace = PSA (Citroen Jumpy / Peugeot Expert K0, EMP2) platformu; PSA/PyPSADiag hattı kullanılır, Toyota profili değil.",
+                );
+            }
+            if has_any_token(&tokens, &["nissan", "infiniti"]) && module_matches(&module, &["townstar"]) {
+                push_unique(
+                    &mut warnings,
+                    "Nissan Townstar = Renault (Kangoo tabanlı) platformu; Renault 16+32 SGW adaptörü gerekir.",
+                );
+            }
         }
         BrandFamily::Unknown => {
             interfaces.push(IFACE_STN);

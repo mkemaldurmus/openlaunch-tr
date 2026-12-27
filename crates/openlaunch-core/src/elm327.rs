@@ -436,18 +436,24 @@ pub fn stn22xx_supports_can_fd(ident: &str) -> bool {
 }
 
 /// Broader adapter-level CAN-FD capability hint from `STI` + `STDI`.
-/// Recognises STN22xx chips and vLinker FS/MC/FD adapters by name.
+///
+/// Only STN22xx-family chips and adapters whose name explicitly says `FD` /
+/// `CAN-FD` are treated as CAN-FD capable. In particular `vLinker FS` (and
+/// `vLinker MC`, `STN2120` class) are classic CAN 2.0B adapters (HS-CAN + MS-CAN
+/// + FEPS + K-Line) and must NOT be reported as CAN-FD capable.
 pub fn stn_adapter_supports_can_fd(sti: &str, stdi: &str) -> bool {
     if stn22xx_supports_can_fd(sti) || stn22xx_supports_can_fd(stdi) {
         return true;
     }
     let device = stdi.to_ascii_uppercase();
+    if device.contains("CANFD") || device.contains("CAN-FD") || device.contains("CAN FD") {
+        return true;
+    }
     device.contains("VLINKER")
-        && (device.contains("FS")
-            || device.contains("MC")
-            || device.contains("CANFD")
-            || device.contains("CAN-FD")
-            || device.contains("CAN FD"))
+        && (device.contains("VLINKER FD")
+            || device.contains("VLINKER-FD")
+            || device.contains("VLINKER_FD")
+            || device.split_whitespace().any(|tok| tok == "FD"))
 }
 
 /// STN CAN-FD protocol presets used by the helper.
@@ -1353,8 +1359,15 @@ mod tests {
         assert!(!stn22xx_supports_can_fd("STN2120 v5.1.0"));
         assert!(!stn22xx_supports_can_fd("ELM327 v1.5"));
         assert!(stn_adapter_supports_can_fd("STN2256 v5.11.4", "OBDLink MX+"));
-        assert!(stn_adapter_supports_can_fd("STN2120 v5.1.0", "vLinker FS"));
-        assert!(stn_adapter_supports_can_fd("", "vLinker MC"));
+        assert!(stn_adapter_supports_can_fd("", "vLinker FD"));
+        assert!(stn_adapter_supports_can_fd("", "Vgate vLinker FD USB"));
+        assert!(stn_adapter_supports_can_fd("", "CAN-FD adapter"));
+        // vLinker FS (STN2120 class) is classic CAN 2.0B, NOT CAN-FD.
+        assert!(!stn_adapter_supports_can_fd(
+            "STN2120 v5.1.0",
+            "Vgate vLinker FS USB"
+        ));
+        assert!(!stn_adapter_supports_can_fd("", "vLinker MC"));
         assert!(!stn_adapter_supports_can_fd("STN2120 v5.1.0", "OBDLink EX"));
         assert!(!stn_adapter_supports_can_fd("", "ELM327 clone"));
     }

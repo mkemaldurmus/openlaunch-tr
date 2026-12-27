@@ -141,6 +141,20 @@ impl PreflightProfile {
     pub fn to_json(self) -> Json {
         Json::String(self.as_str().into())
     }
+
+    pub fn summary(self) -> &'static str {
+        match self {
+            PreflightProfile::KoeoStandard => {
+                "KOEO: RPM == 0, battery voltage >= 11.8 V, vehicle stationary"
+            }
+            PreflightProfile::KoeoHighVoltage => {
+                "KOEO + charger: RPM == 0, battery voltage >= 12.5 V, vehicle stationary"
+            }
+            PreflightProfile::KoerStationary => {
+                "KOER stationary: RPM > 400, vehicle speed == 0 km/h, coolant >= 70 C; park outdoors"
+            }
+        }
+    }
 }
 
 impl fmt::Display for PreflightProfile {
