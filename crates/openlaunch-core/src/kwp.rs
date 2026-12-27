@@ -36,6 +36,15 @@ pub const TESTER_ADDRESS: u8 = 0xF1;
 /// Default ECU logical address used by the simulator.
 pub const DEFAULT_ECU_ADDRESS: u8 = 0x33;
 
+/// ISO 14230-3 `groupOfDTC` for all DTC groups (`0xFF00`).
+pub const KWP_CLEAR_GROUP_ALL: u16 = 0xFF00;
+/// ISO 14230-3 `groupOfDTC` for powertrain / older VAG-Fiat-PSA ECUs
+/// (`0x0000`).
+pub const KWP_CLEAR_GROUP_POWERTRAIN: u16 = 0x0000;
+/// ISO 14230-3 `groupOfDTC` for the chassis / ABS group (`0x4000`, e.g.
+/// Hyundai/Kia ABS ECUs).
+pub const KWP_CLEAR_GROUP_CHASSIS: u16 = 0x4000;
+
 /// Whether a KWP service may run under `mode`
 /// (read-class services stay available in real-vehicle read-only mode).
 pub fn kwp_allows(mode: SafetyMode, sid: u8) -> bool {
@@ -296,10 +305,41 @@ impl<'a, L: KwpLink> KwpClient<'a, L> {
         Ok(response[3..].to_vec())
     }
 
-    /// Clear DTCs (`0x14`). Blocked in RealReadOnly mode by the KWP gate.
-    pub fn clear_dtcs(&mut self) -> Result<()> {
-        self.request(&[0x14, 0xFF, 0xFF, 0xFF])?;
+    /// Clear DTCs (`0x14`) for an explicit ISO 14230-3 2-byte `groupOfDTC`.
+    ///
+    /// KWP2000 ClearDiagnosticInformation is a 3-byte request payload
+    /// `[0x14, group_hi, group_lo]` (unlike UDS 4-byte `0x14`). Common groups:
+    /// [`KWP_CLEAR_GROUP_ALL`] (`0xFF00`, all DTCs),
+    /// [`KWP_CLEAR_GROUP_POWERTRAIN`] (`0x0000`, powertrain / older VAG-Fiat-PSA)
+    /// and [`KWP_CLEAR_GROUP_CHASSIS`] (`0x4000`, chassis / Hyundai-Kia ABS).
+    ///
+    /// Blocked in RealReadOnly mode by the KWP gate; requires
+    /// SafetyMode::RealClearDtc or RealWrite on real vehicles. The positive
+    /// response must be `[0x54]` (or `[0x54, group_hi, group_lo]` when the ECU
+    /// echoes the group); negative responses surface as [`Error::Nrc`].
+    pub fn clear_dtcs_group(&mut self, group: u16) -> Result<()> {
+        let [hi, lo] = group.to_be_bytes();
+        let response = self.request(&[0x14, hi, lo])?;
+        if response.first() != Some(&0x54) {
+            return Err(Error::Protocol(format!(
+                "unexpected KWP ClearDTC response (expected 0x54, got {:02X?})",
+                response
+            )));
+        }
+        if response.len() != 1
+            && !(response.len() == 3 && response[1] == hi && response[2] == lo)
+        {
+            return Err(Error::Protocol(format!(
+                "unexpected KWP ClearDTC response for group 0x{group:04X}: {response:02X?}"
+            )));
+        }
         Ok(())
+    }
+
+    /// Clear all DTCs (`0x14 0xFF 0x00`, ISO 14230-3 default groupOfDTC).
+    /// Blocked in RealReadOnly mode by the KWP gate.
+    pub fn clear_dtcs(&mut self) -> Result<()> {
+        self.clear_dtcs_group(KWP_CLEAR_GROUP_ALL)
     }
 
     /// TesterPresent (`0x3E`, no optional test-mode body, matching
@@ -390,8 +430,12 @@ impl KwpSimLink {
                 }
             }
             0x14 => {
-                self.dtcs_cleared = true;
-                vec![0x54]
+                if payload.len() != 3 {
+                    vec![0x7F, 0x14, 0x13]
+                } else {
+                    self.dtcs_cleared = true;
+                    vec![0x54]
+                }
             }
             0x3E => vec![0x7E, payload.get(1).copied().unwrap_or(0)],
             _ => vec![0x7F, sid, 0x11],
@@ -860,6 +904,129 @@ mod tests {
             assert!(cmds.iter().any(|c| c == "ATSH33"), "{cmds:?}");
             assert!(!cmds.iter().any(|c| c == "ATSP6"), "{cmds:?}");
         }
+    }
+
+    /// Fake link that records every raw KWP frame sent and answers from a
+    /// scripted queue of response payloads (encoded with the simulator's
+    /// address pair).
+    struct RecordingKwpLink {
+        sent: Vec<Vec<u8>>,
+        responses: std::collections::VecDeque<Vec<u8>>,
+    }
+
+    impl RecordingKwpLink {
+        fn new(responses: Vec<Vec<u8>>) -> Self {
+            RecordingKwpLink {
+                sent: Vec::new(),
+                responses: responses.into(),
+            }
+        }
+    }
+
+    impl KwpLink for RecordingKwpLink {
+        fn send_bytes(&mut self, bytes: &[u8]) -> Result<()> {
+            self.sent.push(bytes.to_vec());
+            Ok(())
+        }
+
+        fn recv_bytes(&mut self) -> Result<Vec<u8>> {
+            let payload = self.responses.pop_front().ok_or(Error::Timeout)?;
+            encode_kwp_frame(TESTER_ADDRESS, DEFAULT_ECU_ADDRESS, &payload)
+        }
+    }
+
+    #[test]
+    fn kwp_clear_dtcs_uses_two_byte_group_frames() {
+        let mut link = RecordingKwpLink::new(vec![
+            vec![0x54],
+            vec![0x54],
+            vec![0x54],
+            vec![0x54],
+        ]);
+        {
+            let mut client = KwpClient::new(&mut link, SafetyMode::Simulation);
+            client.clear_dtcs().unwrap();
+            client
+                .clear_dtcs_group(KWP_CLEAR_GROUP_ALL)
+                .unwrap();
+            client
+                .clear_dtcs_group(KWP_CLEAR_GROUP_POWERTRAIN)
+                .unwrap();
+            client
+                .clear_dtcs_group(KWP_CLEAR_GROUP_CHASSIS)
+                .unwrap();
+        }
+        let expected_payloads = [
+            vec![0x14, 0xFF, 0x00],
+            vec![0x14, 0xFF, 0x00],
+            vec![0x14, 0x00, 0x00],
+            vec![0x14, 0x40, 0x00],
+        ];
+        assert_eq!(link.sent.len(), expected_payloads.len());
+        for (frame, expected) in link.sent.iter().zip(expected_payloads.iter()) {
+            assert_eq!(
+                *frame,
+                encode_kwp_frame(DEFAULT_ECU_ADDRESS, TESTER_ADDRESS, expected).unwrap(),
+                "exact wire frame for payload {expected:02X?}"
+            );
+            let (target, source, payload) = decode_kwp_frame(frame).unwrap();
+            assert_eq!((target, source), (DEFAULT_ECU_ADDRESS, TESTER_ADDRESS));
+            assert_eq!(&payload, expected);
+            // ISO 14230-3 ClearDTC is a 3-byte payload (never 4-byte UDS).
+            assert_eq!(payload.len(), 3);
+        }
+    }
+
+    #[test]
+    fn kwp_clear_dtcs_surfaces_nrc_and_respects_gate() {
+        // NRC 0x22 conditionsNotCorrect from the ECU surfaces on the clear.
+        let mut link = RecordingKwpLink::new(vec![vec![0x7F, 0x14, 0x22]]);
+        {
+            let mut client = KwpClient::new(&mut link, SafetyMode::Simulation);
+            assert_eq!(
+                client.clear_dtcs_group(KWP_CLEAR_GROUP_CHASSIS),
+                Err(Error::Nrc {
+                    service: 0x14,
+                    code: 0x22
+                })
+            );
+        }
+        assert_eq!(link.sent.len(), 1);
+
+        // RealReadOnly blocks the clear before any frame is sent.
+        let mut link = RecordingKwpLink::new(vec![vec![0x54]]);
+        {
+            let mut client = KwpClient::new(&mut link, SafetyMode::RealReadOnly);
+            assert!(matches!(
+                client.clear_dtcs_group(KWP_CLEAR_GROUP_ALL),
+                Err(Error::Blocked(_))
+            ));
+            assert!(matches!(client.clear_dtcs(), Err(Error::Blocked(_))));
+        }
+        assert!(link.sent.is_empty());
+
+        // RealClearDtc allows the clear with the exact 3-byte payload.
+        let mut link = RecordingKwpLink::new(vec![vec![0x54]]);
+        {
+            let mut client = KwpClient::new(&mut link, SafetyMode::RealClearDtc);
+            client.clear_dtcs().unwrap();
+        }
+        let (_, _, payload) = decode_kwp_frame(&link.sent[0]).unwrap();
+        assert_eq!(payload, vec![0x14, 0xFF, 0x00]);
+
+        // Simulator rejects the old malformed 4-byte UDS-style group length.
+        let brand = by_id("fiat").unwrap();
+        let mut sim = KwpSimLink::new(brand);
+        let mut client = KwpClient::new(&mut sim, SafetyMode::Simulation);
+        client.start_communication().unwrap();
+        let bad = client.request(&[0x14, 0xFF, 0xFF, 0xFF]);
+        assert_eq!(
+            bad,
+            Err(Error::Nrc {
+                service: 0x14,
+                code: 0x13
+            })
+        );
     }
 
     #[test]
