@@ -1,7 +1,7 @@
 {
   "schema": "openlaunch.data_tags.v1",
-  "generated": "2026-12-26",
-  "updated_by": "wp21-ext-mined",
+  "generated": "2026-12-27",
+  "updated_by": "wp22b-integration",
   "allowed_tags": [
     "INTEGRATED",
     "UNLINKED_DATA",
@@ -1766,60 +1766,60 @@
       "updated_by": "wp19b-integration"
     },
     "ford/wp22_deep_hunt": {
-      "tag": "EXTERNAL_TOOL",
-      "reason": "Paralel WP22-B indirmesi: 11 topluluk FORScan As-Built .xlsx referans tablosu (yalniz veri; runtime tuketicisi yok, bu WP21 turunda ice aktarilmadi). WP22-B ford_ren_toy ingestoru tarafindan islenecek; WP21 sync --strict kapisi icin gecici dis referans etiketi.",
+      "tag": "INTEGRATED",
+      "reason": "WP22-B: wp22_ford_ren_toy.py 11 FORScan .xlsx -> 2.046 tekil 7xx-xx-xx As-Built adresi (proxi_coding, ford_asbuilt_address); vehicle_verified=false.",
       "date": "2026-12-27",
       "records": 11,
-      "updated_by": "wp21-ext-mined"
+      "updated_by": "wp22b-integration"
     },
     "gm/wp22_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Paralel WP22-B klasoru; global_ev_auto Auto-Sniffer ile build-time indekslendi (GM/Opel Corsa/Mokka OBDb JSON vb. 655 satır); WP22-B ozel ingestorlari tamamlaninca kapsami genisleyecek. vehicle_verified=0.",
+      "reason": "WP22-B: wp22_fiat_opel.py OBDb Corsa+Mokka 286 DID + 1.114 sinyal, opendash 50 0x1A DID, GMLAN 222 başlık, EHU32/Corsa D/Astra H CAN, Astra J + ludem referans; vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 601,
-      "updated_by": "wp21-ext-mined"
+      "records": 340,
+      "updated_by": "wp22b-integration"
     },
     "mercedes/wp22_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Paralel WP22-B klasoru; global_ev_auto Auto-Sniffer ile build-time indekslendi (Mercedes W906/W212/W907/W447 kaynak/JSON/DBC 105 satır); WP22-B ozel ingestorlari tamamlaninca kapsami genisleyecek. vehicle_verified=0.",
+      "reason": "WP22-B: wp22_mb_vag.py W906 50 DID + 18 ECU, W212 365 DID (FAST/SLOW/LIVE), W907 DBC 6 mesaj/12 sinyal, W447 8 LIN PID, nomad 6, smart 5; vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 329,
-      "updated_by": "wp21-ext-mined"
+      "records": 155,
+      "updated_by": "wp22b-integration"
     },
     "nissan/wp22_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Paralel WP22-B klasoru; global_ev_auto Auto-Sniffer ile build-time indekslendi (Nissan cansult/notlar 6 satır); WP22-B ozel ingestorlari tamamlaninca kapsami genisleyecek. vehicle_verified=0.",
+      "reason": "WP22-B: wp22_ford_ren_toy.py cansult 9 CAN ID + 19 register + 8 komut, Juke F15 PDF indeksi (uydurma CAN ID yok); vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 186,
-      "updated_by": "wp21-ext-mined"
+      "records": 157,
+      "updated_by": "wp22b-integration"
     },
     "renault/wp22_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Paralel WP22-B klasoru; global_ev_auto Auto-Sniffer ile build-time indekslendi (Renault EV OBD PID JSON 171 satır); WP22-B ozel ingestorlari tamamlaninca kapsami genisleyecek. vehicle_verified=0.",
+      "reason": "WP22-B: wp22_ford_ren_toy.py 19 Iternio EV JSON -> 157 wp22_ev_obd_pid (deepal taslak/obdble_cars hariç); vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 63,
-      "updated_by": "wp21-ext-mined"
+      "records": 34,
+      "updated_by": "wp22b-integration"
     },
     "stellantis/wp22_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Paralel WP22-B klasoru; global_ev_auto Auto-Sniffer ile build-time indekslendi (Stellantis PROXI/arac kaynaklari 18 satır); WP22-B ozel ingestorlari tamamlaninca kapsami genisleyecek. vehicle_verified=0.",
+      "reason": "WP22-B: wp22_fiat_opel.py proxi_community_map_wp22.json 22 PROXI baytı (12 alfaromeo + 10 fiat) + 26 ludem-alfa-can dokümanı; vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 113,
-      "updated_by": "wp21-ext-mined"
+      "records": 83,
+      "updated_by": "wp22b-integration"
     },
     "toyota/wp22_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Paralel WP22-B klasoru; global_ev_auto Auto-Sniffer ile build-time indekslendi (Toyota Prius OBD kaynaklari 2 satır); WP22-B ozel ingestorlari tamamlaninca kapsami genisleyecek. vehicle_verified=0.",
+      "reason": "WP22-B: wp22_ford_ren_toy.py Prius Gen3 51 DTC + 86 Mode 01 PID; vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 49,
-      "updated_by": "wp21-ext-mined"
+      "records": 20,
+      "updated_by": "wp22b-integration"
     },
     "vag/wp22_deep_hunt": {
       "tag": "INTEGRATED",
-      "reason": "Paralel WP22-B klasoru; global_ev_auto Auto-Sniffer ile build-time indekslendi (VAG coding/DTC/ODX kaynaklari 8 satır); WP22-B ozel ingestorlari tamamlaninca kapsami genisleyecek. vehicle_verified=0.",
+      "reason": "WP22-B: wp22_mb_vag.py vag-coding-net 2.327 + vag-extras-hu 631 rehber, 2.075 arıza kodu, 14.275 PR-kodu, audi-q3-8u-ads 6 referans, mk60ec1 decoder 20 bayt; vehicle_verified=false.",
       "date": "2026-12-27",
-      "records": 971,
-      "updated_by": "wp21-ext-mined"
+      "records": 761,
+      "updated_by": "wp22b-integration"
     }
   }
 }

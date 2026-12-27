@@ -718,6 +718,60 @@ def consumer_for(rel: str):
         return "mb_bmw_tr_wp19b"
     if low in WP21_EXT_MINED_FILES:
         return "wp21_ext_mined"
+    # WP22-B deep-hunt ingestors (tools/ingestors/wp22_*.py).
+    if (
+        low in {
+            "mercedes/wp22_deep_hunt/wican-w906/sprinter_w906_om651.json",
+            "mercedes/wp22_deep_hunt/wican-w906/w906.en.md",
+            "mercedes/wp22_deep_hunt/w212-logger/index.html",
+            "mercedes/wp22_deep_hunt/sprinter-w907-2024/sprinter_w907_2024.dbc",
+            "mercedes/wp22_deep_hunt/nomad-dash-w906/docs/sprinter-w906.md",
+            "vag/wp22_deep_hunt/vag-coding-net/coding_guides_skoda_seat_cupra_audi.json",
+            "vag/wp22_deep_hunt/vag-coding-net/fault_codes.json",
+            "vag/wp22_deep_hunt/vag-extras-hu/vag_extras_coding.json",
+            "vag/wp22_deep_hunt/obd-tools-pr-codes/pr-codes.ts",
+            "vag/wp22_deep_hunt/vw-mk60ec1-abs-decoder/decoder.js",
+        }
+        or low.startswith("mercedes/wp22_deep_hunt/w447-can-lin/pids/")
+        or low.startswith("mercedes/wp22_deep_hunt/wican-smart-profiles/")
+        or (low.startswith("vag/wp22_deep_hunt/audi-q3-8u-ads/") and low.endswith(".txt"))
+    ):
+        return "wp22_mb_vag"
+    if low in {
+        "gm/wp22_deep_hunt/obdb-vauxhallopel-corsa/signalsets/v3/default.json",
+        "gm/wp22_deep_hunt/obdb-vauxhallopel-mokka/signalsets/v3/default.json",
+        "gm/wp22_deep_hunt/pablosoage-opendash/android/src/main/java/com/varuna/opendash/obd/identifiers.kt",
+        "gm/wp22_deep_hunt/mattatcha-gmlan/gmlan_11bit.h",
+        "gm/wp22_deep_hunt/mattatcha-gmlan/gmlan_29bit.h",
+        "gm/wp22_deep_hunt/sepp89117-opel-astra-h-opc-can-gauge/opc3bc_tech2/opc3bc_tech2.ino",
+        "gm/wp22_deep_hunt/pnkp237-ehu32/src/can.ino",
+        "gm/wp22_deep_hunt/ajwilson-corsa-d-swc/corsa-d-swc.ino",
+        "gm/wp22_deep_hunt/c-x1-can_hacking/astra_j_obd.md",
+        "stellantis/wp22_deep_hunt/proxi_community_map_wp22.json",
+    } or (
+        low.startswith("stellantis/wp22_deep_hunt/ludem-alfa-can/")
+        and low.endswith(".md")
+    ):
+        return "wp22_fiat_opel"
+    if (
+        (low.startswith("ford/wp22_deep_hunt/forscan_spreadsheets/") and low.endswith(".xlsx"))
+        or (
+            low.startswith("renault/wp22_deep_hunt/ev-obd-pids/")
+            and low.endswith(".json")
+            and basename_of(low) not in {
+                "obdble_cars.json",
+                "deepal_s05_abrp_submit_candidate - clean.json",
+            }
+        )
+        or low in {
+            "toyota/wp22_deep_hunt/prius-obd/js/dtc.js",
+            "toyota/wp22_deep_hunt/prius-obd/js/pids.js",
+            "nissan/wp22_deep_hunt/cansult/firmware/core/inc/cansult.h",
+            "nissan/wp22_deep_hunt/cansult/firmware/lib/consult_parser.h",
+            "nissan/wp22_deep_hunt/nissan_juke_f15_can_ref.md",
+        }
+    ):
+        return "wp22_ford_ren_toy"
     return None
 
 
@@ -2940,6 +2994,13 @@ def run_selftest() -> int:
         assert consumer_for("stellantis/esco-ev-obd-scanner/EscoEvObdScanner/cars/volvo-v70-2008.json") == "wp21_ext_mined"
         assert consumer_for("test_tools/uds_emulators/EcuBus-Pro/test/dbc/SCU.dbc") == "wp21_ext_mined"
         assert consumer_for("bmw/node-bmw-ref/ibus/fmt-bus-lib-clean.csv") == "wp21_ext_mined"
+        assert consumer_for("mercedes/wp22_deep_hunt/wican-w906/sprinter_w906_om651.json") == "wp22_mb_vag"
+        assert consumer_for("vag/wp22_deep_hunt/vag-coding-net/fault_codes.json") == "wp22_mb_vag"
+        assert consumer_for("gm/wp22_deep_hunt/OBDb-VauxhallOpel-Corsa/signalsets/v3/default.json") == "wp22_fiat_opel"
+        assert consumer_for("stellantis/wp22_deep_hunt/proxi_community_map_wp22.json") == "wp22_fiat_opel"
+        assert consumer_for("ford/wp22_deep_hunt/forscan_spreadsheets/fiesta_st_forscan.xlsx") == "wp22_ford_ren_toy"
+        assert consumer_for("toyota/wp22_deep_hunt/prius-obd/js/dtc.js") == "wp22_ford_ren_toy"
+        assert consumer_for("nissan/wp22_deep_hunt/nissan_juke_f15_can_ref.md") == "wp22_ford_ren_toy"
         assert is_non_runtime_reference("global/automotive9-dtc-codes/BMW.json")
         assert not is_dtc_candidate("global/automotive9-dtc-codes/BMW.json")
         assert is_non_runtime_reference("global/lucasveneno-dtc/data/raw/batches/x.json")
