@@ -13683,8 +13683,9 @@ function detectSgwLock(e){
 function cleanHexId(v){const s=String(v===undefined||v===null?'':v).trim().toUpperCase();return (s&&s!=='-')?s:'';}
 function topoEcuKey(e){
   const tx=cleanHexId(e&&e.txHex),rx=cleanHexId(e&&e.rxHex);
-  if(tx||rx)return tx+'|'+rx;
-  return String((e&&e.name)||'').toUpperCase()+'|'+String((e&&e.addressing)||'').toUpperCase();
+  const name=String((e&&(e.ecu_name||e.name))||'').trim().toUpperCase();
+  if(tx||rx)return name+'|'+tx+'|'+rx;
+  return name+'|'+String((e&&e.addressing)||'').toUpperCase();
 }
 function normalizeTopoEcu(raw){
   const r=(raw&&typeof raw==='object')?raw:{};
