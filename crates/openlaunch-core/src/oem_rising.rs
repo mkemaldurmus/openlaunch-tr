@@ -668,7 +668,7 @@ fn scan_file(path: &Path, out: &mut RisingSources) {
         let Some(text) = read_text_lossy(path) else {
             return;
         };
-        if let Ok(db) = DbcDatabase::parse(&text) {
+        if let Ok(db) = DbcDatabase::parse_lenient(&text) {
             out.dbc_messages += db.messages.len();
             out.dbc_signals += db
                 .messages
@@ -1530,7 +1530,7 @@ CM_ SG_ 256 EngineSpeed "Engine speed";
             match extension_lower(path).as_deref() {
                 Some("dbc") => {
                     let parsed = read_text_lossy(path)
-                        .and_then(|text| DbcDatabase::parse(&text).ok())
+                        .and_then(|text| DbcDatabase::parse_lenient(&text).ok())
                         .map(|db| {
                             (
                                 db.messages.len(),

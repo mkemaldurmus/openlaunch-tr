@@ -34,6 +34,9 @@ use openlaunch_core::unified_db::{DataFreshness, SearchHit, UnifiedDb};
 use openlaunch_core::sim::{
     routine_name, routine_status_name, sim_key_for_seed, MockTransport, SESSION_EXTENDED,
 };
+use openlaunch_core::tp20::{
+    self, TesterCanIds, TesterSession, Tp20CanFrame, Tp20Link,
+};
 #[cfg(target_os = "linux")]
 use openlaunch_core::socketcan::SocketCanTransport;
 use openlaunch_core::transport::{Error, Frame, Result, SafetyMode, Transport};
@@ -64,6 +67,8 @@ commands:\n\
   kwp1281-dtc <brand>                                KWP1281 read fault codes (0x07)\n\
   kwp1281-live <brand> <group>                       KWP1281 group read (0x29) with sensor decode\n\
   kwp1281-clear <brand>                              KWP1281 delete fault codes (0x05; real needs --allow-clear-dtc + JSON backup)\n\
+  tp20-ident [dest]                                  read-only KWP2000 identification over VW TP2.0 (requires --tp20; sim or --can/--slcan)\n\
+  tp20-dtc [dest]                                    read-only KWP2000 DTCs over VW TP2.0 (requires --tp20; sim or --can/--slcan)\n\
   correlate <ref_log> <candidate_log> [min_abs_r]    Pearson-correlate readings series across two live logs (default 0.8)\n\
   obd-eval <expr> [bytes_hex]                        evaluate a Torque-style OBD equation (A B C D from up to 4 bytes)\n\
   pid-csv <file|dir> [filter]                        parse Torque/Caruspex PID CSV files (filter substring; eval: pid-csv <file> eval <short_name|name> <bytes_hex>)\n\
@@ -133,7 +138,9 @@ flags:\n\
   --ecu-index <n>        select brand-pack ECU by decimal index (wins over --ecu and positional)\n\
   --bus hs|ms|auto       select HS-CAN (default), Ford MS-CAN, or auto dual-bus health scan (ELM only)\n\
   --can <iface>          Linux SocketCAN raw transport (e.g. can0 or virtual vcan0)\n\
-  --slcan <port>         Lawicel/SLCAN ASCII CAN over serial (CANable/USBtin/CANTact; 500 kbit/s; Windows COM or Linux/macOS device/PTY)\n\
+  --slcan <port>         Lawicel/SLCAN ASCII CAN over serial (CANable/USBtin/CANTact; default 500 kbit/s; Windows COM or Linux/macOS device/PTY)\n\
+  --slcan-bitrate <125|250|500>  SLCAN CAN bitrate in kbit/s (default 500 -> Lawicel S6; 125 -> S4, 250 -> S5)\n\
+  --tp20                 enable read-only VW TP2.0 (tp20-ident/tp20-dtc; sim by default, or --can/--slcan for real CAN)\n\
   --keepalive            silent UDS TesterPresent (0x3E 0x80) after >=2000 ms idle in extended session\n\
   --doip host:port       ISO 13400 DoIP over TCP (e.g. openlaunch-doip-sim)\n\
   --j2534 <dll>          SAE J2534 Pass-Thru DLL over CAN (Windows only)\n\
@@ -217,6 +224,7 @@ struct Parsed {
     elm: Option<String>,
     can: Option<String>,
     slcan: Option<String>,
+    slcan_bitrate: u32,
     doip: Option<String>,
     j2534: Option<String>,
     fd: bool,
@@ -251,6 +259,7 @@ struct Parsed {
     ecu_index_flag: Option<usize>,
     kline: Option<String>,
     keepalive: bool,
+    tp20: bool,
     args: Vec<String>,
 }
 
@@ -277,7 +286,27 @@ fn parse_hex_can_id(flag: &str, raw: &str) -> Result<u32> {
     Ok(id)
 }
 
+/// Parse `--slcan-bitrate` in kbit/s: only 125, 250 and 500 are accepted and
+/// mapped to Lawicel S4/S5/S6 via [`openlaunch_core::slcan::slcan_bitrate_code`].
+fn parse_slcan_bitrate(raw: &str) -> Result<u32> {
+    match raw.trim() {
+        "125" => Ok(125_000),
+        "250" => Ok(250_000),
+        "500" => Ok(500_000),
+        other => Err(Error::Protocol(format!(
+            "bad --slcan-bitrate '{other}' (supported: 125, 250, 500 kbit/s)"
+        ))),
+    }
+}
+
 fn parse_args() -> Result<Parsed> {
+    parse_args_from(std::env::args().skip(1))
+}
+
+fn parse_args_from<I>(raw_args: I) -> Result<Parsed>
+where
+    I: IntoIterator<Item = String>,
+{
     let mut mode_arg: Option<String> = None;
     let mut real_flag = false;
     let mut allow_clear_dtc = false;
@@ -285,6 +314,7 @@ fn parse_args() -> Result<Parsed> {
     let mut elm = None;
     let mut can = None;
     let mut slcan = None;
+    let mut slcan_bitrate = openlaunch_core::slcan::DEFAULT_CAN_BITRATE;
     let mut doip = None;
     let mut j2534 = None;
     let mut fd = false;
@@ -320,8 +350,9 @@ fn parse_args() -> Result<Parsed> {
     let mut ecu_index_flag: Option<usize> = None;
     let mut kline: Option<String> = None;
     let mut keepalive = false;
+    let mut tp20 = false;
     let mut args = Vec::new();
-    let mut it = std::env::args().skip(1).peekable();
+    let mut it = raw_args.into_iter().peekable();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--mode" => {
@@ -390,6 +421,13 @@ fn parse_args() -> Result<Parsed> {
                 }
                 slcan = Some(v);
             }
+            "--slcan-bitrate" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --slcan-bitrate".into()))?;
+                slcan_bitrate = parse_slcan_bitrate(&v)?;
+            }
+            "--tp20" => tp20 = true,
             "--keepalive" => keepalive = true,
             "--fd" => fd = true,
             "--iso9141" => iso9141 = true,
@@ -573,7 +611,7 @@ fn parse_args() -> Result<Parsed> {
     } else {
         SafetyMode::Simulation
     };
-    Ok(Parsed { mode, elm, can, slcan, doip, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, backup_dir, unified_db, session_dir, no_session_log, web_token: None, report_dir: "reports".to_string(), request_id, response_id, ecu_name, ecu_index_flag, kline, keepalive, args })
+    Ok(Parsed { mode, elm, can, slcan, slcan_bitrate, doip, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, watch_pending, backup_dir, unified_db, session_dir, no_session_log, web_token: None, report_dir: "reports".to_string(), request_id, response_id, ecu_name, ecu_index_flag, kline, keepalive, tp20, args })
 }
 
 /// Brand simulator bridged onto foreign CAN request/response ids.
@@ -1105,10 +1143,13 @@ fn open_raw_transport(parsed: &Parsed, brand: &'static BrandProfile) -> Result<C
         return Ok(CliTransport::Doip(DoipTransport::connect(addr, brand)?));
     }
     if let Some(port) = &parsed.slcan {
-        return Ok(CliTransport::Slcan(openlaunch_core::slcan::SlcanTransport::open(
-            port,
-            parsed.baud,
-        )?));
+        return Ok(CliTransport::Slcan(
+            openlaunch_core::slcan::SlcanTransport::open_with_bitrate(
+                port,
+                parsed.baud,
+                parsed.slcan_bitrate,
+            )?,
+        ));
     }
     if let Some(iface) = &parsed.can {
         #[cfg(target_os = "linux")]
@@ -3109,6 +3150,273 @@ fn sessions_command(parsed: &Parsed, args: &[String]) -> Result<String> {
 
 fn kline_command_allowed(cmd: &str) -> bool {
     cmd.starts_with("kwp-") || cmd.starts_with("kwp1281-")
+}
+
+/// Raw-CAN transport for the read-only TP2.0 commands. Returns `None` when no
+/// explicit transport was requested (Simulation uses the in-process TP2.0 sim).
+fn open_tp20_explicit_transport(parsed: &Parsed) -> Result<Option<CliTransport>> {
+    if let Some(port) = &parsed.slcan {
+        let transport = CliTransport::Slcan(
+            openlaunch_core::slcan::SlcanTransport::open_with_bitrate(
+                port,
+                parsed.baud,
+                parsed.slcan_bitrate,
+            )?,
+        );
+        return Ok(Some(wrap_session_log(parsed, transport)?));
+    }
+    if let Some(iface) = &parsed.can {
+        #[cfg(target_os = "linux")]
+        {
+            let transport = CliTransport::Can(SocketCanTransport::open(iface)?);
+            return Ok(Some(wrap_session_log(parsed, transport)?));
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = iface;
+            return Err(Error::Protocol(
+                "--can (SocketCAN) is only supported on Linux; use --slcan on this platform".into(),
+            ));
+        }
+    }
+    if let Some(raw) = &parsed.elm {
+        let (addr, baud) = split_elm_addr(raw, parsed.baud)?;
+        let transport = CliTransport::Elm(Elm327Transport::connect(&addr, baud)?);
+        return Ok(Some(wrap_session_log(parsed, transport)?));
+    }
+    if parsed.doip.is_some() || parsed.j2534.is_some() || parsed.kline.is_some() {
+        return Err(Error::Protocol(
+            "tp20-* supports raw 11-bit CAN transports (--can/--slcan/--elm); --doip/--j2534/--kline are not TP2.0 carriers".into(),
+        ));
+    }
+    Ok(None)
+}
+
+/// Parse the optional TP2.0 destination logical address (default 0x01).
+/// Accepts decimal (`10`) or hexadecimal (`0x0A` / `0A`).
+fn parse_tp20_dest(raw: Option<&String>) -> Result<u8> {
+    let Some(raw) = raw else {
+        return Ok(tp20::DEFAULT_DEST);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(Error::Protocol(
+            "bad TP2.0 dest: empty (expected 0..255 or 0x00..0xFF)".into(),
+        ));
+    }
+    let parsed = if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        u8::from_str_radix(hex, 16)
+    } else if trimmed.chars().all(|c| c.is_ascii_digit()) {
+        trimmed.parse::<u8>()
+    } else if trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        u8::from_str_radix(trimmed, 16)
+    } else {
+        return Err(Error::Protocol(format!(
+            "bad TP2.0 dest '{raw}' (expected 0..255 or 0x00..0xFF)"
+        )));
+    };
+    parsed.map_err(|_| {
+        Error::Protocol(format!(
+            "bad TP2.0 dest '{raw}' (expected 0..255 or 0x00..0xFF)"
+        ))
+    })
+}
+
+enum Tp20CliLink {
+    Sim(tp20::Tp20SimLink),
+    Transport(tp20::Tp20TransportLink<CliTransport>),
+}
+
+impl Tp20Link for Tp20CliLink {
+    fn send_frame(&mut self, frame: &Tp20CanFrame) -> Result<()> {
+        match self {
+            Tp20CliLink::Sim(link) => link.send_frame(frame),
+            Tp20CliLink::Transport(link) => link.send_frame(frame),
+        }
+    }
+
+    fn recv_frame(&mut self) -> Result<Option<Tp20CanFrame>> {
+        match self {
+            Tp20CliLink::Sim(link) => link.recv_frame(),
+            Tp20CliLink::Transport(link) => link.recv_frame(),
+        }
+    }
+}
+
+fn tp20_can_ids_json(ids: TesterCanIds) -> Json {
+    Json::Object(vec![
+        (
+            "setup_request".into(),
+            Json::String(format!("0x{:03X}", ids.setup_request)),
+        ),
+        (
+            "setup_response".into(),
+            Json::String(format!("0x{:03X}", ids.setup_response)),
+        ),
+        (
+            "tester_tx".into(),
+            Json::String(format!("0x{:03X}", ids.tester_tx)),
+        ),
+        (
+            "tester_rx".into(),
+            Json::String(format!("0x{:03X}", ids.tester_rx)),
+        ),
+    ])
+}
+
+fn tp20_parameters_json(params: tp20::ChannelParameters) -> Json {
+    Json::Object(vec![
+        (
+            "block_size".into(),
+            Json::Number(f64::from(params.block_size)),
+        ),
+        ("t1".into(), Json::String(format!("0x{:02X}", params.t1))),
+        ("t2".into(), Json::String(format!("0x{:02X}", params.t2))),
+        ("t3".into(), Json::String(format!("0x{:02X}", params.t3))),
+        ("t4".into(), Json::String(format!("0x{:02X}", params.t4))),
+    ])
+}
+
+fn tp20_command(parsed: &Parsed, cmd: &str, args: &[String]) -> Result<String> {
+    if !parsed.tp20 {
+        return Err(Error::Protocol(format!(
+            "{cmd} requires --tp20 (read-only VW TP2.0 flow; sim by default or --can/--slcan for real CAN)"
+        )));
+    }
+    let dest = parse_tp20_dest(args.get(1))?;
+    let explicit = open_tp20_explicit_transport(parsed)?;
+    let (mut link, transport_label): (Tp20CliLink, String) = match explicit {
+        Some(transport) => (
+            Tp20CliLink::Transport(tp20::Tp20TransportLink::new(transport)),
+            session_iface_label(parsed),
+        ),
+        None => {
+            if parsed.mode.is_real() {
+                return Err(Error::Protocol(
+                    "tp20-* in real mode requires an explicit raw CAN transport (--can <iface> or --slcan <port>)".into(),
+                ));
+            }
+            (
+                Tp20CliLink::Sim(tp20::Tp20SimLink::new(dest)),
+                "tp20-sim".to_string(),
+            )
+        }
+    };
+
+    let mut session = TesterSession::new(dest);
+    let (can_ids, parameters) = match tp20::open_tp20_channel(&mut session, &mut link) {
+        Ok(opened) => opened,
+        Err(err) => {
+            tp20::close_tp20_channel(&mut session, &mut link);
+            return Err(err);
+        }
+    };
+
+    let outcome = (|| -> Result<String> {
+        let mut fields: Vec<(String, Json)> = vec![
+            ("command".into(), Json::String(cmd.to_string())),
+            (
+                "mode".into(),
+                Json::String(parsed.mode.as_str().to_string()),
+            ),
+            ("protocol".into(), Json::String("tp20".to_string())),
+            ("transport".into(), Json::String(transport_label.clone())),
+            ("dest".into(), Json::String(format!("0x{dest:02X}"))),
+            ("vehicle_verified".into(), Json::Bool(false)),
+            ("can_ids".into(), tp20_can_ids_json(can_ids)),
+            ("parameters".into(), tp20_parameters_json(parameters)),
+        ];
+        match cmd {
+            "tp20-ident" => {
+                let mut idents: Vec<Json> = Vec::new();
+                let mut unsupported: Vec<Json> = Vec::new();
+                let mut ident_fields: Vec<(String, Json)> = Vec::new();
+                for &(ident_id, field_name) in &tp20::TP20_IDENT_REQUESTS {
+                    let request = [0x1A, ident_id];
+                    let response = tp20::send_tp20_kwp_request(
+                        &mut session,
+                        &mut link,
+                        parsed.mode,
+                        &request,
+                    )?;
+                    match tp20::parse_read_ecu_identification(&response) {
+                        Ok(ident) => {
+                            ident_fields
+                                .push((ident.name.to_string(), Json::String(ident.text.clone())));
+                            idents.push(Json::Object(vec![
+                                (
+                                    "id".into(),
+                                    Json::String(format!("0x{:02X}", ident.id)),
+                                ),
+                                ("name".into(), Json::String(ident.name.to_string())),
+                                ("text".into(), Json::String(ident.text)),
+                                ("raw".into(), Json::String(hex(&ident.raw))),
+                            ]));
+                        }
+                        Err(Error::Nrc { code, .. }) => {
+                            unsupported.push(Json::Object(vec![
+                                (
+                                    "id".into(),
+                                    Json::String(format!("0x{ident_id:02X}")),
+                                ),
+                                (
+                                    "name".into(),
+                                    Json::String(field_name.to_string()),
+                                ),
+                                ("nrc".into(), Json::String(format!("0x{code:02X}"))),
+                            ]));
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
+                fields.push(("identifications".into(), Json::Array(idents)));
+                fields.push(("ident".into(), Json::Object(ident_fields)));
+                fields.push(("unsupported".into(), Json::Array(unsupported)));
+            }
+            "tp20-dtc" => {
+                let request = [0x18u8, 0x02, 0xFF, 0x00];
+                let response = tp20::send_tp20_kwp_request(
+                    &mut session,
+                    &mut link,
+                    parsed.mode,
+                    &request,
+                )?;
+                let dtcs = tp20::parse_dtc_by_status_response(&response)?;
+                let entries: Vec<Json> = dtcs
+                    .iter()
+                    .map(|dtc| {
+                        let bits: Vec<Json> = tp20::dtc_status_names(dtc.status)
+                            .into_iter()
+                            .map(|name| Json::String(name.to_string()))
+                            .collect();
+                        Json::Object(vec![
+                            ("code".into(), Json::String(dtc.code.clone())),
+                            ("raw_code".into(), Json::String(hex(&dtc.raw_code))),
+                            (
+                                "status".into(),
+                                Json::String(format!("0x{:02X}", dtc.status)),
+                            ),
+                            ("status_bits".into(), Json::Array(bits)),
+                        ])
+                    })
+                    .collect();
+                fields.push(("request".into(), Json::String(hex(&request))));
+                fields.push(("dtc_count".into(), Json::Number(dtcs.len() as f64)));
+                fields.push(("dtcs".into(), Json::Array(entries)));
+            }
+            other => {
+                return Err(Error::Protocol(format!(
+                    "unknown tp20 command '{other}' (try tp20-ident|tp20-dtc)"
+                )))
+            }
+        }
+        Ok(json::stringify(&Json::Object(fields)))
+    })();
+    tp20::close_tp20_channel(&mut session, &mut link);
+    outcome
 }
 
 fn run(parsed: &Parsed) -> Result<String> {
@@ -7374,6 +7682,7 @@ fn run(parsed: &Parsed) -> Result<String> {
                 }
             }
         }
+        "tp20-ident" | "tp20-dtc" => tp20_command(parsed, cmd, args),
         "decode-vin" => {
             let raw = args
                 .get(1)
@@ -12771,6 +13080,7 @@ mod tests {
             elm: None,
             can: None,
             slcan: None,
+            slcan_bitrate: openlaunch_core::slcan::DEFAULT_CAN_BITRATE,
             doip: None,
             j2534: None,
             fd: false,
@@ -12805,6 +13115,7 @@ mod tests {
             ecu_index_flag: None,
             kline: None,
             keepalive: false,
+            tp20: false,
             args: Vec::new(),
         }
     }
@@ -18758,6 +19069,197 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
         let out = run(&parsed).unwrap();
         assert!(out.contains("\"command\":\"obd-status\""), "{out}");
         assert!(out.contains("\"vehicle_verified\":false") || out.contains("\"mode\":\"sim\""), "{out}");
+    }
+
+    fn parse_cli(args: &[&str]) -> Result<Parsed> {
+        parse_args_from(args.iter().map(|arg| arg.to_string()))
+    }
+
+    #[test]
+    fn tp20_flag_and_slcan_bitrate_parsing() {
+        let parsed = parse_cli(&["tp20-ident", "0x01", "--tp20"]).unwrap();
+        assert!(parsed.tp20);
+        assert_eq!(parsed.mode, SafetyMode::Simulation);
+        assert_eq!(parsed.args, vec!["tp20-ident".to_string(), "0x01".to_string()]);
+        assert_eq!(parsed.slcan_bitrate, 500_000);
+        assert!(!parse_cli(&["tp20-ident"]).unwrap().tp20);
+
+        for (raw, bitrate, code) in [
+            ("125", 125_000u32, 4u8),
+            ("250", 250_000, 5),
+            ("500", 500_000, 6),
+        ] {
+            let parsed =
+                parse_cli(&["tp20-dtc", "--tp20", "--slcan-bitrate", raw]).unwrap();
+            assert_eq!(parsed.slcan_bitrate, bitrate);
+            assert_eq!(
+                openlaunch_core::slcan::slcan_bitrate_code(parsed.slcan_bitrate),
+                Some(code)
+            );
+        }
+        let parsed = parse_cli(&[
+            "--mode",
+            "real",
+            "--allow-write",
+            "tp20-dtc",
+            "10",
+            "--tp20",
+        ])
+        .unwrap();
+        assert_eq!(parsed.mode, SafetyMode::RealWrite);
+        assert!(parsed.tp20);
+
+        assert_eq!(parse_tp20_dest(None).unwrap(), tp20::DEFAULT_DEST);
+        assert_eq!(parse_tp20_dest(Some(&"10".to_string())).unwrap(), 10);
+        assert_eq!(parse_tp20_dest(Some(&"0x10".to_string())).unwrap(), 0x10);
+        assert_eq!(parse_tp20_dest(Some(&"0A".to_string())).unwrap(), 0x0A);
+        assert!(parse_tp20_dest(Some(&"300".to_string())).is_err());
+        assert!(parse_tp20_dest(Some(&"0xZZ".to_string())).is_err());
+
+        for bad in ["1000", "abc", "", "125000", "50"] {
+            let err = match parse_cli(&["--slcan-bitrate", bad, "tp20-ident", "--tp20"]) {
+                Ok(_) => panic!("bitrate {bad:?} should be rejected"),
+                Err(err) => err,
+            };
+            assert!(matches!(err, Error::Protocol(_)), "{bad}: {err:?}");
+            assert!(err.to_string().contains("--slcan-bitrate"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn slcan_bitrate_flag_flows_to_transport_open() {
+        for raw in ["125", "250", "500"] {
+            let mut parsed = parse_cli(&[
+                "--slcan",
+                "/nonexistent-openlaunch-slcan-bitrate",
+                "--slcan-bitrate",
+                raw,
+                "read-vin",
+                "renault",
+                "0",
+            ])
+            .unwrap();
+            parsed.no_session_log = true;
+            assert_eq!(
+                openlaunch_core::slcan::slcan_bitrate_code(parsed.slcan_bitrate),
+                Some(match raw {
+                    "125" => 4,
+                    "250" => 5,
+                    _ => 6,
+                })
+            );
+            let err = run(&parsed).unwrap_err();
+            assert!(matches!(err, Error::Io(_)), "{raw}: {err:?}");
+            assert!(
+                err.to_string().contains("nonexistent-openlaunch-slcan-bitrate"),
+                "{raw}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn tp20_commands_require_flag_and_sim_ident_dtc_json() {
+        let mut parsed = test_parsed(SafetyMode::Simulation);
+        parsed.args = vec!["tp20-ident".into()];
+        let err = run(&parsed).unwrap_err();
+        assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+        assert!(err.to_string().contains("--tp20"), "{err}");
+        parsed.args = vec!["tp20-dtc".into()];
+        let err = run(&parsed).unwrap_err();
+        assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+        assert!(err.to_string().contains("--tp20"), "{err}");
+
+        parsed.tp20 = true;
+        parsed.args = vec!["tp20-ident".into()];
+        let out = run(&parsed).unwrap();
+        let value = json::parse(&out).expect("tp20-ident JSON");
+        assert_eq!(value.get("command").and_then(Json::as_str), Some("tp20-ident"));
+        assert_eq!(value.get("mode").and_then(Json::as_str), Some("sim"));
+        assert_eq!(value.get("protocol").and_then(Json::as_str), Some("tp20"));
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(value.get("transport").and_then(Json::as_str), Some("tp20-sim"));
+        assert_eq!(value.get("dest").and_then(Json::as_str), Some("0x01"));
+        assert!(out.contains("\"setup_request\":\"0x200\""), "{out}");
+        assert!(out.contains("\"setup_response\":\"0x201\""), "{out}");
+        assert!(out.contains("\"tester_tx\":\"0x740\""), "{out}");
+        assert!(out.contains("\"tester_rx\":\"0x300\""), "{out}");
+        assert!(out.contains("\"vin\":\"OPENLAUNCHSIMVIN1\""), "{out}");
+        assert!(
+            out.contains("\"ecu_identification\":\"OPENLAUNCH TP20 SIM ECU\""),
+            "{out}"
+        );
+        let idents = value
+            .get("identifications")
+            .and_then(Json::as_array)
+            .expect("identifications array");
+        assert_eq!(idents.len(), 7);
+        assert_eq!(
+            value.get("unsupported").and_then(Json::as_array).map(<[Json]>::len),
+            Some(0)
+        );
+
+        parsed.args = vec!["tp20-dtc".into(), "0x10".into()];
+        let out = run(&parsed).unwrap();
+        let value = json::parse(&out).expect("tp20-dtc JSON");
+        assert_eq!(value.get("command").and_then(Json::as_str), Some("tp20-dtc"));
+        assert_eq!(value.get("mode").and_then(Json::as_str), Some("sim"));
+        assert_eq!(value.get("protocol").and_then(Json::as_str), Some("tp20"));
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(value.get("dest").and_then(Json::as_str), Some("0x10"));
+        assert_eq!(value.get("dtc_count").and_then(Json::as_u32), Some(3));
+        assert!(out.contains("\"request\":\"1802FF00\""), "{out}");
+        assert!(out.contains("\"code\":\"P0101\""), "{out}");
+        assert!(out.contains("\"code\":\"P0300\""), "{out}");
+        assert!(out.contains("\"code\":\"C1234\""), "{out}");
+        assert!(out.contains("\"status\":\"0x2F\""), "{out}");
+        assert!(out.contains("\"tester_tx\":\"0x740\""), "{out}");
+    }
+
+    #[test]
+    fn tp20_real_mode_requires_transport_and_gate_blocks_writes() {
+        let mut parsed = test_parsed(SafetyMode::RealReadOnly);
+        parsed.tp20 = true;
+        parsed.args = vec!["tp20-ident".into()];
+        let err = run(&parsed).unwrap_err();
+        assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+        assert!(
+            err.to_string().contains("--can") && err.to_string().contains("--slcan"),
+            "{err}"
+        );
+
+        for mode in [
+            SafetyMode::RealReadOnly,
+            SafetyMode::RealClearDtc,
+            SafetyMode::RealWrite,
+        ] {
+            for request in [
+                &[0x10u8, 0x02][..],
+                &[0x10, 0x04][..],
+                &[0x14, 0xFF, 0xFF, 0xFF][..],
+                &[0x27, 0x01][..],
+                &[0x2E, 0x00, 0x01, 0x02][..],
+                &[0x31, 0x01][..],
+                &[0x11, 0x01][..],
+            ] {
+                assert!(
+                    matches!(tp20::check_kwp_request(mode, request), Err(Error::Blocked(_))),
+                    "{mode:?} {request:02X?}"
+                );
+            }
+            for request in [
+                &[0x1Au8, 0x80][..],
+                &[0x18, 0x02, 0xFF, 0x00][..],
+                &[0x21, 0x01][..],
+                &[0x3E][..],
+                &[0x10, 0x01][..],
+                &[0x10, 0x03][..],
+            ] {
+                assert!(
+                    tp20::check_kwp_request(mode, request).is_ok(),
+                    "{mode:?} {request:02X?}"
+                );
+            }
+        }
     }
 
 }

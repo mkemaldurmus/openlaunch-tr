@@ -530,6 +530,28 @@ mod tests {
     }
 
     #[test]
+    fn open_with_bitrate_emits_matching_lawicel_sequence() {
+        for (bitrate, init) in [
+            (125_000u32, &b"C\rS4\rO\r"[..]),
+            (250_000, b"C\rS5\rO\r"),
+            (500_000, b"C\rS6\rO\r"),
+        ] {
+            assert_eq!(slcan_bitrate_code(bitrate), Some(init[3] - b'0'));
+            let handle = FakeHandle::new(b"", 4, EmptyRead::Timeout);
+            let transport =
+                SlcanTransport::from_io(handle.io(), bitrate).expect("construct fake slcan");
+            assert_eq!(handle.tx(), init);
+            drop(transport);
+            let mut expected = init.to_vec();
+            expected.extend_from_slice(b"C\r");
+            assert_eq!(handle.tx(), expected);
+        }
+        let handle = FakeHandle::new(b"", 4, EmptyRead::Timeout);
+        assert!(SlcanTransport::from_io(handle.io(), 125_001).is_err());
+        assert!(handle.tx().is_empty());
+    }
+
+    #[test]
     fn rejects_invalid_bitrate_code_and_unsupported_bitrate() {
         let handle = FakeHandle::new(b"", 4, EmptyRead::Timeout);
         assert!(SlcanTransport::from_io_with_code(handle.io(), 9).is_err());
