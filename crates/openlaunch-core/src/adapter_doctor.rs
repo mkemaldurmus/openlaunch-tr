@@ -1033,16 +1033,35 @@ impl SecurityGateReport {
     }
 }
 
-fn outcome_from_result(result: Result<Vec<u8>>) -> ProbeOutcome {
+/// Convert an [`Error`] into a [`ProbeOutcome`]. Requests blocked by the
+/// [`SafetyMode`] gate were never sent, so they map to [`ProbeOutcome::NotRun`].
+pub fn probe_outcome_from_error(error: &Error) -> ProbeOutcome {
+    match error {
+        Error::Nrc { service, code } => ProbeOutcome::Negative {
+            service: *service,
+            nrc: *code,
+        },
+        Error::Timeout => ProbeOutcome::Timeout,
+        Error::Blocked(_) => ProbeOutcome::NotRun,
+        other => ProbeOutcome::Error(other.to_string()),
+    }
+}
+
+/// Convert a raw UDS response result (payload bytes from `UdsClient::request`)
+/// into a [`ProbeOutcome`].
+pub fn probe_outcome_from_result(result: Result<Vec<u8>>) -> ProbeOutcome {
     match result {
         Ok(bytes) => ProbeOutcome::from_payload(&bytes),
-        Err(Error::Nrc { service, code }) => ProbeOutcome::Negative {
-            service,
-            nrc: code,
-        },
-        Err(Error::Timeout) => ProbeOutcome::Timeout,
-        Err(Error::Blocked(_)) => ProbeOutcome::NotRun,
-        Err(other) => ProbeOutcome::Error(other.to_string()),
+        Err(error) => probe_outcome_from_error(&error),
+    }
+}
+
+/// Convert a status-only UDS result (`Ok(())`) into a [`ProbeOutcome`] using
+/// `positive_payload` as the positive response marker.
+pub fn probe_outcome_from_status(result: Result<()>, positive_payload: &[u8]) -> ProbeOutcome {
+    match result {
+        Ok(()) => ProbeOutcome::Positive(positive_payload.to_vec()),
+        Err(error) => probe_outcome_from_error(&error),
     }
 }
 
@@ -1067,11 +1086,12 @@ pub fn probe_gate_uds<T: Transport>(
     let mut client = UdsClient::new(transport, mode);
     let [did_hi, did_lo] = read_did.to_be_bytes();
     let [routine_hi, routine_lo] = routine_id.to_be_bytes();
-    let read_did = outcome_from_result(client.request(request_id, &[0x22, did_hi, did_lo]));
-    let extended_session = outcome_from_result(client.request(request_id, &[0x10, 0x03]));
-    let security_access = outcome_from_result(client.request(request_id, &[0x27, 0x01]));
-    let clear_dtcs = outcome_from_result(client.request(request_id, &[0x14, 0xFF, 0xFF, 0xFF]));
-    let routine = outcome_from_result(client.request(
+    let read_did = probe_outcome_from_result(client.request(request_id, &[0x22, did_hi, did_lo]));
+    let extended_session = probe_outcome_from_result(client.request(request_id, &[0x10, 0x03]));
+    let security_access = probe_outcome_from_result(client.request(request_id, &[0x27, 0x01]));
+    let clear_dtcs =
+        probe_outcome_from_result(client.request(request_id, &[0x14, 0xFF, 0xFF, 0xFF]));
+    let routine = probe_outcome_from_result(client.request(
         request_id,
         &[0x31, 0x01, routine_hi, routine_lo],
     ));
@@ -1082,6 +1102,246 @@ pub fn probe_gate_uds<T: Transport>(
         clear_dtcs,
         routine,
         write_did: ProbeOutcome::NotRun,
+    }
+}
+
+/// Per-module read-only observations used to derive a security-gate
+/// classification during `scan --from-db` / `health --from-db`.
+///
+/// Only read-class services permitted in [`SafetyMode::RealReadOnly`] are
+/// represented here (`0x10 0x01`, `0x10 0x03`, `0x19 0x02`, `0x22 F190`).
+/// Write/control services (`0x27`, `0x14`, `0x31`, `0x2E`) are never sent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReadOnlyGateObservations {
+    /// Observed `0x22 F190` read DID outcome.
+    pub read_did: ProbeOutcome,
+    /// Observed `0x10 0x01` default session outcome.
+    pub default_session: ProbeOutcome,
+    /// Observed `0x10 0x03` extended reading session outcome.
+    pub extended_session: ProbeOutcome,
+    /// Observed `0x19 0x02` read DTC information outcome.
+    pub read_dtcs: ProbeOutcome,
+}
+
+fn read_did_failure_rank(outcome: &ProbeOutcome) -> u8 {
+    match outcome {
+        ProbeOutcome::Positive(_) => 5,
+        ProbeOutcome::Negative { .. } => 4,
+        ProbeOutcome::Timeout => 3,
+        ProbeOutcome::Error(_) => 2,
+        ProbeOutcome::NotRun => 1,
+    }
+}
+
+fn readonly_probe_rank(outcome: &ProbeOutcome) -> u8 {
+    if outcome.is_gate_denial() {
+        return 5;
+    }
+    match outcome {
+        ProbeOutcome::Positive(_) => 4,
+        ProbeOutcome::Negative { .. } => 3,
+        ProbeOutcome::Timeout => 2,
+        ProbeOutcome::Error(_) => 2,
+        ProbeOutcome::NotRun => 1,
+    }
+}
+
+fn merge_readonly_outcomes<'a>(
+    observations: impl Iterator<Item = &'a ReadOnlyGateObservations>,
+    field: fn(&ReadOnlyGateObservations) -> &ProbeOutcome,
+) -> ProbeOutcome {
+    let mut best: Option<&ProbeOutcome> = None;
+    for observation in observations {
+        let value = field(observation);
+        if best.is_none_or(|current| readonly_probe_rank(value) > readonly_probe_rank(current)) {
+            best = Some(value);
+        }
+    }
+    best.cloned().unwrap_or(ProbeOutcome::NotRun)
+}
+
+impl ReadOnlyGateObservations {
+    /// Convert read-only observations into the [`GateProbeResults`] shape
+    /// consumed by [`detect_security_gate`].
+    ///
+    /// Write/control services are never sent and stay [`ProbeOutcome::NotRun`].
+    /// Gate-like denials observed on read-only `0x19 0x02` / `0x10 0x01`
+    /// probes are mapped onto protected-service slots purely for
+    /// classification so FCA/Renault/VAG gates can be identified without
+    /// sending `0x27`/`0x14`/`0x31`/`0x2E`.
+    pub fn to_gate_probe_results(&self) -> GateProbeResults {
+        let mut results = GateProbeResults {
+            read_did: self.read_did.clone(),
+            extended_session: self.extended_session.clone(),
+            security_access: ProbeOutcome::NotRun,
+            clear_dtcs: ProbeOutcome::NotRun,
+            routine: ProbeOutcome::NotRun,
+            write_did: ProbeOutcome::NotRun,
+        };
+        if results.read_did.is_positive() && !results.extended_session.is_gate_denial() {
+            if self.read_dtcs.is_gate_denial() {
+                results.clear_dtcs = self.read_dtcs.clone();
+                results.routine = self.read_dtcs.clone();
+            }
+            if self.default_session.is_gate_denial() {
+                if matches!(results.security_access, ProbeOutcome::NotRun) {
+                    results.security_access = self.default_session.clone();
+                }
+                if matches!(results.routine, ProbeOutcome::NotRun) {
+                    results.routine = self.default_session.clone();
+                }
+                if matches!(results.clear_dtcs, ProbeOutcome::NotRun) {
+                    results.clear_dtcs = self.default_session.clone();
+                }
+            }
+        }
+        results
+    }
+}
+
+/// Aggregate per-module read-only gate observations into one representative
+/// observation. Modules whose `0x22 F190` read succeeded are preferred; among
+/// them gate-like denials on read-only services win over positive outcomes.
+pub fn aggregate_readonly_gate_observations(
+    observations: &[ReadOnlyGateObservations],
+) -> ReadOnlyGateObservations {
+    let responding: Vec<&ReadOnlyGateObservations> = observations
+        .iter()
+        .filter(|obs| obs.read_did.is_positive())
+        .collect();
+    let pool: Vec<&ReadOnlyGateObservations> = if responding.is_empty() {
+        observations.iter().collect()
+    } else {
+        responding
+    };
+    if pool.is_empty() {
+        return ReadOnlyGateObservations::default();
+    }
+    let read_did = if pool.iter().any(|obs| obs.read_did.is_positive()) {
+        pool[0].read_did.clone()
+    } else {
+        pool.iter()
+            .max_by_key(|obs| read_did_failure_rank(&obs.read_did))
+            .map(|obs| obs.read_did.clone())
+            .unwrap_or_default()
+    };
+    ReadOnlyGateObservations {
+        read_did,
+        default_session: merge_readonly_outcomes(pool.iter().copied(), |o| &o.default_session),
+        extended_session: merge_readonly_outcomes(pool.iter().copied(), |o| &o.extended_session),
+        read_dtcs: merge_readonly_outcomes(pool.iter().copied(), |o| &o.read_dtcs),
+    }
+}
+
+/// Derive [`GateProbeResults`] from per-module read-only observations without
+/// touching any transport.
+pub fn gate_probe_results_from_readonly(
+    observations: &[ReadOnlyGateObservations],
+) -> GateProbeResults {
+    aggregate_readonly_gate_observations(observations).to_gate_probe_results()
+}
+
+/// Read-only SGW/SFD probe sequence that never sends write/control services
+/// (`0x27`, `0x14`, `0x31`, `0x2E`).
+///
+/// Sends only `0x22 F190`, `0x10 0x03` (extended reading session) and
+/// `0x19 0x02` (read DTC information), all permitted in
+/// [`SafetyMode::RealReadOnly`] and simulation. The outcomes map into
+/// [`GateProbeResults`] so [`detect_security_gate`] can classify FCA/Renault/
+/// VAG gates without any write attempt.
+pub fn probe_gate_readonly<T: Transport>(
+    transport: &mut T,
+    mode: SafetyMode,
+    request_id: u32,
+    read_did: u16,
+) -> GateProbeResults {
+    let mut client = UdsClient::new(transport, mode);
+    let [did_hi, did_lo] = read_did.to_be_bytes();
+    let read_did = probe_outcome_from_result(client.request(request_id, &[0x22, did_hi, did_lo]));
+    let extended_session = probe_outcome_from_result(client.request(request_id, &[0x10, 0x03]));
+    let read_dtcs = probe_outcome_from_result(client.request(request_id, &[0x19, 0x02, 0xFF]));
+    ReadOnlyGateObservations {
+        read_did,
+        default_session: ProbeOutcome::NotRun,
+        extended_session,
+        read_dtcs,
+    }
+    .to_gate_probe_results()
+}
+
+/// Classify SGW/SFD from read-only per-module observations with truthful
+/// Turkish evidence. Never touches hardware; statements only describe
+/// read-class services (`0x22`, `0x10`, `0x19`).
+pub fn detect_security_gate_readonly(
+    brand: &str,
+    observations: &[ReadOnlyGateObservations],
+) -> SecurityGateReport {
+    let aggregate = aggregate_readonly_gate_observations(observations);
+    let results = aggregate.to_gate_probe_results();
+    let base = detect_security_gate(brand, &results);
+    let mut evidence = vec![
+        format!("0x22 F190 okuması: {}", aggregate.read_did.describe_tr()),
+        format!(
+            "0x10 0x03 genişletilmiş oturum: {}",
+            aggregate.extended_session.describe_tr()
+        ),
+        format!(
+            "0x10 0x01 varsayılan oturum: {}",
+            aggregate.default_session.describe_tr()
+        ),
+        format!("0x19 0x02 DTC okuma: {}", aggregate.read_dtcs.describe_tr()),
+    ];
+    if !aggregate.read_did.is_positive() {
+        evidence.push(
+            "0x22 DID okuması başarılı olmadığı için SGW/SFD ayrımı yapılamadı.".to_string(),
+        );
+    } else {
+        let mut blocked: Vec<&str> = Vec::new();
+        if aggregate.extended_session.is_gate_denial() {
+            blocked.push("0x10 0x03");
+        }
+        if aggregate.read_dtcs.is_gate_denial() {
+            blocked.push("0x19 0x02");
+        }
+        if aggregate.default_session.is_gate_denial() {
+            blocked.push("0x10 0x01");
+        }
+        if !blocked.is_empty() {
+            evidence.push(format!(
+                "Engellenen salt-okunur servisler: {} (NRC 0x33/0x7F veya zaman aşımı).",
+                blocked.join(", ")
+            ));
+        }
+        if base.gate == SecurityGate::Unknown {
+            let family = brand_family(brand);
+            if !matches!(
+                family,
+                BrandFamily::Fca | BrandFamily::Renault | BrandFamily::Vag
+            ) {
+                evidence.push(
+                    "Marka profili FCA/Renault/VAG güvenlik kapısı aileleriyle eşleşmedi."
+                        .to_string(),
+                );
+            }
+        }
+    }
+    let mapped = !matches!(results.security_access, ProbeOutcome::NotRun)
+        || !matches!(results.clear_dtcs, ProbeOutcome::NotRun)
+        || !matches!(results.routine, ProbeOutcome::NotRun);
+    if mapped {
+        evidence.push(
+            "Not: 0x10/0x19 okuma reddi sınıflandırma için korumalı servis alanlarına eşlendi; 0x27/0x14/0x31/0x2E gönderilmedi.".to_string(),
+        );
+    }
+    evidence.push(
+        "0x27/0x14/0x31/0x2E yazma/kontrol servisleri salt-okunur taramada gönderilmedi."
+            .to_string(),
+    );
+    SecurityGateReport {
+        gate: base.gate,
+        evidence,
+        advice_tr: base.advice_tr,
+        vehicle_verified: false,
     }
 }
 
@@ -2962,6 +3222,214 @@ mod tests {
         let report = detect_security_gate("fiat", &results);
         assert_eq!(report.gate, SecurityGate::FcaSgw);
         assert!(!report.vehicle_verified);
+    }
+
+    /// Fault-injecting read-only transport: positive 0x22 F190 while the
+    /// extended session / DTC read returns NRC or silence as configured.
+    /// Records every single-frame UDS payload sent by the client.
+    struct ReadOnlyFaultTransport {
+        sent_payloads: Vec<Vec<u8>>,
+        queue: VecDeque<Frame>,
+        extended_denial: Option<u8>,
+        dtc_denial: Option<u8>,
+    }
+
+    impl ReadOnlyFaultTransport {
+        fn new(extended_denial: Option<u8>, dtc_denial: Option<u8>) -> Self {
+            ReadOnlyFaultTransport {
+                sent_payloads: Vec::new(),
+                queue: VecDeque::new(),
+                extended_denial,
+                dtc_denial,
+            }
+        }
+    }
+
+    impl Transport for ReadOnlyFaultTransport {
+        fn send(&mut self, frame: &Frame) -> Result<()> {
+            if frame.data.first().is_some_and(|b| b >> 4 == 0) {
+                let len = (frame.data[0] & 0x0F) as usize;
+                let payload = frame
+                    .data
+                    .get(1..1 + len)
+                    .map(<[u8]>::to_vec)
+                    .unwrap_or_default();
+                self.sent_payloads.push(payload.clone());
+                let sid = payload.first().copied().unwrap_or(0);
+                let response: Option<Vec<u8>> = match sid {
+                    0x22 => Some(vec![0x62, 0xF1, 0x90, b'T', b'E', b'S', b'T']),
+                    0x10 => {
+                        let sub = payload.get(1).copied().unwrap_or(0);
+                        match sub {
+                            0x01 => Some(vec![0x50, 0x01]),
+                            0x03 => match self.extended_denial {
+                                Some(0) => None,
+                                Some(nrc) => Some(vec![0x7F, 0x10, nrc]),
+                                None => Some(vec![0x50, 0x03]),
+                            },
+                            _ => Some(vec![0x7F, 0x10, 0x12]),
+                        }
+                    }
+                    0x19 => match self.dtc_denial {
+                        Some(0) => None,
+                        Some(nrc) => Some(vec![0x7F, 0x19, nrc]),
+                        None => Some(vec![0x59, 0x02, 0xFF]),
+                    },
+                    0x3E => Some(vec![0x7E, 0x00]),
+                    other => Some(vec![0x7F, other, 0x11]),
+                };
+                if let Some(resp) = response {
+                    if let Ok(encoded) = crate::isotp::encode_frames(&resp) {
+                        for frame in encoded {
+                            self.queue.push_back(Frame::for_id(0x7E8, frame));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        fn recv(&mut self) -> Result<Option<Frame>> {
+            Ok(self.queue.pop_front())
+        }
+    }
+
+    fn assert_only_readonly_services_sent(transport: &ReadOnlyFaultTransport) {
+        assert!(!transport.sent_payloads.is_empty());
+        for payload in &transport.sent_payloads {
+            let sid = *payload.first().expect("non-empty payload");
+            assert!(
+                matches!(sid, 0x22 | 0x10 | 0x19 | 0x3E),
+                "forbidden service 0x{sid:02X} sent: {payload:02X?}"
+            );
+            if sid == 0x10 {
+                let sub = payload.get(1).copied().unwrap_or(0);
+                assert!(
+                    matches!(sub, 0x01 | 0x03),
+                    "forbidden session subfunction 0x{sub:02X} sent"
+                );
+            }
+        }
+        for forbidden in [0x27u8, 0x14, 0x31, 0x2E] {
+            assert!(
+                transport.sent_payloads.iter().all(|p| p.first() != Some(&forbidden)),
+                "forbidden service 0x{forbidden:02X} was sent"
+            );
+        }
+    }
+
+    #[test]
+    fn probe_gate_readonly_classifies_fca_renault_vag_without_write_services() {
+        type GateCase = (
+            &'static str,
+            Option<u8>,
+            Option<u8>,
+            SecurityGate,
+            &'static str,
+        );
+        let cases: [GateCase; 6] = [
+            ("fiat", Some(0x33), Some(0x7F), SecurityGate::FcaSgw, "12+8"),
+            ("alfa", Some(0), Some(0x33), SecurityGate::FcaSgw, "12+8"),
+            (
+                "renault",
+                Some(0x7F),
+                Some(0x33),
+                SecurityGate::RenaultSgw,
+                "16+32",
+            ),
+            ("dacia", Some(0), Some(0), SecurityGate::RenaultSgw, "16+32"),
+            ("vag", Some(0x33), Some(0x33), SecurityGate::VagSfd, "SFD"),
+            ("vw", None, Some(0x7F), SecurityGate::VagSfd, "SFD"),
+        ];
+        for (brand, extended_denial, dtc_denial, expected_gate, wire) in cases {
+            let mut transport = ReadOnlyFaultTransport::new(extended_denial, dtc_denial);
+            let results =
+                probe_gate_readonly(&mut transport, SafetyMode::RealReadOnly, 0x7E0, 0xF190);
+            assert_only_readonly_services_sent(&transport);
+            assert!(results.read_did.is_positive(), "{brand}");
+            assert_eq!(results.write_did, ProbeOutcome::NotRun);
+            if extended_denial.is_some() {
+                assert_eq!(results.security_access, ProbeOutcome::NotRun);
+                assert_eq!(results.clear_dtcs, ProbeOutcome::NotRun);
+                assert_eq!(results.routine, ProbeOutcome::NotRun);
+            } else {
+                // Extended session succeeded; the read-only 0x19 gate denial
+                // is mapped onto protected slots purely for classification.
+                assert!(results.clear_dtcs.is_gate_denial());
+                assert!(results.routine.is_gate_denial());
+                assert_eq!(results.security_access, ProbeOutcome::NotRun);
+            }
+
+            let report = detect_security_gate(brand, &results);
+            assert_eq!(report.gate, expected_gate, "{brand}");
+            assert!(report.advice_tr.contains(wire), "{brand}: {}", report.advice_tr);
+            assert!(report.advice_tr.contains("salt-okunur"));
+            assert!(report.advice_tr.contains("vehicle_verified: false"));
+            assert!(!report.vehicle_verified);
+        }
+    }
+
+    #[test]
+    fn probe_gate_readonly_simulator_reports_none_and_detect_readonly_evidence() {
+        for brand_id in ["fiat", "renault", "vag"] {
+            let profile = crate::brands::by_id(brand_id).unwrap();
+            let mut sim = crate::sim::MockTransport::new(profile);
+            let results =
+                probe_gate_readonly(&mut sim, SafetyMode::RealReadOnly, 0x7E0, 0xF190);
+            let report = detect_security_gate(brand_id, &results);
+            assert_eq!(report.gate, SecurityGate::None, "{brand_id}");
+            assert!(report.advice_tr.contains("Belirgin"));
+            assert!(!report.vehicle_verified);
+        }
+
+        let observations = vec![ReadOnlyGateObservations {
+            read_did: ProbeOutcome::Positive(vec![0x62, 0xF1, 0x90, b'T']),
+            default_session: ProbeOutcome::Positive(vec![0x50, 0x01]),
+            extended_session: ProbeOutcome::Positive(vec![0x50, 0x03]),
+            read_dtcs: ProbeOutcome::Negative {
+                service: 0x19,
+                nrc: 0x33,
+            },
+        }];
+        let results = gate_probe_results_from_readonly(&observations);
+        assert_eq!(results.security_access, ProbeOutcome::NotRun);
+        assert_eq!(results.write_did, ProbeOutcome::NotRun);
+        assert!(results.clear_dtcs.is_gate_denial());
+        let report = detect_security_gate_readonly("fiat", &observations);
+        assert_eq!(report.gate, SecurityGate::FcaSgw);
+        assert!(report.advice_tr.contains("12+8"));
+        assert!(!report.vehicle_verified);
+        assert!(report
+            .evidence
+            .iter()
+            .any(|line| line.contains("0x19 0x02") && line.contains("NRC 0x33")));
+        assert!(report
+            .evidence
+            .iter()
+            .any(|line| line.contains("gönderilmedi")));
+        assert!(!report
+            .evidence
+            .iter()
+            .any(|line| line.starts_with("0x27 güvenlik erişimi")));
+
+        let unknown = detect_security_gate_readonly(
+            "toyota",
+            &[ReadOnlyGateObservations {
+                read_did: ProbeOutcome::Positive(vec![0x62, 0xF1, 0x90, b'T']),
+                default_session: ProbeOutcome::Positive(vec![0x50, 0x01]),
+                extended_session: ProbeOutcome::Negative {
+                    service: 0x10,
+                    nrc: 0x33,
+                },
+                read_dtcs: ProbeOutcome::Timeout,
+            }],
+        );
+        assert_eq!(unknown.gate, SecurityGate::Unknown);
+        assert!(unknown
+            .evidence
+            .iter()
+            .any(|line| line.contains("Marka profili")));
+        assert!(!unknown.vehicle_verified);
     }
 
     // ----- cable guide ----------------------------------------------------

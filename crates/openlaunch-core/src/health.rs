@@ -5,7 +5,13 @@
 //! `0x3E`, OBD modes 01/02/03/07/09/0A), so it works in both simulation and
 //! real-vehicle read-only mode.
 
+use crate::adapter_doctor::{
+    cable_guide as build_cable_guide, detect_security_gate_readonly, probe_outcome_from_error,
+    probe_outcome_from_result, probe_outcome_from_status, CableGuide, ProbeOutcome,
+    ReadOnlyGateObservations, SecurityGateReport,
+};
 use crate::automotive9::Auto9Db;
+use crate::auto_detect::{sgw_sfd_warning as build_sgw_sfd_warning, SgwSfdWarning};
 use crate::brands::BrandProfile;
 use crate::ddt4all_ecu::EcuDatabase;
 use crate::dtc_resolver::{self, DtcTables};
@@ -593,6 +599,12 @@ pub struct TopologyHealthReport {
     pub overall: &'static str,
     pub modules: Vec<TopologyModuleHealth>,
     pub topology_source: &'static str,
+    /// Software SGW/SFD classification derived from read-only scan probes.
+    pub security_gate: Option<SecurityGateReport>,
+    /// Turkish physical cable/adapter guide for the queried brand.
+    pub cable_guide: CableGuide,
+    /// Proactive Turkish SGW/SFD warning (FCA 12+8, Renault 16+32, VAG SFD).
+    pub sgw_sfd_warning: SgwSfdWarning,
 }
 
 fn topology_id_hex(addressing: &str, id: u32) -> String {
@@ -605,8 +617,11 @@ fn topology_id_hex(addressing: &str, id: u32) -> String {
 
 /// Build a read-only health report over the supplied unified-DB ECU
 /// topology rows using only read-class UDS services (`0x10 0x01`,
-/// `0x19 0x02`, `0x3E 0x00`, `0x22 F190`). When a [`UnifiedDb`] handle is
-/// available each DTC is enriched with its Turkish DB description.
+/// `0x10 0x03`, `0x19 0x02`, `0x3E 0x00`, `0x22 F190`). Write/control
+/// services (`0x10 0x02`, `0x27`, `0x14`, `0x31`, `0x2E`) are never sent.
+/// When a [`UnifiedDb`] handle is available each DTC is enriched with its
+/// Turkish DB description. SGW/SFD gate observations are classified with
+/// [`detect_security_gate_readonly`].
 pub fn build_topology_health_report<T: Transport>(
     transport: &mut T,
     brand_id: &str,
@@ -617,6 +632,7 @@ pub fn build_topology_health_report<T: Transport>(
     brand_query: &str,
 ) -> TopologyHealthReport {
     let mut modules = Vec::with_capacity(topology.len());
+    let mut gate_observations: Vec<ReadOnlyGateObservations> = Vec::with_capacity(topology.len());
     {
         let mut uds = UdsClient::new(&mut *transport, mode);
         for row in topology {
@@ -637,8 +653,11 @@ pub fn build_topology_health_report<T: Transport>(
             uds.set_response_id(row.tx_id, row.rx_id);
             // Read-only default session; failures are non-fatal and never
             // escalate to programming session 0x02.
-            let _ = uds.diagnostic_session_control(row.tx_id, 0x01);
-            match uds.read_dtc_records(row.tx_id) {
+            let default_session = probe_outcome_from_status(
+                uds.diagnostic_session_control(row.tx_id, 0x01),
+                &[0x50, 0x01],
+            );
+            let read_dtcs = match uds.read_dtc_records(row.tx_id) {
                 Ok(mut records) => {
                     module.online = true;
                     for record in &mut records {
@@ -662,26 +681,65 @@ pub fn build_topology_health_report<T: Transport>(
                         }
                     }
                     module.dtcs = records;
+                    ProbeOutcome::Positive(vec![0x59, 0x02])
                 }
-                Err(Error::Nrc { .. }) => {
+                Err(Error::Nrc { service, code }) => {
                     // Module answers but does not implement 0x19; probe alive.
                     match uds.tester_present(row.tx_id) {
                         Ok(()) => module.online = true,
                         Err(e) => module.error = Some(e.to_string()),
                     }
+                    ProbeOutcome::Negative {
+                        service,
+                        nrc: code,
+                    }
                 }
-                Err(e) => module.error = Some(e.to_string()),
-            }
+                Err(e) => {
+                    module.error = Some(e.to_string());
+                    probe_outcome_from_error(&e)
+                }
+            };
+            // Read-only 0x22 F190 probe (VIN + SGW/SFD read-DID gate signal).
+            let did_result = uds.request(row.tx_id, &[0x22, 0xF1, 0x90]);
+            let read_did = probe_outcome_from_result(did_result.clone());
             if module.online {
-                if let Ok(vin) = uds.read_vin(row.tx_id) {
-                    if !vin.is_empty() {
-                        module.vin = Some(vin);
+                if let Ok(bytes) = &did_result {
+                    if bytes.len() >= 3
+                        && bytes[0] == 0x62
+                        && bytes[1] == 0xF1
+                        && bytes[2] == 0x90
+                    {
+                        let vin = String::from_utf8_lossy(&bytes[3..])
+                            .trim_matches('\0')
+                            .to_string();
+                        if !vin.is_empty() {
+                            module.vin = Some(vin);
+                        }
                     }
                 }
             }
+            // Harmless extended reading session probe (allowed in
+            // RealReadOnly; never 0x10 0x02 programming session).
+            let extended_session = probe_outcome_from_status(
+                uds.diagnostic_session_control(row.tx_id, 0x03),
+                &[0x50, 0x03],
+            );
+            gate_observations.push(ReadOnlyGateObservations {
+                read_did,
+                default_session,
+                extended_session,
+                read_dtcs,
+            });
             modules.push(module);
         }
     }
+    let security_gate = Some(detect_security_gate_readonly(brand_query, &gate_observations));
+    let cable_guide = build_cable_guide(
+        brand_query,
+        "genel",
+        security_gate.as_ref().map(|report| report.gate),
+    );
+    let sgw_sfd_warning = build_sgw_sfd_warning(Some(brand_query), security_gate.as_ref());
     let uds_dtc_count: usize = modules.iter().map(|m| m.dtcs.len()).sum();
     let offline_modules = modules.iter().filter(|m| !m.online).count();
     let overall = overall_rating(
@@ -701,6 +759,9 @@ pub fn build_topology_health_report<T: Transport>(
         overall,
         modules,
         topology_source: "unified_db",
+        security_gate,
+        cable_guide,
+        sgw_sfd_warning,
     }
 }
 
@@ -2497,6 +2558,15 @@ impl TopologyHealthReport {
                 "topology_source".into(),
                 Json::String(self.topology_source.to_string()),
             ),
+            (
+                "security_gate".into(),
+                self.security_gate
+                    .as_ref()
+                    .map(SecurityGateReport::to_json)
+                    .unwrap_or(Json::Null),
+            ),
+            ("cable_guide".into(), self.cable_guide.to_json()),
+            ("sgw_sfd_warning".into(), self.sgw_sfd_warning.to_json()),
             ("vehicle_verified".into(), Json::Bool(false)),
             ("obd".into(), Json::Null),
             ("obd_error".into(), Json::Null),
@@ -2520,7 +2590,10 @@ pub fn render_topology_html_report(report: &TopologyHealthReport) -> String {
         "body{font-family:system-ui,sans-serif;margin:24px;color:#111} \
          table{border-collapse:collapse;margin:8px 0 18px} \
          th,td{border:1px solid #999;padding:4px 8px;text-align:left;vertical-align:top} \
-         th{background:#eee} code{font-family:monospace}",
+         th{background:#eee} code{font-family:monospace} \
+         .sgw-warning{border:2px solid #b26a00;background:#fff3e0;color:#4e2a00;padding:10px 12px;border-radius:6px;margin:10px 0} \
+         .sgw-warning h2{margin:0 0 6px 0;font-size:16px} \
+         .sgw-warning ul{margin:4px 0 8px 20px;padding:0}",
     );
     h.push_str("</style></head><body>");
     h.push_str(&format!(
@@ -2536,6 +2609,62 @@ pub fn render_topology_html_report(report: &TopologyHealthReport) -> String {
         format_date_ms(report.generated_at_ms)
     ));
     h.push_str("<p>Unconfirmed (vehicle_verified: false) — imported DB topology and simulated/read-only scan.</p>");
+    h.push_str("<section class=\"sgw-warning\" id=\"topoGateWarning\">");
+    h.push_str("<h2>SGW/SFD Güvenlik Kapısı Uyarısı / Security Gate Warning</h2>");
+    if let Some(gate) = &report.security_gate {
+        h.push_str(&format!(
+            "<p><b>Canlı teşhis:</b> {} (<code>{}</code>) — vehicle_verified: false</p>",
+            esc_html(gate.gate.label_tr()),
+            esc_html(gate.gate.as_str())
+        ));
+        h.push_str(&format!(
+            "<p><b>Tavsiye:</b> {}</p>",
+            esc_html(&gate.advice_tr)
+        ));
+        if !gate.evidence.is_empty() {
+            h.push_str("<ul>");
+            for line in &gate.evidence {
+                h.push_str(&format!("<li>{}</li>", esc_html(line)));
+            }
+            h.push_str("</ul>");
+        }
+    }
+    let warning = &report.sgw_sfd_warning;
+    h.push_str(&format!(
+        "<p><b>Proaktif SGW/SFD uyarısı:</b> {}</p>",
+        esc_html(&warning.warning_tr)
+    ));
+    if !warning.wires.is_empty() {
+        h.push_str("<p><b>Kablo / adaptör:</b></p><ul>");
+        for wire in &warning.wires {
+            h.push_str(&format!("<li>{}</li>", esc_html(wire)));
+        }
+        h.push_str("</ul>");
+    }
+    h.push_str(&format!(
+        "<p><b>Sonraki adım / next step:</b> {}</p>",
+        esc_html(&warning.next_step_tr)
+    ));
+    if let Some(live_gate) = warning.live_gate {
+        h.push_str(&format!(
+            "<p><b>Canlı kapı / live gate:</b> {} (<code>{}</code>)</p>",
+            esc_html(live_gate.label_tr()),
+            esc_html(live_gate.as_str())
+        ));
+    }
+    h.push_str(&format!(
+        "<p><b>Kablo rehberi / cable guide:</b> {}</p>",
+        esc_html(&report.cable_guide.summary_tr)
+    ));
+    if !report.cable_guide.cables.is_empty() {
+        h.push_str("<ul>");
+        for cable in &report.cable_guide.cables {
+            h.push_str(&format!("<li>{}</li>", esc_html(cable)));
+        }
+        h.push_str("</ul>");
+    }
+    h.push_str("<p>Salt-okunur / read-only — vehicle_verified: false — 0x27/0x14/0x31/0x2E/0x10 0x02 gönderilmedi.</p>");
+    h.push_str("</section>");
     h.push_str("<table><tr><th>Module</th><th>IDs</th><th>Online</th><th>VIN</th><th>DTCs</th></tr>");
     for m in &report.modules {
         let dtcs = if m.dtcs.is_empty() {
@@ -3664,6 +3793,7 @@ pub fn render_diff_report_html(before_json: &str, after_json: &str) -> Result<St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapter_doctor::SecurityGate;
     use crate::brands::by_id;
     use crate::sim::MockTransport;
     use crate::transport::{Error, SafetyMode};
@@ -4663,6 +4793,292 @@ mod tests {
             confidence: "imported_unverified".into(),
             vehicle_verified: false,
             verification: None,
+        }
+    }
+
+    /// Fault-injecting read-only transport: positive 0x62 for 0x22 F190 while
+    /// 0x10 0x03 / 0x19 0x02 return NRC or silence as configured. Records
+    /// every single-frame UDS payload sent by the client.
+    struct FaultGateTransport {
+        sent_payloads: Vec<Vec<u8>>,
+        queue: std::collections::VecDeque<crate::transport::Frame>,
+        extended_denial: Option<u8>,
+        dtc_denial: Option<u8>,
+    }
+
+    impl FaultGateTransport {
+        fn new(extended_denial: Option<u8>, dtc_denial: Option<u8>) -> Self {
+            FaultGateTransport {
+                sent_payloads: Vec::new(),
+                queue: std::collections::VecDeque::new(),
+                extended_denial,
+                dtc_denial,
+            }
+        }
+    }
+
+    impl Transport for FaultGateTransport {
+        fn send(&mut self, frame: &crate::transport::Frame) -> std::result::Result<(), Error> {
+            if frame.data.first().is_some_and(|b| b >> 4 == 0) {
+                let len = (frame.data[0] & 0x0F) as usize;
+                let payload = frame
+                    .data
+                    .get(1..1 + len)
+                    .map(|slice| slice.to_vec())
+                    .unwrap_or_default();
+                self.sent_payloads.push(payload.clone());
+                let sid = payload.first().copied().unwrap_or(0);
+                let response: Option<Vec<u8>> = match sid {
+                    0x22 => Some(vec![0x62, 0xF1, 0x90, b'T', b'E', b'S', b'T']),
+                    0x10 => {
+                        let sub = payload.get(1).copied().unwrap_or(0);
+                        match sub {
+                            0x01 => Some(vec![0x50, 0x01]),
+                            0x03 => match self.extended_denial {
+                                Some(0) => None,
+                                Some(nrc) => Some(vec![0x7F, 0x10, nrc]),
+                                None => Some(vec![0x50, 0x03]),
+                            },
+                            _ => Some(vec![0x7F, 0x10, 0x12]),
+                        }
+                    }
+                    0x19 => match self.dtc_denial {
+                        Some(0) => None,
+                        Some(nrc) => Some(vec![0x7F, 0x19, nrc]),
+                        None => Some(vec![0x59, 0x02, 0xFF]),
+                    },
+                    0x3E => Some(vec![0x7E, 0x00]),
+                    other => Some(vec![0x7F, other, 0x11]),
+                };
+                if let Some(resp) = response {
+                    if let Ok(encoded) = crate::isotp::encode_frames(&resp) {
+                        for frame in encoded {
+                            self.queue
+                                .push_back(crate::transport::Frame::for_id(0x7E8, frame));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        fn recv(&mut self) -> std::result::Result<Option<crate::transport::Frame>, Error> {
+            Ok(self.queue.pop_front())
+        }
+    }
+
+    #[test]
+    fn topology_health_gate_fault_injection_classifies_fca_renault_vag_readonly() {
+        type GateCase = (
+            &'static str,
+            &'static str,
+            Option<u8>,
+            Option<u8>,
+            SecurityGate,
+            &'static str,
+        );
+        let cases: [GateCase; 4] = [
+            ("fiat", "fiat", Some(0x33), Some(0x7F), SecurityGate::FcaSgw, "12+8"),
+            (
+                "renault",
+                "renault",
+                Some(0),
+                Some(0),
+                SecurityGate::RenaultSgw,
+                "16+32",
+            ),
+            (
+                "renault",
+                "dacia",
+                Some(0x7F),
+                Some(0),
+                SecurityGate::RenaultSgw,
+                "16+32",
+            ),
+            ("vag", "vag", Some(0x33), Some(0x7F), SecurityGate::VagSfd, "SFD"),
+        ];
+        for (profile_id, raw_brand, extended_denial, dtc_denial, expected_gate, wire) in cases {
+            let profile = by_id(profile_id).unwrap();
+            let rows = vec![topology_row("Engine", 0x7E0, 0x7E8)];
+            let mut transport = FaultGateTransport::new(extended_denial, dtc_denial);
+            let report = build_topology_health_report(
+                &mut transport,
+                profile_id,
+                profile.display,
+                SafetyMode::RealReadOnly,
+                &rows,
+                None,
+                raw_brand,
+            );
+            assert!(!transport.sent_payloads.is_empty(), "{raw_brand}");
+            for payload in &transport.sent_payloads {
+                let sid = *payload.first().expect("non-empty payload");
+                assert!(
+                    matches!(sid, 0x10 | 0x19 | 0x22 | 0x3E),
+                    "{raw_brand}: forbidden service 0x{sid:02X} sent: {payload:02X?}"
+                );
+                if sid == 0x10 {
+                    let sub = payload.get(1).copied().unwrap_or(0);
+                    assert!(
+                        matches!(sub, 0x01 | 0x03),
+                        "{raw_brand}: forbidden session subfunction 0x{sub:02X}"
+                    );
+                }
+            }
+            for forbidden in [0x27u8, 0x14, 0x31, 0x2E] {
+                assert!(
+                    transport
+                        .sent_payloads
+                        .iter()
+                        .all(|payload| payload.first() != Some(&forbidden)),
+                    "{raw_brand}: forbidden service 0x{forbidden:02X} was sent"
+                );
+            }
+
+            let gate_report = report
+                .security_gate
+                .as_ref()
+                .expect("readonly scan always carries security_gate");
+            assert_eq!(gate_report.gate, expected_gate, "{raw_brand}");
+            assert!(!gate_report.vehicle_verified);
+            assert!(gate_report.advice_tr.contains(wire), "{raw_brand}: {}", gate_report.advice_tr);
+            assert!(gate_report.advice_tr.contains("salt-okunur"));
+            assert!(gate_report.advice_tr.contains("vehicle_verified: false"));
+            assert!(!gate_report.evidence.is_empty());
+            assert!(gate_report
+                .evidence
+                .iter()
+                .any(|line| line.contains("gönderilmedi")));
+            assert!(!report.cable_guide.vehicle_verified);
+            assert!(report
+                .cable_guide
+                .warnings_tr
+                .iter()
+                .any(|line| line.contains(wire)));
+            assert!(!report.sgw_sfd_warning.vehicle_verified);
+            assert!(report.sgw_sfd_warning.read_only);
+            assert_eq!(report.sgw_sfd_warning.live_gate, Some(expected_gate));
+            assert!(report.sgw_sfd_warning.warning_tr.contains(wire));
+            assert!(report
+                .sgw_sfd_warning
+                .wires
+                .iter()
+                .any(|item| item.contains(wire)));
+            assert!(!report.sgw_sfd_warning.next_step_tr.is_empty());
+
+            let json_text = report.to_json_string();
+            assert!(json_text.contains("\"security_gate\":"));
+            assert!(json_text.contains("\"cable_guide\":"));
+            assert!(json_text.contains("\"sgw_sfd_warning\":"));
+            assert!(!json_text.contains("\"vehicle_verified\":true"));
+            let value = json::parse(&json_text).expect("valid topology report JSON");
+            for key in ["security_gate", "cable_guide", "sgw_sfd_warning"] {
+                let section = value.get(key).expect("section present");
+                assert_eq!(
+                    section.get("vehicle_verified"),
+                    Some(&Json::Bool(false)),
+                    "{raw_brand} {key}"
+                );
+            }
+            let html = render_topology_html_report(&report);
+            for needle in ["SGW/SFD", "Güvenlik Kapısı", wire, "vehicle_verified: false"] {
+                assert!(html.contains(needle), "{raw_brand} HTML missing {needle}");
+            }
+            assert!(!html.contains("vehicle_verified: true"));
+        }
+    }
+
+    #[test]
+    fn topology_health_simulator_has_no_gate_but_proactive_sgw_sfd_warning() {
+        for (profile_id, raw_brand, wire) in [
+            ("fiat", "fiat", "12+8"),
+            ("renault", "renault", "16+32"),
+            ("vag", "vag", "SFD"),
+        ] {
+            let profile = by_id(profile_id).unwrap();
+            let ecu = &profile.ecus[0];
+            let rows = vec![topology_row("Engine", ecu.request_id, ecu.response_id)];
+            let mut sim = MockTransport::new(profile);
+            let report = build_topology_health_report(
+                &mut sim,
+                profile_id,
+                profile.display,
+                SafetyMode::RealReadOnly,
+                &rows,
+                None,
+                raw_brand,
+            );
+            assert!(report.modules[0].online, "{raw_brand}");
+            let gate = report.security_gate.as_ref().unwrap();
+            assert_eq!(gate.gate, SecurityGate::None, "{raw_brand}");
+            assert!(!gate.vehicle_verified);
+            assert!(!report.cable_guide.vehicle_verified);
+            assert!(!report.sgw_sfd_warning.vehicle_verified);
+            assert!(report.sgw_sfd_warning.read_only);
+            assert_eq!(report.sgw_sfd_warning.live_gate, Some(SecurityGate::None));
+            assert!(
+                report.sgw_sfd_warning.warning_tr.contains(wire),
+                "{raw_brand}: {}",
+                report.sgw_sfd_warning.warning_tr
+            );
+            assert!(
+                report
+                    .sgw_sfd_warning
+                    .wires
+                    .iter()
+                    .any(|item| item.contains(wire)),
+                "{raw_brand}: {:?}",
+                report.sgw_sfd_warning.wires
+            );
+            assert!(!report.sgw_sfd_warning.next_step_tr.is_empty());
+
+            let mut guide_text = report.cable_guide.summary_tr.clone();
+            for part in report
+                .cable_guide
+                .interfaces
+                .iter()
+                .chain(report.cable_guide.cables.iter())
+                .chain(report.cable_guide.steps_tr.iter())
+                .chain(report.cable_guide.warnings_tr.iter())
+            {
+                guide_text.push('\n');
+                guide_text.push_str(part);
+            }
+            assert!(
+                guide_text.contains(wire),
+                "{raw_brand}: cable guide missing {wire}: {guide_text}"
+            );
+
+            let value = report.to_json();
+            for key in ["security_gate", "cable_guide", "sgw_sfd_warning"] {
+                let section = value.get(key).expect("section present");
+                assert_eq!(
+                    section.get("vehicle_verified"),
+                    Some(&Json::Bool(false)),
+                    "{raw_brand} {key}"
+                );
+            }
+            let warning = value.get("sgw_sfd_warning").unwrap();
+            assert!(warning
+                .get("wires")
+                .and_then(Json::as_array)
+                .unwrap()
+                .iter()
+                .any(|item| item
+                    .as_str()
+                    .is_some_and(|text| text.contains(wire))));
+            assert_eq!(
+                warning.get("live_gate").and_then(Json::as_str),
+                Some("none")
+            );
+
+            let json_text = report.to_json_string();
+            assert!(!json_text.contains("\"vehicle_verified\":true"));
+            let html = render_topology_html_report(&report);
+            for needle in ["SGW/SFD", "Güvenlik Kapısı", wire, "vehicle_verified: false"] {
+                assert!(html.contains(needle), "{raw_brand} HTML missing {needle}");
+            }
+            assert!(!html.contains("vehicle_verified: true"));
         }
     }
 
