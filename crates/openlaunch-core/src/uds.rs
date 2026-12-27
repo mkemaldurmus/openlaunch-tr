@@ -177,21 +177,8 @@ impl<'a, T: Transport> UdsClient<'a, T> {
                 "CAN id 0x{request_id:X} out of range"
             )));
         }
+        self.check_request_gate(payload)?;
         let sid = payload[0];
-        if !self.mode.allows_request(payload) {
-            if sid == 0x10 {
-                let sub = payload.get(1).copied().unwrap_or(0);
-                return Err(Error::Blocked(format!(
-                    "UDS session 0x10 0x{sub:02X} is blocked in {:?} mode (only 0x10 0x01 default and 0x10 0x03 extended reading sessions are allowed; programming session 0x02/bootloader is always blocked on a real vehicle)",
-                    self.mode
-                )));
-            }
-            return Err(Error::Blocked(format!(
-                "service 0x{sid:02X} is blocked in {:?} mode ({}; RealReadOnly permits UDS 0x01/02/03/06/07/09/0A/10(01,03)/19/21/22/3E, --allow-clear-dtc adds 0x14/OBD 04, and RealWrite only permits reads/clear, explicit SecurityAccess 0x27 and backup-guarded 0x2E (other write/control services blocked until snapshot/rollback exists))",
-                self.mode,
-                self.mode.as_str()
-            )));
-        }
         if service_requires_preflight(self.mode, sid) {
             self.enforce_write_preflight()?;
         }
@@ -207,6 +194,46 @@ impl<'a, T: Transport> UdsClient<'a, T> {
             }
             other => other,
         }
+    }
+
+    /// Apply the SafetyMode service gate before anything reaches the bus.
+    /// Callers must pass a non-empty payload.
+    fn check_request_gate(&self, payload: &[u8]) -> Result<()> {
+        let sid = payload[0];
+        if !self.mode.allows_request(payload) {
+            if sid == 0x10 {
+                let sub = payload.get(1).copied().unwrap_or(0);
+                return Err(Error::Blocked(format!(
+                    "UDS session 0x10 0x{sub:02X} is blocked in {:?} mode (only 0x10 0x01 default and 0x10 0x03 extended reading sessions are allowed; programming session 0x02/bootloader is always blocked on a real vehicle)",
+                    self.mode
+                )));
+            }
+            return Err(Error::Blocked(format!(
+                "service 0x{sid:02X} is blocked in {:?} mode ({}; RealReadOnly permits UDS 0x01/02/03/06/07/09/0A/10(01,03)/19/21/22/3E, --allow-clear-dtc adds 0x14/OBD 04, and RealWrite only permits reads/clear, explicit SecurityAccess 0x27 and backup-guarded 0x2E (other write/control services blocked until snapshot/rollback exists))",
+                self.mode,
+                self.mode.as_str()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Send one already-gated request as ISO-TP frame(s) without waiting for
+    /// a response. Used for suppressed TesterPresent keepalives.
+    fn send_request_frames(&mut self, request_id: u32, payload: &[u8]) -> Result<()> {
+        if request_id > 0x1FFF_FFFF {
+            return Err(Error::Protocol(format!(
+                "CAN id 0x{request_id:X} out of range"
+            )));
+        }
+        let frames = if self.fd_mode {
+            crate::isotp::encode_frames_fd(payload)?
+        } else {
+            encode_frames(payload)?
+        };
+        for frame in frames {
+            self.transport.send(&Frame::for_id(request_id, frame))?;
+        }
+        Ok(())
     }
 
     /// Return the cached RealWrite preflight report, if it has run.
@@ -400,6 +427,12 @@ impl<'a, T: Transport> UdsClient<'a, T> {
             };
             if let Some(data) = maybe_complete {
                 pending.remove(&resp.id);
+                // A late positive TesterPresent response to our own suppressed
+                // keepalive (ECUs that ignore the suppress bit) must not be
+                // mistaken for the final response to the pending request.
+                if pending_count > 0 && sid != 0x3E && data.first() == Some(&0x7E) {
+                    continue;
+                }
                 if data.first() == Some(&0x7F) {
                     let nrc = data.get(2).copied().unwrap_or(0);
                     if nrc == 0x78 {
@@ -408,6 +441,14 @@ impl<'a, T: Transport> UdsClient<'a, T> {
                             return Err(Error::Protocol(format!(
                                 "too many NRC 0x78 response-pending replies ({pending_count})"
                             )));
+                        }
+                        if sid == 0x31 {
+                            // Keep the diagnostic session alive while a
+                            // long-running routine reports ResponsePending.
+                            // 0x3E is read-class (allowed in every mode).
+                            let keepalive = [0x3E, 0x80];
+                            self.check_request_gate(&keepalive)?;
+                            self.send_request_frames(request_id, &keepalive)?;
                         }
                         continue;
                     }
@@ -478,6 +519,18 @@ impl<'a, T: Transport> UdsClient<'a, T> {
             return Err(Error::Protocol("unexpected tester present response".into()));
         }
         Ok(())
+    }
+
+    /// TesterPresent with suppressPosRspMsgIndicationBit set (`0x3E 0x80`).
+    ///
+    /// Read-class: permitted by every [`SafetyMode`] (the gate still runs).
+    /// The frame is sent without waiting for a response because the ECU
+    /// suppresses the positive reply. Used as a keepalive during long-running
+    /// `0x31` routines and while waiting on `NRC 0x78`.
+    pub fn tester_present_suppressed(&mut self, request_id: u32) -> Result<()> {
+        let payload = [0x3E, 0x80];
+        self.check_request_gate(&payload)?;
+        self.send_request_frames(request_id, &payload)
     }
 
     /// ReadDataByIdentifier (0x22). Returns the raw data record.
@@ -670,6 +723,48 @@ impl<'a, T: Transport> UdsClient<'a, T> {
         self.routine_control(request_id, 0x03, routine_id, &[])
     }
 
+    /// Bounded `0x31 0x03` (RequestRoutineResults) poll loop with a
+    /// suppressed TesterPresent (`0x3E 0x80`) keepalive before each poll.
+    ///
+    /// Calls `done` with the routine status/result bytes returned by each
+    /// poll and returns the first accepted result. Gives up with a protocol
+    /// error after `max_polls` polls. Every poll is still bounded by
+    /// [`MAX_RESPONSE_PENDING`] and sends a keepalive on each `NRC 0x78`.
+    ///
+    /// In modes where `0x31` is blocked (e.g. RealReadOnly) this returns
+    /// [`Error::Blocked`] before sending even a TesterPresent frame.
+    pub fn poll_routine_results<F>(
+        &mut self,
+        request_id: u32,
+        routine_id: u16,
+        max_polls: usize,
+        mut done: F,
+    ) -> Result<Vec<u8>>
+    where
+        F: FnMut(&[u8]) -> bool,
+    {
+        if max_polls == 0 {
+            return Err(Error::Protocol(
+                "routine poll requires max_polls >= 1".into(),
+            ));
+        }
+        let [hi, lo] = routine_id.to_be_bytes();
+        let probe = [0x31, 0x03, hi, lo];
+        self.check_request_gate(&probe)?;
+        let mut last = Vec::new();
+        for _ in 0..max_polls {
+            self.tester_present_suppressed(request_id)?;
+            let result = self.routine_control(request_id, 0x03, routine_id, &[])?;
+            if done(&result) {
+                return Ok(result);
+            }
+            last = result;
+        }
+        Err(Error::Protocol(format!(
+            "routine 0x{routine_id:04X} did not complete after {max_polls} poll(s) (last result {last:02X?})"
+        )))
+    }
+
     /// Read DTCs (0x19 0x02) with their status bytes (ISO 14229 layout:
     /// 4 bytes per DTC = 3-byte DTC + status byte).
     pub fn read_dtc_records(&mut self, request_id: u32) -> Result<Vec<DtcRecord>> {
@@ -689,10 +784,23 @@ impl<'a, T: Transport> UdsClient<'a, T> {
             .collect())
     }
 
-    /// Clear DTCs (0x14). Blocked in RealReadOnly mode by the core gate.
-    pub fn clear_dtcs(&mut self, request_id: u32) -> Result<()> {
-        self.request(request_id, &[0x14, 0xFF, 0xFF, 0xFF])?;
+    /// Clear DTCs (`0x14`) for an explicit 3-byte `groupOfDTC` (`[hi, mid, lo]`;
+    /// all groups is `[0xFF, 0xFF, 0xFF]`). Blocked in RealReadOnly mode by
+    /// the core gate; positive response must be `0x54`.
+    pub fn clear_dtcs_group(&mut self, request_id: u32, group: [u8; 3]) -> Result<()> {
+        let data = self.request(request_id, &[0x14, group[0], group[1], group[2]])?;
+        if data.first() != Some(&0x54) {
+            return Err(Error::Protocol(format!(
+                "unexpected ClearDTC response: {data:02X?}"
+            )));
+        }
         Ok(())
+    }
+
+    /// Clear all DTCs (`0x14 0xFF 0xFF 0xFF`). Blocked in RealReadOnly mode
+    /// by the core gate.
+    pub fn clear_dtcs(&mut self, request_id: u32) -> Result<()> {
+        self.clear_dtcs_group(request_id, [0xFF, 0xFF, 0xFF])
     }
 
     /// ECUReset (0x11). Reset types: 0x01 hard, 0x02 key-off-on, 0x03 soft.
@@ -726,6 +834,29 @@ impl<'a, T: Transport> UdsClient<'a, T> {
             )));
         }
         Ok(data[3..].to_vec())
+    }
+
+    /// Perform an InputOutputControlByIdentifier short-term adjustment
+    /// (`0x2F <did_hi> <did_lo> 0x03 <state>`) and return an RAII
+    /// [`IoControlGuard`] that automatically sends
+    /// `0x2F <did_hi> <did_lo> 0x00` (returnControlToECU) on drop.
+    ///
+    /// Uses the same safety-gated [`input_output_control`](Self::input_output_control)
+    /// path, so modes that block `0x2F` (RealReadOnly and all real tiers
+    /// today) refuse the initial adjustment before any frame is sent.
+    pub fn input_output_control_short_term(
+        &mut self,
+        request_id: u32,
+        did: u16,
+        state: &[u8],
+    ) -> Result<IoControlGuard<'_, 'a, T>> {
+        self.input_output_control(request_id, did, 0x03, state)?;
+        Ok(IoControlGuard {
+            client: self,
+            request_id,
+            did,
+            active: true,
+        })
     }
 
     /// ControlDTCSetting (0x85): 0x01 on, 0x02 off. Blocked in real mode.
@@ -843,6 +974,88 @@ impl<'a, T: Transport> UdsClient<'a, T> {
         let (code, failure_type, status, record, data) =
             self.read_dtc_detail(request_id, 0x06, code, record)?;
         Ok(DtcExtendedDataRecord { code, failure_type, status, record, data })
+    }
+}
+
+/// RAII guard for `0x2F` InputOutputControlByIdentifier short-term
+/// adjustment (`0x03`).
+///
+/// On drop the guard sends `0x2F <did_hi> <did_lo> 0x00`
+/// (returnControlToECU) through the client's safety-gated
+/// [`UdsClient::input_output_control`] path, on both normal exit and early
+/// error/unwind. Because Rust's `Drop` cannot return a `Result`, the drop
+/// cleanup is **best-effort**: transport/protocol/NRC failures are not
+/// propagated and do not panic. Modes that block `0x2F` (including every
+/// real tier today) reject the return-control frame in the gate and send
+/// nothing. Callers that must confirm the return-control response should
+/// call [`release`](Self::release) explicitly before the guard drops (and
+/// inspect its `Result`); `Drop` then becomes a no-op.
+pub struct IoControlGuard<'guard, 'client, T: Transport> {
+    client: &'guard mut UdsClient<'client, T>,
+    request_id: u32,
+    did: u16,
+    active: bool,
+}
+
+impl<'guard, 'client, T: Transport> IoControlGuard<'guard, 'client, T> {
+    /// Arm a guard for a DID whose control has already been taken (e.g. via
+    /// [`UdsClient::input_output_control`] with control `0x03`). Prefer
+    /// [`UdsClient::input_output_control_short_term`], which performs the
+    /// short-term adjustment and arms the guard in one step.
+    pub fn new(
+        client: &'guard mut UdsClient<'client, T>,
+        request_id: u32,
+        did: u16,
+    ) -> Self {
+        IoControlGuard {
+            client,
+            request_id,
+            did,
+            active: true,
+        }
+    }
+
+    pub fn request_id(&self) -> u32 {
+        self.request_id
+    }
+
+    pub fn did(&self) -> u16 {
+        self.did
+    }
+
+    /// Whether returnControlToECU still needs to be sent.
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// Send `0x2F <did_hi> <did_lo> 0x00` (returnControlToECU) explicitly and
+    /// disarm the guard on success. Returns any gate/protocol/NRC error; on
+    /// failure the guard stays armed so `Drop` makes one more best-effort
+    /// attempt.
+    pub fn release(&mut self) -> Result<()> {
+        if !self.active {
+            return Ok(());
+        }
+        self.client
+            .input_output_control(self.request_id, self.did, 0x00, &[])?;
+        self.active = false;
+        Ok(())
+    }
+}
+
+impl<T: Transport> Drop for IoControlGuard<'_, '_, T> {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        // Best-effort cleanup on normal exit, early return or unwind. The
+        // call still goes through the service gate and response validation;
+        // errors cannot be propagated from Drop and are intentionally
+        // ignored rather than panicking. Use `release()` for checked cleanup.
+        let _ = self
+            .client
+            .input_output_control(self.request_id, self.did, 0x00, &[]);
+        self.active = false;
     }
 }
 
@@ -2536,5 +2749,340 @@ mod tests {
             let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
             assert_eq!(client.read_did(req, 0x0001).unwrap(), vec![0x12, 0x34]);
         }
+    }
+
+    #[test]
+    fn clear_dtcs_group_sends_exact_group_bytes_and_verifies_54() {
+        let req = 0x7E0;
+        for group in [[0xFF, 0xFF, 0xFF], [0x40, 0x00, 0x00], [0x00, 0x00, 0x00]] {
+            let mut scripted = ScriptedUds::new(vec![vec![0x54]]);
+            {
+                let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+                client.clear_dtcs_group(req, group).unwrap();
+            }
+            assert_eq!(scripted.frames.len(), 1);
+            assert_eq!(scripted.frames[0].id, req);
+            assert_eq!(
+                scripted.frames[0].data,
+                vec![0x04, 0x14, group[0], group[1], group[2]]
+            );
+        }
+
+        // Default clear_dtcs delegates with the all-groups mask.
+        let mut scripted = ScriptedUds::new(vec![vec![0x54]]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            client.clear_dtcs(req).unwrap();
+        }
+        assert_eq!(scripted.frames[0].data, vec![0x04, 0x14, 0xFF, 0xFF, 0xFF]);
+
+        // NRC surfaces; a non-0x54 positive response is a protocol error.
+        let mut scripted = ScriptedUds::new(vec![vec![0x7F, 0x14, 0x22]]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            assert_eq!(
+                client.clear_dtcs_group(req, [0x40, 0x00, 0x00]),
+                Err(Error::Nrc {
+                    service: 0x14,
+                    code: 0x22
+                })
+            );
+        }
+        let mut scripted = ScriptedUds::new(vec![vec![0x55]]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let err = client.clear_dtcs_group(req, [0xFF, 0xFF, 0xFF]).unwrap_err();
+            assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+        }
+
+        // RealReadOnly blocks before any frame is sent.
+        let mut scripted = ScriptedUds::new(vec![vec![0x54]]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::RealReadOnly);
+            assert!(matches!(
+                client.clear_dtcs_group(req, [0xFF, 0xFF, 0xFF]),
+                Err(Error::Blocked(_))
+            ));
+        }
+        assert!(scripted.frames.is_empty());
+    }
+
+    #[test]
+    fn nrc_0x78_pending_loop_covers_clear_write_io_and_routine() {
+        let req = 0x7E0;
+        // 0x14 clear: pending replies are awaited, no keepalive needed.
+        let mut scripted = ScriptedUds::new(vec![
+            vec![0x7F, 0x14, 0x78],
+            vec![0x7F, 0x14, 0x78],
+            vec![0x54],
+        ]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            client.clear_dtcs_group(req, [0x40, 0x00, 0x00]).unwrap();
+        }
+        assert_eq!(scripted.frames.len(), 1);
+        assert_eq!(scripted.frames[0].data, vec![0x04, 0x14, 0x40, 0x00, 0x00]);
+
+        // 0x2E write: pending then positive echo.
+        let mut scripted = ScriptedUds::new(vec![
+            vec![0x7F, 0x2E, 0x78],
+            vec![0x6E, 0x12, 0x34],
+        ]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            client.write_did(req, 0x1234, &[0xAA]).unwrap();
+        }
+        assert_eq!(scripted.frames.len(), 1);
+        assert_eq!(
+            scripted.frames[0].data,
+            vec![0x04, 0x2E, 0x12, 0x34, 0xAA]
+        );
+
+        // 0x2F IO control: pending then positive echo.
+        let mut scripted = ScriptedUds::new(vec![
+            vec![0x7F, 0x2F, 0x78],
+            vec![0x6F, 0xF0, 0x04, 0x03, 0x01],
+        ]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let result = client
+                .input_output_control(req, crate::sim::IO_HORN, 0x03, &[1])
+                .unwrap();
+            assert_eq!(result, vec![0x03, 0x01]);
+        }
+        assert_eq!(scripted.frames.len(), 1);
+        assert_eq!(
+            scripted.frames[0].data,
+            vec![0x05, 0x2F, 0xF0, 0x04, 0x03, 0x01]
+        );
+
+        // 0x31 routine: each pending reply triggers a suppressed
+        // TesterPresent keepalive (0x3E 0x80); a late positive TesterPresent
+        // reply (suppress bit ignored by an ECU) is ignored.
+        let mut scripted = ScriptedUds::new(vec![
+            vec![0x7F, 0x31, 0x78],
+            vec![0x7E, 0x80],
+            vec![0x7F, 0x31, 0x78],
+            vec![0x71, 0x01, 0xFF, 0x01, 0x01],
+        ]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let status = client.start_routine(req, 0xFF01).unwrap();
+            assert_eq!(status, vec![0x01]);
+        }
+        assert_eq!(scripted.frames.len(), 3);
+        assert_eq!(
+            scripted.frames[0].data,
+            vec![0x04, 0x31, 0x01, 0xFF, 0x01]
+        );
+        assert_eq!(scripted.frames[1].data, vec![0x02, 0x3E, 0x80]);
+        assert_eq!(scripted.frames[2].data, vec![0x02, 0x3E, 0x80]);
+    }
+
+    #[test]
+    fn nrc_0x78_pending_exhaustion_is_bounded_with_keepalive_cap() {
+        let req = 0x7E0;
+        let pending = vec![0x7F, 0x31, 0x78];
+        let responses = std::iter::repeat_n(pending, super::MAX_RESPONSE_PENDING + 2)
+            .collect::<Vec<_>>();
+        let mut scripted = ScriptedUds::new(responses);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let err = client.start_routine(req, 0xFF01).unwrap_err();
+            assert!(
+                matches!(err, Error::Protocol(ref m) if m.contains("too many NRC 0x78")),
+                "{err:?}"
+            );
+        }
+        // Initial 0x31 request + one keepalive per accepted pending reply
+        // (capped at MAX_RESPONSE_PENDING), never unbounded.
+        assert_eq!(scripted.frames.len(), 1 + super::MAX_RESPONSE_PENDING);
+        assert!(scripted.frames[1..]
+            .iter()
+            .all(|f| f.data == vec![0x02, 0x3E, 0x80]));
+
+        // Same bound for 0x14 pending stream.
+        let pending14 = vec![0x7F, 0x14, 0x78];
+        let responses = std::iter::repeat_n(pending14, super::MAX_RESPONSE_PENDING + 2)
+            .collect::<Vec<_>>();
+        let mut scripted = ScriptedUds::new(responses);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let err = client.clear_dtcs(req).unwrap_err();
+            assert!(
+                matches!(err, Error::Protocol(ref m) if m.contains("too many NRC 0x78")),
+                "{err:?}"
+            );
+        }
+        assert_eq!(scripted.frames.len(), 1);
+    }
+
+    #[test]
+    fn suppressed_tester_present_is_3e80_and_readonly_safe() {
+        let mut scripted = ScriptedUds::new(Vec::new());
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::RealReadOnly);
+            client.tester_present_suppressed(0x7E0).unwrap();
+        }
+        assert_eq!(scripted.frames.len(), 1);
+        assert_eq!(scripted.frames[0].id, 0x7E0);
+        assert_eq!(scripted.frames[0].data, vec![0x02, 0x3E, 0x80]);
+    }
+
+    #[test]
+    fn poll_routine_results_keepalive_is_bounded_and_gated() {
+        let req = 0x7E0;
+        let rid = 0x1234;
+        let mut scripted = ScriptedUds::new(vec![
+            vec![0x71, 0x03, 0x12, 0x34, 0x01],
+            vec![0x71, 0x03, 0x12, 0x34, 0x02],
+        ]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let result = client
+                .poll_routine_results(req, rid, 8, |r| r.first() == Some(&0x02))
+                .unwrap();
+            assert_eq!(result, vec![0x02]);
+        }
+        assert_eq!(scripted.frames.len(), 4);
+        assert_eq!(scripted.frames[0].data, vec![0x02, 0x3E, 0x80]);
+        assert_eq!(scripted.frames[1].data, vec![0x04, 0x31, 0x03, 0x12, 0x34]);
+        assert_eq!(scripted.frames[2].data, vec![0x02, 0x3E, 0x80]);
+        assert_eq!(scripted.frames[3].data, vec![0x04, 0x31, 0x03, 0x12, 0x34]);
+
+        // Bounded poll: never completes -> protocol error after max_polls.
+        let mut scripted = ScriptedUds::new(vec![
+            vec![0x71, 0x03, 0x12, 0x34, 0x01],
+            vec![0x71, 0x03, 0x12, 0x34, 0x01],
+        ]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let err = client
+                .poll_routine_results(req, rid, 2, |_| false)
+                .unwrap_err();
+            assert!(
+                matches!(err, Error::Protocol(ref m) if m.contains("did not complete after 2 poll")),
+                "{err:?}"
+            );
+        }
+        assert_eq!(scripted.frames.len(), 4);
+
+        // max_polls == 0 is rejected before sending anything.
+        let mut scripted = ScriptedUds::new(Vec::new());
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            assert!(client.poll_routine_results(req, rid, 0, |_| true).is_err());
+        }
+        assert!(scripted.frames.is_empty());
+
+        // RealReadOnly blocks 0x31 before even a keepalive frame is sent.
+        let mut scripted = ScriptedUds::new(vec![vec![0x71, 0x03, 0x12, 0x34, 0x02]]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::RealReadOnly);
+            let err = client
+                .poll_routine_results(req, rid, 4, |_| true)
+                .unwrap_err();
+            assert!(matches!(err, Error::Blocked(_)), "{err:?}");
+        }
+        assert!(scripted.frames.is_empty());
+    }
+
+    #[test]
+    fn io_control_guard_returns_control_on_drop_and_early_error() {
+        let req = 0x7E0;
+        let did = crate::sim::IO_HORN;
+
+        // Normal scope exit sends 0x2F <hi> <lo> 0x00 after the 0x03 adjust.
+        let mut scripted = ScriptedUds::new(vec![
+            vec![0x6F, 0xF0, 0x04, 0x03, 0x01],
+            vec![0x6F, 0xF0, 0x04, 0x00],
+        ]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let guard = client
+                .input_output_control_short_term(req, did, &[1])
+                .unwrap();
+            assert!(guard.is_active());
+            assert_eq!(guard.request_id(), req);
+            assert_eq!(guard.did(), did);
+        }
+        assert_eq!(scripted.frames.len(), 2);
+        assert_eq!(
+            scripted.frames[0].data,
+            vec![0x05, 0x2F, 0xF0, 0x04, 0x03, 0x01]
+        );
+        assert_eq!(
+            scripted.frames[1].data,
+            vec![0x04, 0x2F, 0xF0, 0x04, 0x00]
+        );
+
+        // Early error / early return path still sends the return-control.
+        let mut scripted = ScriptedUds::new(vec![
+            vec![0x6F, 0xF0, 0x04, 0x03, 0x01],
+            vec![0x6F, 0xF0, 0x04, 0x00],
+        ]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let outcome: Result<()> = (|| {
+                let _guard = client.input_output_control_short_term(req, did, &[1])?;
+                Err(Error::Protocol("simulated mid-actuation failure".into()))
+            })();
+            assert!(matches!(outcome, Err(Error::Protocol(_))));
+        }
+        assert_eq!(scripted.frames.len(), 2);
+        assert_eq!(
+            scripted.frames[0].data,
+            vec![0x05, 0x2F, 0xF0, 0x04, 0x03, 0x01]
+        );
+        assert_eq!(
+            scripted.frames[1].data,
+            vec![0x04, 0x2F, 0xF0, 0x04, 0x00]
+        );
+
+        // Explicit release returns the error and disarms Drop.
+        let mut scripted = ScriptedUds::new(vec![
+            vec![0x6F, 0xF0, 0x04, 0x03, 0x01],
+            vec![0x6F, 0xF0, 0x04, 0x00],
+        ]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let mut guard = client
+                .input_output_control_short_term(req, did, &[1])
+                .unwrap();
+            guard.release().unwrap();
+            assert!(!guard.is_active());
+            assert!(guard.release().is_ok());
+        }
+        assert_eq!(scripted.frames.len(), 2);
+
+        // Drop is best-effort: a timeout/error on return-control never panics.
+        let mut scripted = ScriptedUds::new(vec![vec![0x6F, 0xF0, 0x04, 0x03, 0x01]]);
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::Simulation);
+            let _guard = client
+                .input_output_control_short_term(req, did, &[1])
+                .unwrap();
+        }
+        assert_eq!(scripted.frames.len(), 2);
+        assert_eq!(
+            scripted.frames[1].data,
+            vec![0x04, 0x2F, 0xF0, 0x04, 0x00]
+        );
+
+        // RealReadOnly: the initial 0x03 adjust is blocked, and even an
+        // armed guard cannot send return-control (no widening of safety gate).
+        let mut scripted = ScriptedUds::new(Vec::new());
+        {
+            let mut client = UdsClient::new(&mut scripted, SafetyMode::RealReadOnly);
+            assert!(matches!(
+                client.input_output_control_short_term(req, did, &[1]),
+                Err(Error::Blocked(_))
+            ));
+            {
+                let guard = IoControlGuard::new(&mut client, req, did);
+                assert!(guard.is_active());
+            }
+        }
+        assert!(scripted.frames.is_empty());
     }
 }

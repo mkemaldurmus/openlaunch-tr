@@ -85,6 +85,7 @@ pub mod transport;
 pub mod uds;
 pub mod unified_db;
 pub mod write_preflight;
+pub use uds::IoControlGuard;
 pub mod vin;
 pub mod wican_profiles;
 pub mod xml;
