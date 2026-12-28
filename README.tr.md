@@ -163,6 +163,29 @@ Bu tablo tek bir pratik soruya cevap verir: **“Bu marka ve model yılı için 
 | **Nissan** | 🟡 **Kısmen** — EOBD okuma; 14-pin DDL1 bağlantısı gerekir | ✅ **Hazır** — CAN/UDS okuma + geniş veri kataloğu | 🟡 **Kısmen** — okuma hazır; Townstar Renault gateway adaptörü ister | 🔴 **Kapalı** — gateway + CAN-FD |
 | **Chery / MG / BYD / Togg** | — | — | 🟡 **Kısmen** — Chery/MG/BYD yerel verisi; arıza kodu sözlükleri sınırlı | 🔴 **Kapalı** — Togg ve diğerlerinde kamuya açık OEM verisi yok; ücretli resmi erişim + CAN-FD/gateway gerekir |
 
+### Kısmen / Kapalı hücreler neden eksik? (basit nedenler)
+
+Üç ana neden var:
+
+1. **Fiziksel gateway:** bazı araçlar gateway adaptörü takılmadan teşhis trafiğini engeller.
+2. **Üretici token'ı/imzası:** yazma/kodlama için yetkili token veya sertifika gerekir (VAG SFD1/SFD2, Ford HMAC, BMW NCD 2.0, Mercedes ZenZefi).
+3. **Kapalı OEM verisi veya eksik donanım:** resmi OEM veritabanları kamuya açık değil, yeni araçlar CAN-FD/DoIP adaptörü ister ve henüz gerçek araç doğrulaması yok (`vehicle_verified=0`).
+
+| Marka grubu | Neden Kısmen / Kapalı? (tek satır neden) |
+|---|---|
+| **Renault / Dacia** | 2019+ modellerde güvenlik gateway'i var; 2024+ ayrıca CAN-FD ister. |
+| **Fiat / Alfa / Jeep / Tofaş** | 2018+ araçlarda Fiat gateway'i var; bazı motor beyinleri (MJD/EDC17) üreticiye kapalı. |
+| **VAG** | Yazma için meşru VW SFD1/SFD2 token'ı gerekir; çok eski VAG özel KWP1281 kablosu ister. |
+| **Ford** | Yazma için üretici güvenlik onayı gerekir; 2024+ araçlar CAN-FD + gateway ister. |
+| **PSA & Opel** | Opel'de SW-CAN pini yok; yeni STLA modelleri bulut doğrulaması ister; bazı modeller Fiat gateway kullanır. |
+| **Hyundai / Kia** | 2021+ modellerde gateway var; 2024+ ayrıca CAN-FD/DoIP ister. |
+| **Toyota / Lexus** | Resmi `.ddb`/GTS+ verisi kapalı; 2024+ araçlar CAN-FD/güvenlik erişimi ister. |
+| **Mercedes / Smart** | 2018+ modeller EZS167/ZenZefi sertifikası ister; çok eski modeller 38-pin bağlantı ister. |
+| **BMW / MINI** | 2022+ yazma/kodlama NCD 2.0 onayı ister; eski modeller DS2 çoklu pin bağlantısı ister. |
+| **Honda** | Resmi HDS veritabanı kapalı; 2023+ modeller CAN-FD + gateway ister. |
+| **Nissan** | 2020+ modellerde gateway var; 2024+ ayrıca CAN-FD ister; çok eski modeller 14-pin DDL1 ister. |
+| **Chery / MG / BYD / Togg** | Kamuya açık OEM verisi az/yok; Togg yalnız ücretli resmi erişim sunar; 2024+ CAN-FD/gateway ister. |
+
 > Teknik sayılar ve hex/protokol ayrıntıları (DTC/DID/rutin sayıları, adresler, SFD/SGW kodları) tabloyu okunabilir tutmak için buradan çıkarıldı: [Marka grubu teknik matrisi](docs/README_DETAILED.md#9-brand-group-technical-matrix) ve [Veri Envanteri](docs/DATA_INVENTORY_REPORT.md). Genel veritabanı toplamları bölüm 5’tedir.
 
 ## 7. Donanım & kablolar

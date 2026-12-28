@@ -163,6 +163,29 @@ This table answers one practical question: **“what can I do for this brand and
 | **Nissan** | 🟡 **Partial** — EOBD reading; 14-pin DDL1 connection needed | ✅ **Ready** — CAN/UDS reading + broad data catalog | 🟡 **Partial** — reading ready; Townstar needs Renault gateway adapter | 🔴 **Closed** — gateway + CAN-FD |
 | **Chery / MG / BYD / Togg** | — | — | 🟡 **Partial** — Chery/MG/BYD local data; DTC dictionaries limited | 🔴 **Closed** — Togg and others have no public OEM data; official paid access + CAN-FD/gateway |
 
+### Why is a cell Partial or Closed? (simple reasons)
+
+There are three common reasons:
+
+1. **Physical gateway:** some cars block diagnostic traffic unless a gateway adapter is connected.
+2. **Manufacturer token/signature:** writing/coding needs an authorized token or certificate (VAG SFD1/SFD2, Ford HMAC, BMW NCD 2.0, Mercedes ZenZefi).
+3. **Closed OEM data or missing hardware:** official OEM databases are not public, newer cars need CAN-FD/DoIP adapters, and no real vehicle has been verified yet (`vehicle_verified=0`).
+
+| Brand group | Why is it Partial / Closed? (one-line reason) |
+|---|---|
+| **Renault / Dacia** | 2019+ models have a security gateway; 2024+ also need CAN-FD. |
+| **Fiat / Alfa / Jeep / Tofaş** | 2018+ models use the Fiat gateway; some engine ECUs (MJD/EDC17) are manufacturer-closed. |
+| **VAG** | Writing needs a legitimate VW SFD1/SFD2 token; very old VAG needs a special KWP1281 cable. |
+| **Ford** | Writing needs manufacturer security approval; 2024+ models need CAN-FD + gateway. |
+| **PSA & Opel** | Opel has no SW-CAN pin; new STLA models need cloud authentication; some models use Fiat gateway. |
+| **Hyundai / Kia** | 2021+ models have a gateway; 2024+ also need CAN-FD/DoIP. |
+| **Toyota / Lexus** | Official `.ddb`/GTS+ data is closed; 2024+ models need CAN-FD/security access. |
+| **Mercedes / Smart** | 2018+ models need EZS167/ZenZefi certificates; very old models need 38-pin connection. |
+| **BMW / MINI** | Writing/coding on 2022+ needs NCD 2.0 approval; old models need DS2 multi-pin connection. |
+| **Honda** | Official HDS database is closed; 2023+ models need CAN-FD + gateway. |
+| **Nissan** | 2020+ models have a gateway; 2024+ also need CAN-FD; very old models need 14-pin DDL1. |
+| **Chery / MG / BYD / Togg** | Little/no public OEM data; Togg only offers paid official access; 2024+ need CAN-FD/gateway. |
+
 > Technical numbers and hex/protocol details (DTC/DID/routine counts, addresses, SFD/SGW codes) were moved out of this table so it stays readable: see [Brand-group technical matrix](docs/README_DETAILED.md#9-brand-group-technical-matrix) and [Data Inventory](docs/DATA_INVENTORY_REPORT.md). Overall DB totals are in section 5.
 
 ## 7. Hardware & cables
