@@ -33,6 +33,13 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 DB_PATH = DATA / "openlaunch_unified.sqlite"
 
+# WP32 permanent integration: build_unified_sqlite.py auto-discovers every
+# tools/ingestors/*.py module, and wp32_ingest is also explicitly listed in its
+# INGESTOR_MODULES order; keep the name here so the sync gate verifies the
+# ingestor file is present before a full rebuild runs.
+WP32_INGESTOR_MODULE = "wp32_ingest"
+WP32_INGESTOR_PATH = ROOT / "tools" / "ingestors" / f"{WP32_INGESTOR_MODULE}.py"
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_unified_sqlite as builder  # noqa: E402
 
@@ -567,6 +574,12 @@ def sync(
 ) -> tuple[int, dict]:
     start = time.perf_counter()
     if not check_only:
+        if not WP32_INGESTOR_PATH.is_file():
+            print(
+                f"sync_data: build error: WP32 ingestor missing: {WP32_INGESTOR_PATH}",
+                file=sys.stderr,
+            )
+            return 1, {"error": f"missing ingestor {WP32_INGESTOR_PATH}"}
         try:
             builder.build()
         except builder.BuildError as exc:

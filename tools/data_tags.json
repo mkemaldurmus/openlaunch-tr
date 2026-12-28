@@ -2002,6 +2002,34 @@
       "date": "2026-12-27",
       "records": 0,
       "updated_by": "wp27-integration"
+    },
+    "staged/wp32_deep_hunt": {
+      "tag": "INTEGRATED",
+      "reason": "WP32 deep-hunt: Fiat/Alfa/Jeep IMA+DPF/oil/PROXI JSON (228), Ford BMS+vbflasher LFSR+Open-Source-OBDII-Scan-Tool, 12 openLAN93ng MIT GMLAN $AE/$3B repos + PabloSoage GDS2 EGR (ActuatorsTest.kt), VAG Ross-Tech guided metadata -> tools/ingestors/wp32_ingest.py; vehicle_verified=false.",
+      "date": "2026-12-28",
+      "records": 524,
+      "updated_by": "wp32-integration"
+    },
+    "staged/wp33_remaining_gaps": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "WP33 deep-hunt remaining-gaps staged research data; global_ev_auto auto-sniff skipped to preserve WP23/WP24 exact DBC counts, structured files quarantined pending dedicated WP33 ingestor; vehicle_verified=false.",
+      "date": "2026-12-28",
+      "records": 0,
+      "updated_by": "wp32-integration"
+    },
+    "staged/wp33_v1_honda_nissan": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "WP33 V1 Honda/Nissan deep-hunt staged research data; auto-sniff skipped pending dedicated WP33 ingestor; vehicle_verified=false.",
+      "date": "2026-12-28",
+      "records": 0,
+      "updated_by": "wp32-integration"
+    },
+    "staged/wp33_v1_other_brands": {
+      "tag": "EXTERNAL_TOOL",
+      "reason": "WP33 V1 other-brands deep-hunt staged research data; auto-sniff skipped pending dedicated WP33 ingestor; vehicle_verified=false.",
+      "date": "2026-12-28",
+      "records": 0,
+      "updated_by": "wp32-integration"
     }
   }
 }

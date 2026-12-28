@@ -1002,6 +1002,7 @@ INGESTOR_MODULES = (
     "honda_hkmc",
     "suzuki_fiat_ford_toyota",
     "global_ev_auto",
+    "wp32_ingest",
 )
 
 INGESTOR_KEY_FIELDS: dict[str, tuple[str, ...]] = {
@@ -2759,6 +2760,12 @@ def classify_file_ledger_path(
             "structured dataset present but without a matching unified SQLite importer "
             "(unclassified source requiring importer review)",
         )
+    if re.search(r"/wp\d+_(?:remaining_gaps|v\d+_[^/]+)/", rel):
+        return quarantine(
+            "wp_hunt_pending_review",
+            "structured dataset present but without a matching unified SQLite importer "
+            "(unclassified source requiring importer review)",
+        )
     if (
         rel.startswith("data/staged/wp28_write_routines/")
         or rel.startswith("data/stellantis/wp28_proxi_hunt/")
@@ -2774,6 +2781,12 @@ def classify_file_ledger_path(
         return quarantine(
             "wp29_hunt_pending_review",
             "WP29 hunt research data present but without a matching unified SQLite importer "
+            "(unclassified source requiring importer review)",
+        )
+    if rel.startswith("data/staged/"):
+        return quarantine(
+            "staged_pending_review",
+            "staged research data present without a matching unified SQLite importer "
             "(unclassified source requiring importer review)",
         )
     return None
@@ -7035,6 +7048,27 @@ def tag_synthetic_placeholders(con: sqlite3.Connection) -> dict:
         "erdesigns_catalog_0301_0305": (
             "UPDATE routines SET tier='synthetic_placeholder' "
             "WHERE identifier LIKE '%:0301%' OR identifier LIKE '%:0302%' OR identifier LIKE '%:0303%' OR identifier LIKE '%:0304%' OR identifier LIKE '%:0305%'"
+        ),
+        # WP32: erdesigns Ford epb_* rows all target 0x749, which is the
+        # Passenger Door Module (PDM 0x741/0x749), not the Park Brake Module
+        # (PBM/EPB 0x756/0x75E). Quarantine them and attach the warning.
+        "erdesigns_ford_epb_pdm_0x749": (
+            "UPDATE routines SET tier='synthetic_placeholder', "
+            "extra=json_set(COALESCE(NULLIF(extra,''),'{}'),'$.warning',"
+            "'0x741/0x749 is PDM, real Ford PBM/EPB is 0x756/0x75E') "
+            "WHERE source='data/global/erdesigns-delphi-obd/catalogs/ford.json' "
+            "AND LOWER(COALESCE(ecu,'')) IN ('0x749','749') "
+            "AND LOWER(COALESCE(name,'')) LIKE 'epb%'"
+        ),
+        # WP32: erdesigns gm.json / vw.json routine rows are synthetic/placeholder
+        # catalogs (sequential IDs, demo names) and must never run on real vehicles.
+        "erdesigns_gm_synthetic_placeholder": (
+            "UPDATE routines SET tier='synthetic_placeholder' "
+            "WHERE source='data/global/erdesigns-delphi-obd/catalogs/gm.json'"
+        ),
+        "erdesigns_vw_synthetic_placeholder": (
+            "UPDATE routines SET tier='synthetic_placeholder' "
+            "WHERE source='data/global/erdesigns-delphi-obd/catalogs/vw.json'"
         ),
     }
     for key, sql in stmts.items():

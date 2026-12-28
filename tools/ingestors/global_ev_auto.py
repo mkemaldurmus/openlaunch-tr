@@ -3874,6 +3874,11 @@ AUTO_SKIP_PREFIXES = (
     "global/subaru-dit-defs", "global/meatpi-wican-fw", "global/opendbc-car",
     "global/wal33d-dtc-database", "global/pyobd", "mercedes/cbf_parsed",
     "staged/manuals_pipeline", "staged/seedkey_and_routines", "staged/google_sheets",
+    # WP32/WP33 staged deep-hunt trees are ingested explicitly (wp32_ingest)
+    # or quarantined via file_ledger; auto-sniffing their third-party example
+    # and test DBCs would inflate the exact WP23/WP24 DBC totals.
+    "staged/wp32_deep_hunt", "staged/wp33_remaining_gaps",
+    "staged/wp33_v1_honda_nissan", "staged/wp33_v1_other_brands",
     "stellantis/psa-re", "stellantis/psa-re-parsed",
     "ev/zoeweb", "ev/nexon", "ev/battery-emulator",
     "ev/byd-dolphin-hacking", "ev/saic-python-client-ng", "ev/mgzsev-uk-torque-pids",

@@ -92,7 +92,15 @@ def canonicalize_url(raw: str) -> str | None:
     if not host:
         return None
     scheme = "https" if parts.scheme.lower() in ("http", "https", "ssh", "git") else parts.scheme.lower()
-    port = parts.port
+    # Ignore templated documentation/example URLs such as
+    # ``http://127.0.0.1:{port}`` (f-string examples) rather than crashing on
+    # the non-numeric port token.
+    if "{" in parts.netloc or "}" in parts.netloc:
+        return None
+    try:
+        port = parts.port
+    except ValueError:
+        return None
     netloc = host
     if port and port not in (80, 443):
         netloc = f"{host}:{port}"

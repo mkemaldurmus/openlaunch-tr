@@ -424,6 +424,141 @@
    "local_path": "data/vag/wp23_deep_hunt/mqb-crc-padding-finder",
    "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
    "repo_slug": "ronaldocordeiro/mqb_crc_padding_byte_finder"
+  },
+  {
+   "local_path": "data/staged/wp32_deep_hunt/opel_vw/AKJ7-CANExplorer",
+   "reason": "WP32 verified tool/reference-only repo: CAN analysis GUI + GMLAN 0x3B/0x1A docs; no new structured diagnostic SQLite rows wired",
+   "repo_slug": "akj7/canexplorer"
+  },
+  {
+   "local_path": "data/staged/wp32_deep_hunt/opel_vw/roffe-gocan",
+   "reason": "WP32 verified tool/reference-only repo: Go CAN library (GMLAN DeviceControl/0x3B protocol reference constants); no structured diagnostic SQLite rows",
+   "repo_slug": "roffe/gocan"
+  },
+  {
+   "local_path": "data/staged/wp32_deep_hunt/opel_vw/openlan93ng/openEHPS",
+   "reason": "WP32 verified reference-only MIT clean-room spec: 0 $AE/$3B tables (15 $1A DIDs only); no structured diagnostic SQLite rows wired",
+   "repo_slug": "jbsanderson92/openehps"
+  },
+  {
+   "local_path": "data/staged/wp32_deep_hunt/opel_vw/openlan93ng/openLAN93ng",
+   "reason": "WP32 verified reference-only MIT master architecture spec: 0 $AE/$3B tables; reference for the 12 openLAN93ng repos",
+   "repo_slug": "jbsanderson92/openlan93ng"
+  },
+  {
+   "local_path": "data/staged/wp33_remaining_gaps/chinese_togg/repos/byd_seagull_reverse_eng",
+   "reason": "WP33 verified reference-only repo: BYD Seagull reverse-engineering notes (0 structured diagnostic SQLite rows)",
+   "repo_slug": "ianeli1/byd_seagull_reverse_eng"
+  },
+  {
+   "local_path": "data/staged/wp33_remaining_gaps/renault_dacia/repos/ddt4all-5.6.0",
+   "reason": "WP33 verified tool/reference-only repo: ddt4all 5.6.0 tool source (0 new SQLite rows; no writable payload data wired)",
+   "repo_slug": "karelsvo/ddt4all-5.6.0"
+  },
+  {
+   "local_path": "data/staged/wp33_v1_honda_nissan/Honda_Keihin_KLine_Protocol",
+   "reason": "WP33 verified reference-only repo: Honda Keihin K-Line protocol documentation (0 diagnostic SQLite rows)",
+   "repo_slug": "autotroniccommunity/honda_keihin_kline_protocol"
+  },
+  {
+   "local_path": "data/staged/wp33_v1_honda_nissan/Nissan-Leaf-Bruteforce-Upgrade",
+   "reason": "WP33 verified tool/reference-only repo: Nissan Leaf bruteforce upgrade utility source (0 diagnostic SQLite rows)",
+   "repo_slug": "dalathegreat/nissan-leaf-bruteforce-upgrade"
+  },
+  {
+   "local_path": "data/staged/wp33_v1_other_brands/jlr/ccf_parser",
+   "reason": "WP33 verified tool/reference-only repo: JLR CCF parser source (0 diagnostic SQLite rows)",
+   "repo_slug": "5555l/ccf_parser"
+  },
+  {
+   "local_path": "data/staged/wp33_v1_other_brands/jlr/sdd_exml",
+   "reason": "WP33 verified reference-only repo: JLR SDD EXML definitions (0 diagnostic SQLite rows)",
+   "repo_slug": "5555l/sdd_exml"
+  },
+  {
+   "local_path": "data/staged/wp33_v1_other_brands/jlr/smartgauges_exml",
+   "reason": "WP33 verified reference-only repo: JLR/SmartGauges EXML definitions (0 diagnostic SQLite rows)",
+   "repo_slug": "smartgauges/exml"
+  },
+  {
+   "local_path": "data/staged/wp33_v1_other_brands/mazda/mazda-dpf-logger",
+   "reason": "WP33 verified tool/reference-only repo: Mazda DPF logger source (0 diagnostic SQLite rows)",
+   "repo_slug": "bbmbb/mazda-dpf-logger"
+  },
+  {
+   "local_path": "data/staged/wp33_v1_other_brands/mitsubishi/MUT-III-SE-Reverse-Engineering",
+   "reason": "WP33 verified reference-only repo: Mitsubishi MUT-III SE reverse-engineering docs (0 diagnostic SQLite rows)",
+   "repo_slug": "mohammad-alib/mut-iii-se-reverse-engineering"
+  },
+  {
+   "local_path": "data/staged/wp33_v1_other_brands/subaru/LibSSM2",
+   "reason": "WP33 verified library/reference-only repo: Subaru SSM2 library source (0 diagnostic SQLite rows)",
+   "repo_slug": "src0x/libssm2"
+  },
+  {
+   "local_path": "data/staged/wp33_v1_other_brands/suzuki/Suzuki-SDL-Viewer",
+   "reason": "WP33 verified tool/reference-only repo: Suzuki SDL viewer source (0 diagnostic SQLite rows)",
+   "repo_slug": "lostconsequently/suzuki-sdl-viewer"
+  },
+  {
+   "local_path": "data/staged/wp33_v1_other_brands/suzuki/suzui-rs",
+   "reason": "WP33 verified library/reference-only repo: Suzuki SDL Rust library (0 diagnostic SQLite rows)",
+   "repo_slug": "thatdevsherry/suzui-rs"
+  },
+  {
+   "local_path": "data/staged/wp33_v1_other_brands/volvo/volvo-passthru-cem",
+   "reason": "WP33 verified tool/reference-only repo: Volvo pass-thru CEM tool source (0 diagnostic SQLite rows)",
+   "repo_slug": "ayemkaan/volvo-passthru-cem"
+  },
+  {
+   "local_path": "data/staged/wp33_v1_other_brands/volvo/volvo_vida_db",
+   "reason": "WP33 verified reference-only repo: Volvo VIDA database metadata/scripts (0 diagnostic SQLite rows)",
+   "repo_slug": "spnda/volvo_vida_db"
+  },
+  {
+   "local_path": "data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge",
+   "reason": "WP33 verified tool/reference-only repo: Bimmer Bridge VM/telegram tool source (0 diagnostic SQLite rows)",
+   "repo_slug": "ryun1/bimmer-bridge"
+  },
+  {
+   "local_path": "data/staged/wp33_remaining_gaps/renault_dacia/repos/renault_dacia_ddt4all",
+   "reason": "WP33 staged research/tool reference clone (pending dedicated WP33 ingestor; 0 diagnostic SQLite rows)",
+   "repo_slug": "alexccastelo/renault_dacia_ddt4all"
+  },
+  {
+   "local_path": "data/staged/wp33_v1_honda_nissan/VehicleDiagnostic",
+   "reason": "WP33 staged research/tool reference clone (pending dedicated WP33 ingestor; 0 diagnostic SQLite rows)",
+   "repo_slug": "kodiakbadd/vehiclediagnostic"
+  },
+  {
+   "local_path": "data/staged/wp33_v1_other_brands/jlr/sdd_engineer_code",
+   "reason": "WP33 staged research/tool reference clone (pending dedicated WP33 ingestor; 0 diagnostic SQLite rows)",
+   "repo_slug": "5555l/sdd_engineer_code"
+  },
+  {
+   "local_path": "data/staged/wp33_v1_other_brands/mitsubishi/ecu-explorer",
+   "reason": "WP33 staged research/tool reference clone (pending dedicated WP33 ingestor; 0 diagnostic SQLite rows)",
+   "repo_slug": "colecrouter/ecu-explorer"
+  },
+  {
+   "local_path": "data/staged/wp33_v1_other_brands/mitsubishi/Lancer-Scan",
+   "reason": "WP33 staged research/tool reference clone (pending dedicated WP33 ingestor; 0 diagnostic SQLite rows)",
+   "repo_slug": "harshadura/lancer-scan"
+  },
+  {
+   "local_path": "data/staged/wp33_v1_other_brands/mitsubishi/obd-profile-logger",
+   "reason": "WP33 staged research/tool reference clone (pending dedicated WP33 ingestor; 0 diagnostic SQLite rows)",
+   "repo_slug": "naleenb/obd-profile-logger"
+  },
+  {
+   "local_path": "data/staged/wp33_v1_other_brands/subaru/FreeSSM",
+   "reason": "WP33 staged research/tool reference clone (pending dedicated WP33 ingestor; 0 diagnostic SQLite rows)",
+   "repo_slug": "comer352l/freessm"
+  },
+  {
+   "local_path": "data/staged/wp33_v1_other_brands/volvo/VolvoDiagToolkit",
+   "reason": "WP33 staged research/tool reference clone (pending dedicated WP33 ingestor; 0 diagnostic SQLite rows)",
+   "repo_slug": "marvinparanoid/volvodiagtoolkit"
   }
  ],
  "note": "Explicitly verified DOWNLOADED_TOOL_OR_REF repositories with 0 diagnostic SQLite rows (WP29 url_ledger strict policy).",
