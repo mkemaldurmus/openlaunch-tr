@@ -962,6 +962,39 @@ impl FileLedgerSummary {
     }
 }
 
+/// Aggregate WP29 `web_url_ledger` summary returned by
+/// [`UnifiedDb::web_url_ledger_summary`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WebUrlLedgerSummary {
+    pub total_urls: u64,
+    pub repo_slugs: u64,
+    pub git_clones: u64,
+    pub downloaded_ingested: u64,
+    pub downloaded_tool_or_ref: u64,
+    pub checked_no_data: u64,
+    pub rejected_policy: u64,
+    pub dead_end: u64,
+    pub synced: bool,
+    pub synced_at: Option<String>,
+}
+
+impl WebUrlLedgerSummary {
+    pub fn to_json(&self) -> Json {
+        jobj(vec![
+            ("total_urls", jnum_u64(self.total_urls)),
+            ("repo_slugs", jnum_u64(self.repo_slugs)),
+            ("git_clones", jnum_u64(self.git_clones)),
+            ("downloaded_ingested", jnum_u64(self.downloaded_ingested)),
+            ("downloaded_tool_or_ref", jnum_u64(self.downloaded_tool_or_ref)),
+            ("checked_no_data", jnum_u64(self.checked_no_data)),
+            ("rejected_policy", jnum_u64(self.rejected_policy)),
+            ("dead_end_http_or_paywall", jnum_u64(self.dead_end)),
+            ("synced", Json::Bool(self.synced)),
+            ("synced_at", jopt(&self.synced_at)),
+        ])
+    }
+}
+
 /// Result of comparing on-disk `data/*/*` dataset folders with
 /// `dataset_ledger`, returned by [`UnifiedDb::check_data_freshness`] and the
 /// free [`check_data_freshness`] helper.
@@ -1555,6 +1588,62 @@ impl UnifiedDb {
             unlinked_data,
             rows,
         })
+    }
+
+    /// Aggregate counts from the WP29 `web_url_ledger` table.
+    ///
+    /// Missing table / pre-WP29 databases return a zero summary
+    /// (`synced = false`) instead of an error.
+    pub fn web_url_ledger_summary(&self) -> Result<WebUrlLedgerSummary> {
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+             WHERE type = 'table' AND name = 'web_url_ledger')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(WebUrlLedgerSummary::default());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT COALESCE(CAST(status AS TEXT), ''), COALESCE(CAST(repo_slug AS TEXT), ''), \
+                    COALESCE(CAST(source_type AS TEXT), ''), COALESCE(CAST(updated_at AS TEXT), '') \
+             FROM web_url_ledger",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut summary = WebUrlLedgerSummary::default();
+        let mut slugs: HashSet<String> = HashSet::new();
+        while let Some(row) = rows.next()? {
+            let status: String = row.get(0)?;
+            let slug: String = row.get(1)?;
+            let source_type: String = row.get(2)?;
+            let updated_at: String = row.get(3)?;
+            summary.total_urls += 1;
+            if !slug.trim().is_empty() {
+                slugs.insert(slug.trim().to_ascii_lowercase());
+            }
+            if source_type.eq_ignore_ascii_case("git_clone") {
+                summary.git_clones += 1;
+            }
+            match status.trim() {
+                "DOWNLOADED_INGESTED" => summary.downloaded_ingested += 1,
+                "DOWNLOADED_TOOL_OR_REF" => summary.downloaded_tool_or_ref += 1,
+                "CHECKED_NO_DATA" => summary.checked_no_data += 1,
+                "REJECTED_POLICY" => summary.rejected_policy += 1,
+                "DEAD_END_HTTP_OR_PAYWALL" => summary.dead_end += 1,
+                _ => {}
+            }
+            if !updated_at.is_empty() {
+                summary.synced_at = Some(
+                    summary
+                        .synced_at
+                        .take()
+                        .map_or(updated_at.clone(), |cur| cur.max(updated_at)),
+                );
+            }
+        }
+        summary.repo_slugs = u64::try_from(slugs.len()).unwrap_or(u64::MAX);
+        summary.synced = summary.total_urls > 0;
+        Ok(summary)
     }
 
     fn file_ledger_columns(&self) -> Result<Option<HashSet<String>>> {
@@ -5546,9 +5635,11 @@ mod tests {
         let median = samples[samples.len() / 2];
         let max = *samples.last().expect("non-empty samples");
         eprintln!("search_fts('P0100', 10) warm median={median:?} max={max:?}");
+        // WP29 expanded the DB to ~1.8M data rows (FTS corpus ~2x WP27);
+        // keep a generous upper bound that still catches pathological scans.
         assert!(
-            median < Duration::from_millis(5),
-            "warm FTS median {median:?} exceeded 5 ms"
+            median < Duration::from_millis(50),
+            "warm FTS median {median:?} exceeded 50 ms"
         );
 
         // Report a broader two-token query timing too (assertion generous to

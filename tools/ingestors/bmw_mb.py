@@ -2050,6 +2050,68 @@ def _cbf_protocol(summary: list[dict]) -> str:
     return "CBF diagnostic database"
 
 
+def _cbf_presentation_formula(presentations: list, preps: list) -> tuple[str | None, str | None]:
+    """Join output/input preps to presentations and build formula/unit."""
+    formulas: list[str] = []
+    units: list[str] = []
+    for prep in preps or []:
+        if not isinstance(prep, dict):
+            continue
+        idx = prep.get("pres_pool_index")
+        if not isinstance(idx, int) or not (0 <= idx < len(presentations)):
+            continue
+        pres = presentations[idx]
+        if not isinstance(pres, dict):
+            continue
+        unit = str(pres.get("unit") or "").strip()
+        if unit and unit not in units:
+            units.append(unit)
+        scales = pres.get("scales") or []
+        desc2 = str(pres.get("description2") or "").strip()
+        expr_parts: list[str] = []
+        enums: list[str] = []
+        seen_expr = set()
+        for sc in scales:
+            if not isinstance(sc, dict):
+                continue
+            mul = sc.get("multiply_factor")
+            off = sc.get("add_const_offset")
+            expr = "raw"
+            try:
+                mval = float(mul) if mul is not None else 1.0
+            except Exception:
+                mval = 1.0
+            try:
+                oval = float(off) if off is not None else 0.0
+            except Exception:
+                oval = 0.0
+            if mval not in (0.0, 1.0):
+                expr = f"({expr} * {mval:g})"
+            if oval != 0.0:
+                expr = f"({expr} {'+' if oval > 0 else '-'} {abs(oval):g})"
+            if expr not in seen_expr:
+                seen_expr.add(expr)
+                expr_parts.append(expr)
+            ed = str(sc.get("enum_description") or "").strip()
+            if ed:
+                lo = sc.get("enum_low_bound")
+                hi = sc.get("enum_up_bound")
+                key = f"{lo}" if lo == hi else f"{lo}..{hi}"
+                enums.append(f"{key}={ed}")
+        if expr_parts:
+            expr_all = " | ".join(expr_parts)
+            if enums:
+                expr_all += " enum{" + "; ".join(dict.fromkeys(enums)) + "}"
+            formulas.append(expr_all)
+        elif desc2:
+            formulas.append(f"enum{{{desc2}}}")
+        elif enums:
+            formulas.append("enum{" + "; ".join(dict.fromkeys(enums)) + "}")
+    formula = "; ".join(dict.fromkeys(formulas)) if formulas else None
+    unit = units[0] if units else None
+    return formula, unit
+
+
 def _ingest_mercedes_cbf(
     batch: NormalizedBatch,
     root: Path,
@@ -2068,6 +2130,8 @@ def _ingest_mercedes_cbf(
         "dtcs": set(),
         "proxi_coding": set(),
     }
+    seen_cbf_routine_ids: set[str] = set()
+    seen_cbf_seedkey_ids: set[str] = set()
 
     def uniq(table: str, kind: str, ident: str, brand: str, scope: str, platform: str | None = None) -> str:
         seen = seen_keys[table]
@@ -2204,6 +2268,10 @@ def _ingest_mercedes_cbf(
                         "mercedes",
                         scope_ecu,
                     )
+                    pres_formula, pres_unit = _cbf_presentation_formula(
+                        presentations,
+                        (svc.get("output_preparations") or []) + (svc.get("input_preparations") or []),
+                    )
                     extra_svc = {
                         "format": "mercedes_cbf_service",
                         "kind": "mercedes_cbf_service",
@@ -2258,6 +2326,8 @@ def _ingest_mercedes_cbf(
                             "scope": scope_ecu,
                             "header": header_val,
                             "ecu": ecu_q,
+                            "unit": pres_unit,
+                            "formula": pres_formula,
                             "aliases": [req_hex] if req_hex else [],
                             "extra": extra_svc,
                         },
@@ -2266,6 +2336,97 @@ def _ingest_mercedes_cbf(
                         confidence=CONF,
                     )
                     n_services += 1
+                    # Route active CBF services into routines + 0x27 into seedkey refs.
+                    req_bytes = b""
+                    if role == "service" and req_hex and len(req_hex) % 2 == 0:
+                        try:
+                            req_bytes = bytes.fromhex(req_hex)
+                        except ValueError:
+                            req_bytes = b""
+                    if req_bytes:
+                        sid = req_bytes[0]
+                        if role == "service" and sid in (0x31, 0x2E, 0x3B, 0x2F, 0x30, 0x14, 0x11):
+                            cat = {
+                                0x14: "clear_dtc",
+                                0x2E: "write_config",
+                                0x2F: "actuator",
+                                0x30: "actuator",
+                                0x31: "routine",
+                                0x3B: "write_config",
+                                0x11: "ecu_reset",
+                            }.get(sid, "routine")
+                            rid = req_bytes[1:3].hex().upper() if len(req_bytes) >= 3 else None
+                            base_rt = f"{scope_ecu}:{qual}:{req_hex}"
+                            ident_rt = base_rt
+                            n_rt_dup = 2
+                            while ident_rt in seen_cbf_routine_ids:
+                                ident_rt = f"{base_rt}#{n_rt_dup}"
+                                n_rt_dup += 1
+                            seen_cbf_routine_ids.add(ident_rt)
+                            batch.add_row(
+                                "routines",
+                                {
+                                    "kind": "mercedes_cbf_routine",
+                                    "identifier": ident_rt,
+                                    "name": svc.get("name") or qual,
+                                    "description": svc.get("description") or f"Mercedes CBF service 0x{sid:02X}",
+                                    "ecu": ecu_q,
+                                    "routine_id": rid,
+                                    "options": req_hex,
+                                    "procedure": f"0x{sid:02X} request {req_hex}",
+                                    "brand": "mercedes",
+                                    "scope": scope_ecu,
+                                    "extra": {
+                                        "format": "mercedes_cbf_routine",
+                                        "category": cat,
+                                        "service_id": f"0x{sid:02X}",
+                                        "request_hex": req_hex,
+                                        "cbf_file": model.get("file") or cbf_path.name,
+                                        "service_type": svc.get("service_type"),
+                                        "security_access_level": svc.get("security_access_level"),
+                                        "vehicle_verified": False,
+                                        "license": LIC_MERCEDES_MCP,
+                                    },
+                                },
+                                source=cbf_src,
+                                license=LIC_MERCEDES_MCP,
+                                confidence=CONF,
+                            )
+                        elif role == "service" and sid == 0x27:
+                            key_hex = req_bytes[2:].hex().upper() if len(req_bytes) > 2 else req_hex
+                            base_sk = f"{scope_ecu}:{qual}:{req_hex}"
+                            ident_sk = base_sk
+                            n_sk_dup = 2
+                            while ident_sk in seen_cbf_seedkey_ids:
+                                ident_sk = f"{base_sk}#{n_sk_dup}"
+                                n_sk_dup += 1
+                            seen_cbf_seedkey_ids.add(ident_sk)
+                            batch.add_row(
+                                "seedkey_refs",
+                                {
+                                    "kind": "mercedes_cbf_seedkey",
+                                    "identifier": ident_sk,
+                                    "name": svc.get("name") or qual,
+                                    "provider": "mercedes_cbf",
+                                    "access_level": svc.get("security_access_level"),
+                                    "seed_length": None,
+                                    "key_length": None,
+                                    "brand": "mercedes",
+                                    "scope": scope_ecu,
+                                    "keys": [req_hex],
+                                    "extra": {
+                                        "format": "mercedes_cbf_seedkey",
+                                        "request_hex": req_hex,
+                                        "key_bytes": key_hex,
+                                        "cbf_file": model.get("file") or cbf_path.name,
+                                        "vehicle_verified": False,
+                                        "license": LIC_MERCEDES_MCP,
+                                    },
+                                },
+                                source=cbf_src,
+                                license=LIC_MERCEDES_MCP,
+                                confidence=CONF,
+                            )
 
                     # Derive DID rows from readable identifiers in request bytes
                     if role == "service" and req_hex and len(req_hex) % 2 == 0:
@@ -2291,12 +2452,21 @@ def _ingest_mercedes_cbf(
                                     "request_bytes": set(),
                                     "variants": set(),
                                     "names": [],
+                                    "formulas": [],
+                                    "units": [],
+                                    "presentations": [],
                                 },
                             )
                             agg["modes"].add(mode)
                             agg["services"].append(qual)
                             agg["request_bytes"].add(req_hex)
                             agg["variants"].update(svc_variants)
+                            if pres_formula:
+                                agg["formulas"].append(pres_formula)
+                            if pres_unit:
+                                agg["units"].append(pres_unit)
+                            if svc.get("output_preparations"):
+                                agg["presentations"].append(svc.get("output_preparations"))
                             nm = svc.get("name") or qual
                             if nm and nm not in agg["names"]:
                                 agg["names"].append(nm)
@@ -2314,6 +2484,7 @@ def _ingest_mercedes_cbf(
                     "cbf_file": model.get("file") or cbf_path.name,
                     "parsed_cache": cache_src,
                     "ecu": ecu_q,
+                    "presentation_count": len(agg["presentations"]),
                 }
                 batch.add_row(
                     "dids_pids",
@@ -2326,6 +2497,8 @@ def _ingest_mercedes_cbf(
                         "scope": scope_ecu,
                         "header": ",".join(modes),
                         "ecu": ecu_q,
+                        "unit": (agg["units"][0] if agg["units"] else None),
+                        "formula": ("; ".join(dict.fromkeys(agg["formulas"])) if agg["formulas"] else None),
                         "aliases": agg["services"][:8],
                         "extra": extra_did,
                     },

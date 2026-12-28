@@ -757,28 +757,36 @@ def _ingest_zoeweb(batch: NormalizedBatch, data_root: Path) -> None:
                 if not tid and not desc:
                     continue
                 ident = _unique_ident(f"{model}:{ecu}:TEST:{tid or idx}", used_dids, max_len=220)
+                low_desc = (desc + " " + tid).lower()
+                cat = "clear_dtc" if ("clear" in low_desc or "effac" in low_desc or tid.upper().startswith("14")) else "actuator"
                 rows.append(
                     {
-                        "kind": "zoeweb_test_row",
+                        "kind": "zoeweb_test_routine",
                         "identifier": ident,
                         "name": _trunc(desc or tid, 240),
                         "description": _trunc(desc or tid, 1000),
+                        "ecu": ecu,
+                        "routine_id": tid or None,
+                        "options": ",".join(cols[1:6]) or None,
+                        "procedure": f"0x{tid}" if tid else desc,
                         "brand": "renault",
                         "scope": f"zoeweb_{model}",
-                        "header": tid or None,
-                        "ecu": ecu,
                         "extra": {
                             "format": "zoeweb_tests_csv",
+                            "category": cat,
+                            "service_id": tid or None,
                             "file": rel,
                             "model": model,
                             "ecu": ecu,
                             "test_id": tid,
                             "columns": cols[:8],
+                            "safety_class": "routine_ref_only",
+                            "vehicle_verified": False,
                         },
                     }
                 )
             if rows:
-                batch.add_rows("dids_pids", rows, source=rel, license=lic, confidence=CONF)
+                batch.add_rows("routines", rows, source=rel, license=lic, confidence=CONF)
             file_records += len(rows)
             st["tests"] += len(rows)
             file_kind = "zoeweb_tests_csv"

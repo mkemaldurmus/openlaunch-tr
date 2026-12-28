@@ -43,3 +43,27 @@ This file captures permanent hard rules learned from past review rounds so futur
 - **Never trust folder-level labels alone:** A folder tagged `EXTERNAL_TOOL` or `NO_USABLE_DATA` MUST NEVER silently hide real diagnostic files (`.dbc`, `.csv`, `.tsv`, `.json`, `.xml`, `.xlsx`, `.lbl`, `.xpl`, `.cbf`, `.odx`, `.pdx`, `.sqlite`, `.sql`) inside it.
 - **`file_ledger` in `openlaunch_unified.sqlite`:** Every structured data file under `data/` must have an explicit file-level record (`rel_path`, `dataset`, `ext`, `size_bytes`, `status`, `sqlite_rows`, `ingestor`, `reason`) with one of: `INGESTED` (`sqlite_rows > 0`), `DUPLICATE_OF:<target>`, `NON_DATA_CODE`, `RAW_TRACE`, or `QUARANTINED`.
 - **`tools/sync_data.py --strict` gate:** Must fail (`exit != 0`) if ANY structured data file on disk is unaccounted for (`unaccounted_data_files > 0`) or marked `INGESTED` with `0` rows. `openlaunch-cli data-status` must surface `file_ledger` totals alongside `dataset_ledger`.
+
+## 7. Mandatory URL Ledger Check (WP29)
+
+Before ANY web search/fetch/download (including GitHub/GitLab/Codeberg pages,
+raw files, manifests or datasets), run:
+
+```bash
+python3 tools/url_ledger.py check <url...>
+```
+
+* `SKIP (already scanned: <status>, rows=<n>)` → do **not** re-scan or re-fetch
+  the URL/repo; reuse the recorded local clone or mark the dead end in notes.
+* `NEW_URL` → allowed to fetch once, then record it via
+  `python3 tools/url_ledger.py sync --strict` (which also regenerates
+  `docs/WEB_URL_LEDGER_SUMMARY.md`).
+* Never fetch paywalled/403/Akamai/Cloudflare/login-gated URLs; record them as
+  `REJECTED_POLICY`/`DEAD_END_HTTP_OR_PAYWALL` instead.
+* Every downloaded repo with `0` SQLite rows must be explicitly verified in
+  `tools/url_ledger_tool_refs.json` as `DOWNLOADED_TOOL_OR_REF`; otherwise
+  `url_ledger.py sync --strict` fails.
+
+## 8. Solution-First & Dated Primary-Evidence Hard Rule (Never Say "Kapalı / Çözülemiyor / Bitti" Early)
+- **Never conflate "no offline/pirated crack exists" with "the problem cannot be solved":** Before ever telling the user a vehicle generation, security gateway, or capability (such as 2024+ VAG `SFD2`, `SGW`, `DoIP`, `CAN-FD`, `Pin-Mux`, or custom VCI hardware) is "closed/impossible", verify **current dated primary vendor/OEM announcements** (e.g., official cloud partnerships like OBDeleven SFD/SFD2, `VCTool` `SFD2 Writer` challenge+payload export, EU Reg. 2018/858 RMI hourly/daily OEM PassThru portals, `SAE J2534-2` `J1962_PINS` single-box pin multiplexing, and JLCPCB DDP custom PCBA) and present a **concrete, legal, actionable engineering architecture with real prices** instead of a dead-end refusal.
+- **Deterministic proof before claiming "complete":** Never claim local `data/` ingestion or tests are "complete" until `python3 -B tools/sync_data.py --strict`, `python3 -B tools/url_ledger.py sync --strict`, `python3 -B tools/verify_16gb_deterministic.py` (`banned_quarantine_reasons == 0` — `"not wired"` / `"deferred"` excuses are permanently banned!), `python3 -B tools/test_unified_sqlite.py`, `cargo test --workspace --offline --locked`, and `cargo clippy --workspace --all-targets --offline --locked -- -D warnings` ALL exit `0` with exact verified counts.

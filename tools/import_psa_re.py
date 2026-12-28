@@ -1071,6 +1071,54 @@ def _diag_param_stats(raw: dict, field: str, errors: list[str]):
     return len(value), value_count
 
 
+def _normalize_diag_params(raw: dict, field: str) -> dict:
+    """Capture every scaling/enum/bit field of params/results compactly."""
+    value = raw.get(field)
+    if not isinstance(value, dict):
+        return {}
+    out = {}
+    for name, item in value.items():
+        if not isinstance(item, dict):
+            continue
+        entry = {}
+        for key in (
+            "bits",
+            "type",
+            "factor",
+            "scale",
+            "offset",
+            "units",
+            "unit",
+            "divideby",
+            "div",
+            "mul",
+            "add",
+            "format",
+            "unused",
+        ):
+            if key in item and item[key] is not None:
+                entry[key] = item[key]
+        if isinstance(item.get("values"), dict):
+            vals = {}
+            for vk, vv in item["values"].items():
+                if isinstance(vv, dict):
+                    vals[str(vk)] = vv.get("en") or next((v for v in vv.values() if isinstance(v, str)), str(vv))
+                else:
+                    vals[str(vk)] = vv
+            entry["values"] = vals
+        elif isinstance(item.get("values"), list):
+            entry["values"] = {str(i): v for i, v in enumerate(item["values"])}
+        comment = item.get("comment")
+        if isinstance(comment, dict):
+            c = comment.get("en") or next((v for v in comment.values() if isinstance(v, str)), None)
+            if c:
+                entry["comment"] = c
+        elif isinstance(comment, str) and comment:
+            entry["comment"] = comment
+        out[str(name)] = entry
+    return out
+
+
 def _normalize_diag_record(raw, rel_path: str, platform: str, category: str):
     """Validate/normalize one parsed diag object YAML into compact output."""
     errors: list[str] = []
@@ -1204,6 +1252,12 @@ def _normalize_diag_record(raw, rel_path: str, platform: str, category: str):
         record["control"] = control
     if controls is not None:
         record["controls"] = controls
+    params_norm = _normalize_diag_params(raw, "params")
+    results_norm = _normalize_diag_params(raw, "results")
+    if params_norm:
+        record["params"] = params_norm
+    if results_norm:
+        record["results"] = results_norm
     return record, []
 
 

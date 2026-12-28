@@ -1,0 +1,431 @@
+{
+ "entries": [
+  {
+   "local_path": "data/bmw/bmw-coding",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "dzid26/bmw_coding"
+  },
+  {
+   "local_path": "data/bmw/bmw-f",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "packetpilot/bmw-f"
+  },
+  {
+   "local_path": "data/bmw/diesel-x5m",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "yarik-vv/diesel-x5m"
+  },
+  {
+   "local_path": "data/bmw/ediabaslib",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "uholeschak/ediabaslib"
+  },
+  {
+   "local_path": "data/ev/battery-emulator",
+   "reason": "verified simulator/tool repo (emulator code; no diagnostic SQLite rows)",
+   "repo_slug": "dalathegreat/battery-emulator"
+  },
+  {
+   "local_path": "data/ev/byd-dolphin-hacking",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "wheregoes/byd-dolphin-hacking"
+  },
+  {
+   "local_path": "data/ev/saic-python-client-ng",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "saic-ismart-api/saic-python-client-ng"
+  },
+  {
+   "local_path": "data/ford/van-hack-transit",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "slyt/van-hack"
+  },
+  {
+   "local_path": "data/ford/wp24_deep_hunt/msbence-ford-escape-mk2-can-id",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "msbence/ford-escape-mk2-can-id"
+  },
+  {
+   "local_path": "data/global/automotive9-dtc-codes",
+   "reason": "byte-identical raw duplicate archive of data/automotive9 (already ingested; 0 new rows)",
+   "repo_slug": "automotive-9/dtc-codes"
+  },
+  {
+   "local_path": "data/global/karlyamashita-can",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "karlyamashita/common_libraries"
+  },
+  {
+   "local_path": "data/global/volvo-v50-can",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "damienmaguire/volvo-v50-can-info"
+  },
+  {
+   "local_path": "data/global/wp25_deep_hunt/iDoka__awesome-automotive-can-id",
+   "reason": "curated awesome-list docs repo (link list only, no structured diagnostic table)",
+   "repo_slug": "idoka/awesome-automotive-can-id"
+  },
+  {
+   "local_path": "data/gm/wp19_deep_hunt/arduino-gmlan",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "afterglow/arduino-gmlan"
+  },
+  {
+   "local_path": "data/gm/wp19_deep_hunt/opel-astra-h-odb2-display",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "manuelw77/opel-astra-h-odb2-display"
+  },
+  {
+   "local_path": "data/gm/wp22_deep_hunt/GhostTypes-GMLanDebug",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "ghosttypes/gmlandebug"
+  },
+  {
+   "local_path": "data/gm/wp24_deep_hunt/miery__ESP32-LGVL-OBD2-DPF-Monitor",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "miery/esp32-lgvl-obd2-dpf-monitor"
+  },
+  {
+   "local_path": "data/hyundai/hyundai-can",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "joshpatten/hyundaican"
+  },
+  {
+   "local_path": "data/mercedes/7226ctrl",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "mkovero/7226ctrl"
+  },
+  {
+   "local_path": "data/mercedes/mb-can-bus",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "dvjcodec/mercedes-benz-can-bus"
+  },
+  {
+   "local_path": "data/mercedes/wp18_deep_hunt/c350e-dtc-clear",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "dvantage/c350e-dtc-clear"
+  },
+  {
+   "local_path": "data/mercedes/wp22_deep_hunt/cff-flash-file-tools",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "xplatforms/cffflashfiletools"
+  },
+  {
+   "local_path": "data/mercedes/wp22_deep_hunt/seedkey-algos-sandbox",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "xplatforms/seedkeyalgossandbox"
+  },
+  {
+   "local_path": "data/nissan/howroyd-elevate",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "howroyd/elevate"
+  },
+  {
+   "local_path": "data/renault/pyren-obd2",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "emtee40/pyren-obd2"
+  },
+  {
+   "local_path": "data/staged/seedkey_and_routines/hmg-gkflasher",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "dante383/gkflasher"
+  },
+  {
+   "local_path": "data/staged/seedkey_and_routines/vag-kw1281test",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "gmenounos/kw1281test"
+  },
+  {
+   "local_path": "data/staged/seedkey_and_routines/vag-sa2-seed-key",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "bri3d/sa2_seed_key"
+  },
+  {
+   "local_path": "data/staged/seedkey_and_routines/vag-sa2go",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "jpbede/sa2go"
+  },
+  {
+   "local_path": "data/stellantis/fiat_tr/fiat-500e-can-bus",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "carlrice/500e-can-bus"
+  },
+  {
+   "local_path": "data/stellantis/fiat_tr/giulia-stelvio-dpf-monitor",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "dixtone/giuliaandstelviodpfmonitor"
+  },
+  {
+   "local_path": "data/stellantis/fiat_tr/giulia-tft",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "anegrin/giuliatft"
+  },
+  {
+   "local_path": "data/stellantis/fiat_tr/opel-dpf-monitor",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "miery/esp32-lgvl-obd2-dpf-monitor"
+  },
+  {
+   "local_path": "data/stellantis/fiatmon",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "verybusybee/fiatmon"
+  },
+  {
+   "local_path": "data/stellantis/psa-re",
+   "reason": "raw PSA-RE YAML corpus converted and ingested under data/stellantis/psa-re-parsed (derived rows)",
+   "repo_slug": "prototux/psa-re"
+  },
+  {
+   "local_path": "data/stellantis/wp23_deep_hunt/ClaudeMarais__Simple_OBD2_for_AlfaRomeoGiulia",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "claudemarais/simple_obd2_for_alfaromeogiulia"
+  },
+  {
+   "local_path": "data/stellantis/wp23_deep_hunt/FletcherJ1__CANSpeedo",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "fletcherj1/canspeedo"
+  },
+  {
+   "local_path": "data/stellantis/wp23_deep_hunt/ludwig-v-psa-comfort-can",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "ludwig-v/arduino-psa-comfort-can-adapter"
+  },
+  {
+   "local_path": "data/stellantis/wp23_deep_hunt/mdegans__jeep",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "mdegans/jeep"
+  },
+  {
+   "local_path": "data/stellantis/wp23_deep_hunt/morcibacsi-PSACANBridge",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "morcibacsi/psacanbridge"
+  },
+  {
+   "local_path": "data/stellantis/wp23_deep_hunt/rstellhorn__jeep-jl-powernet-scripts",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "rstellhorn/jeep-jl-powernet-scripts"
+  },
+  {
+   "local_path": "data/test_tools/can-utils",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "linux-can/can-utils"
+  },
+  {
+   "local_path": "data/test_tools/conformance/isotp-c",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "lishen2/isotp-c"
+  },
+  {
+   "local_path": "data/test_tools/conformance/zephyr-isotp-conformance",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "zephyrproject-rtos/zephyr"
+  },
+  {
+   "local_path": "data/test_tools/elm_kline_doip/ELM327-emulator",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "ircama/elm327-emulator"
+  },
+  {
+   "local_path": "data/test_tools/elm_kline_doip/KWP2000-CAN",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "eliastuning/kwp2000-can"
+  },
+  {
+   "local_path": "data/test_tools/elm_kline_doip/Keyword-Protocol-2000",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "aster94/keyword-protocol-2000"
+  },
+  {
+   "local_path": "data/test_tools/elm_kline_doip/chipsoft-doip",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "chipsoft/doip"
+  },
+  {
+   "local_path": "data/test_tools/elm_kline_doip/doip-simulator",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "tonsenwei/doip-simulator"
+  },
+  {
+   "local_path": "data/test_tools/elm_kline_doip/obd-simulator",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "arsenyeghiazarian/obd-simulator"
+  },
+  {
+   "local_path": "data/test_tools/elm_kline_doip/pq-flasher",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "i-can-hack/pq-flasher"
+  },
+  {
+   "local_path": "data/test_tools/elm_kline_doip/pydiabas",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "bembelbytes/pydiabas"
+  },
+  {
+   "local_path": "data/test_tools/elm_kline_doip/python-doipclient",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "jacobschaer/python-doipclient"
+  },
+  {
+   "local_path": "data/test_tools/fuzz_replay/UDS-SHELL",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "alvarodcastro/uds-shell"
+  },
+  {
+   "local_path": "data/test_tools/fuzz_replay/UDSim",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "zombiecraig/udsim"
+  },
+  {
+   "local_path": "data/test_tools/fuzz_replay/can-replay",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "automotive-swift/can-replay"
+  },
+  {
+   "local_path": "data/test_tools/fuzz_replay/caringcaribou",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "caringcaribou/caringcaribou"
+  },
+  {
+   "local_path": "data/test_tools/fuzz_replay/gallia",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "fraunhofer-aisec/gallia"
+  },
+  {
+   "local_path": "data/test_tools/fuzz_replay/uds-server",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "zombiecraig/uds-server"
+  },
+  {
+   "local_path": "data/test_tools/j2534_seedkey_win/FulcrumShim",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "meat-inc/fulcrumshim"
+  },
+  {
+   "local_path": "data/test_tools/j2534_seedkey_win/J2534-Sim",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "charlie-x/j2534-sim"
+  },
+  {
+   "local_path": "data/test_tools/j2534_seedkey_win/Jester",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "mickeyl/jester"
+  },
+  {
+   "local_path": "data/test_tools/j2534_seedkey_win/MVCI-J2534",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "falcon35180/mvci-j2534"
+  },
+  {
+   "local_path": "data/test_tools/j2534_seedkey_win/SecurityAccessQuery",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "jglim/securityaccessquery"
+  },
+  {
+   "local_path": "data/test_tools/j2534_seedkey_win/TOSUN-TSMaster",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "tosun-shanghai/tsmaster"
+  },
+  {
+   "local_path": "data/test_tools/uds_emulators/godocan",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "adpego/godocan"
+  },
+  {
+   "local_path": "data/test_tools/uds_emulators/iso14229",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "driftregion/iso14229"
+  },
+  {
+   "local_path": "data/test_tools/uds_emulators/python-can-isotp",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "pylessard/python-can-isotp"
+  },
+  {
+   "local_path": "data/test_tools/uds_emulators/python-udsoncan",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "pylessard/python-udsoncan"
+  },
+  {
+   "local_path": "data/test_tools/uds_emulators/udslib",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "w1ne/udslib"
+  },
+  {
+   "local_path": "data/test_tools/uds_emulators/xaloqi-testlab-core",
+   "reason": "verified test/emulator/conformance tool repo (not runtime vehicle diagnostic data; no SQLite rows expected)",
+   "repo_slug": "xaloqi/xaloqi-testlab-core"
+  },
+  {
+   "local_path": "data/toyota/ddb2cat",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "brlumen/ddb2cat"
+  },
+  {
+   "local_path": "data/toyota/gon7187-techstream",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "gon7187/techstream"
+  },
+  {
+   "local_path": "data/toyota/wp18_deep_hunt/TechstreamReader",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "daxxn/techstreamreader"
+  },
+  {
+   "local_path": "data/toyota/wp18_deep_hunt/Toyota-DDB-Info",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "gazlan/toyota-ddb-info"
+  },
+  {
+   "local_path": "data/toyota/wp18_deep_hunt/toyota-telemetry-tools",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "4piu/toyota-telemetry-tools"
+  },
+  {
+   "local_path": "data/vag/mqb-steering-controller",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "adamforbes92/mqbsteeringwheelcontroller"
+  },
+  {
+   "local_path": "data/vag/q8-flexray-dumps",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "robbederks/q8_flexray_dumps"
+  },
+  {
+   "local_path": "data/vag/wp19_deep_hunt/frfdumper",
+   "reason": "verified tool/library repo (parser/extractor source, no diagnostic SQLite rows)",
+   "repo_slug": "trick77/frfdumper"
+  },
+  {
+   "local_path": "data/vag/wp19_deep_hunt/mqb-dataset-parser",
+   "reason": "verified tool/library repo (parser/extractor source, no diagnostic SQLite rows)",
+   "repo_slug": "oneb1t/mqbdatasetparser"
+  },
+  {
+   "local_path": "data/vag/wp19_deep_hunt/vag-frf-extractor",
+   "reason": "verified tool/library repo (parser/extractor source, no diagnostic SQLite rows)",
+   "repo_slug": "kolyandex/vag-frf-extractor"
+  },
+  {
+   "local_path": "data/vag/wp22_deep_hunt/coding-compare",
+   "reason": "verified tool/library repo (parser/extractor source, no diagnostic SQLite rows)",
+   "repo_slug": "online-vcds/codingcompare"
+  },
+  {
+   "local_path": "data/vag/wp22_deep_hunt/odxtools",
+   "reason": "verified tool/library repo (parser/extractor source, no diagnostic SQLite rows)",
+   "repo_slug": "mercedes-benz/odxtools"
+  },
+  {
+   "local_path": "data/vag/wp23_deep_hunt/kwp1281-vwtp20-converter",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "domnulvlad/kwp1281-vwtp2.0_converter_esp32"
+  },
+  {
+   "local_path": "data/vag/wp23_deep_hunt/mqb-crc-padding-finder",
+   "reason": "verified tool/reference-only repo (code/docs/scripts only; no diagnostic SQLite rows)",
+   "repo_slug": "ronaldocordeiro/mqb_crc_padding_byte_finder"
+  }
+ ],
+ "note": "Explicitly verified DOWNLOADED_TOOL_OR_REF repositories with 0 diagnostic SQLite rows (WP29 url_ledger strict policy).",
+ "schema": "openlaunch_url_tool_refs_v1"
+}

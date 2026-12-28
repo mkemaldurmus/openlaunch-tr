@@ -1121,18 +1121,70 @@ def parse_ecu_csv_text(text: str) -> tuple[list[dict], bool]:
 # ---------------------------------------------------------------------------
 
 
+def _obdb_fmt_num(value: Any) -> str:
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, (int, float)):
+        if isinstance(value, float) and value.is_integer():
+            return str(int(value))
+        return repr(value) if isinstance(value, float) else str(value)
+    return str(value)
+
+
+def synthesize_obdb_formula(fmt: Any) -> str | None:
+    """Synthesize a deterministic scaling/enum formula from an OBDb ``fmt``.
+
+    Produces a readable expression capturing bit offset/length, signedness,
+    mul/div/add scaling and any enum map summary. Returns ``None`` only when
+    no format object exists.
+    """
+    if not isinstance(fmt, dict):
+        return None
+    if not fmt:
+        return None
+    bix = fmt.get("bix")
+    ln = fmt.get("len")
+    expr = "raw"
+    if bix is not None or ln is not None:
+        expr = f"bits(bix={bix if bix is not None else 0},len={ln if ln is not None else 1})"
+    if fmt.get("signed"):
+        expr = f"signed({expr})"
+    if fmt.get("mul") is not None:
+        expr = f"({expr} * {_obdb_fmt_num(fmt.get('mul'))})"
+    if fmt.get("div") is not None:
+        expr = f"({expr} / {_obdb_fmt_num(fmt.get('div'))})"
+    if fmt.get("add") is not None:
+        expr = f"({expr} + {_obdb_fmt_num(fmt.get('add'))})"
+    if isinstance(fmt.get("map"), dict) and fmt.get("map"):
+        expr = f"enum_map({json_compact(fmt.get('map'))}) on {expr}"
+    # Always include min/max bounds in the formula text when supplied so the
+    # scaling metadata is never silently dropped.
+    bounds = []
+    if fmt.get("min") is not None:
+        bounds.append(f"min={_obdb_fmt_num(fmt.get('min'))}")
+    if fmt.get("max") is not None:
+        bounds.append(f"max={_obdb_fmt_num(fmt.get('max'))}")
+    if bounds:
+        expr = f"clamp({expr},{','.join(bounds)})"
+    return expr
+
+
 def parse_obdb_obj(obj: Any) -> list[dict]:
-    """Parse OBDb signalset v3 object (commands with hdr/rax/cmd/signals)."""
+    """Parse OBDb signalset v3 object into ONE row per signal.
+
+    Commands may contain multiple ``signals``; each signal gets its own
+    dids_pids row with real formula/unit/min/max/enum metadata (previously
+    multi-signal commands were squashed into one row with ``formula=None``).
+    """
     if not isinstance(obj, dict):
         return []
     cmds = obj.get("commands")
     if not isinstance(cmds, list):
         return []
-    # Only treat as OBDb if command entries look like {"cmd": {...}, "signals": [...]} or hdr/rax
     if cmds and not any(isinstance(c, dict) and ("cmd" in c or "hdr" in c or "rax" in c) for c in cmds[:5]):
         return []
     rows: list[dict] = []
-    used_ids: Counter = Counter()
+    used_cmd: Counter = Counter()
     for item in cmds:
         if not isinstance(item, dict):
             continue
@@ -1151,87 +1203,104 @@ def parse_obdb_obj(obj: Any) -> list[dict]:
         hdr = canon_hex(item.get("hdr"))
         rax = canon_hex(item.get("rax")) if item.get("rax") is not None else None
         base_id = f"{hdr}:{cmd_key}" if hdr else cmd_key
-        used_ids[base_id] += 1
-        ident = base_id if used_ids[base_id] == 1 else f"{base_id}#{used_ids[base_id]}"
+        used_cmd[base_id] += 1
+        cmd_instance = used_cmd[base_id]
+        base_prefix = base_id if cmd_instance == 1 else f"{base_id}#{cmd_instance}"
         signals = item.get("signals")
         if not isinstance(signals, list):
             signals = []
-        compact_sigs: list[dict] = []
-        units: set[str] = set()
-        names: list[str] = []
-        for s in signals:
+        if not signals:
+            # A command with no signal definitions still yields a command row
+            # so topology/read-command metadata is not dropped.
+            rows.append({
+                "kind": "obdb_signal",
+                "identifier": f"{base_prefix}:cmd",
+                "name": f"{hdr or 'OBD'} {cmd_key}",
+                "description": f"{hdr or 'OBD'} {cmd_key} command (no individual signals declared)",
+                "header": hdr or None,
+                "ecu": rax,
+                "unit": None,
+                "formula": "raw",
+                "min_value": None,
+                "max_value": None,
+                "extra": {
+                    "format": "obdb_signalset",
+                    "cmd": cmd,
+                    "signal_count": 0,
+                    "command": cmd_key,
+                },
+            })
+            continue
+        sig_seen: Counter = Counter()
+        for idx, s in enumerate(signals):
             if not isinstance(s, dict):
                 continue
             fmt = s.get("fmt") if isinstance(s.get("fmt"), dict) else {}
             nm = s.get("name")
             if isinstance(nm, dict):
                 nm = nm.get("en") or next((v for v in nm.values() if isinstance(v, str)), None)
-            nm_s = _clean(nm, 200)
-            sid = _clean(s.get("id"), 200)
-            if nm_s:
-                names.append(nm_s)
-            elif sid:
-                names.append(sid)
-            sig_out: dict[str, Any] = {}
+            nm_s = _clean(nm, 240)
+            sid = _clean(s.get("id"), 120)
+            sig_key = sid or nm_s or f"sig{idx}"
+            sig_seen[sig_key] += 1
+            if sig_seen[sig_key] > 1:
+                sig_key = f"{sig_key}#{sig_seen[sig_key]}"
+            unit = _clean(s.get("unit"), 40) or (
+                _clean(fmt.get("unit"), 40) if fmt.get("unit") else None
+            )
+            formula = synthesize_obdb_formula(fmt)
+            if formula is None:
+                formula = "raw"
+            sig_extra: dict[str, Any] = {
+                "format": "obdb_signal",
+                "command": cmd_key,
+                "cmd": cmd,
+                "signal_index": idx,
+                "signal_count": len(signals),
+                "parent_command": base_prefix,
+            }
             if sid:
-                sig_out["id"] = sid
-            if nm_s:
-                sig_out["name"] = nm_s
+                sig_extra["id"] = sid
             if s.get("path"):
-                sig_out["path"] = _clean(s.get("path"), 120)
-            if s.get("unit"):
-                sig_out["unit"] = _clean(s.get("unit"), 40)
+                sig_extra["path"] = _clean(s.get("path"), 160)
             if fmt:
-                # keep compact format keys only
-                for k in ("len", "max", "min", "div", "mul", "add", "bix", "signed", "unit", "type"):
-                    if k in fmt and fmt[k] is not None:
-                        sig_out[k] = fmt[k]
-                if fmt.get("unit"):
-                    sig_out["unit"] = _clean(fmt.get("unit"), 40)
-            if s.get("unit"):
-                u = _clean(s.get("unit"), 40)
-            else:
-                u = _clean(fmt.get("unit"), 40) if isinstance(fmt, dict) else None
-            if u:
-                units.add(u)
-            compact_sigs.append(sig_out)
-        name = None
-        if names:
-            name = names[0] if len(names) == 1 else ", ".join(names[:3]) + (f" +{len(names) - 3}" if len(names) > 3 else "")
-        if not name:
-            name = f"{hdr or 'OBD'} {cmd_key}"
-        desc_parts = [f"{hdr or 'OBD'} {cmd_key}"]
-        if len(signals) > 1:
-            desc_parts.append(f"{len(signals)} signals")
-        desc = _clean("; ".join(desc_parts), 400)
-        extra: dict[str, Any] = {
-            "format": "obdb_signalset",
-            "cmd": cmd,
-            "signals": compact_sigs,
-            "signal_count": len(compact_sigs),
-        }
-        for key in ("freq", "rax", "eax", "fcm1", "dbg", "filter", "dbgfilter"):
-            if item.get(key) is not None:
-                extra[key] = item.get(key)
-        if item.get("svc") is not None:
-            extra["svc"] = item.get("svc")
-            if item.get("did") is not None:
-                extra["did"] = item.get("did")
-            if isinstance(item.get("models"), list):
-                extra["models"] = item.get("models")[:20]
-        rows.append({
-            "kind": "obdb_signal",
-            "identifier": ident,
-            "name": _clean(name, 300),
-            "description": desc,
-            "header": hdr or None,
-            "ecu": rax,
-            "unit": next(iter(units)) if len(units) == 1 else None,
-            "formula": None,
-            "extra": extra,
-        })
+                sig_extra["fmt"] = {
+                    k: fmt[k]
+                    for k in ("len", "max", "min", "div", "mul", "add", "bix", "signed", "unit", "type")
+                    if k in fmt and fmt[k] is not None
+                }
+                if isinstance(fmt.get("map"), dict) and fmt.get("map"):
+                    sig_extra["enum"] = fmt.get("map")
+                    sig_extra["map"] = fmt.get("map")
+            for key in ("freq", "rax", "eax", "fcm1", "dbg", "filter", "dbgfilter"):
+                if item.get(key) is not None:
+                    sig_extra[key] = item.get(key)
+            if item.get("svc") is not None:
+                sig_extra["svc"] = item.get("svc")
+                if item.get("did") is not None:
+                    sig_extra["did"] = item.get("did")
+                if isinstance(item.get("models"), list):
+                    sig_extra["models"] = item.get("models")[:20]
+            min_v = fmt.get("min")
+            max_v = fmt.get("max")
+            rows.append({
+                "kind": "obdb_signal",
+                "identifier": f"{base_prefix}:{sig_key}",
+                "name": _clean(nm_s or sid or f"{hdr or 'OBD'} {cmd_key} #{idx}", 300),
+                "description": _clean(
+                    f"{hdr or 'OBD'} {cmd_key} signal {nm_s or sid or idx}"
+                    + (f" ({len(signals)} signals)" if len(signals) > 1 else ""),
+                    400,
+                ),
+                "header": hdr or None,
+                "ecu": rax,
+                "unit": unit,
+                "formula": formula,
+                "min_value": None if min_v is None else str(min_v),
+                "max_value": None if max_v is None else str(max_v),
+                "extra": sig_extra,
+            })
     return rows
-
 
 def parse_pid_json_obj(obj: Any) -> list[dict]:
     """Parse assorted PID JSON shapes (iternio, obd2-logger profiles, parhipov OBDb, esco, generic)."""

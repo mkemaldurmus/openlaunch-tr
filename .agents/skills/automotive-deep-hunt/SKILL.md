@@ -166,3 +166,28 @@ When reporting findings from an `automotive-deep-hunt` pass:
    - Preserve `source`, `license`, `confidence`, `vehicle_verified: false`.
    - Update `tools/data_inventory.py` and verify `python3 tools/data_inventory.py --strict` reports `skipped=0`, `unaccounted=0`.
    - Rebuild/test `openlaunch_unified.sqlite` via `tools/build_unified_sqlite.py` and `tools/test_unified_sqlite.py`.
+
+## Mandatory URL Ledger Check (WP29)
+
+Before ANY web search/fetch/download (including GitHub/GitLab/Codeberg pages,
+raw files, manifests or datasets), run:
+
+```bash
+python3 tools/url_ledger.py check <url...>
+```
+
+* `SKIP (already scanned: <status>, rows=<n>)` → do **not** re-scan or re-fetch
+  the URL/repo; reuse the recorded local clone or mark the dead end in notes.
+* `NEW_URL` → allowed to fetch once, then record it via
+  `python3 tools/url_ledger.py sync --strict` (which also regenerates
+  `docs/WEB_URL_LEDGER_SUMMARY.md`).
+* Never fetch paywalled/403/Akamai/Cloudflare/login-gated URLs; record them as
+  `REJECTED_POLICY`/`DEAD_END_HTTP_OR_PAYWALL` instead.
+* Every downloaded repo with `0` SQLite rows must be explicitly verified in
+  `tools/url_ledger_tool_refs.json` as `DOWNLOADED_TOOL_OR_REF`; otherwise
+  `url_ledger.py sync --strict` fails.
+
+## Solution-First & Dated Primary-Evidence Rule (WP30)
+
+* Never conflate "no offline/pirated crack exists" with "the problem cannot be solved". Always verify current dated official vendor/OEM channels (licensed cloud integrations like OBDeleven SFD/SFD2, `VCTool`-style `SFD2 Writer` challenge+payload token bridges, EU Reg. 2018/858 RMI hourly/daily OEM PassThru portals, `SAE J2534-2` `J1962_PINS` single-box pin multiplexing, and JLCPCB DDP custom PCBA) and return an actionable legal engineering solution with verified prices.
+* Never claim local `data/` ingestion is complete until `tools/verify_16gb_deterministic.py` (`banned_quarantine_reasons == 0` — `"not wired"` / `"deferred"` excuses are banned!) and `tools/test_unified_sqlite.py` pass 100%.

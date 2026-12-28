@@ -400,6 +400,7 @@ def validate_file_ledger(db_path: Path = DB_PATH, data_root: Path = DATA) -> dic
     zero_rows: list[str] = []
     invalid: list[str] = []
     missing_reason: list[str] = []
+    banned_reason: list[str] = []
     ledger_keys: set[str] = set()
     for row in rows:
         rel = str(row.get("rel_path") or "")
@@ -420,6 +421,9 @@ def validate_file_ledger(db_path: Path = DB_PATH, data_root: Path = DATA) -> dic
             raw_trace += 1
         elif status == "QUARANTINED":
             quarantined += 1
+            low_reason = reason.lower()
+            if "not wired" in low_reason or "deferred" in low_reason:
+                banned_reason.append(rel)
         else:
             invalid.append(f"{rel} ({status})")
         if status != "INGESTED" and not reason:
@@ -447,6 +451,11 @@ def validate_file_ledger(db_path: Path = DB_PATH, data_root: Path = DATA) -> dic
             f"file_ledger non-INGESTED rows with empty reason ({len(missing_reason)}): "
             + ", ".join(missing_reason[:10])
         )
+    if banned_reason:
+        file_problems.append(
+            f"file_ledger QUARANTINED rows with banned 'not wired'/'deferred' reason "
+            f"({len(banned_reason)}): " + ", ".join(banned_reason[:10])
+        )
     all_accounted = (not file_problems) and total_files > 0
     return {
         "total_files": total_files,
@@ -459,6 +468,7 @@ def validate_file_ledger(db_path: Path = DB_PATH, data_root: Path = DATA) -> dic
         "ingested_zero_rows": len(zero_rows),
         "invalid_statuses": len(invalid),
         "missing_reason": len(missing_reason),
+        "banned_quarantine_reasons": len(banned_reason),
         "problems": file_problems,
         "all_accounted": all_accounted,
     }
@@ -540,6 +550,7 @@ def validate_ledger(db_path: Path = DB_PATH, data_root: Path = DATA) -> dict:
         "quarantined": file_ledger["quarantined"],
         "unaccounted_data_files": file_ledger["unaccounted_data_files"],
         "ingested_zero_rows": file_ledger["ingested_zero_rows"],
+        "banned_quarantine_reasons": file_ledger.get("banned_quarantine_reasons", 0),
         "invalid_statuses": file_ledger["invalid_statuses"],
         "all_accounted": file_ledger["all_accounted"],
         "reconciled": not problems,
@@ -564,6 +575,14 @@ def sync(
         except Exception as exc:  # noqa: BLE001
             print(f"sync_data: unexpected build error: {exc}", file=sys.stderr)
             return 1, {"error": str(exc)}
+        # Rebuild the persistent web_url_ledger right after every full build so
+        # openlaunch-cli data-status and verify_16gb_deterministic.py see it.
+        try:
+            import url_ledger  # type: ignore
+
+            url_ledger.sync(strict=False)
+        except Exception as exc:  # noqa: BLE001
+            print(f"sync_data: url_ledger sync warning: {exc}", file=sys.stderr)
     report = validate_ledger(
         db_path if db_path is not None else DB_PATH,
         data_root if data_root is not None else DATA,
@@ -585,6 +604,7 @@ def sync(
         f"ingested_zero_rows={fl['ingested_zero_rows']} "
         f"invalid_statuses={fl['invalid_statuses']} "
         f"missing_reason={fl['missing_reason']} "
+        f"banned_quarantine_reasons={fl.get('banned_quarantine_reasons', 0)} "
         f"all_accounted={str(fl['all_accounted']).lower()}"
     )
     for row in report["rows"]:

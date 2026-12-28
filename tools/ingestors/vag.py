@@ -66,7 +66,13 @@ BASIC_ALIASES = ("vag", "vw")
 # Small helpers
 # ---------------------------------------------------------------------------
 def _read_text(path: Path) -> str:
-    return path.read_bytes().decode("utf-8", errors="replace")
+    raw = path.read_bytes()
+    for enc in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
 
 
 def _rel_key(data_root: Path, path: Path) -> str:
@@ -247,9 +253,74 @@ def _ingest_vcds_labels(
                 upper = content.upper()
                 if upper.startswith("REDIRECT,"):
                     repo_counts["redirects"] += 1
+                    ident = ids.make(
+                        "proxi_coding",
+                        "vag_lbl_redirect",
+                        f"{stem}:redirect:{lineno}",
+                        BRAND,
+                        "vag_lbl",
+                    )
+                    batch.add_row(
+                        "proxi_coding",
+                        {
+                            "kind": "vag_lbl_redirect",
+                            "identifier": ident,
+                            "brand": BRAND,
+                            "platform": "",
+                            "scope": "vag_lbl",
+                            "byte_index": None,
+                            "bit_mask": None,
+                            "feature": f"REDIRECT {stem}",
+                            "values_json": {"raw_line": content, "target": content.split(",", 1)[1].strip() if "," in content else ""},
+                            "notes": content,
+                            "aliases": role_names,
+                            "extra": {"file": path.name, "repo": repo, "line": lineno, "raw_line": content, "redirect": True},
+                        },
+                        source=src,
+                        license=lic,
+                        confidence=CONF,
+                    )
+                    file_rows += 1
                     continue
                 if _LBL_SEC_RE.match(content):
                     repo_counts["security_access"] += 1
+                    parts = [x.strip() for x in content.split(",")]
+                    ident = ids.make(
+                        "seedkey_refs",
+                        "vag_lbl_security_access",
+                        f"{stem}:S{lineno}",
+                        BRAND,
+                        "vag_lbl",
+                    )
+                    batch.add_row(
+                        "seedkey_refs",
+                        {
+                            "kind": "vag_lbl_security_access",
+                            "identifier": ident,
+                            "name": parts[2] if len(parts) > 2 and parts[2] else f"Security Access {stem} S{lineno}",
+                            "provider": "vagdroid",
+                            "access_level": parts[0] if parts else None,
+                            "seed_length": None,
+                            "key_length": None,
+                            "brand": BRAND,
+                            "scope": "vag_lbl",
+                            "keys": json.dumps([content], ensure_ascii=False),
+                            "aliases": role_names,
+                            "extra": {
+                                "format": "vag_lbl_security_access",
+                                "file": path.name,
+                                "repo": repo,
+                                "line": lineno,
+                                "raw_line": content,
+                                "part_number": stem,
+                                "vehicle_verified": False,
+                            },
+                        },
+                        source=src,
+                        license=lic,
+                        confidence=CONF,
+                    )
+                    file_rows += 1
                     continue
                 m = _LBL_MEAS_RE.match(content)
                 if m:
@@ -389,6 +460,39 @@ def _ingest_vcds_labels(
                     repo_counts["adaptation"] += 1
                     file_rows += 1
                     continue
+            if file_rows == 0:
+                # CP1252/comment-only/REDIRECT label files still carry useful
+                # module metadata (header comments, part number); record one
+                # metadata row so the file is INGESTED, never cheat-quarantined.
+                comments = [ln.strip(" ;\t") for ln in text.splitlines() if ln.strip().startswith(";")]
+                ident = ids.make(
+                    "proxi_coding",
+                    "vag_lbl_metadata",
+                    f"{stem}:metadata",
+                    BRAND,
+                    "vag_lbl",
+                )
+                batch.add_row(
+                    "proxi_coding",
+                    {
+                        "kind": "vag_lbl_metadata",
+                        "identifier": ident,
+                        "brand": BRAND,
+                        "platform": "",
+                        "scope": "vag_lbl",
+                        "byte_index": None,
+                        "bit_mask": None,
+                        "feature": comments[0] if comments else stem,
+                        "values_json": {"header": comments[:8], "part_number": stem},
+                        "notes": "; ".join(comments[:8]) or f"VCDS label metadata {path.name}",
+                        "aliases": role_names,
+                        "extra": {"file": path.name, "repo": repo, "encoding": "cp1252/utf8", "raw_bytes": path.stat().st_size},
+                    },
+                    source=src,
+                    license=lic,
+                    confidence=CONF,
+                )
+                file_rows += 1
             _add_source(
                 batch,
                 data_root,

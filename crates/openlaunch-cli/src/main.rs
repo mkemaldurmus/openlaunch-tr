@@ -3962,6 +3962,7 @@ fn data_status_command(parsed: &Parsed) -> Result<String> {
     let data_dir = data_dir_for_parsed(parsed);
     let freshness = db.check_data_freshness(&data_dir)?;
     let file_ledger = db.file_ledger_summary_with_data_dir(&data_dir)?;
+    let web_url_ledger = db.web_url_ledger_summary()?;
     let warning = stale_warning_from_freshness(&freshness);
     Ok(json::stringify(&Json::Object(vec![
         ("command".into(), Json::String("data-status".into())),
@@ -3971,6 +3972,7 @@ fn data_status_command(parsed: &Parsed) -> Result<String> {
         ),
         ("ledger".into(), ledger.to_json()),
         ("file_ledger".into(), file_ledger.to_json()),
+        ("web_url_ledger".into(), web_url_ledger.to_json()),
         ("freshness".into(), freshness.to_json()),
         (
             "unlinked_data".into(),

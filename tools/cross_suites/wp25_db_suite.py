@@ -117,17 +117,39 @@ def _run_cli(
         return -9, str(exc.stdout or ""), f"timeout after {timeout}s"
 
 
-def _load_topology(db_path: Path, brand: str) -> dict[int, tuple[int, str]]:
-    """Return {tx_id: (rx_id, addressing)} for one exact DB brand."""
+_TOPOLOGY_BRAND_GROUPS = {
+    "volkswagen": ["volkswagen", "audi", "skoda", "seat", "cupra", "porsche"],
+    "fiat": ["fiat", "alfaromeo", "alfa", "lancia", "stellantis"],
+    "renault": ["renault", "dacia"],
+    "ford": ["ford"],
+    "alfaromeo": ["alfaromeo"],
+}
+
+
+def _load_topology(db_path: Path, brand: str) -> dict[int, list[tuple[int, str]]]:
+    """Return {tx_id: [(rx_id, addressing), ...]} for one brand/group.
+
+    Several ECUs can legitimately answer on different response IDs for the
+    same functional request ID (e.g. BMW 0x6F1 broadcast), so keep every
+    distinct (rx, addressing) candidate per TX for the loopback responders.
+    """
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
+        members = _TOPOLOGY_BRAND_GROUPS.get(brand, [brand])
+        ph = ",".join("?" for _ in members)
         rows = con.execute(
-            "SELECT tx_id, rx_id, addressing FROM ecu_topology WHERE brand = ?",
-            (brand,),
+            f"SELECT tx_id, rx_id, addressing FROM ecu_topology WHERE brand IN ({ph})",
+            tuple(members),
         ).fetchall()
     finally:
         con.close()
-    return {int(tx): (int(rx), str(addr)) for tx, rx, addr in rows}
+    out: dict[int, list[tuple[int, str]]] = {}
+    for tx, rx, addr in rows:
+        entry = (int(rx), str(addr))
+        bucket = out.setdefault(int(tx), [])
+        if entry not in bucket:
+            bucket.append(entry)
+    return out
 
 
 def _snapshot(path: Path) -> tuple[int, int, str]:
@@ -224,7 +246,7 @@ def _response_can_frames(request_data: bytes) -> list[bytes]:
 # Minimal independent ELM327 TCP loopback responder
 # ---------------------------------------------------------------------------
 class ElmLoopback:
-    def __init__(self, topology: dict[int, tuple[int, str]]):
+    def __init__(self, topology: dict[int, list[tuple[int, str]]]):
         self.topology = topology
         self.stop_evt = threading.Event()
         self.requests: list[tuple[int, bytes]] = []
@@ -356,12 +378,15 @@ class ElmLoopback:
         response_frames = _response_can_frames(data)
         if not response_frames:
             return "NO DATA\r\r>", header, extended, protocol, priority
-        rx = self.topology.get(header)
-        rx_id = rx[0] if rx else (header + 8 if header <= 0x7F7 else header)
+        candidates = self.topology.get(header)
+        if not candidates:
+            fallback_rx = header + 8 if header <= 0x7F7 else header
+            candidates = [(fallback_rx, "11bit")]
         lines: list[str] = []
-        for frame in response_frames:
-            id_fmt = f"{rx_id:08X}" if (extended or rx_id > 0x7FF) else f"{rx_id:03X}"
-            lines.append(id_fmt + " " + " ".join(f"{b:02X}" for b in frame))
+        for rx_id, _addr in candidates:
+            for frame in response_frames:
+                id_fmt = f"{rx_id:08X}" if (extended or rx_id > 0x7FF) else f"{rx_id:03X}"
+                lines.append(id_fmt + " " + " ".join(f"{b:02X}" for b in frame))
         return "\r".join(lines) + "\r\r>", header, extended, protocol, priority
 
 
@@ -375,7 +400,7 @@ def _slcan_line(extended: bool, can_id: int, data: bytes) -> str:
 
 
 class SlcanLoopback:
-    def __init__(self, topology: dict[int, tuple[int, str]]):
+    def __init__(self, topology: dict[int, list[tuple[int, str]]]):
         self.topology = topology
         self.master_fd, self.slave_fd = pty_mod.openpty()
         self.port_path = os.ttyname(self.slave_fd)
@@ -466,13 +491,16 @@ class SlcanLoopback:
         frames = _response_can_frames(data)
         if not frames:
             return
-        rx = self.topology.get(can_id)
-        rx_id = rx[0] if rx else (can_id + 8 if can_id <= 0x7F7 else can_id)
-        rx_ext = (rx[1] == "29bit" or rx[1] == "bmw_ext") if rx else (extended or rx_id > 0x7FF)
-        # Lawicel acknowledge + response frame lines.
+        candidates = self.topology.get(can_id)
+        if not candidates:
+            fallback_rx = can_id + 8 if can_id <= 0x7F7 else can_id
+            candidates = [(fallback_rx, "29bit" if (extended or fallback_rx > 0x7FF) else "11bit")]
+        # Lawicel acknowledge + response frame lines for every candidate RX.
         self._write("z\r")
-        for frame in frames:
-            self._write(_slcan_line(rx_ext, rx_id, frame) + "\r")
+        for rx_id, rx_addr in candidates:
+            rx_ext = rx_addr in ("29bit", "bmw_ext") or rx_id > 0x7FF
+            for frame in frames:
+                self._write(_slcan_line(rx_ext, rx_id, frame) + "\r")
 
 
 # ---------------------------------------------------------------------------

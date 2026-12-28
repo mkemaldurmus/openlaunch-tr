@@ -301,8 +301,18 @@ def _ingest_honda(batch: NormalizedBatch, data_root: Path) -> None:
         for cid in sorted(conv_base):
             c = conv_base[cid]
             out_unit = c["out_unit_name"]
-            formula = c["name"] or None
-            description = f"equation={c['equation']}; out_unit={out_unit}; coeffs={len(c['coefficients'])}; map={len(c['map'])}; states={len(c['states'])}"
+            eq_raw = c.get("equation")
+            equation = str(eq_raw).strip() if eq_raw not in (None, "") else ""
+            formula = equation or c["name"] or None
+            if formula is None:
+                # synthesize from coefficients/map when equation is absent
+                if c["coefficients"]:
+                    formula = "coeffs:" + ",".join(f"{k}={v}" for k, v in c["coefficients"][:8])
+                elif c["map"]:
+                    formula = "map:" + ",".join(f"{x}->{y}" for _, x, y in c["map"][:8])
+                elif c["states"]:
+                    formula = "states:" + ",".join(f"{lo}..{hi}={txt}" for _, lo, hi, txt, _ in c["states"][:8])
+            description = f"equation={c['equation']}; name={c['name']}; out_unit={out_unit}; coeffs={len(c['coefficients'])}; map={len(c['map'])}; states={len(c['states'])}"
             converter_rows.append(
                 {
                     "kind": "honda_converter",
@@ -356,19 +366,41 @@ def _ingest_honda(batch: NormalizedBatch, data_root: Path) -> None:
             conv_raw = (r["converters"] or "").strip()
             conv_ids = [int(x) for x in re.findall(r"\d+", conv_raw)]
             conv_names = []
+            conv_formulas = []
             first_conv_unit = None
             for cid in conv_ids:
                 ci = conv_base.get(cid)
                 if ci:
                     nm = ci["name"] or f"converter {cid}"
                     conv_names.append(nm)
+                    eq_raw = ci.get("equation")
+                    eq = str(eq_raw).strip() if eq_raw not in (None, "") else ""
+                    if eq:
+                        conv_formulas.append(eq)
+                    elif ci["coefficients"]:
+                        conv_formulas.append(
+                            nm + ":coeffs:" + ",".join(f"{k}={v}" for k, v in ci["coefficients"][:8])
+                        )
+                    elif ci["map"]:
+                        conv_formulas.append(
+                            nm + ":map:" + ",".join(f"{x}->{y}" for _, x, y in ci["map"][:8])
+                        )
+                    elif ci["states"]:
+                        conv_formulas.append(nm + ":states")
+                    else:
+                        conv_formulas.append(nm)
                     if first_conv_unit is None:
                         ou = ci.get("out_unit_name")
                         if ou and ou not in ("<no units>", "-1"):
                             first_conv_unit = ou
                 else:
                     conv_names.append(f"converter {cid}")
-            formula = " ; ".join(dict.fromkeys(conv_names)) if conv_names else None
+                    conv_formulas.append(f"converter {cid}")
+            formula = " ; ".join(dict.fromkeys(conv_formulas)) if conv_formulas else None
+            if formula is None:
+                # Fall back to offset/mask arithmetic when no converter exists.
+                if offset not in (None, 0, "0") or mask not in (None, "", "0", 0):
+                    formula = f"raw(offset={offset},mask={mask})"
 
             raw_unit = (r["unit"] or "").strip()
             unit_val = raw_unit
@@ -638,9 +670,15 @@ def _parse_systemtree_xml(
                 if not idx:
                     stats["gds4all_currentdata_empty_index"] = stats.get("gds4all_currentdata_empty_index", 0) + 1
                 else:
-                    rec = live_agg.get(idx)
+                    req = (el.get("requestcode") or "").strip()
+                    temp_key = f"{idx}|{req}"
+                    cur_live_idx = temp_key
+                    rec = live_agg.get(temp_key)
                     if rec is None:
                         rec = {
+                            "index": idx,
+                            "requestcode": req,
+                            "key": temp_key,
                             "occurrences": 0,
                             "files": 0,
                             "brands": set(),
@@ -652,9 +690,8 @@ def _parse_systemtree_xml(
                             "units": set(),
                             "files_sample": [],
                         }
-                        live_agg[idx] = rec
+                        live_agg[temp_key] = rec
                     rec["occurrences"] += 1
-                    req = (el.get("requestcode") or "").strip()
                     if req:
                         rec["requestcodes"].add(req)
                     resp = (el.get("response") or "").strip()
@@ -665,8 +702,9 @@ def _parse_systemtree_xml(
                         rec["units"].add(unit)
                     if info["protocol"]:
                         rec["protocols"].add(info["protocol"])
-                    if idx not in local_live:
-                        local_live.add(idx)
+                    local_key = temp_key
+                    if local_key not in local_live:
+                        local_live.add(local_key)
                         rec["files"] += 1
                         rec["brands"].add(brand)
                         if len(rec["files_sample"]) < 3:
@@ -676,6 +714,28 @@ def _parse_systemtree_xml(
                     rec = live_agg.get(cur_live_idx)
                     if rec is not None and rec.get("convrule") is None:
                         rec["convrule"] = dict(el.attrib)
+                        # Re-key on (index, requestcode, convrule) so parameter
+                        # variants sharing an index are never overwritten.
+                        sig = "&".join(f"{k}={rec['convrule'][k]}" for k in sorted(rec["convrule"]))
+                        full_key = f"{rec['index']}|{rec['requestcode']}|{sig}"
+                        if full_key != cur_live_idx:
+                            live_agg.pop(cur_live_idx, None)
+                            existing = live_agg.get(full_key)
+                            if existing is None:
+                                rec["key"] = full_key
+                                live_agg[full_key] = rec
+                            else:
+                                existing["occurrences"] += rec["occurrences"]
+                                existing["files"] += rec["files"]
+                                existing["brands"].update(rec["brands"])
+                                existing["protocols"].update(rec["protocols"])
+                                existing["requestcodes"].update(rec["requestcodes"])
+                                existing["responses"].update(rec["responses"])
+                                existing["units"].update(rec["units"])
+                                for sfile in rec["files_sample"]:
+                                    if len(existing["files_sample"]) < 3 and sfile not in existing["files_sample"]:
+                                        existing["files_sample"].append(sfile)
+                            cur_live_idx = full_key
             elif tag == "actuationtestnode":
                 # Safety: only count metadata nodes; never read/store request/response bytes.
                 info["actuationtestnode_count"] += 1
@@ -1113,8 +1173,10 @@ def _ingest_gds4all(batch: NormalizedBatch, data_root: Path) -> None:
 
     # -- currentdatanode: deduped by non-empty index (5,715 unique) ----------
     live_rows = []
-    for idx in sorted(live_agg):
-        rec = live_agg[idx]
+    seen_live_ids: set[str] = set()
+    for agg_key in sorted(live_agg):
+        rec = live_agg[agg_key]
+        idx = rec["index"]
         brands = rec["brands"]
         brand = "kia" if brands == {"kia"} else "hyundai"
         attrs = rec["attrs"]
@@ -1144,18 +1206,25 @@ def _ingest_gds4all(batch: NormalizedBatch, data_root: Path) -> None:
             desc_bits.append(f"unit {unit_name}")
         if formula:
             desc_bits.append(f"formula {formula}")
+        base_live = str(rec["key"])
+        live_ident = base_live
+        n_live_dup = 2
+        while live_ident.upper() in seen_live_ids:
+            live_ident = f"{base_live}#{n_live_dup}"
+            n_live_dup += 1
+        seen_live_ids.add(live_ident.upper())
         live_rows.append(
             {
                 "kind": "hkmc_live_data",
-                "identifier": idx,
-                "name": f"GDS currentdata {idx}",
+                "identifier": live_ident,
+                "name": f"GDS currentdata {idx}" + (f" {rec.get('requestcode') or ''}" if rec.get("convrule") else ""),
                 "description": "; ".join(desc_bits),
                 "brand": brand,
                 "scope": "gds4all",
                 "header": attrs.get("header") or None,
                 "formula": formula,
                 "unit": unit_name,
-                "aliases": [f"currentdata:{idx}"],
+                "aliases": [f"currentdata:{idx}"] + ([f"requestcode:{rec.get('requestcode')}"] if rec.get("requestcode") else []),
                 "extra": _make_extra(
                     occurrences=rec["occurrences"],
                     files=rec["files"],

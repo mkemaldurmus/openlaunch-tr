@@ -446,6 +446,14 @@ class RowMerger:
                 row["brand"] = "generic"
             if "scope" in row and row.get("scope") is None:
                 row["scope"] = ""
+            if "protocol" in row and row.get("protocol") is None:
+                row["protocol"] = ""
+            if "bus" in row and row.get("bus") is None:
+                row["bus"] = ""
+            if "addressing" in row and row.get("addressing") is None:
+                row["addressing"] = "11bit"
+            if "kind" in row and row.get("kind") is None:
+                row["kind"] = "ingested"
             lics = sorted(st["licenses"])
             row["license"] = "; ".join(lics) if lics else "unspecified"
             row["confidence"] = max(st["confidences"], key=lambda c: CONF_RANK[c])
@@ -739,6 +747,25 @@ SCHEMA: dict[str, str] = {
     """,
 }
 
+SCHEMA["web_url_ledger"] = """
+CREATE TABLE web_url_ledger (
+            canonical_url TEXT PRIMARY KEY,
+            domain TEXT NOT NULL DEFAULT '',
+            repo_slug TEXT NOT NULL DEFAULT '',
+            source_type TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL CHECK (status IN (
+                'DOWNLOADED_INGESTED','DOWNLOADED_TOOL_OR_REF','CHECKED_NO_DATA',
+                'REJECTED_POLICY','DEAD_END_HTTP_OR_PAYWALL'
+            )),
+            local_path TEXT,
+            sqlite_rows INTEGER NOT NULL DEFAULT 0,
+            first_seen_in TEXT NOT NULL DEFAULT '',
+            notes TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL
+        )
+"""
+
+
 TABLE_COLUMNS: dict[str, list[str]] = {
     "dtcs": [
         "code",
@@ -959,6 +986,9 @@ INDEXES = [
     "CREATE INDEX idx_file_ledger_dataset ON file_ledger(dataset)",
     "CREATE INDEX idx_file_ledger_status ON file_ledger(status)",
     "CREATE INDEX idx_file_ledger_ext ON file_ledger(ext)",
+    "CREATE INDEX idx_web_url_repo ON web_url_ledger(repo_slug)",
+    "CREATE INDEX idx_web_url_domain ON web_url_ledger(domain)",
+    "CREATE INDEX idx_web_url_status ON web_url_ledger(status)",
 ]
 
 
@@ -1868,6 +1898,36 @@ def classify_file_ledger_path(
             "reason": reason,
         }
 
+    # e0) WP29 explicit raw-trace captures and non-diagnostic UI/hardware files
+    if (
+        "/documents/vehicle-logs/" in rel
+        or "/captures/" in rel
+        or "/canlogs/" in rel
+        or "/candump" in lowbase
+    ) and ext in ("csv", "json", "txt", "log"):
+        return out(
+            "RAW_TRACE",
+            0,
+            "raw_trace",
+            "vehicle log/capture raw trace (measured data, not a static diagnostic table)",
+        )
+    if (
+        rel.endswith("/dashboard_layout.json")
+        or rel.endswith("/esp32-c6-mini-1-n4.json")
+        or "/hardware/production/" in rel
+        or rel.endswith("/fabrication-toolkit-options.json")
+        or "/boards/" in rel and ext == "json"
+        or "/archive_org_discovery.json" in rel
+        or "/archive_org_title_hits.json" in rel
+        or lowbase == "release-please-config.json"
+    ):
+        return out(
+            "NON_DATA_CODE",
+            0,
+            "non_data_code",
+            "UI/hardware BOM/board config or web-discovery metadata (non-diagnostic code/config)",
+        )
+
     # e) OBDb hollow placeholder signalsets are never INGESTED even when a
     # directory source lumps the parent folder (0 commands/signals = no data).
     if (
@@ -2083,8 +2143,8 @@ def classify_file_ledger_path(
                         0,
                         "obdb",
                         "OBDb legacy flat default.json signalset (not signalsets/v3 layout) "
-                        "present but not wired into unified SQLite importer "
-                        "(file-level deferred evidence)",
+                        "present but without a matching unified SQLite importer "
+                        "(unclassified source requiring importer review)",
                     )
         if rel == "data/bmw/pids/parhipov_cars_bmw.json":
             data = _file_ledger_read_json(path)
@@ -2271,8 +2331,8 @@ def classify_file_ledger_path(
                 "QUARANTINED",
                 0,
                 "pyobd",
-                "bundled mobile-app DTC dictionary JSON present but not wired into "
-                "unified SQLite importer (file-level deferred evidence)",
+                "bundled mobile-app DTC dictionary JSON present but unclassified into "
+                "unified SQLite importer (unclassified source requiring importer review)",
             )
         if any(
             seg == "xcassets" or seg.endswith(".xcassets") for seg in lowparts
@@ -2493,8 +2553,8 @@ def classify_file_ledger_path(
     if rel.startswith("data/renault/canze-plus/app/src/main/assets/"):
         return quarantine(
             "canze_plus",
-            "CanZE+ Spring asset CSV present but not wired into unified SQLite importer "
-            "(file-level deferred evidence)",
+            "CanZE+ Spring asset CSV present but without a matching unified SQLite importer "
+            "(unclassified source requiring importer review)",
         )
     if (
         any(seg in ("ecus", "shapes", "vehicles") for seg in lowparts[:-1])
@@ -2503,8 +2563,8 @@ def classify_file_ledger_path(
     ):
         return quarantine(
             "caruspex",
-            "Caruspex vehicle/ECU topology CSV present but not wired into unified SQLite "
-            "importer (file-level deferred evidence)",
+            "Caruspex vehicle/ECU topology CSV present without a matching unified SQLite "
+            "importer (unclassified source requiring importer review)",
         )
     if rel in (
         "data/vag/caruspex/vag.csv",
@@ -2515,44 +2575,44 @@ def classify_file_ledger_path(
     ):
         return quarantine(
             "caruspex",
-            "Caruspex vehicle/ECU topology CSV present but not wired into unified SQLite "
-            "importer (file-level deferred evidence)",
+            "Caruspex vehicle/ECU topology CSV present without a matching unified SQLite "
+            "importer (unclassified source requiring importer review)",
         )
     if rel.startswith("data/ev/ovms-vehicles/"):
         return quarantine(
             "ovms",
-            "OVMS vehicle component JSON definitions present but not wired into unified "
-            "SQLite importer (file-level deferred evidence)",
+            "OVMS vehicle component JSON definitions present without a matching unified "
+            "SQLite importer (unclassified source requiring importer review)",
         )
     if rel.startswith("data/renault/wp19_deep_hunt/Renault_Studio/"):
         return quarantine(
             "renault_studio",
-            "Renault Studio app/ECU capability JSON present but not wired into unified "
-            "SQLite importer (file-level deferred evidence)",
+            "Renault Studio app/ECU capability JSON present without a matching unified "
+            "SQLite importer (unclassified source requiring importer review)",
         )
     if rel.startswith("data/global/sensei-caruspex/data/"):
         return quarantine(
             "sensei_caruspex",
-            "sensei-caruspex data CSV/JSON present but not wired into unified SQLite "
-            "importer (file-level deferred evidence)",
+            "sensei-caruspex data CSV/JSON present without a matching unified SQLite "
+            "importer (unclassified source requiring importer review)",
         )
     if rel.startswith("data/global/sensei-caruspex/tools/dtc/"):
         return quarantine(
             "sensei_caruspex",
-            "sensei-caruspex DTC support CSV present but not wired into unified SQLite "
-            "importer (file-level deferred evidence)",
+            "sensei-caruspex DTC support CSV present without a matching unified SQLite "
+            "importer (unclassified source requiring importer review)",
         )
     if rel.startswith("data/global/erdesigns-delphi-obd/catalogs/"):
         return quarantine(
             "delphi_catalog",
-            "Delphi catalog JSON present but not wired into unified SQLite importer "
-            "(file-level deferred evidence)",
+            "Delphi catalog JSON present but without a matching unified SQLite importer "
+            "(unclassified source requiring importer review)",
         )
     if rel.startswith("data/global/subaru-dit-defs/extras/can/"):
         return quarantine(
             "subaru_dit",
-            "Subaru DIT CAN definition JSON/CSV present but not wired into unified "
-            "SQLite importer (file-level deferred evidence)",
+            "Subaru DIT CAN definition JSON/CSV present without a matching unified "
+            "SQLite importer (unclassified source requiring importer review)",
         )
     if rel in (
         "data/global/mytrile-obd-dtc/obd-trouble-codes.json",
@@ -2560,116 +2620,116 @@ def classify_file_ledger_path(
     ):
         return quarantine(
             "mytrile",
-            "MyTriLe OBD DTC JSON/SQLite dataset present but not wired into unified "
-            "SQLite importer (file-level deferred evidence)",
+            "MyTriLe OBD DTC JSON/SQLite dataset present without a matching unified "
+            "SQLite importer (unclassified source requiring importer review)",
         )
     if rel.startswith("data/global/lucasveneno-dtc/data/raw/j1939_master.json"):
         return quarantine(
             "lucasveneno_dtc",
-            "raw J1939 master dictionary JSON present but not wired into unified "
-            "SQLite importer (file-level deferred evidence)",
+            "raw J1939 master dictionary JSON present without a matching unified "
+            "SQLite importer (unclassified source requiring importer review)",
         )
     if rel == "data/global/css-vehicle-can-dbc-files/dist/obd2-pids.json":
         return quarantine(
             "css_dbc",
-            "OBD2 PID description catalog JSON present but not wired into unified "
-            "SQLite importer (file-level deferred evidence)",
+            "OBD2 PID description catalog JSON present without a matching unified "
+            "SQLite importer (unclassified source requiring importer review)",
         )
     if rel == "data/bmw/wp19_bmw_esys_cheat_sheet/Kadir Ravshanov BMW cheat sheet.xml":
         return quarantine(
             "bmw_esys",
-            "BMW E-Sys FDL cheat sheet XML present but not wired into unified SQLite "
-            "importer (aggregated CSV ingested separately; file-level deferred evidence)",
+            "BMW E-Sys FDL cheat sheet XML present without a matching unified SQLite "
+            "importer (aggregated CSV ingested separately; unclassified source requiring importer review)",
         )
     if rel == "data/ev/iternio-ev-obd-pids/obdble_cars.json":
         return quarantine(
             "iternio",
-            "vehicle-to-PID-pack index JSON present but not wired into unified SQLite "
-            "importer (file-level deferred evidence)",
+            "vehicle-to-PID-pack index JSON present without a matching unified SQLite "
+            "importer (unclassified source requiring importer review)",
         )
     if rel == "data/ev/nexon/data/corrections.json":
         return quarantine(
             "nexon",
-            "Nexon EV PID correction overlay JSON present but not wired into unified "
-            "SQLite importer (file-level deferred evidence)",
+            "Nexon EV PID correction overlay JSON present without a matching unified "
+            "SQLite importer (unclassified source requiring importer review)",
         )
     if rel == "data/ford/wp19_deep_hunt/openRS_/android/docs/forscan-available-pids.csv":
         return quarantine(
             "openrs",
-            "openRS FORScan PID table CSV present but not wired into unified SQLite "
-            "importer (file-level deferred evidence)",
+            "openRS FORScan PID table CSV present without a matching unified SQLite "
+            "importer (unclassified source requiring importer review)",
         )
     if rel == "data/gm/wp19_deep_hunt/maxpfeif-GMLAN/decodeData.csv":
         return quarantine(
             "gm_gmlan",
-            "GMLAN decode table CSV present but not wired into unified SQLite importer "
-            "(file-level deferred evidence)",
+            "GMLAN decode table CSV present but without a matching unified SQLite importer "
+            "(unclassified source requiring importer review)",
         )
     if rel.startswith("data/honda/wp18_deep_hunt/wican-profiles/"):
         return quarantine(
             "wican",
-            "WiCAN vehicle profile JSON present but not wired into unified SQLite "
-            "importer (file-level deferred evidence)",
+            "WiCAN vehicle profile JSON present without a matching unified SQLite "
+            "importer (unclassified source requiring importer review)",
         )
     if rel.startswith("data/mitsubishi/refs/obd-profile-logger/"):
         return quarantine(
             "obd_profile",
-            "OBD profile logger JSON present but not wired into unified SQLite importer "
-            "(file-level deferred evidence)",
+            "OBD profile logger JSON present but without a matching unified SQLite importer "
+            "(unclassified source requiring importer review)",
         )
     if rel.startswith("data/rising/refs/jaecoo-j5-wican/"):
         return quarantine(
             "wican",
-            "WiCAN vehicle profile JSON present but not wired into unified SQLite "
-            "importer (file-level deferred evidence)",
+            "WiCAN vehicle profile JSON present without a matching unified SQLite "
+            "importer (unclassified source requiring importer review)",
         )
     if rel == "data/stellantis/alfa-giulia-stelvio-pids/dashboardv2.json":
         return quarantine(
             "pypsadiag",
-            "Alfa dashboard layout JSON present but not wired into unified SQLite "
-            "importer (file-level deferred evidence)",
+            "Alfa dashboard layout JSON present without a matching unified SQLite "
+            "importer (unclassified source requiring importer review)",
         )
     if rel.startswith("data/stellantis/fiat_tr/blackflag-ecu/data/"):
         return quarantine(
             "fiat_tr",
-            "BlackFlag vehicle list JSON present but not wired into unified SQLite "
-            "importer (file-level deferred evidence)",
+            "BlackFlag vehicle list JSON present without a matching unified SQLite "
+            "importer (unclassified source requiring importer review)",
         )
     if rel.startswith("data/stellantis/fiat_tr/wp18_deep_hunt/"):
         return quarantine(
             "fiat_tr",
-            "EDC16 ECU map definition JSON present but not wired into unified SQLite "
-            "importer (file-level deferred evidence)",
+            "EDC16 ECU map definition JSON present without a matching unified SQLite "
+            "importer (unclassified source requiring importer review)",
         )
     if rel.startswith("data/stellantis/psa-re-parsed/"):
         return quarantine(
             "psa_re",
-            "derived PSA-RE summary/DTC JSON present but not wired into unified SQLite "
-            "importer (file-level deferred evidence)",
+            "derived PSA-RE summary/DTC JSON present without a matching unified SQLite "
+            "importer (unclassified source requiring importer review)",
         )
     if rel.startswith("data/stellantis/pypsadiag/"):
         return quarantine(
             "pypsadiag",
-            "PyPSADiag bench/simulation/metadata CSV/JSON present but not wired into "
-            "unified SQLite importer (file-level deferred evidence)",
+            "PyPSADiag bench/simulation/metadata CSV/JSON present but unclassified into "
+            "unified SQLite importer (unclassified source requiring importer review)",
         )
     if rel.startswith("data/staged/manuals_pipeline/"):
         return quarantine(
             "manuals_pipeline",
-            "manual discovery/parsed JSON present but not wired into unified SQLite "
-            "importer (file-level deferred evidence)",
+            "manual discovery/parsed JSON present without a matching unified SQLite "
+            "importer (unclassified source requiring importer review)",
         )
     if rel.startswith("data/staged/troublecodes_net/"):
         return quarantine(
             "troublecodes",
-            "troublecodes.net dataset present but not wired into unified SQLite importer "
-            "(file-level deferred evidence)",
+            "troublecodes.net dataset present but without a matching unified SQLite importer "
+            "(unclassified source requiring importer review)",
         )
     if rel == "data/vag/pyvcds/blocks.json":
         return quarantine(
             "pyvcds",
-            "VAG control-module block name map present but not wired into unified "
-            "SQLite importer (file-level deferred evidence)",
+            "VAG control-module block name map present without a matching unified "
+            "SQLite importer (unclassified source requiring importer review)",
         )
     if any(seg in ("dtc", "pids") for seg in lowparts[:-1]) and ext in (
         "json",
@@ -2677,27 +2737,27 @@ def classify_file_ledger_path(
         "tsv",
     ):
         return quarantine(
-            "dataset_deferred",
-            "diagnostic DTC/PID dataset present but not wired into unified SQLite "
-            "importer (file-level deferred evidence)",
+            "dataset_pending_review",
+            "diagnostic DTC/PID dataset present without a matching unified SQLite "
+            "importer (unclassified source requiring importer review)",
         )
     if ext in ("dbc", "odx", "lbl", "xpl", "cbf", "pdx", "xlsx"):
         return quarantine(
             "structured_data",
-            f"valid .{ext} diagnostic dataset present but not wired into unified SQLite "
-            "importer (file-level deferred evidence)",
+            f"valid .{ext} diagnostic dataset present without a matching unified SQLite "
+            "importer (unclassified source requiring importer review)",
         )
     if ext == "sqlite":
         return quarantine(
             "sqlite_data",
-            "SQLite database present but not wired into unified SQLite importer "
-            "(file-level deferred evidence)",
+            "SQLite database present but without a matching unified SQLite importer "
+            "(unclassified source requiring importer review)",
         )
     if re.search(r"/wp\d+_deep_hunt/", rel):
         return quarantine(
-            "deep_hunt_deferred",
-            "structured dataset present but not wired into unified SQLite importer "
-            "(file-level deferred evidence)",
+            "deep_hunt_pending_review",
+            "structured dataset present but without a matching unified SQLite importer "
+            "(unclassified source requiring importer review)",
         )
     if (
         rel.startswith("data/staged/wp28_write_routines/")
@@ -2706,15 +2766,15 @@ def classify_file_ledger_path(
         or rel.startswith("data/vag/wp28_odx_hunt/")
     ):
         return quarantine(
-            "wp28_hunt_deferred",
-            "WP28 hunt research data present but not wired into unified SQLite importer "
-            "(file-level deferred evidence; runtime consumer not implemented in WP27)",
+            "wp28_hunt_pending_review",
+            "WP28 hunt research data present but without a matching unified SQLite importer "
+            "(unclassified source requiring importer review)",
         )
     if "/wp29_" in rel or rel.startswith("data/staged/wp29_"):
         return quarantine(
-            "wp29_hunt_deferred",
-            "WP29 hunt research data present but not wired into unified SQLite importer "
-            "(file-level deferred evidence; runtime consumer not implemented in WP27)",
+            "wp29_hunt_pending_review",
+            "WP29 hunt research data present but without a matching unified SQLite importer "
+            "(unclassified source requiring importer review)",
         )
     return None
 
@@ -4459,6 +4519,50 @@ def _psa_re_brand(platform: str) -> str:
     return mapping.get(platform, norm_brand(platform, "psa"))
 
 
+def _psa_re_formula_unit(r: dict) -> tuple[str | None, str | None]:
+    """Build a real formula/unit string from PSA-RE params/results metadata."""
+    blocks = []
+    for field in ("params", "results"):
+        block = r.get(field)
+        if isinstance(block, dict):
+            for name, item in block.items():
+                if isinstance(item, dict):
+                    blocks.append((field, str(name), item))
+    if not blocks:
+        return None, None
+    unit = None
+    formulas = []
+    for field, name, item in blocks:
+        bits = item.get("bits")
+        typ = item.get("type")
+        mul = item.get("factor", item.get("scale", item.get("mul")))
+        div = item.get("divideby", item.get("div"))
+        add = item.get("offset", item.get("add"))
+        vals = item.get("values")
+        expr = f"{name}"
+        if bits is not None:
+            expr += f"[bits={bits}]"
+        if typ:
+            expr += f"<{typ}>"
+        if mul is not None:
+            expr += f"*{mul}"
+        if div is not None:
+            expr += f"/{div}"
+        if add is not None:
+            expr += f"{'+' if not str(add).startswith('-') else ''}{add}"
+        if isinstance(vals, dict) and vals:
+            # compact enum summary: keep all keys/values (bounded)
+            items = list(vals.items())
+            summary = ", ".join(f"{k}={v}" for k, v in items[:64])
+            expr += f" enum{{{summary}}}"
+        if unit is None:
+            u = item.get("units") or item.get("unit")
+            if isinstance(u, str) and u.strip():
+                unit = u.strip()
+        formulas.append(f"{field}.{expr}")
+    return ("; ".join(formulas) or None), unit
+
+
 def load_psa_re_diag(m: RowMerger, reg: SourceRegistry) -> None:
     """PSA-RE DID/LID/ioctl catalog (generated JSON, Apache-2.0)."""
     base = DATA / "stellantis/psa-re-parsed/diag"
@@ -4491,6 +4595,9 @@ def load_psa_re_diag(m: RowMerger, reg: SourceRegistry) -> None:
                 # Some ECUs define two LIDs with the same id (e.g. 80.yml and
                 # 80_IDENT.yml); keep the source record distinct in the scope.
                 scope = f"{scope}#{Path(source_file).stem}"
+            formula, unit = _psa_re_formula_unit(r)
+            if formula is None and controls:
+                formula = "controls=" + ",".join(str(c) for c in controls)
             m.add(
                 (kind, code, _psa_re_brand(platform), scope),
                 {
@@ -4498,9 +4605,13 @@ def load_psa_re_diag(m: RowMerger, reg: SourceRegistry) -> None:
                     "description": desc,
                     "header": clean_text(r.get("kind")),
                     "ecu": f"{r.get('node','')}/{r.get('model','')}".strip("/"),
-                    "formula": ",".join(str(c) for c in controls) or None,
+                    "formula": formula,
+                    "unit": unit,
                     "extra": json_compact({
                         "format": "psa_re_diag",
+                        "updated_unit": unit,
+                        "params": r.get("params") or {},
+                        "results": r.get("results") or {},
                         "category": cat,
                         "platform": platform,
                         "node": r.get("node"),
@@ -4600,6 +4711,73 @@ def load_psa_re_routines(m: RowMerger, reg: SourceRegistry) -> None:
         license="Apache-2.0",
         records=n,
     )
+    # Route PSA-RE ioctl actuator tests (0x2F/0x30) into routines with
+    # category='actuator' (they previously only lived in dids_pids).
+    ioctls_path = DATA / "stellantis/psa-re-parsed/diag/ioctls.json"
+    if ioctls_path.is_file():
+        ioctls_rel = relpath(ioctls_path)
+        ioctls_data = read_json(ioctls_path)
+        ioctls = ioctls_data.get("records") if isinstance(ioctls_data, dict) else ioctls_data
+        ni = 0
+        if isinstance(ioctls, list):
+            for r in ioctls:
+                if not isinstance(r, dict):
+                    continue
+                code = canon_hex(r.get("code"))
+                platform = str(r.get("platform") or "")
+                if not code or not platform:
+                    continue
+                controls = r.get("controls")
+                opts = []
+                if isinstance(controls, dict):
+                    opts = sorted(str(k) for k in controls)
+                scope = str(r.get("path") or f"{platform}/{r.get('node','')}/{r.get('model','')}")
+                formula, unit = _psa_re_formula_unit(r)
+                m.add(
+                    ("psa_re_ioctl_routine", code, _psa_re_brand(platform), scope),
+                    {
+                        "name": clean_text(r.get("display_name_en")) or clean_text(r.get("name")),
+                        "description": clean_text(r.get("display_name_fr")),
+                        "ecu": f"{r.get('node','')}/{r.get('model','')}".strip("/"),
+                        "routine_id": code,
+                        "options": ",".join(opts) or None,
+                        "procedure": formula,
+                        "extra": json_compact({
+                            "format": "psa_re_ioctl_routine",
+                            "category": "actuator",
+                            "service_id": "0x2F/0x30",
+                            "actuator": True,
+                            "platform": platform,
+                            "node": r.get("node"),
+                            "model": r.get("model"),
+                            "name": r.get("name"),
+                            "controls": controls or {},
+                            "params": r.get("params") or {},
+                            "results": r.get("results") or {},
+                            "unit": unit,
+                            "param_count": r.get("param_count"),
+                            "result_count": r.get("result_count"),
+                            "value_count": r.get("value_count"),
+                            "test_count": r.get("test_count"),
+                            "source_file": r.get("source_file"),
+                            "license": "Apache-2.0",
+                        }),
+                    },
+                    source=ioctls_rel,
+                    confidence="imported_unverified",
+                    license="Apache-2.0",
+                    tier="psa_re",
+                    priority=35,
+                )
+                ni += 1
+        reg.add(
+            ioctls_rel,
+            kind="psa_re_diag_json",
+            title="PSA-RE ioctls actuator catalog",
+            confidence="imported_unverified",
+            license="Apache-2.0",
+            records=ni,
+        )
 
 
 def load_psa_re_ecus(m: RowMerger, reg: SourceRegistry) -> None:
@@ -4797,6 +4975,92 @@ def load_beemuu_dids(m: RowMerger, reg: SourceRegistry) -> None:
     reg.add(rel, kind="beemuu_research_md", title="BeeEmUu BMW Dim04 UDS DID research", confidence="forum_reported", license="GPL-3.0", records=n)
 
 
+WICAN_BRAND_PREFIXES = [
+    ("hyundai", "hyundai"),
+    ("kia", "kia"),
+    ("genesis", "genesis"),
+    ("ford", "ford"),
+    ("lincoln", "lincoln"),
+    ("toyota", "toyota"),
+    ("lexus", "lexus"),
+    ("honda", "honda"),
+    ("acura", "acura"),
+    ("bmw", "bmw"),
+    ("mini", "mini"),
+    ("volkswagen", "volkswagen"),
+    ("vw", "volkswagen"),
+    ("audi", "audi"),
+    ("skoda", "skoda"),
+    ("seat", "seat"),
+    ("renault", "renault"),
+    ("dacia", "dacia"),
+    ("nissan", "nissan"),
+    ("byd", "byd"),
+    ("mg", "mg"),
+    ("chery", "chery"),
+    ("geely", "geely"),
+    ("peugeot", "peugeot"),
+    ("citroen", "citroen"),
+    ("opel", "opel"),
+    ("vauxhall", "opel"),
+    ("fiat", "fiat"),
+    ("jeep", "jeep"),
+    ("alfa", "alfa_romeo"),
+    ("mercedes", "mercedes"),
+    ("benz", "mercedes"),
+    ("mazda", "mazda"),
+    ("mitsubishi", "mitsubishi"),
+    ("subaru", "subaru"),
+    ("suzuki", "suzuki"),
+    ("volvo", "volvo"),
+    ("tesla", "tesla"),
+    ("porsche", "porsche"),
+    ("chevrolet", "chevrolet"),
+    ("gm", "gm"),
+    ("gmc", "gmc"),
+    ("cadillac", "cadillac"),
+    ("dodge", "dodge"),
+    ("chrysler", "chrysler"),
+    ("ram", "ram"),
+    ("lada", "lada"),
+    ("togg", "togg"),
+    ("isuzu", "isuzu"),
+    ("daihatsu", "daihatsu"),
+    ("ssangyong", "ssangyong"),
+    ("byd", "byd"),
+    ("ora", "ora"),
+    ("gwm", "gwm"),
+    ("haval", "haval"),
+    ("tank", "tank"),
+    ("baw", "baw"),
+    ("jac", "jac"),
+    ("dongfeng", "dongfeng"),
+    ("changan", "changan"),
+    ("hongqi", "hongqi"),
+    ("xpeng", "xpeng"),
+    ("nio", "nio"),
+    ("li auto", "li_auto"),
+    ("polestar", "polestar"),
+    ("jaguar", "jaguar"),
+    ("land rover", "land_rover"),
+    ("landrover", "land_rover"),
+    ("saab", "saab"),
+    ("smart", "smart"),
+    ("caterham", "caterham"),
+    ("lotus", "lotus"),
+]
+
+
+def wican_brand_for_model(model: str | None) -> str:
+    text = str(model or "").strip().lower()
+    if not text:
+        return "generic"
+    for prefix, brand in WICAN_BRAND_PREFIXES:
+        if text.startswith(prefix) or f" {prefix}" in text or f"_{prefix}" in text or f"-{prefix}" in text:
+            return brand
+    return "generic"
+
+
 def load_wican_dids(m: RowMerger, reg: SourceRegistry) -> None:
     path = DATA / "global/meatpi-wican-fw/vehicle_profiles.json"
     rel = relpath(path)
@@ -4809,6 +5073,7 @@ def load_wican_dids(m: RowMerger, reg: SourceRegistry) -> None:
         if not isinstance(car, dict):
             continue
         model = car.get("car_model") or ""
+        brand = wican_brand_for_model(model)
         for pid in car.get("pids") or []:
             if not isinstance(pid, dict):
                 continue
@@ -4820,7 +5085,7 @@ def load_wican_dids(m: RowMerger, reg: SourceRegistry) -> None:
                 if not name:
                     continue
                 m.add(
-                    ("wican_param", norm_key(name), "generic", f"wican:{model}|{pid_code}"),
+                    ("wican_param", norm_key(name), brand, f"wican:{model}|{pid_code}"),
                     {
                         "name": name,
                         "description": clean_text(param.get("class")),
@@ -4833,6 +5098,7 @@ def load_wican_dids(m: RowMerger, reg: SourceRegistry) -> None:
                             {
                                 "format": "wican_vehicle_profile",
                                 "car_model": model,
+                                "brand_inferred": brand,
                                 "pid": pid_code,
                                 "pid_init": pid.get("pid_init"),
                                 "class": param.get("class"),
@@ -5492,13 +5758,14 @@ def load_wican_ecus(m: RowMerger, reg: SourceRegistry) -> None:
             continue
         pids = car.get("pids") or []
         params = sum(len(p.get("parameters") or []) for p in pids if isinstance(p, dict))
+        brand = wican_brand_for_model(model)
         m.add(
-            ("wican_vehicle", norm_key(model), "generic", "wican"),
+            ("wican_vehicle", norm_key(model), brand, "wican"),
             {
                 "name": model,
                 "platform": "WiCAN",
                 "vehicle": model,
-                "extra": json_compact({"format": "wican_vehicle_profile", "init": car.get("init"), "pid_count": len(pids), "param_count": params}),
+                "extra": json_compact({"format": "wican_vehicle_profile", "init": car.get("init"), "pid_count": len(pids), "param_count": params, "brand_inferred": brand}),
             },
             source=rel,
             confidence="imported_unverified",
@@ -5689,7 +5956,7 @@ def load_seedkey_refs(m: RowMerger, reg: SourceRegistry) -> None:
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
-            chassis = clean_text(entry.get("chassis_key"))
+            chassis = clean_text(entry.get("chassis_key")) or clean_text(entry.get("platform_key"))
             if not chassis:
                 continue
             m.add(
@@ -6009,6 +6276,95 @@ def load_can_messages(m: RowMerger, reg: SourceRegistry) -> None:
             priority=60,
         )
         reg.add(rel, kind="community_sheet_csv", title=f"Community sheet {path.name}", confidence="imported_unverified", records=row_count)
+        # ---- Full-row parse (never truncate at the first 5 rows) ----
+        lname = path.name.lower()
+        sheet_brand = (
+            "gm" if "gm_gmlan_bible" in lname else
+            "nissan" if "nissan_can" in lname else
+            "ford" if "ford_fiesta" in lname else
+            "volvo" if "volvo_p3" in lname else
+            "mercedes" if "mercedes_w203" in lname else
+            "generic"
+        )
+        if "ford_fiesta_mk7_can" in lname:
+            seen_frames = set()
+            seen_ids = {}
+            try:
+                freader = csv.reader(io.StringIO(text))
+                fheader = next(freader, [])
+                for ridx, row in enumerate(freader, start=1):
+                    if not row or not row[0].strip():
+                        continue
+                    msg = row[0].strip()
+                    msg_id = msg.split()[0].upper()
+                    payload = ",".join(c.strip() for c in row[1:9])
+                    key = (msg_id, payload)
+                    if key in seen_frames:
+                        continue
+                    seen_frames.add(key)
+                    seen_ids.setdefault(msg_id, []).append(payload)
+                    m.add(
+                        ("ford_fiesta_can_frame", f"{msg_id}:{payload}".upper(), "google_sheets"),
+                        {
+                            "name": msg,
+                            "bus": "HS-CAN",
+                            "dlc": str(max(0, len([c for c in row[1:9] if c.strip()]))),
+                            "content": " | ".join(row[:9]),
+                            "fields_json": json_compact({"msg_id": msg_id, "bytes": row[1:9], "columns": fheader}),
+                            "brand": "ford",
+                            "vehicle": "Ford Fiesta Mk7",
+                            "extra": json_compact({"format": "google_sheets_ford_fiesta_frame", "file": rel, "source_row": ridx}),
+                        },
+                        source=rel,
+                        confidence="forum_reported",
+                        tier="sheet_row",
+                        priority=55,
+                    )
+                for msg_id, payloads in sorted(seen_ids.items()):
+                    m.add(
+                        ("ford_fiesta_can_id", msg_id, "google_sheets"),
+                        {
+                            "name": f"Fiesta Mk7 CAN ID {msg_id}",
+                            "bus": "HS-CAN",
+                            "content": f"unique_payloads={len(payloads)}",
+                            "fields_json": json_compact({"msg_id": msg_id, "payloads": payloads[:64]}),
+                            "brand": "ford",
+                            "vehicle": "Ford Fiesta Mk7",
+                            "extra": json_compact({"format": "google_sheets_ford_fiesta_can_id", "file": rel, "unique_payloads": len(payloads)}),
+                        },
+                        source=rel,
+                        confidence="forum_reported",
+                        tier="sheet_row",
+                        priority=55,
+                    )
+            except Exception:
+                pass
+        elif any(tok in lname for tok in ("gm_gmlan_bible", "nissan_can", "mercedes_w203_can")):
+            try:
+                freader = csv.reader(io.StringIO(text))
+                for ridx, row in enumerate(freader, start=1):
+                    cells = [str(c).strip() for c in row]
+                    if not any(cells):
+                        continue
+                    ident = f"{norm_key(path.stem)}:{ridx:05d}"
+                    m.add(
+                        ("google_sheet_row", ident, "google_sheets"),
+                        {
+                            "name": f"{path.stem} row {ridx}",
+                            "bus": "CAN",
+                            "content": " | ".join(cells[:32]),
+                            "fields_json": json_compact({"row_index": ridx, "cells": cells[:32]}),
+                            "brand": sheet_brand,
+                            "vehicle": path.stem,
+                            "extra": json_compact({"format": "google_sheets_full_row", "file": rel, "row_index": ridx}),
+                        },
+                        source=rel,
+                        confidence="forum_reported",
+                        tier="sheet_row",
+                        priority=55,
+                    )
+            except Exception:
+                pass
 
 
 KEYWORD_TERMS = ["CAN", "DPF", "injector", "PROXI", "EDC16", "reset", "DTC", "UDS", "DSG", "KWP", "OBD"]
@@ -6181,6 +6537,124 @@ def load_manuals(m: RowMerger, reg: SourceRegistry) -> None:
         )
         reg.add(rel, kind="diag_report_text", title=f"Diagnostic report text {path.name}", confidence="imported_unverified", records=1)
         n += 1
+
+    # WP29: Turkey public owner manuals (9) + OCR schematics (2) + 146 archive reports
+    kemal_tm = mp / "parsed" / "turkey_public_manuals.json"
+    if kemal_tm.is_file():
+        rel = relpath(kemal_tm)
+        data = read_json(kemal_tm)
+        entries = data.get("manuals") if isinstance(data, dict) else []
+        n_tm = 0
+        for e in entries or []:
+            if not isinstance(e, dict):
+                continue
+            ident = clean_text(e.get("id"))
+            if not ident:
+                continue
+            text = ""
+            tp = clean_text(e.get("text_path"))
+            tpath = ROOT / tp if tp else None
+            if tpath and tpath.is_file():
+                text = read_text(tpath)
+                reg.add(tp, kind="manual_text", title=f"Manual text {Path(tp).name}", confidence="oem_manual", license=clean_text(e.get("license")) or license_for(rel), records=1)
+            brand = norm_brand(e.get("brand"))
+            m.add(
+                ("owner_manual", norm_key(ident)),
+                {
+                    "title": clean_text(e.get("title")) or ident,
+                    "path": tp or clean_text(e.get("local_pdf")),
+                    "url": clean_text(e.get("url")),
+                    "chars": int(e.get("chars") or len(text)),
+                    "keywords": json_compact(keyword_counts(text)),
+                    "content": text or None,
+                    "brand": brand,
+                    "extra": json_compact({
+                        "format": "turkey_public_manual",
+                        "model": e.get("model"),
+                        "language": e.get("language"),
+                        "pages": e.get("pages"),
+                        "sha256": e.get("sha256"),
+                        "landing": e.get("landing"),
+                        "license": e.get("license"),
+                        "vehicle_verified": False,
+                    }),
+                },
+                source=rel,
+                confidence="oem_manual",
+                license=clean_text(e.get("license")) or license_for(rel),
+                tier="manual_turkey_public",
+                priority=10,
+            )
+            n_tm += 1
+        reg.add(rel, kind="turkey_public_manuals_json", title="Turkey public manuals index (9)", confidence="oem_manual", records=n_tm)
+
+    ocr_json = mp / "parsed" / "ocr_schematics.json"
+    if ocr_json.is_file():
+        rel = relpath(ocr_json)
+        data = read_json(ocr_json)
+        entries = data.get("entries") if isinstance(data, dict) else []
+        n_ocr = 0
+        for e in entries or []:
+            if not isinstance(e, dict):
+                continue
+            ident = clean_text(e.get("id"))
+            if not ident:
+                continue
+            text = ""
+            tp = clean_text(e.get("text_path"))
+            tpath = ROOT / tp if tp else None
+            if tpath and tpath.is_file():
+                text = read_text(tpath)
+                reg.add(tp, kind="ocr_schematic_text", title=f"OCR schematic {Path(tp).name}", confidence="imported_unverified", license=license_for(rel), records=1)
+            m.add(
+                ("ocr_schematic", norm_key(ident)),
+                {
+                    "title": Path(str(e.get("pdf") or ident)).name,
+                    "path": tp or clean_text(e.get("pdf")),
+                    "chars": int(e.get("chars") or len(text)),
+                    "keywords": json_compact(keyword_counts(text)),
+                    "content": text or None,
+                    "brand": "generic",
+                    "extra": json_compact({"format": "ocr_schematic", "source": e.get("source"), "ocr_lang": e.get("ocr_lang"), "pages": e.get("pages"), "sha256": e.get("sha256"), "vehicle_verified": False}),
+                },
+                source=rel,
+                confidence="imported_unverified",
+                license=license_for(rel),
+                tier="ocr_schematic",
+                priority=20,
+            )
+            n_ocr += 1
+        reg.add(rel, kind="ocr_schematics_json", title="OCR schematics index (2)", confidence="imported_unverified", records=n_ocr)
+
+    arc146 = mp / "archive_146_diag_reports.json"
+    if arc146.is_file():
+        rel = relpath(arc146)
+        data = read_json(arc146)
+        entries = data if isinstance(data, list) else (data.get("reports") if isinstance(data, dict) else [])
+        n_a = 0
+        for i, e in enumerate(entries or []):
+            name = e if isinstance(e, str) else (e.get("file") if isinstance(e, dict) else None)
+            if not name:
+                continue
+            m.add(
+                ("diag_report_index", norm_key(Path(str(name)).stem)),
+                {
+                    "title": str(name),
+                    "path": str(name),
+                    "chars": None,
+                    "keywords": json_compact({}),
+                    "content": None,
+                    "brand": norm_brand(str(name).split()[0]) if str(name).split() else "generic",
+                    "extra": json_compact({"format": "archive_146_diag_reports", "entry": e, "vehicle_verified": False}),
+                },
+                source=rel,
+                confidence="imported_unverified",
+                license=license_for(rel),
+                tier="diag_report_index",
+                priority=35,
+            )
+            n_a += 1
+        reg.add(rel, kind="archive_146_diag_reports_json", title="Archive 146 diagnostic reports index", confidence="imported_unverified", records=n_a)
 
     # Fiat TR docs / PDF text extracts
     fiat_docs = [
@@ -6528,6 +7002,50 @@ def run_table(
     return len(rows)
 
 
+def tag_synthetic_placeholders(con: sqlite3.Connection) -> dict:
+    """Tag every known synthetic/template placeholder row with tier='synthetic_placeholder'."""
+    stats = {}
+    stmts = {
+        "openrs_0xtbd": (
+            "UPDATE dids_pids SET tier='synthetic_placeholder' "
+            "WHERE kind='openrs_combined_pid' AND (identifier LIKE 'CAN_0XTBD%' OR description LIKE '%placeholder%' OR description LIKE '%positions TBD%')"
+        ),
+        "beemuu_placeholder": (
+            "UPDATE dids_pids SET tier='synthetic_placeholder' "
+            "WHERE kind='beemuu_signal' AND (name LIKE '%placeholder%' OR description LIKE '%placeholder%')"
+        ),
+        "zoeweb_dummy": (
+            "UPDATE dids_pids SET tier='synthetic_placeholder' "
+            "WHERE kind IN ('zoeweb_field','zoeweb_read_field','zoeweb_test_row','canze_field') "
+            "AND (UPPER(identifier) LIKE '%:DUMMY%' OR LOWER(COALESCE(name,''))='dummy' OR LOWER(COALESCE(description,''))='dummy' OR LOWER(COALESCE(formula,'')) LIKE '%dummy%')"
+        ),
+        "mazda3_dummy": (
+            "UPDATE dids_pids SET tier='synthetic_placeholder' "
+            "WHERE source LIKE '%mazda3_uds_pids_gist.csv%' AND (name LIKE '%MZ Dummy%' OR name LIKE '%Dummy%' OR formula='A')"
+        ),
+        "erdesigns_0301_0305": (
+            "UPDATE routines SET tier='synthetic_placeholder' "
+            "WHERE kind IN ('uds_routine','actuator_test','erdesigns_catalog_routine','erdesigns_catalog_actuator_test') "
+            "AND identifier IN ('0301','0302','0303','0304','0305')"
+        ),
+        "gds4all_testn0": (
+            "UPDATE routines SET tier='synthetic_placeholder' "
+            "WHERE identifier LIKE 'TESTN0#%' OR extra LIKE '%TESTN0.xml%'"
+        ),
+        "erdesigns_catalog_0301_0305": (
+            "UPDATE routines SET tier='synthetic_placeholder' "
+            "WHERE identifier LIKE '%:0301%' OR identifier LIKE '%:0302%' OR identifier LIKE '%:0303%' OR identifier LIKE '%:0304%' OR identifier LIKE '%:0305%'"
+        ),
+    }
+    for key, sql in stmts.items():
+        try:
+            cur = con.execute(sql)
+            stats[key] = cur.rowcount
+        except sqlite3.Error as exc:
+            stats[key] = f"error: {exc}"
+    return stats
+
+
 def build() -> dict:
     start = time.perf_counter()
     if not DATA.exists():
@@ -6613,6 +7131,9 @@ def build() -> dict:
                 ingestor_touch=ingestor_touch,
             )
         counts["sources"] = 0  # filled after the source registry is inserted
+        counts["synthetic_placeholder_tagged"] = sum(
+            v for v in tag_synthetic_placeholders(con).values() if isinstance(v, int)
+        )
         # indexes
         for ddl in INDEXES:
             con.execute(ddl)

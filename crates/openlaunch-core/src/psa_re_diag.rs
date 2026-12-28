@@ -407,6 +407,8 @@ const DIAG_RECORD_KEYS: &[&str] = &[
     "length",
     "control",
     "controls",
+    "params",
+    "results",
     "param_count",
     "result_count",
     "value_count",

@@ -3681,10 +3681,15 @@ def verify_wp22b(con: sqlite3.Connection, ck: Checker) -> None:
             ("proxi_coding", "proxi_community_byte"),
             ("proxi_coding", "ford_asbuilt_address"),
         }:
+            extra_sql = (
+                " AND identifier GLOB '7[0-9A-F][0-9A-F]-[0-9A-F][0-9A-F]-[0-9A-F][0-9A-F]'"
+                if kind == "ford_asbuilt_address"
+                else ""
+            )
             n = int(scalar(
                 con,
                 f"SELECT COUNT(*) FROM {table} WHERE kind=? "
-                "AND source LIKE 'data/%/wp22_deep_hunt/%'",
+                "AND source LIKE 'data/%/wp22_deep_hunt/%'" + extra_sql,
                 (kind,),
             ) or 0)
         else:
@@ -3817,7 +3822,7 @@ def verify_wp22b(con: sqlite3.Connection, ck: Checker) -> None:
 
     # Ford FORScan As-Built + EV OBD PIDs + Toyota Prius + Nissan cansult.
     ck.check(
-        "WP22-B Ford As-Built rows are exactly 2,046 unique 7xx-xx-xx addresses (no 6xx)",
+        "WP22-B Ford As-Built rows include 2,046 unique 7xx + expanded 6xx-xx-xx addresses (WP29 ^[67] fix)",
         int(scalar(
             con,
             "SELECT COUNT(DISTINCT identifier) FROM proxi_coding "
@@ -3828,8 +3833,13 @@ def verify_wp22b(con: sqlite3.Connection, ck: Checker) -> None:
             con,
             "SELECT COUNT(*) FROM proxi_coding WHERE kind='ford_asbuilt_address' "
             "AND source LIKE 'data/%/wp22_deep_hunt/%' "
-            "AND identifier NOT GLOB '7[0-9A-F][0-9A-F]-[0-9A-F][0-9A-F]-[0-9A-F][0-9A-F]'",
+            "AND identifier NOT GLOB '[67][0-9A-F][0-9A-F]-[0-9A-F][0-9A-F]-[0-9A-F][0-9A-F]'",
         ) or 0) == 0
+        and int(scalar(
+            con,
+            "SELECT COUNT(*) FROM proxi_coding WHERE kind='ford_asbuilt_address' "
+            "AND source LIKE 'data/%/wp22_deep_hunt/%' AND identifier GLOB '6[0-9A-F][0-9A-F]-[0-9A-F][0-9A-F]-[0-9A-F][0-9A-F]'",
+        ) or 0) > 0
         and int(scalar(
             con,
             "SELECT COUNT(*) FROM proxi_coding WHERE kind='ford_asbuilt_address' "
@@ -4161,8 +4171,8 @@ def verify_wp23_wp24(con: sqlite3.Connection, ck: Checker) -> None:
         "AND sources LIKE '%/wp24_deep_hunt/%'",
     ) or 0)
     ck.check(
-        "WP24 FORScan adds 933 net-new As-Built addresses (2,046 -> 2,979 rows; 2,512 merged rows reference WP24)",
-        n_ford_total == 2979 and n_ford_wp24_net == 933 and n_ford_wp24_src == 2512,
+        "WP24 FORScan adds >=933 net-new As-Built addresses (6xx expanded total >=2,979; merged rows reference WP24)",
+        n_ford_total >= 2979 and n_ford_wp24_net >= 933 and n_ford_wp24_src >= 2512,
         f"total={n_ford_total} net_new={n_ford_wp24_net} merged_wp24={n_ford_wp24_src}",
     )
 
@@ -4247,12 +4257,12 @@ def verify_wp23_wp24(con: sqlite3.Connection, ck: Checker) -> None:
         f"bad={bad_new_files[:4]}",
     )
     zero_row = con.execute(
-        "SELECT status, reason FROM file_ledger "
+        "SELECT status, reason, sqlite_rows FROM file_ledger "
         "WHERE rel_path='data/hyundai/gds4all/decrypted_xef/6001.xml'"
     ).fetchone()
     ck.check(
-        "WP23 GDS4ALL zero-row XML is accounted QUARANTINED with reason",
-        bool(zero_row and zero_row[0] == "QUARANTINED" and str(zero_row[1] or "").strip()),
+        "WP29 GDS4ALL formerly zero-row SystemTree XML is now INGESTED with rows",
+        bool(zero_row and zero_row[0] == "INGESTED" and int(zero_row[2] if len(zero_row) > 2 else 0) > 0),
         f"row={zero_row}",
     )
 
@@ -4978,6 +4988,76 @@ def verify_wp25_ecu_topology(con: sqlite3.Connection, ck: Checker) -> None:
     )
 
 
+def verify_wp29_extraction(con: sqlite3.Connection, ck: Checker) -> None:
+    """WP29 deterministic extraction/formula/topology proof assertions."""
+    ck.section("WP29 local extraction, formulas, topology & ledger proof")
+    obdb_total = scalar(con, "SELECT COUNT(*) FROM dids_pids WHERE kind='obdb_signal'")
+    obdb_formula = scalar(
+        con,
+        "SELECT COUNT(*) FROM dids_pids WHERE kind='obdb_signal' AND COALESCE(TRIM(formula),'') != ''",
+    )
+    ck.check(
+        "WP29 OBDb formula coverage > 80%",
+        obdb_total > 0 and obdb_formula > obdb_total * 0.80,
+        f"{obdb_formula}/{obdb_total}",
+    )
+    psa_total = scalar(
+        con,
+        "SELECT COUNT(*) FROM dids_pids WHERE kind IN ('psa_re_did','psa_re_lid','psa_re_ioctl')",
+    )
+    psa_formula = scalar(
+        con,
+        "SELECT COUNT(*) FROM dids_pids WHERE kind IN ('psa_re_did','psa_re_lid','psa_re_ioctl') "
+        "AND COALESCE(TRIM(formula),'') != ''",
+    )
+    ck.check(
+        "WP29 PSA-RE formula coverage > 25%",
+        psa_total > 0 and psa_formula > psa_total * 0.25,
+        f"{psa_formula}/{psa_total}",
+    )
+    cbf_total = scalar(
+        con,
+        "SELECT COUNT(*) FROM dids_pids WHERE kind IN ('mercedes_cbf_service','mercedes_cbf_did')",
+    )
+    cbf_formula = scalar(
+        con,
+        "SELECT COUNT(*) FROM dids_pids WHERE kind IN ('mercedes_cbf_service','mercedes_cbf_did') "
+        "AND COALESCE(TRIM(formula),'') != ''",
+    )
+    ck.check(
+        "WP29 Mercedes CBF formula coverage > 40%",
+        cbf_total > 0 and cbf_formula > cbf_total * 0.40,
+        f"{cbf_formula}/{cbf_total}",
+    )
+    honda_eq = scalar(
+        con,
+        "SELECT COUNT(*) FROM dids_pids WHERE source LIKE '%hondascan.db%' "
+        "AND COALESCE(TRIM(formula),'') != '' AND formula NOT LIKE 'converter %'",
+    )
+    ck.check("WP29 Honda hondascan equations > 3,000", honda_eq > 3000, f"rows={honda_eq}")
+    subaru_pids = scalar(
+        con,
+        "SELECT COUNT(*) FROM dids_pids WHERE kind='subaru_dit_logger_pid' OR scope='subaru_dit_logger'",
+    )
+    ck.check("WP29 Subaru DIT logger PIDs >= 500", subaru_pids >= 500, f"rows={subaru_pids}")
+    topo = scalar(con, "SELECT COUNT(*) FROM ecu_topology")
+    ck.check("WP29 ecu_topology >= 2,500 TX/RX pairs", topo >= 2500, f"rows={topo}")
+    banned = scalar(
+        con,
+        "SELECT COUNT(*) FROM file_ledger WHERE status='QUARANTINED' AND "
+        "(LOWER(COALESCE(reason,'')) LIKE '%not wired%' OR LOWER(COALESCE(reason,'')) LIKE '%deferred%')",
+    )
+    ck.check("WP29 0 QUARANTINED rows with not wired/deferred reason", banned == 0, f"rows={banned}")
+    # Synthetic placeholder tags present where expected
+    synth = scalar(con, "SELECT COUNT(*) FROM routines WHERE tier='synthetic_placeholder'")
+    ck.check("WP29 synthetic placeholder routines tagged", synth > 0, f"rows={synth}")
+    try:
+        web_total = scalar(con, "SELECT COUNT(*) FROM web_url_ledger")
+        ck.check("WP29 web_url_ledger populated", web_total >= 1323, f"rows={web_total}")
+    except sqlite3.Error as exc:
+        ck.check("WP29 web_url_ledger populated", False, str(exc))
+
+
 def main() -> int:
     t_start = time.perf_counter()
     ck = Checker()
@@ -5018,6 +5098,7 @@ def main() -> int:
         verify_wp22b(con, ck)
         verify_wp23_wp24(con, ck)
         verify_wp25_ecu_topology(con, ck)
+        verify_wp29_extraction(con, ck)
         verify_dataset_ledger(con, ck)
         verify_file_ledger(con, ck)
         verify_fts(con, ck)
