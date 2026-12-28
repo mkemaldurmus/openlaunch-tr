@@ -1006,6 +1006,20 @@ class ByoImportWp28Tests(unittest.TestCase):
         self.assertEqual(result["details"]["first"]["files"]["errors"], 0)
         self.assertTrue(result["details"]["shared_db_untouched"])
 
+    # -- CI clean-checkout regression: local data/ parser is optional ---------
+    def test_selftest_passes_without_local_ddb2cat_parser(self):
+        original = byo._ddb2cat_path
+        try:
+            byo._ddb2cat_path = lambda: None
+            result = byo.selftest()
+        finally:
+            byo._ddb2cat_path = original
+        self.assertTrue(result["ok"], result)
+        parser = result["details"]["ddb2cat_parser"]
+        self.assertFalse(parser["exists"])
+        self.assertTrue(parser["optional"])
+        self.assertIn("not present", parser["note"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

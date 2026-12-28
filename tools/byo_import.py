@@ -4657,18 +4657,27 @@ def selftest() -> dict:
 
         details["ddb_catalog_rows"] = ddb_counts
 
-        # Verify bundled MIT ddb2cat parser exists and compiles (no OEM data needed).
+        # The optional MIT ddb2cat helper lives in gitignored local data/ and
+        # is not bundled in clean checkouts/CI. Verify it when present; the
+        # .ddb catalog bridge already has synthetic self-test coverage above.
         parser_path = _ddb2cat_path()
-        assert parser_path is not None and parser_path.is_file(), (
-            f"ddb2cat.py missing at {DDB2CAT_PARSER}"
-        )
-        source_text = parser_path.read_text(encoding="utf-8")
-        compile(source_text, str(parser_path), "exec")
-        details["ddb2cat_parser"] = {
-            "path": display_source(parser_path),
-            "exists": True,
-            "compiles": True,
-        }
+        if parser_path is not None and parser_path.is_file():
+            source_text = parser_path.read_text(encoding="utf-8")
+            compile(source_text, str(parser_path), "exec")
+            details["ddb2cat_parser"] = {
+                "path": display_source(parser_path),
+                "exists": True,
+                "compiles": True,
+                "optional": True,
+            }
+        else:
+            details["ddb2cat_parser"] = {
+                "path": str(DDB2CAT_PARSER),
+                "exists": False,
+                "compiles": False,
+                "optional": True,
+                "note": "optional local data/toyota/ddb2cat/ddb2cat.py not present; .ddb bridge uses it only when available",
+            }
         # Shared/default DB must not be touched by selftest.
         if before_stat is not None:
             st = default_db.stat()
