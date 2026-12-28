@@ -135,24 +135,35 @@ Deterministik doğrulayıcı (`tools/verify_16gb_deterministic.py`): **12/12 PAS
 
 Detaylar: [Veri Envanteri](docs/DATA_INVENTORY_REPORT.md) · [URL Defteri Özeti](docs/WEB_URL_LEDGER_SUMMARY.md) · [Doğrulama](docs/VERIFICATION.md) · [PLAN §12.29](PLAN.md).
 
-## 6. Marka kapsama matrisi
+## 6. Marka kapsama matrisi — nasıl okunur?
 
-Not: `✅` protokol/sim/loopback kanıtlı (`vehicle_verified: false`) · `🟡` yerel veri hazır, gerçek araçta doğrulanmadı · `🔴` fiziksel SGW/SFD2/kapalı OEM/eksik taşıma sınırı. Sayılar `(dtcs / dids_pids / routines / proxi_coding / ecu_topology)`.
+Bu tablo tek bir pratik soruya cevap verir: **“Bu marka ve model yılı için ne yapabilirim?”** Ham protokol kodları yerine üç sade durum etiketi kullanır.
 
-| Marka grubu | `<2004` eski | `2004–2017` CAN/UDS | `2018–2023` SGW/SFD1 | `2024–2026` SFD2/CAN-FD/DoIP |
+| Etiket | Anlamı |
+|---|---|
+| ✅ **Hazır** | Temel okuma/teşhis yazılımda hazır (simülatör/loopback kanıtlı; **gerçek araçta hâlâ `vehicle_verified=0`**) |
+| 🟡 **Kısmen** | Bazı okuma/veri işleri çalışıyor; ya da ek donanım, meşru token veya gerçek araç doğrulaması gerekiyor |
+| 🔴 **Kapalı** | Yazılımla tek başına açılmaz: fiziksel gateway adaptörü, CAN-FD arayüzü, resmi OEM aboneliği veya üretici token'ı gerekir |
+| — | O dönem için kapsam yok |
+
+**Satır nasıl okunur:** Her satır bir marka grubu, her sütun bir model yılı aralığıdır. Önce kelimeyi okuyun (**Hazır / Kısmen / Kapalı**); emoji sadece hızlı görsel işarettir. Örnek: Ford satırında 2004–2017 **Hazır** (okuma + kodlama verisi), 2018–2023 **Kısmen** (okuma var, yazma için üretici güvenlik onayı gerekir), 2024–2026 **Kapalı** (CAN-FD donanımı ve OEM erişimi gerekir).
+
+| Marka grubu | 2004 öncesi | 2004–2017 | 2018–2023 | 2024–2026 |
 |---|---|---|---|---|
-| **Renault / Dacia** `(23,825 / 180,052 / 36,340 / 1,246 / 316)` | 🟡 KWP okuma; ✅ 2-byte `0x14` silme + KOEO preflight | ✅/🟡 UDS oku/sil + ddt4all katalog | 🟡 Okuma açık · 🔴 `16+32` SGW | 🔴 SGW + CAN-FD |
-| **Fiat / Alfa / Jeep / Tofaş** `(1,591 / 12,725 / 609 / 196 / 153)` | 🟡 KWP + A1/A2 · 🔴 pre-OBD Tofaş | ✅/🟡 29-bit UDS + A3/A5/A6 + 56 PROXI indeksi | 🟡 Okuma açık · 🔴 silme/PROXI için `12+8` SGW | 🟡 Doblo K9 = PSA EMP2 · 🔴 SGW + CAN-FD |
-| **VAG** `(15,569 / 98,898 / 294 / 22,081 / 293)` | 🟡 KWP1281 için FT232RL KKL şart | ✅/🟡 TP2.0 + UDS topoloji + 485 Simos18 parametresi | ✅/🟡 okuma açık · 🔴 yazma/rutin için SFD1 | 🟡 okuma açık · 🔴 SFD2 + CAN-FD/DoIP |
-| **Ford** `(8,886 / 16,715 / 298 / 9,073 / 354)` | 🟡 J1850/ISO9141 + OBD `04` | ✅/🟡 HS+MS-CAN + genişletilmiş As-Built `[67]` | 🟡 Klasik CAN oku/sil · 🔴 HMAC `0x27` | 🔴 CAN-FD + GWM |
-| **PSA & Opel** `(71,152 / 35,313 / 3,791 / 3,770 / 546)` | 🟡 K-Line pin 7 + WP28 2-byte `0x14` | **GM-Opel:** sadece HS-CAN (🔴 SW-CAN pin 1 yok) · **PSA:** ✅/🟡 486 ECU + 2,888 ioctl | ✅/🟡 EMP2 platform ikizleri · Movano C = Ducato X290 | 🔴 STLA Medium CAN-FD + bulut kimlik doğrulama |
-| **Hyundai / Kia** `(9,291 / 95,002 / 32,702 / 0 / 245)` | 🟡 KWP + SIMK43 | ✅/🟡 HKMC CAN + gds4all 18,494 düğüm | 🟡 Klasik CAN oku + EV BMS · 🔴 ICU SGW | 🔴 ccNC CAN-FD + DoIP + SGW |
-| **Toyota / Lexus** `(11,535 / 50,331 / 254 / 31 / 159)` | 🟡 ISO9141 · 🔴 M-OBD | ✅/🟡 genişletilmiş adresleme + hibrit PID · 🔴 `.ddb` kapalı | ✅/🟡 TNGA hibrit/EV · 🔴 GTS+ | 🟡 Klasik CAN · 🔴 CAN-FD/SecOC/GTS+ |
-| **Mercedes / Smart** `(13,336 / 40,387 / 7,396 / 23,833 / 139)` | 🟡 Sadece Pin 7 · 🔴 38-pin | ✅/🟡 21 CBF (formül %62.9, 3,709 rutin, 88 anahtar) | 🟡 okuma + DoIP · 🔴 EZS167/ZenZefi | 🔴 DoIP v3 TLS + ZenZefi |
-| **BMW / MINI** `(100,337 / 47,409 / 70,123 / 20,379 / 1,072)` | 🟡 Pin 7 · 🔴 DS2 | ✅/🟡 D-CAN + **F-serisi `--enet`** + bmw.sqlite 22,761 rutin | ✅/🟡 ENET/DoIP oku/sil · 🔴 Secure Coding 2.0 | 🟡 DoIP/ENET okuma · 🔴 NCD 2.0 |
-| **Honda** `(37,153 / 38,934 / 203 / 28 / 103)` | 🟡 ISO9141 · 🔴 3-pin | ✅/🟡 29-bit `18DAxxF1` + 29,440 denklem · 🔴 HDS | ✅/🟡 29-bit e:HEV · 🔴 i-HDS | 🔴 2023+ BOSCH CAN-FD + SGW |
-| **Nissan** `(9,826 / 32,345 / 11,570 / 4,433 / 197)` | 🟡 EOBD · 🔴 14-pin DDL1 | ✅/🟡 ddt4all okumaları + Leaf | 🟡 okuma · **Townstar `16+32` SGW** | 🔴 SGW + CAN-FD |
-| **Chery / MG / BYD / Togg** `(127 / 8,433 / 95 / 17 / 105)` | — | — | 🟡 Chery/MG/BYD yerel DID/DTC · 🔴 P1 kapalı | 🔴 **Togg: 0 OEM DTC/DID/ECU** · CAN-FD/SGW |
+| **Renault / Dacia** | 🟡 **Kısmen** — eski K-Line okuma; hata kodu silme düzeltildi | ✅ **Hazır** — CAN/UDS okuma + hata kodu silme; geniş veri kataloğu | 🟡 **Kısmen** — okuma hazır; silme/yazma için Renault gateway adaptörü gerekir | 🔴 **Kapalı** — gateway + CAN-FD adaptörü + OEM erişimi |
+| **Fiat / Alfa / Jeep / Tofaş** | 🟡 **Kısmen** — A1/A2 kablolarıyla K-Line; çok eski Tofaş kapsam dışı | ✅ **Hazır** — A3/A5/A6 ile 29-bit UDS okuma/silme; bazı motor beyinleri kilitli | 🟡 **Kısmen** — okuma hazır; silme/kodlama için Fiat gateway adaptörü gerekir | 🟡 **Kısmen** — Doblo K9 PSA platformu; diğerleri gateway + CAN-FD ister |
+| **VAG (VW/Audi/Škoda/SEAT)** | 🟡 **Kısmen** — eski K-Line; KWP1281 için FT232RL kablo gerekir | ✅ **Hazır** — CAN/UDS okuma + geniş veri; bazı modellerde yazma sınırlı | 🟡 **Kısmen** — okuma açık; yazma/rutin için meşru VW SFD1 token'ı gerekir | 🟡 **Kısmen** — okuma açık; yazma için VW SFD2 yetkisi + CAN-FD gerekir |
+| **Ford** | 🟡 **Kısmen** — eski J1850/ISO okuma; OBD üzerinden hata kodu silme | ✅ **Hazır** — HS/MS-CAN okuma + geniş As-Built kodlama verisi | 🟡 **Kısmen** — klasik CAN okuma; yazma için üretici güvenlik onayı gerekir | 🔴 **Kapalı** — CAN-FD adaptörü + üretici erişimi |
+| **PSA & Opel** | 🟡 **Kısmen** — K-Line okuma + hata kodu silme düzeltildi | 🟡 **Kısmen** — PSA tarafı zengin veri + aktüatör rutinleri; Opel yalnız HS-CAN (SW-CAN yok) | 🟡 **Kısmen** — PSA EMP2 platformu hazır; bazı modeller (ör. Movano C) Fiat gateway ister | 🔴 **Kapalı** — yeni STLA platformu + bulut kimlik doğrulama |
+| **Hyundai / Kia** | 🟡 **Kısmen** — K-Line okuma | ✅ **Hazır** — CAN/UDS okuma + geniş canlı veri/rutin kataloğu | 🟡 **Kısmen** — klasik CAN okuma + EV batarya verisi; 2021+ modeller gateway ister | 🔴 **Kapalı** — CAN-FD + DoIP + gateway |
+| **Toyota / Lexus** | 🟡 **Kısmen** — ISO okuma; M-OBD kapsam dışı | 🟡 **Kısmen** — CAN/UDS + hibrit veri; Proace PSA platformu; resmi `.ddb` kapalı | 🟡 **Kısmen** — TNGA hibrit/EV okuma; yazma için resmi GTS+ erişimi gerekir | 🔴 **Kapalı** — CAN-FD/güvenlik + yetkili erişim |
+| **Mercedes / Smart** | 🟡 **Kısmen** — yalnız OBD pin 7; 38-pin bağlantı gerekir | 🟡 **Kısmen** — formül/rutin içeren 21 CBF ECU; gerçek araç doğrulaması bekliyor | 🟡 **Kısmen** — okuma + DoIP; yazma için EZS167/ZenZefi sertifikası gerekir | 🔴 **Kapalı** — DoIP güvenliği + ZenZefi |
+| **BMW / MINI** | 🟡 **Kısmen** — OBD okuma; DS2 çoklu pin bağlantısı ister | ✅ **Hazır** — D-CAN okuma + geniş servis/rutin kataloğu | ✅ **Hazır** — ENET/DoIP okuma + hata kodu silme; Secure Coding 2.0 yazmayı engeller | 🟡 **Kısmen** — DoIP/ENET okuma; yazma için resmi NCD 2.0 erişimi gerekir |
+| **Honda** | 🟡 **Kısmen** — ISO okuma; 3-pin bağlantı gerekir | 🟡 **Kısmen** — 29-bit UDS okuma + 29,440 dönüşüm formülü; resmi HDS veritabanı kapalı | 🟡 **Kısmen** — 29-bit e:HEV okuma; daha derin işler için resmi i-HDS erişimi gerekir | 🔴 **Kapalı** — CAN-FD + gateway |
+| **Nissan** | 🟡 **Kısmen** — EOBD okuma; 14-pin DDL1 bağlantısı gerekir | ✅ **Hazır** — CAN/UDS okuma + geniş veri kataloğu | 🟡 **Kısmen** — okuma hazır; Townstar Renault gateway adaptörü ister | 🔴 **Kapalı** — gateway + CAN-FD |
+| **Chery / MG / BYD / Togg** | — | — | 🟡 **Kısmen** — Chery/MG/BYD yerel verisi; arıza kodu sözlükleri sınırlı | 🔴 **Kapalı** — Togg ve diğerlerinde kamuya açık OEM verisi yok; ücretli resmi erişim + CAN-FD/gateway gerekir |
+
+> Teknik sayılar ve hex/protokol ayrıntıları (DTC/DID/rutin sayıları, adresler, SFD/SGW kodları) tabloyu okunabilir tutmak için buradan çıkarıldı: [Marka grubu teknik matrisi](docs/README_DETAILED.md#9-brand-group-technical-matrix) ve [Veri Envanteri](docs/DATA_INVENTORY_REPORT.md). Genel veritabanı toplamları bölüm 5’tedir.
 
 ## 7. Donanım & kablolar
 

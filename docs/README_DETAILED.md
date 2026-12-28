@@ -146,3 +146,24 @@ See [`VERIFICATION.md`](VERIFICATION.md) for gate details, thresholds, CI job st
 - `0x10 0x02` programming session remains permanently blocked in real modes.
 - Upstream data stays under gitignored `data/`; `git ls-files data/` is `0`.
 - License: GPL-3.0 (`LICENSE`); personal, non-commercial project.
+
+## 9. Brand-group technical matrix
+
+> This is the technical detail moved out of the main README so the overview stays readable. For the plain-language version see [`../README.md` §6](../README.md#6-brand-coverage-matrix--how-to-read-it).
+
+Legend: `✅` protocol/sim/loopback proven (`vehicle_verified: false`) · `🟡` local data ready / partially available · `🔴` physical SGW/SFD2/closed OEM/transport limit. Parentheses are database row counts `(dtcs / dids_pids / routines / proxi_coding / ecu_topology)` — they are inventory sizes, not a capability score.
+
+| Brand group | `<2004` legacy | `2004–2017` CAN/UDS | `2018–2023` SGW/SFD1 | `2024–2026` SFD2/CAN-FD/DoIP |
+|---|---|---|---|---|
+| **Renault / Dacia** `(23,825 / 180,052 / 36,340 / 1,246 / 316)` | 🟡 KWP read; ✅ 2-byte `0x14` clear + KOEO preflight | ✅/🟡 UDS read/clear + ddt4all catalog | 🟡 Read open · 🔴 `16+32` SGW | 🔴 SGW + CAN-FD |
+| **Fiat / Alfa / Jeep / Tofaş** `(1,591 / 12,725 / 609 / 196 / 153)` | 🟡 KWP + A1/A2 · 🔴 pre-OBD Tofaş | ✅/🟡 29-bit UDS + A3/A5/A6 + 56 PROXI indices | 🟡 Read open · 🔴 `12+8` SGW for clear/PROXI | 🟡 Doblo K9 = PSA EMP2 · 🔴 SGW + CAN-FD |
+| **VAG** `(15,569 / 98,898 / 294 / 22,081 / 293)` | 🟡 KWP1281 needs FT232RL KKL | ✅/🟡 TP2.0 + UDS topology + 485 Simos18 params | ✅/🟡 read open · 🔴 SFD1 for write/routine | 🟡 read open · 🔴 SFD2 + CAN-FD/DoIP |
+| **Ford** `(8,886 / 16,715 / 298 / 9,073 / 354)` | 🟡 J1850/ISO9141 + OBD `04` | ✅/🟡 HS+MS-CAN + expanded As-Built `[67]` | 🟡 Classic CAN read/clear · 🔴 HMAC `0x27` | 🔴 CAN-FD + GWM |
+| **PSA & Opel** `(71,152 / 35,313 / 3,791 / 3,770 / 546)` | 🟡 K-Line pin 7 + WP28 2-byte `0x14` | **GM-Opel:** HS-CAN only (🔴 no SW-CAN pin 1) · **PSA:** ✅/🟡 486 ECUs + 2,888 ioctls | ✅/🟡 EMP2 platform twins · Movano C = Ducato X290 | 🔴 STLA Medium CAN-FD + cloud auth |
+| **Hyundai / Kia** `(9,291 / 95,002 / 32,702 / 0 / 245)` | 🟡 KWP + SIMK43 | ✅/🟡 HKMC CAN + gds4all 18,494 nodes | 🟡 Classic CAN read + EV BMS · 🔴 ICU SGW | 🔴 ccNC CAN-FD + DoIP + SGW |
+| **Toyota / Lexus** `(11,535 / 50,331 / 254 / 31 / 159)` | 🟡 ISO9141 · 🔴 M-OBD | ✅/🟡 extended addressing + hybrid PIDs · 🔴 `.ddb` closed | ✅/🟡 TNGA hybrid/EV · 🔴 GTS+ | 🟡 Classic CAN · 🔴 CAN-FD/SecOC/GTS+ |
+| **Mercedes / Smart** `(13,336 / 40,387 / 7,396 / 23,833 / 139)` | 🟡 Pin 7 only · 🔴 38-pin | ✅/🟡 21 CBFs (formula 62.9%, 3,709 routines, 88 keys) | 🟡 read + DoIP · 🔴 EZS167/ZenZefi | 🔴 DoIP v3 TLS + ZenZefi |
+| **BMW / MINI** `(100,337 / 47,409 / 70,123 / 20,379 / 1,072)` | 🟡 Pin 7 · 🔴 DS2 | ✅/🟡 D-CAN + **F-series `--enet`** + bmw.sqlite 22,761 routines | ✅/🟡 ENET/DoIP read/clear · 🔴 Secure Coding 2.0 | 🟡 DoIP/ENET read · 🔴 NCD 2.0 |
+| **Honda** `(37,153 / 38,934 / 203 / 28 / 103)` | 🟡 ISO9141 · 🔴 3-pin | ✅/🟡 29-bit `18DAxxF1` + 29,440 equations · 🔴 HDS | ✅/🟡 29-bit e:HEV · 🔴 i-HDS | 🔴 2023+ BOSCH CAN-FD + SGW |
+| **Nissan** `(9,826 / 32,345 / 11,570 / 4,433 / 197)` | 🟡 EOBD · 🔴 14-pin DDL1 | ✅/🟡 ddt4all reads + Leaf | 🟡 read · **Townstar `16+32` SGW** | 🔴 SGW + CAN-FD |
+| **Chery / MG / BYD / Togg** `(127 / 8,433 / 95 / 17 / 105)` | — | — | 🟡 Chery/MG/BYD local DIDs/DTCs · 🔴 P1 closed | 🔴 **Togg: 0 OEM DTC/DID/ECU** · CAN-FD/SGW |

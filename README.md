@@ -135,24 +135,35 @@ Deterministic verifier (`tools/verify_16gb_deterministic.py`): **12/12 PASS** �
 
 More details: [Data Inventory](docs/DATA_INVENTORY_REPORT.md) · [URL Ledger Summary](docs/WEB_URL_LEDGER_SUMMARY.md) · [Verification](docs/VERIFICATION.md) · [PLAN §12.29](PLAN.md).
 
-## 6. Brand coverage matrix
+## 6. Brand coverage matrix — how to read it
 
-Legend: `✅` protocol/sim/loopback proven (`vehicle_verified: false`) · `🟡` local data ready but unverified on real car · `🔴` physical SGW/SFD2/closed OEM/missing transport limit. Per-group counts: `(dtcs / dids_pids / routines / proxi_coding / ecu_topology)`.
+This table answers one practical question: **“what can I do for this brand and model year?”** It avoids raw protocol codes and uses three plain status labels.
 
-| Brand group | `<2004` legacy | `2004–2017` CAN/UDS | `2018–2023` SGW/SFD1 | `2024–2026` SFD2/CAN-FD/DoIP |
+| Label | What it means |
+|---|---|
+| ✅ **Ready** | Basic reading/diagnostics is ready in software (simulator/loopback proven; **still `vehicle_verified=0` on a real car**) |
+| 🟡 **Partial** | Some reading/data works, or it works only with extra hardware, a legitimate token, or more real-car verification |
+| 🔴 **Closed** | Not openable by software alone: needs a physical gateway adapter, CAN-FD interface, official OEM subscription, or manufacturer token |
+| — | No coverage for that era |
+
+**How to read a row:** each row is a brand group, each column is a model-year band. Read the word first (**Ready / Partial / Closed**); the emoji is only a quick visual cue. Example: the Ford row says 2004–2017 is **Ready** for reading/configuration data, 2018–2023 is **Partial** (reading works, writing needs manufacturer authorization), and 2024–2026 is **Closed** without CAN-FD hardware and OEM access.
+
+| Brand group | Before 2004 | 2004–2017 | 2018–2023 | 2024–2026 |
 |---|---|---|---|---|
-| **Renault / Dacia** `(23,825 / 180,052 / 36,340 / 1,246 / 316)` | 🟡 KWP read; ✅ 2-byte `0x14` clear + KOEO preflight | ✅/🟡 UDS read/clear + ddt4all catalog | 🟡 Read open · 🔴 `16+32` SGW | 🔴 SGW + CAN-FD |
-| **Fiat / Alfa / Jeep / Tofaş** `(1,591 / 12,725 / 609 / 196 / 153)` | 🟡 KWP + A1/A2 · 🔴 pre-OBD Tofaş | ✅/🟡 29-bit UDS + A3/A5/A6 + 56 PROXI indices | 🟡 Read open · 🔴 `12+8` SGW for clear/PROXI | 🟡 Doblo K9 = PSA EMP2 · 🔴 SGW + CAN-FD |
-| **VAG** `(15,569 / 98,898 / 294 / 22,081 / 293)` | 🟡 KWP1281 needs FT232RL KKL | ✅/🟡 TP2.0 + UDS topology + 485 Simos18 params | ✅/🟡 read open · 🔴 SFD1 for write/routine | 🟡 read open · 🔴 SFD2 + CAN-FD/DoIP |
-| **Ford** `(8,886 / 16,715 / 298 / 9,073 / 354)` | 🟡 J1850/ISO9141 + OBD `04` | ✅/🟡 HS+MS-CAN + expanded As-Built `[67]` | 🟡 Classic CAN read/clear · 🔴 HMAC `0x27` | 🔴 CAN-FD + GWM |
-| **PSA & Opel** `(71,152 / 35,313 / 3,791 / 3,770 / 546)` | 🟡 K-Line pin 7 + WP28 2-byte `0x14` | **GM-Opel:** HS-CAN only (🔴 no SW-CAN pin 1) · **PSA:** ✅/🟡 486 ECUs + 2,888 ioctls | ✅/🟡 EMP2 platform twins · Movano C = Ducato X290 | 🔴 STLA Medium CAN-FD + cloud auth |
-| **Hyundai / Kia** `(9,291 / 95,002 / 32,702 / 0 / 245)` | 🟡 KWP + SIMK43 | ✅/🟡 HKMC CAN + gds4all 18,494 nodes | 🟡 Classic CAN read + EV BMS · 🔴 ICU SGW | 🔴 ccNC CAN-FD + DoIP + SGW |
-| **Toyota / Lexus** `(11,535 / 50,331 / 254 / 31 / 159)` | 🟡 ISO9141 · 🔴 M-OBD | ✅/🟡 extended addressing + hybrid PIDs · 🔴 `.ddb` closed | ✅/🟡 TNGA hybrid/EV · 🔴 GTS+ | 🟡 Classic CAN · 🔴 CAN-FD/SecOC/GTS+ |
-| **Mercedes / Smart** `(13,336 / 40,387 / 7,396 / 23,833 / 139)` | 🟡 Pin 7 only · 🔴 38-pin | ✅/🟡 21 CBFs (formula 62.9%, 3,709 routines, 88 keys) | 🟡 read + DoIP · 🔴 EZS167/ZenZefi | 🔴 DoIP v3 TLS + ZenZefi |
-| **BMW / MINI** `(100,337 / 47,409 / 70,123 / 20,379 / 1,072)` | 🟡 Pin 7 · 🔴 DS2 | ✅/🟡 D-CAN + **F-series `--enet`** + bmw.sqlite 22,761 routines | ✅/🟡 ENET/DoIP read/clear · 🔴 Secure Coding 2.0 | 🟡 DoIP/ENET read · 🔴 NCD 2.0 |
-| **Honda** `(37,153 / 38,934 / 203 / 28 / 103)` | 🟡 ISO9141 · 🔴 3-pin | ✅/🟡 29-bit `18DAxxF1` + 29,440 equations · 🔴 HDS | ✅/🟡 29-bit e:HEV · 🔴 i-HDS | 🔴 2023+ BOSCH CAN-FD + SGW |
-| **Nissan** `(9,826 / 32,345 / 11,570 / 4,433 / 197)` | 🟡 EOBD · 🔴 14-pin DDL1 | ✅/🟡 ddt4all reads + Leaf | 🟡 read · **Townstar `16+32` SGW** | 🔴 SGW + CAN-FD |
-| **Chery / MG / BYD / Togg** `(127 / 8,433 / 95 / 17 / 105)` | — | — | 🟡 Chery/MG/BYD local DIDs/DTCs · 🔴 P1 closed | 🔴 **Togg: 0 OEM DTC/DID/ECU** · CAN-FD/SGW |
+| **Renault / Dacia** | 🟡 **Partial** — old K-Line reading; DTC clearing fixed | ✅ **Ready** — CAN/UDS reading + DTC clear; broad data catalog | 🟡 **Partial** — reading ready; clearing/writing needs Renault gateway adapter | 🔴 **Closed** — gateway + CAN-FD adapter + OEM access |
+| **Fiat / Alfa / Jeep / Tofaş** | 🟡 **Partial** — K-Line with A1/A2 cables; very old Tofaş not covered | ✅ **Ready** — 29-bit UDS reading/clearing with A3/A5/A6; some engine ECUs remain locked | 🟡 **Partial** — reading ready; clearing/coding needs Fiat gateway adapter | 🟡 **Partial** — Doblo K9 is PSA platform; others need gateway + CAN-FD |
+| **VAG (VW/Audi/Škoda/SEAT)** | 🟡 **Partial** — old K-Line; KWP1281 needs FT232RL cable | ✅ **Ready** — CAN/UDS reading + wide data; writing limited on some models | 🟡 **Partial** — reading open; writing/routines need legitimate VW SFD1 token | 🟡 **Partial** — reading open; writing needs VW SFD2 authorization + CAN-FD |
+| **Ford** | 🟡 **Partial** — old J1850/ISO reading; DTC clear over OBD | ✅ **Ready** — HS/MS-CAN reading + expanded As-Built coding data | 🟡 **Partial** — classic CAN reading; writing needs manufacturer security approval | 🔴 **Closed** — CAN-FD adapter + manufacturer access |
+| **PSA & Opel** | 🟡 **Partial** — K-Line reading + DTC clearing fixed | 🟡 **Partial** — PSA has rich data + actuator routines; Opel is HS-CAN only (no SW-CAN) | 🟡 **Partial** — PSA EMP2 platform ready; some models (e.g. Movano C) need Fiat gateway | 🔴 **Closed** — new STLA platform + cloud authentication |
+| **Hyundai / Kia** | 🟡 **Partial** — K-Line reading | ✅ **Ready** — CAN/UDS reading + wide live data/routine catalog | 🟡 **Partial** — classic CAN reading + EV battery data; 2021+ models need gateway | 🔴 **Closed** — CAN-FD + DoIP + gateway |
+| **Toyota / Lexus** | 🟡 **Partial** — ISO reading; M-OBD not covered | 🟡 **Partial** — CAN/UDS + hybrid data; Proace is PSA platform; official `.ddb` closed | 🟡 **Partial** — TNGA hybrid/EV reading; writing needs official GTS+ access | 🔴 **Closed** — CAN-FD/security + authorized access |
+| **Mercedes / Smart** | 🟡 **Partial** — OBD pin 7 only; 38-pin connection needed | 🟡 **Partial** — 21 CBF ECUs with formulas/routines; real-car verification pending | 🟡 **Partial** — reading + DoIP; writing needs EZS167/ZenZefi certificate | 🔴 **Closed** — DoIP security + ZenZefi |
+| **BMW / MINI** | 🟡 **Partial** — OBD reading; DS2 needs multi-pin connection | ✅ **Ready** — D-CAN reading + broad service/routine catalog | ✅ **Ready** — ENET/DoIP reading + DTC clear; Secure Coding 2.0 blocks writing | 🟡 **Partial** — DoIP/ENET reading; writing needs official NCD 2.0 access |
+| **Honda** | 🟡 **Partial** — ISO reading; 3-pin connection needed | 🟡 **Partial** — 29-bit UDS reading + 29,440 conversion formulas; official HDS DB closed | 🟡 **Partial** — 29-bit e:HEV reading; official i-HDS access needed for deeper work | 🔴 **Closed** — CAN-FD + gateway |
+| **Nissan** | 🟡 **Partial** — EOBD reading; 14-pin DDL1 connection needed | ✅ **Ready** — CAN/UDS reading + broad data catalog | 🟡 **Partial** — reading ready; Townstar needs Renault gateway adapter | 🔴 **Closed** — gateway + CAN-FD |
+| **Chery / MG / BYD / Togg** | — | — | 🟡 **Partial** — Chery/MG/BYD local data; DTC dictionaries limited | 🔴 **Closed** — Togg and others have no public OEM data; official paid access + CAN-FD/gateway |
+
+> Technical numbers and hex/protocol details (DTC/DID/routine counts, addresses, SFD/SGW codes) were moved out of this table so it stays readable: see [Brand-group technical matrix](docs/README_DETAILED.md#9-brand-group-technical-matrix) and [Data Inventory](docs/DATA_INVENTORY_REPORT.md). Overall DB totals are in section 5.
 
 ## 7. Hardware & cables
 
