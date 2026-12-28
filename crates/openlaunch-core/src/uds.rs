@@ -785,6 +785,217 @@ impl<'a, T: Transport> UdsClient<'a, T> {
         )))
     }
 
+    /// Send one RealWrite-gated ISO 14229-1:2020 Authentication (`0x29`)
+    /// request and return the validated positive `0x69 <subfunction>` payload.
+    ///
+    /// Every `0x29` subfunction other than the read-only `0x29 0x08`
+    /// capability probe stays blocked for raw [`request`](Self::request)
+    /// calls in real tiers. This dedicated path fails closed with
+    /// [`Error::Blocked`] before sending a frame in every mode except
+    /// [`SafetyMode::RealWrite`], enforces the KOEO write preflight, and
+    /// delegates framing/NRC `0x78`/multi-frame handling to
+    /// [`request_once`](Self::request_once).
+    fn authentication_request_once(
+        &mut self,
+        request_id: u32,
+        payload: &[u8],
+        subfunction: u8,
+    ) -> Result<Vec<u8>> {
+        if self.mode != SafetyMode::RealWrite {
+            return Err(Error::Blocked(format!(
+                "UDS Authentication (0x29 0x{subfunction:02X}) requires SafetyMode::RealWrite (--allow-write); current mode {:?}",
+                self.mode
+            )));
+        }
+        if request_id > 0x1FFF_FFFF {
+            return Err(Error::Protocol(format!(
+                "CAN id 0x{request_id:X} out of range"
+            )));
+        }
+        self.enforce_write_preflight()?;
+        let (_, data) = match self.request_once(request_id, payload) {
+            Err(Error::Nrc { service, code }) if matches!(code, 0x7F | 0x33) => {
+                if self.restore_state(request_id)? {
+                    self.request_once(request_id, payload)?
+                } else {
+                    return Err(Error::Nrc { service, code });
+                }
+            }
+            other => other?,
+        };
+        if data.len() < 2
+            || data[0] != AUTHENTICATION_POSITIVE_RESPONSE_SID
+            || data[1] != subfunction
+        {
+            return Err(Error::Protocol(format!(
+                "unexpected Authentication (0x29 0x{subfunction:02X}) response: {data:02X?}"
+            )));
+        }
+        Ok(data)
+    }
+
+    /// ISO 14229-1:2020 `0x29 0x00` deAuthenticate. RealWrite + KOEO gated.
+    pub fn de_authenticate(
+        &mut self,
+        request_id: u32,
+    ) -> Result<AuthenticationReturnValueResponse> {
+        let payload = [AUTHENTICATION_SERVICE_ID, AUTHENTICATION_DEAUTHENTICATE];
+        let data =
+            self.authentication_request_once(request_id, &payload, AUTHENTICATION_DEAUTHENTICATE)?;
+        AuthenticationReturnValueResponse::decode(&data, AUTHENTICATION_DEAUTHENTICATE)
+    }
+
+    /// ISO 14229-1:2020 `0x29 0x01` verifyCertificateUnidirectional.
+    /// RealWrite + KOEO gated; NRC 0x78 and multi-frame ISO-TP are handled by
+    /// the shared request path.
+    pub fn verify_certificate_unidirectional(
+        &mut self,
+        request_id: u32,
+        comm_config: u8,
+        client_cert: &[u8],
+        client_challenge: &[u8],
+    ) -> Result<VerifyCertificateResponse> {
+        self.verify_certificate(
+            request_id,
+            AUTHENTICATION_VERIFY_CERT_UNIDIRECTIONAL,
+            comm_config,
+            client_cert,
+            client_challenge,
+        )
+    }
+
+    /// ISO 14229-1:2020 `0x29 0x02` verifyCertificateBidirectional.
+    /// RealWrite + KOEO gated.
+    pub fn verify_certificate_bidirectional(
+        &mut self,
+        request_id: u32,
+        comm_config: u8,
+        client_cert: &[u8],
+        client_challenge: &[u8],
+    ) -> Result<VerifyCertificateResponse> {
+        self.verify_certificate(
+            request_id,
+            AUTHENTICATION_VERIFY_CERT_BIDIRECTIONAL,
+            comm_config,
+            client_cert,
+            client_challenge,
+        )
+    }
+
+    fn verify_certificate(
+        &mut self,
+        request_id: u32,
+        subfunction: u8,
+        comm_config: u8,
+        client_cert: &[u8],
+        client_challenge: &[u8],
+    ) -> Result<VerifyCertificateResponse> {
+        let request = VerifyCertificateRequest {
+            subfunction,
+            comm_config,
+            client_cert: client_cert.to_vec(),
+            client_challenge: client_challenge.to_vec(),
+        };
+        let payload = request.encode()?;
+        let data = self.authentication_request_once(request_id, &payload, subfunction)?;
+        VerifyCertificateResponse::decode(&data)
+    }
+
+    /// ISO 14229-1:2020 `0x29 0x03` proofOfOwnership. Submits the caller's
+    /// signed proof (plus optional ephemeral public key) and requires a
+    /// successful `69 03` AuthenticationComplete response. RealWrite + KOEO
+    /// gated; the proof bytes are sent unchanged and never generated here.
+    pub fn proof_of_ownership(
+        &mut self,
+        request_id: u32,
+        proof_of_ownership: &[u8],
+        ephemeral_pub_key: Option<&[u8]>,
+    ) -> Result<AuthenticationReturnValueResponse> {
+        let request = ProofOfOwnershipRequest {
+            proof_of_ownership: proof_of_ownership.to_vec(),
+            ephemeral_pub_key: ephemeral_pub_key.map(|key| key.to_vec()),
+        };
+        let payload = request.encode()?;
+        let data = self.authentication_request_once(
+            request_id,
+            &payload,
+            AUTHENTICATION_PROOF_OF_OWNERSHIP,
+        )?;
+        let response =
+            AuthenticationReturnValueResponse::decode(&data, AUTHENTICATION_PROOF_OF_OWNERSHIP)?;
+        if !response.is_success() {
+            return Err(Error::Protocol(format!(
+                "Authentication (0x29 0x03 proofOfOwnership) did not complete successfully: returnValue 0x{:02X}",
+                response.return_value
+            )));
+        }
+        Ok(response)
+    }
+
+    /// ISO 14229-1:2020 `0x29 0x04` transmitCertificate. RealWrite + KOEO
+    /// gated.
+    pub fn transmit_certificate(
+        &mut self,
+        request_id: u32,
+        certificate_evaluation_id: u16,
+        certificate: &[u8],
+    ) -> Result<AuthenticationReturnValueResponse> {
+        let request = TransmitCertificateRequest {
+            certificate_evaluation_id,
+            certificate: certificate.to_vec(),
+        };
+        let payload = request.encode()?;
+        let data = self.authentication_request_once(
+            request_id,
+            &payload,
+            AUTHENTICATION_TRANSMIT_CERTIFICATE,
+        )?;
+        AuthenticationReturnValueResponse::decode(&data, AUTHENTICATION_TRANSMIT_CERTIFICATE)
+    }
+
+    /// Crate-private RealWrite-only challenge fetch for the legitimate SFD
+    /// prepare flow. Sends `31 01 <resolved_rid> <role_or_option>` only in
+    /// [`SafetyMode::RealWrite`] after the KOEO write preflight; every other
+    /// mode returns [`Error::Blocked`] without sending a frame.
+    pub(crate) fn fetch_explicit_sfd_challenge(
+        &mut self,
+        request_id: u32,
+        resolved_rid: u16,
+        role_or_option: &[u8],
+    ) -> Result<Vec<u8>> {
+        if self.mode != SafetyMode::RealWrite {
+            return Err(Error::Blocked(format!(
+                "SFD challenge fetch via 0x31 requires SafetyMode::RealWrite (--allow-write); current mode {:?}",
+                self.mode
+            )));
+        }
+        let [hi, lo] = resolved_rid.to_be_bytes();
+        let mut request_payload = vec![0x31, 0x01, hi, lo];
+        request_payload.extend_from_slice(role_or_option);
+        if request_payload.len() > 0xFFF {
+            return Err(Error::Protocol(
+                "SFD challenge request exceeds ISO-TP multi-frame max 4095".into(),
+            ));
+        }
+        self.enforce_write_preflight()?;
+        let (_, data) = match self.request_once(request_id, &request_payload) {
+            Err(Error::Nrc { service, code }) if matches!(code, 0x7F | 0x33) => {
+                if self.restore_state(request_id)? {
+                    self.request_once(request_id, &request_payload)?
+                } else {
+                    return Err(Error::Nrc { service, code });
+                }
+            }
+            other => other?,
+        };
+        if data.len() < 4 || data[0] != 0x71 || data[1] != 0x01 || data[2] != hi || data[3] != lo {
+            return Err(Error::Protocol(format!(
+                "unexpected SFD challenge routine response for resolved RID 0x{resolved_rid:04X}"
+            )));
+        }
+        Ok(data[4..].to_vec())
+    }
+
     /// Crate-private RealWrite-only path for the legitimate SFD user-token
     /// helper ([`crate::sfd::submit_user_sfd_token`]).
     ///
@@ -1052,6 +1263,406 @@ impl<'a, T: Transport> UdsClient<'a, T> {
             self.read_dtc_detail(request_id, 0x06, code, record)?;
         Ok(DtcExtendedDataRecord { code, failure_type, status, record, data })
     }
+}
+
+/// ISO 14229-1:2020 Authentication service id.
+pub const AUTHENTICATION_SERVICE_ID: u8 = 0x29;
+/// Positive response service id for Authentication (`0x29 + 0x40`).
+pub const AUTHENTICATION_POSITIVE_RESPONSE_SID: u8 = 0x69;
+/// `0x29 0x00` deAuthenticate.
+pub const AUTHENTICATION_DEAUTHENTICATE: u8 = 0x00;
+/// `0x29 0x01` verifyCertificateUnidirectional.
+pub const AUTHENTICATION_VERIFY_CERT_UNIDIRECTIONAL: u8 = 0x01;
+/// `0x29 0x02` verifyCertificateBidirectional.
+pub const AUTHENTICATION_VERIFY_CERT_BIDIRECTIONAL: u8 = 0x02;
+/// `0x29 0x03` proofOfOwnership.
+pub const AUTHENTICATION_PROOF_OF_OWNERSHIP: u8 = 0x03;
+/// `0x29 0x04` transmitCertificate.
+pub const AUTHENTICATION_TRANSMIT_CERTIFICATE: u8 = 0x04;
+/// `0x29 0x08` authenticationConfiguration (read-only capability probe).
+pub const AUTHENTICATION_CONFIGURATION: u8 = 0x08;
+/// `returnValue == 0x00` indicates Authentication success in the ISO
+/// 14229-1:2020 Authentication positive response.
+pub const AUTHENTICATION_RETURN_SUCCESS: u8 = 0x00;
+
+fn push_u16_len_prefixed(out: &mut Vec<u8>, field: &str, bytes: &[u8]) -> Result<()> {
+    let len = u16::try_from(bytes.len()).map_err(|_| {
+        Error::Protocol(format!(
+            "Authentication field '{field}' length {} exceeds u16",
+            bytes.len()
+        ))
+    })?;
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(bytes);
+    Ok(())
+}
+
+fn read_u16_len_prefixed<'a>(data: &'a [u8], pos: &mut usize, field: &str) -> Result<&'a [u8]> {
+    if *pos + 2 > data.len() {
+        return Err(Error::Protocol(format!(
+            "truncated Authentication {field} length at byte {}",
+            *pos
+        )));
+    }
+    let len = u16::from_be_bytes([data[*pos], data[*pos + 1]]) as usize;
+    *pos += 2;
+    if *pos + len > data.len() {
+        return Err(Error::Protocol(format!(
+            "truncated Authentication {field}: declared {len} bytes, {} available",
+            data.len() - *pos
+        )));
+    }
+    let value = &data[*pos..*pos + len];
+    *pos += len;
+    Ok(value)
+}
+
+/// `0x29 0x00` deAuthenticate request payload (`29 00`).
+pub fn encode_authentication_deauthenticate() -> Vec<u8> {
+    vec![AUTHENTICATION_SERVICE_ID, AUTHENTICATION_DEAUTHENTICATE]
+}
+
+/// Structured ISO 14229-1:2020 request for `0x29 0x01`
+/// verifyCertificateUnidirectional and `0x29 0x02`
+/// verifyCertificateBidirectional.
+///
+/// Wire layout: `29 <01|02> <commConfig> <certLen:u16 BE> <clientCert>
+/// <challengeLen:u16 BE> <clientChallenge>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifyCertificateRequest {
+    /// `0x01` (unidirectional) or `0x02` (bidirectional).
+    pub subfunction: u8,
+    pub comm_config: u8,
+    pub client_cert: Vec<u8>,
+    pub client_challenge: Vec<u8>,
+}
+
+impl VerifyCertificateRequest {
+    pub fn unidirectional(comm_config: u8, client_cert: &[u8], client_challenge: &[u8]) -> Self {
+        Self {
+            subfunction: AUTHENTICATION_VERIFY_CERT_UNIDIRECTIONAL,
+            comm_config,
+            client_cert: client_cert.to_vec(),
+            client_challenge: client_challenge.to_vec(),
+        }
+    }
+
+    pub fn bidirectional(comm_config: u8, client_cert: &[u8], client_challenge: &[u8]) -> Self {
+        Self {
+            subfunction: AUTHENTICATION_VERIFY_CERT_BIDIRECTIONAL,
+            comm_config,
+            client_cert: client_cert.to_vec(),
+            client_challenge: client_challenge.to_vec(),
+        }
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        if !matches!(
+            self.subfunction,
+            AUTHENTICATION_VERIFY_CERT_UNIDIRECTIONAL | AUTHENTICATION_VERIFY_CERT_BIDIRECTIONAL
+        ) {
+            return Err(Error::Protocol(format!(
+                "verifyCertificate subfunction must be 0x01 or 0x02, got 0x{:02X}",
+                self.subfunction
+            )));
+        }
+        let mut out = vec![
+            AUTHENTICATION_SERVICE_ID,
+            self.subfunction,
+            self.comm_config,
+        ];
+        push_u16_len_prefixed(&mut out, "clientCertificate", &self.client_cert)?;
+        push_u16_len_prefixed(&mut out, "clientChallenge", &self.client_challenge)?;
+        if out.len() > 0xFFF {
+            return Err(Error::Protocol(format!(
+                "Authentication request {} bytes exceeds ISO-TP multi-frame max 4095",
+                out.len()
+            )));
+        }
+        Ok(out)
+    }
+
+    pub fn decode(data: &[u8]) -> Result<Self> {
+        if data.len() < 3
+            || data[0] != AUTHENTICATION_SERVICE_ID
+            || !matches!(
+                data[1],
+                AUTHENTICATION_VERIFY_CERT_UNIDIRECTIONAL
+                    | AUTHENTICATION_VERIFY_CERT_BIDIRECTIONAL
+            )
+        {
+            return Err(Error::Protocol(
+                "invalid verifyCertificate (0x29 0x01/0x02) request header".into(),
+            ));
+        }
+        let subfunction = data[1];
+        let comm_config = data[2];
+        let mut pos = 3usize;
+        let cert = read_u16_len_prefixed(data, &mut pos, "clientCertificate")?.to_vec();
+        let challenge = read_u16_len_prefixed(data, &mut pos, "clientChallenge")?.to_vec();
+        if pos != data.len() {
+            return Err(Error::Protocol(
+                "trailing bytes after verifyCertificate request".into(),
+            ));
+        }
+        Ok(Self {
+            subfunction,
+            comm_config,
+            client_cert: cert,
+            client_challenge: challenge,
+        })
+    }
+}
+
+/// Structured ISO 14229-1:2020 positive response for `0x29 0x01` /
+/// `0x29 0x02`: `69 <sub> <returnValue> <challengeLen:u16 BE> <ecuChallenge>
+/// [<ephemeralKeyLen:u16 BE> <ephemeralPublicKey>]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifyCertificateResponse {
+    pub subfunction: u8,
+    pub return_value: u8,
+    pub ecu_challenge: Vec<u8>,
+    pub ephemeral_pub_key: Vec<u8>,
+}
+
+impl VerifyCertificateResponse {
+    pub fn is_success(&self) -> bool {
+        self.return_value == AUTHENTICATION_RETURN_SUCCESS
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        if !matches!(
+            self.subfunction,
+            AUTHENTICATION_VERIFY_CERT_UNIDIRECTIONAL | AUTHENTICATION_VERIFY_CERT_BIDIRECTIONAL
+        ) {
+            return Err(Error::Protocol(format!(
+                "verifyCertificate response subfunction must be 0x01 or 0x02, got 0x{:02X}",
+                self.subfunction
+            )));
+        }
+        let mut out = vec![
+            AUTHENTICATION_POSITIVE_RESPONSE_SID,
+            self.subfunction,
+            self.return_value,
+        ];
+        push_u16_len_prefixed(&mut out, "challengeEcu", &self.ecu_challenge)?;
+        push_u16_len_prefixed(&mut out, "ephemeralPublicKey", &self.ephemeral_pub_key)?;
+        if out.len() > 0xFFF {
+            return Err(Error::Protocol(format!(
+                "Authentication response {} bytes exceeds ISO-TP multi-frame max 4095",
+                out.len()
+            )));
+        }
+        Ok(out)
+    }
+
+    pub fn decode(data: &[u8]) -> Result<Self> {
+        if data.len() < 3
+            || data[0] != AUTHENTICATION_POSITIVE_RESPONSE_SID
+            || !matches!(
+                data[1],
+                AUTHENTICATION_VERIFY_CERT_UNIDIRECTIONAL
+                    | AUTHENTICATION_VERIFY_CERT_BIDIRECTIONAL
+            )
+        {
+            return Err(Error::Protocol(
+                "invalid verifyCertificate (0x69 0x01/0x02) response header".into(),
+            ));
+        }
+        let subfunction = data[1];
+        let return_value = data[2];
+        let mut pos = 3usize;
+        let challenge = read_u16_len_prefixed(data, &mut pos, "challengeEcu")?.to_vec();
+        let ephemeral = if pos < data.len() {
+            read_u16_len_prefixed(data, &mut pos, "ephemeralPublicKey")?.to_vec()
+        } else {
+            Vec::new()
+        };
+        if pos != data.len() {
+            return Err(Error::Protocol(
+                "trailing bytes after verifyCertificate response".into(),
+            ));
+        }
+        Ok(Self {
+            subfunction,
+            return_value,
+            ecu_challenge: challenge,
+            ephemeral_pub_key: ephemeral,
+        })
+    }
+}
+
+/// Structured positive response for `0x29 0x00` / `0x29 0x03` / `0x29 0x04`:
+/// `69 <sub> <returnValue>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthenticationReturnValueResponse {
+    pub subfunction: u8,
+    pub return_value: u8,
+}
+
+impl AuthenticationReturnValueResponse {
+    pub fn is_success(&self) -> bool {
+        self.return_value == AUTHENTICATION_RETURN_SUCCESS
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        vec![
+            AUTHENTICATION_POSITIVE_RESPONSE_SID,
+            self.subfunction,
+            self.return_value,
+        ]
+    }
+
+    pub fn decode(data: &[u8], expected_subfunction: u8) -> Result<Self> {
+        if data.len() != 3
+            || data[0] != AUTHENTICATION_POSITIVE_RESPONSE_SID
+            || data[1] != expected_subfunction
+        {
+            return Err(Error::Protocol(format!(
+                "unexpected Authentication 0x69 0x{expected_subfunction:02X} response: {data:02X?}"
+            )));
+        }
+        Ok(Self {
+            subfunction: data[1],
+            return_value: data[2],
+        })
+    }
+}
+
+/// Structured ISO 14229-1:2020 `0x29 0x03` proofOfOwnership request:
+/// `29 03 <proofLen:u16 BE> <proofOfOwnership> [<keyLen:u16 BE>
+/// <ephemeralPublicKey>]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProofOfOwnershipRequest {
+    pub proof_of_ownership: Vec<u8>,
+    pub ephemeral_pub_key: Option<Vec<u8>>,
+}
+
+impl ProofOfOwnershipRequest {
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        if self.proof_of_ownership.is_empty() {
+            return Err(Error::Protocol(
+                "proofOfOwnership payload must not be empty".into(),
+            ));
+        }
+        let mut out = vec![AUTHENTICATION_SERVICE_ID, AUTHENTICATION_PROOF_OF_OWNERSHIP];
+        push_u16_len_prefixed(&mut out, "proofOfOwnership", &self.proof_of_ownership)?;
+        if let Some(key) = &self.ephemeral_pub_key {
+            push_u16_len_prefixed(&mut out, "ephemeralPublicKey", key)?;
+        }
+        if out.len() > 0xFFF {
+            return Err(Error::Protocol(format!(
+                "Authentication request {} bytes exceeds ISO-TP multi-frame max 4095",
+                out.len()
+            )));
+        }
+        Ok(out)
+    }
+
+    pub fn decode(data: &[u8]) -> Result<Self> {
+        if data.len() < 4
+            || data[0] != AUTHENTICATION_SERVICE_ID
+            || data[1] != AUTHENTICATION_PROOF_OF_OWNERSHIP
+        {
+            return Err(Error::Protocol(
+                "invalid proofOfOwnership (0x29 0x03) request header".into(),
+            ));
+        }
+        let mut pos = 2usize;
+        let proof = read_u16_len_prefixed(data, &mut pos, "proofOfOwnership")?.to_vec();
+        if proof.is_empty() {
+            return Err(Error::Protocol(
+                "proofOfOwnership payload must not be empty".into(),
+            ));
+        }
+        let ephemeral_pub_key = if pos < data.len() {
+            Some(read_u16_len_prefixed(data, &mut pos, "ephemeralPublicKey")?.to_vec())
+        } else {
+            None
+        };
+        if pos != data.len() {
+            return Err(Error::Protocol(
+                "trailing bytes after proofOfOwnership request".into(),
+            ));
+        }
+        Ok(Self {
+            proof_of_ownership: proof,
+            ephemeral_pub_key,
+        })
+    }
+}
+
+/// Structured ISO 14229-1:2020 `0x29 0x04` transmitCertificate request:
+/// `29 04 <certificateEvaluationId:u16 BE> <certLen:u16 BE> <certificate>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransmitCertificateRequest {
+    pub certificate_evaluation_id: u16,
+    pub certificate: Vec<u8>,
+}
+
+impl TransmitCertificateRequest {
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        if self.certificate.is_empty() {
+            return Err(Error::Protocol(
+                "transmitCertificate payload must not be empty".into(),
+            ));
+        }
+        let [hi, lo] = self.certificate_evaluation_id.to_be_bytes();
+        let mut out = vec![
+            AUTHENTICATION_SERVICE_ID,
+            AUTHENTICATION_TRANSMIT_CERTIFICATE,
+            hi,
+            lo,
+        ];
+        push_u16_len_prefixed(&mut out, "certificate", &self.certificate)?;
+        if out.len() > 0xFFF {
+            return Err(Error::Protocol(format!(
+                "Authentication request {} bytes exceeds ISO-TP multi-frame max 4095",
+                out.len()
+            )));
+        }
+        Ok(out)
+    }
+
+    pub fn decode(data: &[u8]) -> Result<Self> {
+        if data.len() < 6
+            || data[0] != AUTHENTICATION_SERVICE_ID
+            || data[1] != AUTHENTICATION_TRANSMIT_CERTIFICATE
+        {
+            return Err(Error::Protocol(
+                "invalid transmitCertificate (0x29 0x04) request header".into(),
+            ));
+        }
+        let certificate_evaluation_id = u16::from_be_bytes([data[2], data[3]]);
+        let mut pos = 4usize;
+        let certificate = read_u16_len_prefixed(data, &mut pos, "certificate")?.to_vec();
+        if certificate.is_empty() {
+            return Err(Error::Protocol(
+                "transmitCertificate payload must not be empty".into(),
+            ));
+        }
+        if pos != data.len() {
+            return Err(Error::Protocol(
+                "trailing bytes after transmitCertificate request".into(),
+            ));
+        }
+        Ok(Self {
+            certificate_evaluation_id,
+            certificate,
+        })
+    }
+}
+
+/// Convenience helper for building a `0x29 0x03` proofOfOwnership request.
+pub fn encode_proof_of_ownership_request(
+    proof_of_ownership: &[u8],
+    ephemeral_pub_key: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    ProofOfOwnershipRequest {
+        proof_of_ownership: proof_of_ownership.to_vec(),
+        ephemeral_pub_key: ephemeral_pub_key.map(|key| key.to_vec()),
+    }
+    .encode()
 }
 
 /// RAII guard for `0x2F` InputOutputControlByIdentifier short-term
@@ -3192,5 +3803,375 @@ mod tests {
             }
         }
         assert!(scripted.frames.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod authentication_tests {
+    use super::*;
+    use crate::isotp::{self, Reassembler};
+    use std::collections::VecDeque;
+
+    struct AuthMockTransport {
+        queue: VecDeque<Frame>,
+        sent_payloads: Vec<Vec<u8>>,
+        frames_sent: usize,
+        reassembler: Option<Reassembler>,
+        pending_78_once: bool,
+        proof_return_value: u8,
+    }
+
+    impl AuthMockTransport {
+        fn new() -> Self {
+            AuthMockTransport {
+                queue: VecDeque::new(),
+                sent_payloads: Vec::new(),
+                frames_sent: 0,
+                reassembler: None,
+                pending_78_once: false,
+                proof_return_value: 0,
+            }
+        }
+
+        fn enqueue(&mut self, payload: &[u8]) -> Result<()> {
+            for data in isotp::encode_frames(payload)? {
+                self.queue.push_back(Frame::for_id(0x7E8, data));
+            }
+            Ok(())
+        }
+
+        fn handle_payload(&mut self, payload: &[u8]) -> Result<()> {
+            self.sent_payloads.push(payload.to_vec());
+            match payload {
+                [0x01, 0x42] => self.enqueue(&[0x41, 0x42, 0x31, 0x38])?,
+                [0x01, 0x0C] => self.enqueue(&[0x41, 0x0C, 0x00, 0x00])?,
+                [0x29, 0x00] => self.enqueue(&[0x69, 0x00, 0x00])?,
+                [0x29, sub @ (0x01 | 0x02), ..] => {
+                    let _ = VerifyCertificateRequest::decode(payload)?;
+                    if self.pending_78_once {
+                        self.pending_78_once = false;
+                        self.enqueue(&[0x7F, 0x29, 0x78])?;
+                    }
+                    let response = VerifyCertificateResponse {
+                        subfunction: *sub,
+                        return_value: 0x00,
+                        ecu_challenge: vec![0xAA, 0xBB, 0xCC, 0xDD],
+                        ephemeral_pub_key: vec![0x11, 0x22, 0x33, 0x44],
+                    };
+                    self.enqueue(&response.encode()?)?;
+                }
+                [0x29, 0x03, ..] => {
+                    let _ = ProofOfOwnershipRequest::decode(payload)?;
+                    self.enqueue(&[0x69, 0x03, self.proof_return_value])?;
+                }
+                [0x29, 0x04, ..] => {
+                    let _ = TransmitCertificateRequest::decode(payload)?;
+                    self.enqueue(&[0x69, 0x04, 0x00])?;
+                }
+                [0x29, 0x08] => self.enqueue(&[0x69, 0x08, 0x01])?,
+                _ => {
+                    self.enqueue(&[0x7F, payload[0], 0x11])?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    impl Transport for AuthMockTransport {
+        fn send(&mut self, frame: &Frame) -> Result<()> {
+            self.frames_sent += 1;
+            if frame.id != 0x7E0 {
+                return Ok(());
+            }
+            let Some(&pci) = frame.data.first() else {
+                return Ok(());
+            };
+            match pci >> 4 {
+                0 => {
+                    let payload = isotp::decode_single_frame(&frame.data)?;
+                    self.handle_payload(&payload)?;
+                }
+                1 => {
+                    let mut reassembler = Reassembler::new();
+                    match reassembler.push(&frame.data)? {
+                        Some(payload) => self.handle_payload(&payload)?,
+                        None => {
+                            self.reassembler = Some(reassembler);
+                            self.queue.push_back(Frame::for_id(
+                                0x7E8,
+                                isotp::encode_flow_control(0, 0, 0),
+                            ));
+                        }
+                    }
+                }
+                2 => {
+                    let Some(mut reassembler) = self.reassembler.take() else {
+                        return Err(Error::Protocol(
+                            "unexpected consecutive frame in auth mock".into(),
+                        ));
+                    };
+                    match reassembler.push(&frame.data)? {
+                        Some(payload) => self.handle_payload(&payload)?,
+                        None => self.reassembler = Some(reassembler),
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+
+        fn recv(&mut self) -> Result<Option<Frame>> {
+            Ok(self.queue.pop_front())
+        }
+    }
+
+    #[test]
+    fn authentication_0x29_encode_decode_roundtrip() {
+        assert_eq!(encode_authentication_deauthenticate(), vec![0x29, 0x00]);
+        let deauth = AuthenticationReturnValueResponse {
+            subfunction: AUTHENTICATION_DEAUTHENTICATE,
+            return_value: 0x00,
+        };
+        assert_eq!(deauth.encode(), vec![0x69, 0x00, 0x00]);
+        assert_eq!(
+            AuthenticationReturnValueResponse::decode(&[0x69, 0x00, 0x00], 0x00).unwrap(),
+            deauth
+        );
+        assert!(AuthenticationReturnValueResponse::decode(&[0x69, 0x01, 0x00], 0x00).is_err());
+        assert!(AuthenticationReturnValueResponse::decode(&[0x69, 0x00], 0x00).is_err());
+
+        // verifyCertificateUnidirectional exact wire layout.
+        let uni =
+            VerifyCertificateRequest::unidirectional(0x01, &[0xAA, 0xBB, 0xCC], &[0x10, 0x20]);
+        let wire = uni.encode().unwrap();
+        assert_eq!(
+            wire,
+            vec![0x29, 0x01, 0x01, 0x00, 0x03, 0xAA, 0xBB, 0xCC, 0x00, 0x02, 0x10, 0x20]
+        );
+        assert_eq!(VerifyCertificateRequest::decode(&wire).unwrap(), uni);
+
+        let bi = VerifyCertificateRequest::bidirectional(0x00, &[0x01, 0x02], &[0x03]);
+        let wire = bi.encode().unwrap();
+        assert_eq!(wire[..3], [0x29, 0x02, 0x00]);
+        assert_eq!(VerifyCertificateRequest::decode(&wire).unwrap(), bi);
+
+        let bad_sub = VerifyCertificateRequest {
+            subfunction: 0x03,
+            comm_config: 0x00,
+            client_cert: vec![],
+            client_challenge: vec![],
+        };
+        assert!(bad_sub.encode().is_err());
+        assert!(VerifyCertificateRequest::decode(&wire[..wire.len() - 1]).is_err());
+        let mut trailing = wire.clone();
+        trailing.push(0x00);
+        assert!(VerifyCertificateRequest::decode(&trailing).is_err());
+
+        // Positive response fields return_value, ecu_challenge, ephemeral key.
+        let response = VerifyCertificateResponse {
+            subfunction: 0x01,
+            return_value: 0x00,
+            ecu_challenge: vec![0xAA, 0xBB, 0xCC, 0xDD],
+            ephemeral_pub_key: vec![0x11, 0x22, 0x33, 0x44],
+        };
+        let wire = response.encode().unwrap();
+        assert_eq!(
+            wire,
+            vec![
+                0x69, 0x01, 0x00, 0x00, 0x04, 0xAA, 0xBB, 0xCC, 0xDD, 0x00, 0x04, 0x11, 0x22, 0x33,
+                0x44
+            ]
+        );
+        assert_eq!(VerifyCertificateResponse::decode(&wire).unwrap(), response);
+        // Ephemeral pubkey is optional when omitted by the ECU.
+        let no_ephemeral = &wire[..9];
+        let decoded = VerifyCertificateResponse::decode(no_ephemeral).unwrap();
+        assert_eq!(decoded.ecu_challenge, vec![0xAA, 0xBB, 0xCC, 0xDD]);
+        assert!(decoded.ephemeral_pub_key.is_empty());
+        assert!(VerifyCertificateResponse::decode(&wire[..5]).is_err());
+        let mut trailing = wire.clone();
+        trailing.push(0x00);
+        assert!(VerifyCertificateResponse::decode(&trailing).is_err());
+
+        // proofOfOwnership with and without optional ephemeral pubkey.
+        let proof = ProofOfOwnershipRequest {
+            proof_of_ownership: vec![0xDE, 0xAD, 0xBE, 0xEF],
+            ephemeral_pub_key: None,
+        };
+        let wire = proof.encode().unwrap();
+        assert_eq!(wire, vec![0x29, 0x03, 0x00, 0x04, 0xDE, 0xAD, 0xBE, 0xEF]);
+        assert_eq!(ProofOfOwnershipRequest::decode(&wire).unwrap(), proof);
+        assert_eq!(
+            encode_proof_of_ownership_request(&[0xDE, 0xAD, 0xBE, 0xEF], Some(&[0x01, 0x02]))
+                .unwrap(),
+            vec![0x29, 0x03, 0x00, 0x04, 0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x02, 0x01, 0x02]
+        );
+        assert!(ProofOfOwnershipRequest {
+            proof_of_ownership: vec![],
+            ephemeral_pub_key: None
+        }
+        .encode()
+        .is_err());
+        assert!(ProofOfOwnershipRequest::decode(&[0x29, 0x03, 0x00, 0x04, 0xDE]).is_err());
+
+        // transmitCertificate exact wire layout.
+        let cert = TransmitCertificateRequest {
+            certificate_evaluation_id: 0x1234,
+            certificate: vec![0xAA, 0xBB],
+        };
+        let wire = cert.encode().unwrap();
+        assert_eq!(wire, vec![0x29, 0x04, 0x12, 0x34, 0x00, 0x02, 0xAA, 0xBB]);
+        assert_eq!(TransmitCertificateRequest::decode(&wire).unwrap(), cert);
+        assert!(TransmitCertificateRequest {
+            certificate_evaluation_id: 0,
+            certificate: vec![]
+        }
+        .encode()
+        .is_err());
+        assert!(TransmitCertificateRequest::decode(&wire[..6]).is_err());
+    }
+
+    #[test]
+    fn authentication_methods_require_real_write_with_zero_frames_elsewhere() {
+        for mode in [
+            SafetyMode::Simulation,
+            SafetyMode::RealReadOnly,
+            SafetyMode::RealClearDtc,
+        ] {
+            let mut transport = AuthMockTransport::new();
+            {
+                let mut client = UdsClient::new(&mut transport, mode);
+                let checks: Vec<Result<()>> = vec![
+                    client.de_authenticate(0x7E0).map(|_| ()),
+                    client
+                        .verify_certificate_unidirectional(0x7E0, 0, &[1], &[2])
+                        .map(|_| ()),
+                    client
+                        .verify_certificate_bidirectional(0x7E0, 0, &[1], &[2])
+                        .map(|_| ()),
+                    client
+                        .proof_of_ownership(0x7E0, &[0xAA, 0xBB], None)
+                        .map(|_| ()),
+                    client.transmit_certificate(0x7E0, 1, &[0xAA]).map(|_| ()),
+                ];
+                for (idx, result) in checks.into_iter().enumerate() {
+                    let err = result.unwrap_err();
+                    assert!(
+                        matches!(err, Error::Blocked(_)),
+                        "{mode:?} method {idx} must be Blocked, got {err:?}"
+                    );
+                }
+            }
+            assert_eq!(transport.frames_sent, 0, "{mode:?}: zero frames");
+            assert!(transport.sent_payloads.is_empty(), "{mode:?}");
+        }
+
+        // Raw request() stays fail-closed for 0x29 non-08 subfunctions in
+        // every real tier; the dedicated methods did not widen the gate.
+        for mode in [
+            SafetyMode::RealReadOnly,
+            SafetyMode::RealClearDtc,
+            SafetyMode::RealWrite,
+        ] {
+            let mut transport = AuthMockTransport::new();
+            {
+                let mut client = UdsClient::new(&mut transport, mode);
+                for blocked in [
+                    &[0x29][..],
+                    &[0x29, 0x00][..],
+                    &[0x29, 0x01][..],
+                    &[0x29, 0x02][..],
+                    &[0x29, 0x03][..],
+                    &[0x29, 0x04][..],
+                ] {
+                    let err = client.request(0x7E0, blocked).unwrap_err();
+                    assert!(
+                        matches!(err, Error::Blocked(_)),
+                        "{mode:?} raw {blocked:02X?}: {err:?}"
+                    );
+                }
+            }
+            assert_eq!(
+                transport.frames_sent, 0,
+                "{mode:?}: raw blocked before frame"
+            );
+        }
+    }
+
+    #[test]
+    fn authentication_handshake_0x29_01_then_0x03_over_mock_ecu() {
+        let mut transport = AuthMockTransport::new();
+        transport.pending_78_once = true;
+        {
+            let mut client = UdsClient::new(&mut transport, SafetyMode::RealWrite);
+            let cert: Vec<u8> = (0u8..20).collect();
+            let challenge = vec![0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80];
+            let response = client
+                .verify_certificate_unidirectional(0x7E0, 0x00, &cert, &challenge)
+                .unwrap();
+            assert_eq!(response.subfunction, 0x01);
+            assert!(response.is_success());
+            assert_eq!(response.ecu_challenge, vec![0xAA, 0xBB, 0xCC, 0xDD]);
+            assert_eq!(response.ephemeral_pub_key, vec![0x11, 0x22, 0x33, 0x44]);
+
+            let proof_response = client
+                .proof_of_ownership(0x7E0, &[0xDE, 0xAD, 0xBE, 0xEF], Some(&[0xAA, 0xBB]))
+                .unwrap();
+            assert_eq!(proof_response.subfunction, 0x03);
+            assert!(proof_response.is_success());
+
+            // Preflight PID reads happened once, then 0x29 01 (multi-frame
+            // with NRC 0x78) and 0x29 03.
+            assert_eq!(transport.sent_payloads[0], vec![0x01, 0x42]);
+            assert_eq!(transport.sent_payloads[1], vec![0x01, 0x0C]);
+            let expected_verify = VerifyCertificateRequest::unidirectional(0x00, &cert, &challenge)
+                .encode()
+                .unwrap();
+            assert_eq!(transport.sent_payloads[2], expected_verify);
+            let expected_proof =
+                encode_proof_of_ownership_request(&[0xDE, 0xAD, 0xBE, 0xEF], Some(&[0xAA, 0xBB]))
+                    .unwrap();
+            assert_eq!(transport.sent_payloads[3], expected_proof);
+            // Multi-frame verify request sent FF + CFs.
+            assert!(transport.frames_sent > 4);
+        }
+
+        // Bidirectional verify + transmitCertificate + deAuthenticate all
+        // work on the same RealWrite-gated path.
+        let mut transport = AuthMockTransport::new();
+        {
+            let mut client = UdsClient::new(&mut transport, SafetyMode::RealWrite);
+            let response = client
+                .verify_certificate_bidirectional(0x7E0, 0x01, &[0x01, 0x02], &[0x03])
+                .unwrap();
+            assert_eq!(response.subfunction, 0x02);
+            assert_eq!(response.ecu_challenge, vec![0xAA, 0xBB, 0xCC, 0xDD]);
+            let tx = client
+                .transmit_certificate(0x7E0, 0x1234, &[0xAA, 0xBB])
+                .unwrap();
+            assert!(tx.is_success());
+            let deauth = client.de_authenticate(0x7E0).unwrap();
+            assert!(deauth.is_success());
+        }
+        // The same preflight cached; 0x29 02, 0x29 04 and 0x29 00 frames sent.
+        let sent: Vec<&[u8]> = transport.sent_payloads.iter().map(Vec::as_slice).collect();
+        assert!(sent.iter().any(|p| p.starts_with(&[0x29, 0x02])));
+        assert!(sent
+            .iter()
+            .any(|p| p == &[0x29, 0x04, 0x12, 0x34, 0x00, 0x02, 0xAA, 0xBB]));
+        assert!(sent.iter().any(|p| p == &[0x29, 0x00]));
+    }
+
+    #[test]
+    fn authentication_proof_of_ownership_rejects_unsuccessful_return_value() {
+        let mut transport = AuthMockTransport::new();
+        transport.proof_return_value = 0x01;
+        let err = {
+            let mut client = UdsClient::new(&mut transport, SafetyMode::RealWrite);
+            client
+                .proof_of_ownership(0x7E0, &[0xDE, 0xAD], None)
+                .unwrap_err()
+        };
+        assert!(matches!(err, Error::Protocol(_)), "{err:?}");
     }
 }
