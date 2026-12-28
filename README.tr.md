@@ -1,51 +1,88 @@
 # OpenLaunch-TR (Türkçe)
 
-**Çok markalı araçlar için açık kaynak, Rust teşhis motoru + `2273.8 MiB` çevrimdışı SQLite bilgi bankası — simülatör öncelikli, gerçek araçta güvenlik kilitli (Launch X-431 / Autel / VCDS / MultiECUScan iş akışlarına yönelik).**
+[![Lisans: GPL-3.0](https://img.shields.io/badge/lisans-GPL--3.0-blue.svg)](LICENSE)
+![Rust](https://img.shields.io/badge/Rust-offline%20%2F%20locked-orange)
+![Platformlar](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-lightgrey)
+![Araç doğrulaması](https://img.shields.io/badge/vehicle__verified-0%25-red)
+![CI](https://github.com/mkemaldurmus/openlaunch-tr/actions/workflows/ci.yml/badge.svg)
 
-> **Dürüst Durum (2026-12-28, WP29 sonrası):** OpenLaunch-TR şu an **simülatör, loopback ve protokol düzeyinde kanıtlanmış bir motordur**; henüz gerçek araçta ticari cihazların yerini almaz. **Veritabanındaki `1,837,721` satırın tamamında `vehicle_verified = 0` (gerçek araçta doğrulanmış satır: `0`); `data/verified_overlay.sqlite` yoktur.** Dört `WP28` dalı (`wp28-1..4`) `main`'e merge edildi; `WP29` yerel formül/topoloji/URL-defteri kapanışı çalıştırıldı ve deterministik kapılarla doğrulandı. `vLinker FS USB` CAN-FD yanlış-pozitifi düzeltildi (`false`; yalnız `vLinker FD` / açık CAN-FD adaptörleri `true`).
+**Çok markalı araçlar için açık kaynak, Rust teşhis motoru + çevrimdışı SQLite bilgi bankası — simülatör öncelikli, gerçek araçta güvenlik kilitli (Launch X-431 / Autel / VCDS / MultiECUScan iş akışlarına yönelik).**
 
-**Türkçe** · [English (README.md)](README.md) · [Uzun Vadeli Plan & Eksikler](docs/LONG_TERM_ROADMAP_AND_USER_HELP.md) · [WP29 Tam Ingest Planı](docs/WP29_FULL_INGEST_AND_README_PLAN.md) · [WP28 Planı](docs/WP28_EXECUTION_PLAN.md) · [Yaşayan Plan](PLAN.md) · [Detaylı Referans](docs/README_DETAILED.md)
+> **Dürüst durum (2026-12-28):** OpenLaunch-TR şu an **simülatör, loopback ve protokol düzeyinde kanıtlanmış bir motordur**; henüz gerçek araçta ticari cihazların yerini almaz. **Veritabanındaki `1,837,721` satırın tamamında `vehicle_verified = 0` (gerçek araçta doğrulanmış satır: `0`); `data/verified_overlay.sqlite` yoktur.** WP28 dal merge'leri, WP29 yerel veri/formül/topoloji kapanışı ve WP30 SFD2/J2534-2 birleşimleri `main`'de; tüm güvenlik kapıları fail-closed kalır.
 
----
+**Türkçe** · [English](README.md) · [Donanım & Kablolar](docs/HARDWARE_AND_CABLES.md) · [Doğrulama & CI](docs/VERIFICATION.md) · [Detaylı Referans](docs/README_DETAILED.md) · [Yol Haritası & Yardım](docs/LONG_TERM_ROADMAP_AND_USER_HELP.md) · [Yaşayan Plan](PLAN.md) · [Veri Envanteri](docs/DATA_INVENTORY_REPORT.md) · [URL Defteri](docs/WEB_URL_LEDGER_SUMMARY.md)
 
-## 1. Anlık Gerçek Durum (Sahte "%100" Yok — Doğrulanmış Sayılar)
+## İçindekiler
 
-| Alan | Durum | Gerçek Kanıt (`main` WP29 sonrası) |
-|---|---|---|
-| **Çekirdek Protokoller & Taşımalar** | ✅ Sim/loopback kanıtlı | UDS ISO 14229, OBD-II J1979 (`01/02/03/04/06/07/09/0A`), ISO-TP Klasik + CAN-FD, KWP2000 (`0x81/0xC1` + ISO 14230-3 2-byte `0x14`), KWP1281, VW TP 2.0 salt-okunur, DoIP, BMW ENET HSFZ, Lawicel SLCAN, J2534 v04.04 mock |
-| **Güvenlik Kapıları** | ✅ Fail-closed | `--mode real` (`RealReadOnly`: okuma + `0x10 01/03`; `0x10 02` kalıcı bloklu) · `--allow-clear-dtc` (SHA-256 ön-silme yedeği) · `--allow-write` (canlı VIN yedeği + `PreflightProfile` `KoeoStandard >=11.8V` / `KoeoHighVoltage >=12.5V` / `KoerStationary RPM>400, coolant>=70°C` + RAII `IoControlGuard` otomatik `0x2F 0x00`) · token/Origin/loopback Web API · salt-okunur `POST /mcp` |
-| **WP28 (Merge edildi)** | ✅ 4/4 `main`'de | KWP 2-byte `0x14` + `clear-dtc --group`; UDS `NRC 0x78` + keepalive; `PreflightProfile`; `IoControlGuard`; FCA `MM10JA` `0x27` vektörü `0x90987E36→0x4CA446E7`; Ford seed-key + meşru VAG SFD `0x29 0x08`/çevrimdışı kullanıcı token; SQLite `routines`/`proxi` köprüsü (`routines-db`, `synthetic_placeholder` hariç); BYO çok-baytlı `CODED-CONST` düzeltmesi + `.odx-d` + `mcd-extract` |
-| **WP29 (Uygulandı)** | ✅ Deterministik kapılar yeşil | OBDb formül **100.0%** (`260,639/260,639`); PSA-RE formül **99.0%**; Mercedes CBF formül **62.9%**; Honda hondascan denklem **29,440**; Subaru DIT PID **564**; `ecu_topology` **4,633** gerçek TX/RX çifti; `ddt4all` dedup **79,384** okuma / **49,225** rutin / **20,159** DTC / **5,674** zengin ECU; **0** `"not wired"/"deferred"` QUARANTINED; `web_url_ledger` **3,534** URL / **941** repo / **286** git klonu |
-| **Çevrimdışı Testler & Kapılar** | ✅ Yeşil | `cargo test --workspace --offline --locked`, `clippy -D warnings`, `cargo build --release --offline --locked`, `test_unified_sqlite.py`, `verify_16gb_deterministic.py`, `sync_data.py --strict`, `url_ledger.py sync --strict`, `run_cross_tests.py` |
-| **Gerçek Araç Donanım Doğrulaması** | 🔴 **%0** | **`0 / 1,837,721` satır** `vehicle_verified = 1`; gerçek araç oturumu promote edilmedi. |
-
-### `data/openlaunch_unified.sqlite` Kesin Tablo Sayıları (`2273.8 MiB`, tümü `vehicle_verified = 0`)
-
-| Tablo / Defter | Satır | Dürüst Not |
-|---|---:|---|
-| **`dtcs`** | **443,065** | Dahili EN/TR sözlük + OEM/topluluk DTC sözlükleri (ddt4all, Arduino PSA, BMW DS2, MQB J533, openRS vb.). |
-| **`dids_pids`** | **791,507** | **708,654** satırda formül dolu; sinyal-başına OBDb, PSA-RE ölçek/birim, CBF sunumları, Subaru DIT, ddt4all okumaları. |
-| **`routines`** | **169,985** | `49,225` ddt4all dedup rutin, `2,888` PSA-RE ioctl aktüatör, `3,709` Mercedes CBF aktif servis, `22,761` BMW UDS servis, GDS4ALL, WP28 yazma rutinleri; `89` sentetik yer tutucu `tier='synthetic_placeholder'`. |
-| **`proxi_coding`** | **103,927** | Mercedes/VAG/BMW/Ford/PSA/FCA kodlama; `614` Messer zone; `23` WP28 PROXI satırı (33→56 bayt indeksi). |
-| **`ecus`** | **83,314** | `5,674` tam ddt4all ECU (`autoidents` + tam TX/RX), `9,043` BMW `ecu_hwnr` parça no. |
-| **`ecu_topology`** | **4,633** | OBDb, CSS UDS, Caruspex, WiCAN, PSA-RE, PyPSADiag, Messer, ddt4all CAN/K-Line, BMW routing, Ford FORScan, gds4all commset (`85`), Lada, Renault TX/RX çiftleri. |
-| **`can_messages`** | **130,166** | DBC + CAN kareleri + Google Sheets tam satırları (GM GMLAN/Nissan/Ford Fiesta dedup) + `225` GMLAN debug ID. |
-| **`manuals`** | **60,855** | SSP/kılavuzlar + Türkiye kamu kullanım kılavuzları + OCR şemaları + adaptör pinout/platform köprüsü. |
-| **`seedkey_refs`** | **6,678** | UnlockECU + Mercedes CBF (`88`) + PSA-RE security access + Ford UDS Studio + VAG `.lbl` S satırları + ddt4all `0x27`. |
-| **`translations`** | **42,678** | Türkçe Qt/Erdesigns çevirileri. |
-| **`wmi`** | **913** | Üretici WMI kodları. |
-| **`sources`** | **12,016** | Dosya bazlı provenance (`source`, `license`, `confidence`, `vehicle_verified=0`). |
-| **11 çekirdek veri tablosu** | **1,837,721** | `dtcs + dids_pids + routines + proxi_coding + ecus + ecu_topology + can_messages + manuals + seedkey_refs + translations + wmi`. |
-| **`dataset_ledger`** | **284** | ATTACHED_SQLITE: 1 · EXTERNAL_TOOL: 34 · IN_SQLITE: 225 · NO_USABLE_DATA: 24 · **UNLINKED_DATA: 0**. |
-| **`file_ledger`** | **34,019** | INGESTED: 15,014 · DUPLICATE_OF: 14,979 · NON_DATA_CODE: 3,396 · RAW_TRACE: 446 · QUARANTINED: 184; yasaklı `not wired/deferred` QUARANTINED = **0**; `unaccounted_data_files=0`, `ingested_zero_rows=0`. Kalan QUARANTINED yalnız gerçekten boş/hollow/bozuk dosyalar (164 × OBDb signalset placeholder with 0 commands/signals (hollow model metadata only); 6 × empty zero-byte CSV file (no parseable data); 5 × empty/header-only CanZE CSV (0 DTC/field rows); 3 × placeholder JSON stub `{}` (no diagnostic content; data lives in sibling TXT/wiki files); 2 × registered source canze_spring_fields_csv produced 0 SQLite rows (empty/unsupported format)). |
-| **`web_url_ledger`** | **3,534** | 941 repo slug · 286 `.git` klonu · durumlar CHECKED_NO_DATA: 2,974, DOWNLOADED_INGESTED: 387, DOWNLOADED_TOOL_OR_REF: 173; `docs/WEB_URL_LEDGER_SUMMARY.md` güncel. |
+1. [OpenLaunch-TR nedir?](#1-openlaunch-tr-nedir)
+2. [Mimariye bakış](#2-mimariye-bakış)
+3. [Hızlı başlangıç](#3-hızlı-başlangıç)
+4. [Güvenlik modeli](#4-güvenlik-modeli)
+5. [Çevrimdışı veri & deterministik kanıt](#5-çevrimdışı-veri--deterministik-kanıt)
+6. [Marka kapsama matrisi](#6-marka-kapsama-matrisi)
+7. [Donanım & kablolar](#7-donanım--kablolar)
+8. [Testler, CI & doğrulama](#8-testler-ci--doğrulama)
+9. [Dokümantasyon & kaynak haritası](#9-dokümantasyon--kaynak-haritası)
+10. [Lisans & dürüst sınırlar](#10-lisans--dürüst-sınırlar)
 
 ---
 
-## 2. Hızlı Başlangıç (Simülatör / Çevrimdışı — Donanım Gerekmez)
+## 1. OpenLaunch-TR nedir?
+
+OpenLaunch-TR, Rust ile yazılmış çok markalı bir teşhis motoru ve Python standart kütüphanesiyle çalışan yerel bir veri hattıdır:
+
+- **Protokol motoru** ([`crates/openlaunch-core`](crates/openlaunch-core/src/)): UDS (ISO 14229), OBD-II (SAE J1979), KWP2000/KWP1281, VW TP 2.0, ISO-TP Classic + CAN-FD, DoIP, BMW ENET HSFZ, Lawicel SLCAN, ELM327/STN, Linux SocketCAN, J2534 v04.04.
+- **CLI + Web GUI + salt-okunur MCP** ([`crates/openlaunch-cli/src/main.rs`](crates/openlaunch-cli/src/main.rs)): simülasyon, salt-okunur teşhis, kapılı silme/yazma/rutin, oturum loglama, DB-destekli tarama, BYO içe aktarma.
+- **Çevrimdışı bilgi bankası**: `data/openlaunch_unified.sqlite` (2273.8 MiB, gitignored); yerel korpuslardan ve kendi BYO dosyalarından oluşur, her satır `source`/`license`/`confidence` ve `vehicle_verified: false` taşır.
+- **Deterministik kanıt kapıları**: formül/topoloji/defter kontrolleri [`tools/verify_16gb_deterministic.py`](tools/verify_16gb_deterministic.py), [`tools/sync_data.py`](tools/sync_data.py) ve [`tools/url_ledger.py`](tools/url_ledger.py) içinde.
+
+**Ne değildir:** Sihirli SGW/SFD2 bypass'ı, korsan OEM veritabanı veya gerçek araçta doğrulanmış ticari cihaz muadili değildir. Fiziksel gateway ve kriptografik kilitler [Donanım & Kablolar](docs/HARDWARE_AND_CABLES.md) belgesinde dürüstçe açıklanır.
+
+## 2. Mimariye bakış
+
+```mermaid
+flowchart LR
+    subgraph Entry["Giriş noktaları"]
+        CLI["openlaunch-cli<br/>JSON komutlar + REPL"]
+        WEB["Web GUI<br/>salt-okunur POST /mcp"]
+    end
+    subgraph Core["openlaunch-core"]
+        SAFE["Güvenlik kapıları<br/>RealReadOnly · ClearDTC · RealWrite"]
+        PROTO["Protokoller<br/>UDS · OBD-II · KWP · TP2.0<br/>ISO-TP · DoIP · HSFZ · SLCAN · J2534"]
+        DB["Birleşik DB katmanı<br/>rusqlite / FTS5 · çözücüler"]
+    end
+    subgraph IO["Taşımalar & simülasyon"]
+        ADAPT["ELM327/STN · SocketCAN · SLCAN PTY<br/>DoIP/ENET TCP · J2534"]
+        SIM["Simülatörler · mock taşımalar<br/>ELM/SLCAN/DoIP loopback"]
+    end
+    SQL[("data/openlaunch_unified.sqlite<br/>yerel · gitignored")]
+    CLI --> SAFE
+    WEB --> SAFE
+    SAFE --> PROTO
+    PROTO --> ADAPT
+    PROTO --> SIM
+    PROTO --> DB
+    DB --> SQL
+```
+
+Veri akışı (tamamı yerel; upstream korpuslar git'e girmez):
+
+```mermaid
+flowchart LR
+    D["data/ yerel korpuslar<br/>+ BYO dosyaları"] --> I["tools/ingestors/*.py<br/>tools/import_psa_re.py<br/>tools/byo_import.py"]
+    I --> S["tools/sync_data.py --strict"]
+    S --> SQL[("openlaunch_unified.sqlite")]
+    SQL --> V["verify_16gb_deterministic.py<br/>test_unified_sqlite.py"]
+    D --> U["url_ledger.py sync --strict<br/>web_url_ledger"]
+```
+
+## 3. Hızlı başlangıç
 
 ```sh
+# Çevrimdışı derle (Linux veya Windows)
 cargo build --workspace --release --offline --locked
+
+# Simülatör öncelikli keşif (donanım gerekmez)
 ./target/release/openlaunch-cli brands
 ./target/release/openlaunch-cli auto-connect
 ./target/release/openlaunch-cli scan vag --from-db
@@ -54,71 +91,115 @@ cargo build --workspace --release --offline --locked
 ./target/release/openlaunch-cli routines-db fiat --category oil
 ./target/release/openlaunch-cli clear-dtc --group all --dry-run
 ./target/release/openlaunch-cli data-status
-./target/release/openlaunch-cli doctor fiat
-./target/release/openlaunch-cli doctor opel
+
+# Yerel veri kapıları (data/ mevcutken)
 python3 tools/url_ledger.py check https://github.com/prototux/PSA-RE
-python3 tools/verify_16gb_deterministic.py
+python3 -B tools/verify_16gb_deterministic.py
 ```
 
----
+`--from-db` `data/openlaunch_unified.sqlite` dosyasını salt-okunur okur. Gerçek taşıma için `--elm`, `--can`, `--slcan`, `--doip`, `--enet` veya `--kline` kullanın; `--mode real` yalnız okuma yapar; silme/yazma için açıkça `--allow-clear-dtc` / `--allow-write` eklenmelidir (yedek ve preflight zorunlu).
 
-## 3. Satın Alınan Donanım Yetenek & Limit Matrisi
+## 4. Güvenlik modeli
 
-| Donanım | Fiziksel Olarak Açtığı (`✅`) | Sert Limitler (`❌`) |
-|---|---|---|
-| **Vgate vLinker FS USB** *(STN2120 sınıfı)* | HS-CAN `6/14` (11/29-bit ISO-TP), Ford MS-CAN `3/11` (`STP53`), K-Line Pin `7`, J1850 PWM/VPW, FEPS `18V` Pin `13` | **CAN-FD YOK** (Klasik CAN 2.0B; `elm327.rs::stn_adapter_supports_can_fd` artık `false` — yalnız `vLinker FD` / açık CAN-FD adaptörleri `true`) · GM SW-CAN Pin `1` YOK · DoIP/ENET YOK · SGW bypass YOK · ham VAG KWP1281 YOK |
-| **MultiECUScan 6-Parça Renkli Set (`A1–A6`)** | `A1` Yeşil K-Line ABS/EPS/Xenon · `A2` Kırmızı eski K-Line Airbag · `A3` Sarı FCA B-CAN 50k gövde/gösterge/PROXI · `A4` Mor Alfa 159/Brera/Delta TPMS & Thesis EPB · `A5` Mavi ikincil MS/BH-CAN (Giulia/Stelvio/500X/Renegade/Tipo-Egea/Ducato MCA) · `A6` Gri ikincil HS-CAN C2-CAN (Giulia/Stelvio/500X/Renegade/Ducato 290MCA ABS/Tonale) | 2018+ FCA `12+8` SGW'yi **bypass etmez** · PSA/Opel için değil (`Doblo K9`/`Combo E` dahil) · CAN-FD/SW-CAN/DoIP eklemez |
-| **Delphi DS150E** *(referans karşılaştırıcı)* | Bağımsız Windows kıyaslama cihazı | OpenLaunch sürücüsü YOK (tescilli STM32 çerçeveleme); yerel `erdesigns` kataloğundaki sentetik ID'ler `tier='synthetic_placeholder'` |
-| **Ek gerekli kablolar** | FCA `12+8` SGW; Renault/Dacia `16+32` SGW; FTDI `FT232RL` KKL 409.1 (`<2004` VAG KWP1281); BMW ENET (`--enet`); GM SW-CAN adaptörü; CAN-FD adaptörü (`vLinker FD`/CANable 2.0 FD) | — |
+| Katman | Kapı / davranış |
+|---|---|
+| **Simülasyon** (varsayılan `--mode sim`) | Tamamen simüle yazma/silme/rutinler; çıktılar simülatör/doğrulanmamış olarak işaretlenir |
+| **Gerçek salt-okunur** (`--mode real`) | Okuma sınıfı UDS + OBD-II, zararsız `0x10 01/03` oturumları; **`0x10 02` her zaman bloklu** |
+| **DTC silme** (`--allow-clear-dtc`) | Yalnız DTC silme; zorunlu SHA-256 ön-silme JSON yedeği |
+| **Yazma/kontrol** (`--allow-write`) | Canlı-VIN yedeği + geri alma doğrulaması + `PreflightProfile` (`KoeoStandard` / `KoeoHighVoltage` / `KoerStationary`) + RAII `IoControlGuard` temizliği |
+| **Web / MCP** | Başlatma başına Web token + `Host`/`Origin`/loopback doğrulaması; MCP salt-okunur allowlist; HTML raporları `reports/` içine kısıtlı |
+| **Oturum logu** | Gerçek mod TX/RX çerçeveleri `sessions/<tarih>_<vin>.jsonl` + `.candump` altına yazılır |
 
-`doctor fiat` / `doctor opel` / `doctor ford` / `doctor toyota` / `doctor renault` WP29 pinout ve platform ikizlerini bağlar: **Doblo K9 = PSA EMP2**; **Movano C = Fiat Ducato X290 + FCA `12+8` SGW**; **Corsa F / Astra L / Mokka B / Combo E = PSA**; **Transit Connect 2022+ = VW MQB + SFD**; **Townstar = Renault `16+32` SGW**; **Proace = PSA**.
+**Asla gevşetilmez:** `0x10 0x02` programlama oturumu, MCP salt-okunur sınırı ve gerçek mod raw bypass engelleri. Kaynak: [`uds.rs`](crates/openlaunch-core/src/uds.rs), [`write_preflight.rs`](crates/openlaunch-core/src/write_preflight.rs), [`backup_guard.rs`](crates/openlaunch-core/src/backup_guard.rs).
 
-### Sert Tescilli / Kriptografik Limitler (Bypass Yok)
-- FCA `12+8` SGW (2018+), Renault/Dacia `16+32` SGW (2019/2020+), VAG SFD1/SFD2 (VW HSM PKI — yalnız kullanıcının meşru token'ı), BMW NCD 2.0 (2022+), Mercedes EZS167/ZenZefi, HKMC ICU/CGW SGW, kapalı OEM veritabanları (Fiat MJD/EDC17, Ford `0x31`, Toyota `.ddb`, BMW `.prg`, Togg sıfır OEM verisi).
-- Tüm yazılım kanıtları `vehicle_verified: false`; gerçek ECU/bench doğrulaması hâlâ gereklidir.
+## 5. Çevrimdışı veri & deterministik kanıt
 
----
+`data/openlaunch_unified.sqlite` — **2273.8 MiB**, **1,837,721** çekirdek satır, tümü `vehicle_verified = 0`:
 
-## 4. 12 Marka × 4 Dönem Dürüst Kabiliyet Matrisi
+| Tablo / defter | Satır | Öne çıkanlar |
+|---|---:|---|
+| `dtcs` | **443,065** | Dahili EN/TR sözlük + OEM/topluluk DTC sözlükleri |
+| `dids_pids` | **791,507** | **708,654** satırda formül; sinyal-başına OBDb, PSA-RE, CBF, Honda, Subaru, ddt4all |
+| `routines` | **169,985** | 49,225 ddt4all, 2,888 PSA-RE ioctl, 3,709 CBF, 22,761 BMW UDS servisi |
+| `proxi_coding` | **103,927** | Mercedes/VAG/BMW/Ford/PSA/FCA + 614 Messer zone + WP28 PROXI |
+| `ecus` | **83,314** | 5,674 ddt4all ECU + 9,043 BMW `ecu_hwnr` + diğerleri |
+| `ecu_topology` | **4,633** | OBDb, CSS UDS, Caruspex, WiCAN, PSA-RE, PyPSADiag, Messer, ddt4all, BMW routing, FORScan, gds4all, Lada, Renault TX/RX çiftleri |
+| `can_messages` | **130,166** | DBC + CAN kareleri + Google Sheets satırları + GMLAN debug ID'leri |
+| `manuals` | **60,855** | SSP/kılavuzlar + Türkiye kamu kılavuzları + OCR şemaları + adaptör rehberleri |
+| `seedkey_refs` | **6,678** | UnlockECU + CBF + PSA-RE + Ford + VAG `.lbl` + ddt4all `0x27` |
+| `translations` / `wmi` | **42,678 / 913** | Türkçe Qt/Erdesigns çevirileri + WMI kodları |
+| `sources` / defterler | **12,016** kaynak | `dataset_ledger` 284/284 · `file_ledger` 34,019 dosya (INGESTED 15,014, DUPLICATE_OF 14,979, NON_DATA_CODE 3,396, RAW_TRACE 446, QUARANTINED 184 yalnız boş/hollow/bozuk) |
+| `web_url_ledger` | **2,842** | 670 repo slug · 286 `.git` klonu · strict OK ([özet](docs/WEB_URL_LEDGER_SUMMARY.md)) |
 
-> Rozetler: `✅` protokol/sim/çapraz-test kanıtlı (`vehicle_verified: false`) · `🟡` yerel veri hazır/gerçek araçta doğrulanmadı · `🔴` fiziksel SGW/SFD2/kapalı OEM/eksik taşıma.
-> Marka grubu SQLite sayıları `(dtcs / dids_pids / routines / proxi_coding / ecu_topology)`.
+Deterministik doğrulayıcı (`tools/verify_16gb_deterministic.py`): **12/12 PASS** — OBDb formül **%100.0** (`260,639/260,639`), PSA-RE **%99.0**, CBF **%62.9**, Honda denklem **29,440**, Subaru DIT PID **564**, topoloji **4,633**, yasaklı `"not wired"`/`"deferred"` gerekçe **0**, `vehicle_verified != 0` **0**, `unaccounted_data_files` **0**, `ingested_zero_rows` **0**, URL defteri senkron, `git ls-files data/` **0**.
 
-| Marka Grubu | `<2004` (K-Line / Legacy) | `2004–2017` (CAN / UDS) | `2018–2023` (SGW / SFD1) | `2024–2026` (SFD2 / CAN-FD / DoIP) |
+Detaylar: [Veri Envanteri](docs/DATA_INVENTORY_REPORT.md) · [URL Defteri Özeti](docs/WEB_URL_LEDGER_SUMMARY.md) · [Doğrulama](docs/VERIFICATION.md) · [PLAN §12.29](PLAN.md).
+
+## 6. Marka kapsama matrisi
+
+Not: `✅` protokol/sim/loopback kanıtlı (`vehicle_verified: false`) · `🟡` yerel veri hazır, gerçek araçta doğrulanmadı · `🔴` fiziksel SGW/SFD2/kapalı OEM/eksik taşıma sınırı. Sayılar `(dtcs / dids_pids / routines / proxi_coding / ecu_topology)`.
+
+| Marka grubu | `<2004` eski | `2004–2017` CAN/UDS | `2018–2023` SGW/SFD1 | `2024–2026` SFD2/CAN-FD/DoIP |
 |---|---|---|---|---|
-| **Renault / Dacia** `(23,825 / 180,052 / 36,340 / 1,246 / 316)` | 🟡 KWP okuma · ✅ 2B `0x14` silme düzeltildi (WP28) + KOEO preflight | ✅/🟡 UDS oku/sil + ddt4all okuma/rutin indeksli | 🟡 Okuma açık · 🔴 silme/yazma için **`16+32` SGW** | 🔴 SGW + CAN-FD (`vLinker FS` uyumsuz) |
-| **Fiat / Alfa / Jeep / Tofaş** `(1,591 / 12,725 / 609 / 196 / 153)` | 🟡 KWP + `A1/A2` · 🔴 pre-OBD Tofaş | ✅/🟡 29-bit UDS + `A3/A5/A6` + 56 PROXI indeksi · 🔴 MJD/EDC17 `0x31` kapalı | 🟡 Okuma açık · 🔴 silme/PROXI için **`12+8` SGW** | 🟡 **Doblo K9 = PSA EMP2** (`A3` yok) · 🔴 Tonale/600 SGW + CAN-FD |
-| **VAG (VW/Audi/Škoda/SEAT)** `(15,569 / 98,898 / 294 / 22,081 / 293)` | 🟡 KWP1281 (`FT232RL KKL` şart, `vLinker FS` olmaz) | ✅/🟡 TP2.0 okuma + UDS topoloji + 485 Simos18 parametresi | ✅/🟡 `0x19`/`0x22` açık (kaput açık) · 🟡 `0x14` · 🔴 `0x2E`/`0x31` için **SFD1** | 🟡 Okuma açık · 🔴 **SFD2** + CAN-FD/DoIP |
-| **Ford** `(8,886 / 16,715 / 298 / 9,073 / 354)` | 🟡 J1850/ISO9141 + OBD `04` | ✅/🟡 HS+MS-CAN (`vLinker FS`) + As-Built `[67]xx` genişledi + 6xx blokları | 🟡 Klasik CAN oku/sil · **Transit Connect 2022+ = VW MQB + SFD** · 🔴 HMAC `0x27` | 🔴 CAN-FD + GWM (`vLinker FS` uyumsuz) |
-| **PSA & Opel** `(71,152 / 35,313 / 3,791 / 3,770 / 546)` | 🟡 K-Line Pin 7 + WP28 2B `0x14` | **GM-Opel:** sadece HS-CAN (🔴 SW-CAN Pin 1 yok) · **PSA:** ✅/🟡 486 ECU + 2,888 ioctl rutini + formül/birim geri geldi | ✅/🟡 **Corsa F/Astra L/Mokka B/Combo E = PSA EMP2** · **Movano C = Fiat Ducato X290 (`12+8`)** | 🔴 STLA Medium CAN-FD + bulut kimlik doğrulama |
-| **Hyundai / Kia** `(9,291 / 95,002 / 32,702 / 0 / 245)` | 🟡 KWP + SIMK43 | ✅/🟡 HKMC CAN + gds4all `18,494` canlı düğüm / rutin | 🟡 Klasik CAN oku + EV BMS · 🔴 2021+ ICU SGW / CAN-FD | 🔴 ccNC CAN-FD + DoIP + SGW |
-| **Toyota / Lexus** `(11,535 / 50,331 / 254 / 31 / 159)` | 🟡 ISO9141 · 🔴 M-OBD | ✅/🟡 genişletilmiş adresleme + hibrit PID · **Proace = PSA EMP2** · 🔴 `.ddb` kapalı | ✅/🟡 TNGA hibrit/EV · 🔴 GTS+ kapalı | 🟡 Klasik CAN · 🔴 CAN-FD / SecOC / GTS+ |
-| **Mercedes / Smart** `(13,336 / 40,387 / 7,396 / 23,833 / 139)` | 🟡 Sadece Pin 7 · 🔴 38-pin/çoklu-K | ✅/🟡 21 CBF (formül **62.9%**, `3,709` rutin, `88` anahtar) + IC204 | 🟡 Okuma + DoIP · 🔴 EZS167/ZenZefi | 🔴 DoIP v3 TLS + ZenZefi |
-| **BMW / MINI** `(100,337 / 47,409 / 70,123 / 20,379 / 1,072)` | 🟡 Pin 7 OBD · 🔴 DS2 / Pin 7+8 | ✅/🟡 E-ser D-CAN + **F-ser `--enet`** + bmw.sqlite (`22,761` UDS rutin, `9,043` HWNR) | ✅/🟡 ENET/DoIP oku/sil · 🔴 Secure Coding 2.0 (2022+) | 🟡 DoIP/ENET okuma · 🔴 NCD 2.0 |
-| **Honda** `(37,153 / 38,934 / 203 / 28 / 103)` | 🟡 ISO9141 · 🔴 3-pin | ✅/🟡 29-bit `18DAxxF1` + `29,440` dönüşüm denklemi · 🔴 HDS kapalı | ✅/🟡 29-bit e:HEV · 🔴 i-HDS kapalı | 🔴 2023+ BOSCH CAN-FD + SGW |
-| **Nissan** `(9,826 / 32,345 / 11,570 / 4,433 / 197)` | 🟡 EOBD · 🔴 14-pin DDL1 | ✅/🟡 ddt4all okumaları + Leaf | 🟡 Okuma · **2020+/Townstar = `16+32` SGW** | 🔴 SGW + CAN-FD |
-| **Chery / MG / BYD / Togg** `(127 / 8,433 / 95 / 17 / 105)` | — | — | 🟡 Chery/MG/BYD yerel DID/DTC · 🔴 P1 DTC/yazma kapalı | 🔴 **Togg T10X/T10F: `0` OEM DTC/DID/ECU** (ücretli RMI) · CAN-FD/SGW |
+| **Renault / Dacia** `(23,825 / 180,052 / 36,340 / 1,246 / 316)` | 🟡 KWP okuma; ✅ 2-byte `0x14` silme + KOEO preflight | ✅/🟡 UDS oku/sil + ddt4all katalog | 🟡 Okuma açık · 🔴 `16+32` SGW | 🔴 SGW + CAN-FD |
+| **Fiat / Alfa / Jeep / Tofaş** `(1,591 / 12,725 / 609 / 196 / 153)` | 🟡 KWP + A1/A2 · 🔴 pre-OBD Tofaş | ✅/🟡 29-bit UDS + A3/A5/A6 + 56 PROXI indeksi | 🟡 Okuma açık · 🔴 silme/PROXI için `12+8` SGW | 🟡 Doblo K9 = PSA EMP2 · 🔴 SGW + CAN-FD |
+| **VAG** `(15,569 / 98,898 / 294 / 22,081 / 293)` | 🟡 KWP1281 için FT232RL KKL şart | ✅/🟡 TP2.0 + UDS topoloji + 485 Simos18 parametresi | ✅/🟡 okuma açık · 🔴 yazma/rutin için SFD1 | 🟡 okuma açık · 🔴 SFD2 + CAN-FD/DoIP |
+| **Ford** `(8,886 / 16,715 / 298 / 9,073 / 354)` | 🟡 J1850/ISO9141 + OBD `04` | ✅/🟡 HS+MS-CAN + genişletilmiş As-Built `[67]` | 🟡 Klasik CAN oku/sil · 🔴 HMAC `0x27` | 🔴 CAN-FD + GWM |
+| **PSA & Opel** `(71,152 / 35,313 / 3,791 / 3,770 / 546)` | 🟡 K-Line pin 7 + WP28 2-byte `0x14` | **GM-Opel:** sadece HS-CAN (🔴 SW-CAN pin 1 yok) · **PSA:** ✅/🟡 486 ECU + 2,888 ioctl | ✅/🟡 EMP2 platform ikizleri · Movano C = Ducato X290 | 🔴 STLA Medium CAN-FD + bulut kimlik doğrulama |
+| **Hyundai / Kia** `(9,291 / 95,002 / 32,702 / 0 / 245)` | 🟡 KWP + SIMK43 | ✅/🟡 HKMC CAN + gds4all 18,494 düğüm | 🟡 Klasik CAN oku + EV BMS · 🔴 ICU SGW | 🔴 ccNC CAN-FD + DoIP + SGW |
+| **Toyota / Lexus** `(11,535 / 50,331 / 254 / 31 / 159)` | 🟡 ISO9141 · 🔴 M-OBD | ✅/🟡 genişletilmiş adresleme + hibrit PID · 🔴 `.ddb` kapalı | ✅/🟡 TNGA hibrit/EV · 🔴 GTS+ | 🟡 Klasik CAN · 🔴 CAN-FD/SecOC/GTS+ |
+| **Mercedes / Smart** `(13,336 / 40,387 / 7,396 / 23,833 / 139)` | 🟡 Sadece Pin 7 · 🔴 38-pin | ✅/🟡 21 CBF (formül %62.9, 3,709 rutin, 88 anahtar) | 🟡 okuma + DoIP · 🔴 EZS167/ZenZefi | 🔴 DoIP v3 TLS + ZenZefi |
+| **BMW / MINI** `(100,337 / 47,409 / 70,123 / 20,379 / 1,072)` | 🟡 Pin 7 · 🔴 DS2 | ✅/🟡 D-CAN + **F-serisi `--enet`** + bmw.sqlite 22,761 rutin | ✅/🟡 ENET/DoIP oku/sil · 🔴 Secure Coding 2.0 | 🟡 DoIP/ENET okuma · 🔴 NCD 2.0 |
+| **Honda** `(37,153 / 38,934 / 203 / 28 / 103)` | 🟡 ISO9141 · 🔴 3-pin | ✅/🟡 29-bit `18DAxxF1` + 29,440 denklem · 🔴 HDS | ✅/🟡 29-bit e:HEV · 🔴 i-HDS | 🔴 2023+ BOSCH CAN-FD + SGW |
+| **Nissan** `(9,826 / 32,345 / 11,570 / 4,433 / 197)` | 🟡 EOBD · 🔴 14-pin DDL1 | ✅/🟡 ddt4all okumaları + Leaf | 🟡 okuma · **Townstar `16+32` SGW** | 🔴 SGW + CAN-FD |
+| **Chery / MG / BYD / Togg** `(127 / 8,433 / 95 / 17 / 105)` | — | — | 🟡 Chery/MG/BYD yerel DID/DTC · 🔴 P1 kapalı | 🔴 **Togg: 0 OEM DTC/DID/ECU** · CAN-FD/SGW |
 
----
+## 7. Donanım & kablolar
 
-## 5. Kalan Dürüst Eksikler & Doğrulama Kapıları
+| Donanım | Fiziksel açtığı (✅) | Sert limitler (❌) |
+|---|---|---|
+| **Vgate vLinker FS USB** | HS-CAN 11/29-bit ISO-TP, Ford MS-CAN (`STP53`), K-Line pin 7, J1850, FEPS 18 V | **CAN-FD yok** (klasik CAN 2.0B; yalnız `vLinker FD`), GM SW-CAN yok, DoIP/ENET yok, SGW bypass yok, ham KWP1281 yok |
+| **MultiECUScan 6-parça renkli set (A1–A6)** | K-Line ABS/EPS/Airbag, FCA B-CAN/MS-CAN/C2-CAN, Alfa TPMS/EPB | SGW bypass etmez, PSA/EMP2 ikizleri için değil, CAN-FD/SW-CAN/DoIP yok |
+| **Delphi DS150E** | Yalnız referans karşılaştırıcı | OpenLaunch sürücüsü yok; sentetik ID'ler karantinada |
+| **Ek kablolar** | FCA `12+8`, Renault `16+32`, FT232RL KKL, BMW ENET, GM SW-CAN, CAN-FD VCI | Güvenli gateway'leri asla bypass etmez |
 
-1. **Gerçek araç doğrulaması %0** (her yerde `vehicle_verified = 0`; promote edilmiş `verified_overlay.sqlite` yok).
-2. **Fiziksel/kriptografik kapılar** yazılımla kaldırılamaz; `--mode real` (`RealReadOnly`), MCP salt-okunur ve kalıcı `0x10 0x02` bloğu bilinçli olarak değişmedi.
-3. **Deterministik yerel kanıt kapıları** (her veri değişiminden sonra):
-   ```sh
-   python3 -B tools/sync_data.py --strict
-   python3 tools/url_ledger.py sync --strict
-   python3 -B tools/verify_16gb_deterministic.py
-   python3 -B tools/test_unified_sqlite.py
-   cargo test --workspace --offline --locked
-   cargo clippy --workspace --all-targets --offline --locked -- -D warnings
-   cargo build --workspace --release --offline --locked
-   data/test_tools/.venv/bin/python tools/run_cross_tests.py
-   ```
-4. **Sahte "%100" yok**: tüm ithal satırlar `source`, `license`, `confidence`, `vehicle_verified: false` taşır; sentetik yer tutucular `tier='synthetic_placeholder'` ile etiketlidir ve canlı çalıştırmadan hariç tutulur.
+`doctor` platform ikizleri: **Doblo K9 = PSA EMP2** · **Movano C = Fiat Ducato X290 + `12+8` SGW** · **Corsa F / Astra L / Mokka B / Combo E = PSA** · **Transit Connect 2022+ = VW MQB + SFD** · **Townstar = Renault `16+32` SGW** · **Proace = PSA EMP2**.
 
-## 6. Dokümantasyon Haritası & Lisans
+Tam tablo, resmi OEM portalları ve meşru token/abonelik yolları: [`docs/HARDWARE_AND_CABLES.md`](docs/HARDWARE_AND_CABLES.md).
 
-- [README.md](README.md) — İngilizce eş · [docs/LONG_TERM_ROADMAP_AND_USER_HELP.md](docs/LONG_TERM_ROADMAP_AND_USER_HELP.md) · [PLAN.md](PLAN.md) · [docs/WP29_FULL_INGEST_AND_README_PLAN.md](docs/WP29_FULL_INGEST_AND_README_PLAN.md) · [docs/WP28_README_TRUTH_MATRIX.md](docs/WP28_README_TRUTH_MATRIX.md) · [docs/WEB_URL_LEDGER_SUMMARY.md](docs/WEB_URL_LEDGER_SUMMARY.md) · [docs/DATA_INVENTORY_REPORT.md](docs/DATA_INVENTORY_REPORT.md)
-- Kişisel, ticari olmayan proje, **GPL-3.0**. Üçüncü taraf veriler yalnız gitignored `data/` altında (`git ls-files data/` == `0`); `Cargo.toml`/`Cargo.lock` sabit.
+## 8. Testler, CI & doğrulama
+
+| Kapı | Komut | Güncel sonuç |
+|---|---|---|
+| Rust testleri | `cargo test --workspace --offline --locked` | **1,166 başarılı, 0 hata, 1 ignored** |
+| Lint / release | `cargo clippy --workspace --all-targets --offline --locked -- -D warnings` · `cargo build --workspace --release --offline --locked` | Temiz |
+| Birleşik SQLite testleri | `python3 -B tools/test_unified_sqlite.py` | **819/819 PASS** |
+| Deterministik kanıt | `python3 -B tools/verify_16gb_deterministic.py` | **12/12 PASS** |
+| Cross-suite loopback | `data/test_tools/.venv/bin/python tools/run_cross_tests.py` | **139/139 PASS** |
+| BYO içe aktarma testleri | `python3 -B tools/test_byo_import_wp28.py` | **10/10 OK** |
+| Veri/defter uzlaştırma | `python3 -B tools/sync_data.py --strict` | OK (284/284 dataset, 34,019 dosya) |
+| URL defteri | `python3 tools/url_ledger.py sync --strict` | Strict OK |
+| CI | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | Linux + Windows iş akışı (test, smoke, loopback, release) |
+
+BYO `--selftest`, `data/` olmayan temiz CI checkout'larında da çalışır; isteğe bağlı yerel `ddb2cat.py` varsa doğrulanır, yoksa "mevcut değil" olarak raporlanır ve sentetik `.ddb` katalog yolu yine çalışır. Kapı ayrıntıları ve bench kuralları: [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
+
+## 9. Dokümantasyon & kaynak haritası
+
+| Belge | Kapsam |
+|---|---|
+| [`docs/README_DETAILED.md`](docs/README_DETAILED.md) | Mimari, kaynak yerleşimi, CLI haritası, güvenlik modları, SQLite şeması, BYO formatları |
+| [`docs/HARDWARE_AND_CABLES.md`](docs/HARDWARE_AND_CABLES.md) | Adaptör/kablo matrisi, SGW/SFD sınırları, resmi OEM portalları |
+| [`docs/VERIFICATION.md`](docs/VERIFICATION.md) | Deterministik kapılar, CI işleri, cross-test, bench doğrulama politikası |
+| [`docs/LONG_TERM_ROADMAP_AND_USER_HELP.md`](docs/LONG_TERM_ROADMAP_AND_USER_HELP.md) | Yol haritası ve donanım/veri eksiklerini meşru kapatma yolları |
+| [`docs/DATA_INVENTORY_REPORT.md`](docs/DATA_INVENTORY_REPORT.md) | Veri seti bazlı yerel veri defteri ve uyarılar |
+| [`docs/WEB_URL_LEDGER_SUMMARY.md`](docs/WEB_URL_LEDGER_SUMMARY.md) | URL/repo/klon defteri özeti (`url_ledger.py`) |
+| [`PLAN.md`](PLAN.md) | Yaşayan mühendislik planı ve tarihli değişiklik kaydı |
+| [`AGENTS.md`](AGENTS.md) | Katkıcı/ajanlar için kalıcı güvenlik ve dürüstlük kuralları |
+
+Hızlı kaynak linkleri: [`openlaunch-core`](crates/openlaunch-core/src/) · [`openlaunch-cli`](crates/openlaunch-cli/src/main.rs) · [`tools/ingestors`](tools/ingestors/) · [`tools/byo_import.py`](tools/byo_import.py) · [`tools/sync_data.py`](tools/sync_data.py) · [`tools/verify_16gb_deterministic.py`](tools/verify_16gb_deterministic.py) · [`tools/url_ledger.py`](tools/url_ledger.py) · [`tools/test_unified_sqlite.py`](tools/test_unified_sqlite.py).
+
+## 10. Lisans & dürüst sınırlar
+
+- **Lisans:** GPL-3.0 ([`LICENSE`](LICENSE)); kişisel, ticari olmayan proje.
+- **Veri:** üçüncü taraf korpuslar yalnız gitignored `data/` altında; `git ls-files data/` **0**; `Cargo.toml`/`Cargo.lock` sabit.
+- **Dürüst sınırlar:** tüm yazılım iddiaları `vehicle_verified: false`; gerçek ECU/bench doğrulaması ve OEM yetkilendirmeleri hâlâ gereklidir. Fiziksel SGW/SFD2/NCD/ZenZefi kapıları bypass edilmez.
