@@ -67,6 +67,23 @@ pub fn init_sequence(bitrate_code: u8) -> Result<Vec<u8>> {
     Ok(seq)
 }
 
+/// Build the Lawicel listen-only initialization sequence `C\r`, `S<n>\r`,
+/// `L\r`. The `L` command opens the adapter channel in hardware listen-only
+/// mode (no CAN frames are ever transmitted; zero TX).
+pub fn listen_only_init_sequence(bitrate_code: u8) -> Result<Vec<u8>> {
+    if bitrate_code > 8 {
+        return Err(Error::Protocol(format!(
+            "invalid SLCAN bitrate code {bitrate_code}: expected 0..=8"
+        )));
+    }
+    let mut seq = Vec::with_capacity(7);
+    seq.extend_from_slice(b"C\r");
+    seq.push(b'S');
+    seq.push(b'0' + bitrate_code);
+    seq.extend_from_slice(b"\rL\r");
+    Ok(seq)
+}
+
 /// Result of decoding one SLCAN line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DecodedLine {
@@ -459,6 +476,7 @@ pub struct SlcanTransport<L: Read + Write = SerialPort> {
     buf: Vec<u8>,
     discarding_long_line: bool,
     closed: bool,
+    listen_only: bool,
 }
 
 impl SlcanTransport<SerialPort> {
@@ -494,6 +512,23 @@ impl SlcanTransport<SerialPort> {
     }
 }
 
+impl SlcanTransport<SerialPort> {
+    /// Open `path` in Lawicel hardware listen-only mode (`C\rS<n>\rL\r`).
+    /// Used by `sniff-learn`; [`send`](Transport::send) is hard-blocked.
+    pub fn open_listen_only(
+        path: &str,
+        serial_baud: u32,
+        can_bitrate: u32,
+        timeout: Duration,
+    ) -> Result<Self> {
+        let code = slcan_bitrate_code(can_bitrate).ok_or_else(|| {
+            Error::Protocol(format!("unsupported SLCAN CAN bitrate {can_bitrate} bit/s"))
+        })?;
+        let io = SerialPort::open_with_timeout(path, serial_baud, timeout)?;
+        Self::from_io_listen_only_with_code(io, code)
+    }
+}
+
 impl<L: Read + Write> SlcanTransport<L> {
     /// Build a transport around an already-open line device, sending the
     /// Lawicel init sequence for `can_bitrate` bit/s.
@@ -517,7 +552,40 @@ impl<L: Read + Write> SlcanTransport<L> {
             buf: Vec::new(),
             discarding_long_line: false,
             closed: false,
+            listen_only: false,
         })
+    }
+
+    /// Build a transport around an already-open line device in Lawicel
+    /// listen-only mode (`C\rS<n>\rL\r`). [`Transport::send`] refuses every
+    /// frame so this passive path cannot transmit on the bus.
+    pub fn from_io_listen_only_with_code(mut io: L, bitrate_code: u8) -> Result<Self> {
+        let init = listen_only_init_sequence(bitrate_code)?;
+        io.write_all(&init)
+            .map_err(|e| Error::Io(format!("SLCAN listen-only init write: {e}")))?;
+        io.flush()
+            .map_err(|e| Error::Io(format!("SLCAN listen-only init flush: {e}")))?;
+        Ok(Self {
+            io,
+            buf: Vec::new(),
+            discarding_long_line: false,
+            closed: false,
+            listen_only: true,
+        })
+    }
+
+    /// Build a listen-only transport around an already-open line device for
+    /// `can_bitrate` bit/s.
+    pub fn from_io_listen_only(io: L, can_bitrate: u32) -> Result<Self> {
+        let code = slcan_bitrate_code(can_bitrate).ok_or_else(|| {
+            Error::Protocol(format!("unsupported SLCAN CAN bitrate {can_bitrate} bit/s"))
+        })?;
+        Self::from_io_listen_only_with_code(io, code)
+    }
+
+    /// Whether this transport was opened in hardware listen-only mode.
+    pub fn is_listen_only(&self) -> bool {
+        self.listen_only
     }
 
     /// Send `C\r` to close/reset the SLCAN channel. Idempotent; returns the
@@ -605,6 +673,11 @@ impl<L: Read + Write> Drop for SlcanTransport<L> {
 
 impl<L: Read + Write> Transport for SlcanTransport<L> {
     fn send(&mut self, frame: &Frame) -> Result<()> {
+        if self.listen_only {
+            return Err(Error::Blocked(
+                "SLCAN listen-only mode (L): refusing to transmit any CAN frame".into(),
+            ));
+        }
         if self.closed {
             return Err(Error::Io("SLCAN transport is closed".into()));
         }
@@ -1109,6 +1182,26 @@ mod tests {
         for ignored in ["", "t1230", "T000001230", "C", "S6", "r7E00200"] {
             assert_eq!(SlcanFdCodec::decode_line(ignored), DecodedLine::Ignored);
         }
+    }
+
+    #[test]
+    fn listen_only_sequence_uses_l_and_blocks_send() {
+        assert_eq!(listen_only_init_sequence(6).unwrap(), b"C\rS6\rL\r");
+        assert_eq!(listen_only_init_sequence(4).unwrap(), b"C\rS4\rL\r");
+        assert!(listen_only_init_sequence(9).is_err());
+        let handle = FakeHandle::new(b"", 4, EmptyRead::Timeout);
+        let mut transport =
+            SlcanTransport::from_io_listen_only_with_code(handle.io(), 6).unwrap();
+        assert!(transport.is_listen_only());
+        assert_eq!(handle.tx(), b"C\rS6\rL\r");
+        let err = transport
+            .send(&Frame::standard(0x7E0, vec![0x03, 0x22, 0xF1, 0x90]))
+            .unwrap_err();
+        assert!(matches!(err, Error::Blocked(_)), "{err}");
+        // Refused TX must never write a `t`/`T` CAN frame line.
+        assert_eq!(handle.tx(), b"C\rS6\rL\r");
+        drop(transport);
+        assert_eq!(handle.tx(), b"C\rS6\rL\rC\r");
     }
 
     #[test]

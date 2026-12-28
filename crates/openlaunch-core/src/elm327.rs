@@ -303,6 +303,20 @@ impl Elm327Transport<SerialPort> {
 }
 
 impl Elm327Stream {
+    /// Update the read timeout used by passive monitor reads.
+    pub fn set_read_timeout(&mut self, timeout: std::time::Duration) -> Result<()> {
+        match self {
+            Elm327Stream::Tcp(stream) => stream
+                .set_read_timeout(Some(timeout))
+                .map_err(|e| Error::Io(format!("set TCP read timeout: {e}"))),
+            Elm327Stream::Serial(port) => {
+                port.set_timeout(timeout).map_err(|e| {
+                    Error::Io(format!("set serial read timeout: {e}"))
+                })
+            }
+        }
+    }
+
     /// Open `host:port` (TCP) or a serial device path (anything without a
     /// colon) without running the CAN adapter initialization.
     pub fn connect(addr: &str, baud: u32) -> Result<Self> {

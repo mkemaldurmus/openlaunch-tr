@@ -509,6 +509,39 @@ impl crate::auto_detect::AutoTransport for SocketCanTransport {
     }
 }
 
+/// Strict receive-only SocketCAN handle for passive sniffing.
+///
+/// The inner socket is never written to: this type exposes no `send` method
+/// and does not implement [`Transport`], so `sniff-learn` physically cannot
+/// put a frame on the bus through it. For extra safety configure the Linux
+/// interface itself with `ip link set <iface> type can listen-only on`.
+pub struct ListenOnlySocketCan {
+    inner: SocketCanTransport,
+}
+
+impl ListenOnlySocketCan {
+    /// Open `iface` in receive-only mode with the default 250 ms timeout.
+    pub fn open(iface: &str) -> Result<Self> {
+        Self::open_with_timeout(iface, DEFAULT_READ_TIMEOUT)
+    }
+
+    /// Open `iface` in receive-only mode with an explicit read timeout.
+    pub fn open_with_timeout(iface: &str, timeout: Duration) -> Result<Self> {
+        let inner = SocketCanTransport::open_with_timeout(iface, timeout)?;
+        Ok(Self { inner })
+    }
+
+    /// Bound interface label.
+    pub fn interface(&self) -> &str {
+        self.inner.interface()
+    }
+
+    /// Receive the next bus frame; never transmits.
+    pub fn recv_frame(&mut self) -> Result<Option<Frame>> {
+        self.inner.recv()
+    }
+}
+
 /// Serve a raw-frame backend (typically `MockTransport` / virtual ECU) on a
 /// SocketCAN interface: every CAN frame received from the bus is fed into
 /// `transport.send`, and whatever the backend queues is written back to the

@@ -161,7 +161,18 @@ flags:\n\
   --allow-write          RealWrite: explicit writes + backup guard + >=11.8 V and 0 RPM (KOEO) preflight\n\
   --dry-run              preview planned frames/preconditions without opening a transport or sending frames (safe in --mode real)\n\
   --session-dir <dir>    real-session black box dir for <date>_<vin>.jsonl/.candump (default: $OPENLAUNCH_SESSION_DIR or per-user data dir; legacy ./sessions read fallback)\n\
+  --debug-capture        enable always-on structured real-session capture + manifest.json (default in --mode real)\n\
   --no-session-log       disable automatic real-session logging (tests/diagnostics only)\n\
+  --tool <name>          sniff-learn: source tool label (default generic; source=sniff_learn:<tool>)\n\
+  --label <text>         sniff-learn: human session label (e.g. fiat_egea_dpf_regen)\n\
+  --replay <file>        sniff-learn: offline candump/jsonl replay input (zero live TX)\n\
+  --learned-db <path>    sniff-learn: override learned overlay SQLite path (default data/learned_overlay.sqlite)\n\
+  --duration-ms <n>      sniff-learn live capture duration in ms (optional; live otherwise runs until Ctrl+C)\n\
+  --max-frames <n>       sniff-learn live capture frame cap (optional)\n\
+  --elm-protocol <n>     sniff-learn ELM monitor CAN protocol (default 6 = 11-bit 500k; 7 = 29-bit 500k)\n\
+  --endpoint <url>       telemetry-sync server endpoint (e.g. https://server/api/v1/sessions)\n\
+  --token-env <env>      telemetry-sync Bearer token env var (default OPENLAUNCH_TELEMETRY_TOKEN)\n\
+  --include-raw-vin      telemetry-sync: explicitly include raw VIN instead of default WMI+VDS+Year hash anonymization\n\
   --elm host:port        ELM327/STN ASCII over TCP (e.g. openlaunch-sim)\n\
   --elm /dev/ttyUSB0     ELM327/STN serial port (Unix; append @baud to override 115200)\n\
   --kline <port>         K-Line serial port for kwp-* / kwp1281-* commands (10400 baud real adapter)\n\
@@ -239,6 +250,9 @@ flags:\n\
   data-sync [--strict]                               run python3 tools/sync_data.py to rebuild unified SQLite + dataset_ledger\n\
   byo-import <file|dir> [--db <path>] [--selftest]   index local user-supplied .odx/.pdx/.cbf/.ddb/.lbl into unified SQLite (vehicle_verified:false)\n\
   verify-session <session.jsonl> [--promote] [--overlay-db <path>]  read-only ISO-TP/UDS replay + DID/DTC lookup; --promote persists proven real-vehicle 0x62/0x59/0x58 evidence into verified_overlay.sqlite\n\
+  capture-summary <session_file_or_dir>              read-only JSON summary: ECU TX/RX pairs, 0x62 DIDs, 0x59 DTCs, 0x71 routines, 0x6F IO controls, 0x6E writes, 0x7F NRCs\n\
+  sniff-learn --replay <candump|jsonl> | --can <iface> | --slcan <port> | --elm <port> [--tool <name>] [--label <text>] [--learned-db <path>] [--duration-ms <n>] [--max-frames <n>]  ZERO-TX listen-only passive Delphi DS150E Y-cable learner -> data/learned_overlay.sqlite (vehicle_verified:0)\n\
+  telemetry-sync --endpoint <url> --token-env <env> [--dry-run] [--include-raw-vin]  upload pending session manifests with default VIN anonymization + SHA-256 ack verification\n\
   ports                                              list detected serial/USB diagnostic ports with VID/PID\n\
   doctor [brand]                                     probe adapter class + SGW/SFD gate + Turkish cable guide\n\
   rollback <backup.json>                             restore old DID value from backup (sim or --allow-write; RealReadOnly/RealClearDtc blocked)\n\
@@ -330,6 +344,16 @@ struct Parsed {
     promote: bool,
     overlay_db: Option<String>,
     dry_run: bool,
+    tool: Option<String>,
+    label: Option<String>,
+    replay: Option<String>,
+    learned_db: Option<String>,
+    duration_ms: Option<u64>,
+    max_frames: Option<usize>,
+    elm_protocol: u8,
+    telemetry_endpoint: Option<String>,
+    telemetry_token_env: String,
+    include_raw_vin: bool,
     args: Vec<String>,
 }
 
@@ -487,6 +511,16 @@ where
     let mut from_db = false;
     let mut promote = false;
     let mut overlay_db: Option<String> = None;
+    let mut tool: Option<String> = None;
+    let mut label: Option<String> = None;
+    let mut replay: Option<String> = None;
+    let mut learned_db: Option<String> = None;
+    let mut duration_ms: Option<u64> = None;
+    let mut max_frames: Option<usize> = None;
+    let mut elm_protocol: u8 = 6;
+    let mut telemetry_endpoint: Option<String> = None;
+    let mut telemetry_token_env = "OPENLAUNCH_TELEMETRY_TOKEN".to_string();
+    let mut include_raw_vin = false;
     let mut args = Vec::new();
     let mut it = raw_args.into_iter().peekable();
     while let Some(a) = it.next() {
@@ -550,7 +584,92 @@ where
                     .ok_or_else(|| Error::Protocol("missing value for --session-dir".into()))?;
                 session_dir = v;
             }
+            "--debug-capture" => no_session_log = false,
             "--no-session-log" => no_session_log = true,
+            "--tool" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --tool".into()))?;
+                if v.trim().is_empty() {
+                    return Err(Error::Protocol("missing value for --tool".into()));
+                }
+                tool = Some(v);
+            }
+            "--label" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --label".into()))?;
+                label = Some(v);
+            }
+            "--replay" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --replay".into()))?;
+                if v.trim().is_empty() {
+                    return Err(Error::Protocol("missing value for --replay".into()));
+                }
+                replay = Some(v);
+            }
+            "--learned-db" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --learned-db".into()))?;
+                if v.trim().is_empty() {
+                    return Err(Error::Protocol("missing value for --learned-db".into()));
+                }
+                learned_db = Some(v);
+            }
+            "--duration-ms" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --duration-ms".into()))?;
+                duration_ms = Some(
+                    v.parse::<u64>()
+                        .map_err(|_| Error::Protocol(format!("bad --duration-ms '{v}'")))?,
+                );
+            }
+            "--max-frames" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --max-frames".into()))?;
+                max_frames = Some(
+                    v.parse::<usize>()
+                        .map_err(|_| Error::Protocol(format!("bad --max-frames '{v}'")))?,
+                );
+            }
+            "--elm-protocol" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --elm-protocol".into()))?;
+                let parsed_proto = v
+                    .parse::<u8>()
+                    .map_err(|_| Error::Protocol(format!("bad --elm-protocol '{v}'")))?;
+                if !(3..=9).contains(&parsed_proto) {
+                    return Err(Error::Protocol(
+                        "--elm-protocol must be 3..=9 (6=11-bit 500k, 7=29-bit 500k)".into(),
+                    ));
+                }
+                elm_protocol = parsed_proto;
+            }
+            "--endpoint" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --endpoint".into()))?;
+                if v.trim().is_empty() {
+                    return Err(Error::Protocol("missing value for --endpoint".into()));
+                }
+                telemetry_endpoint = Some(v);
+            }
+            "--token-env" => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error::Protocol("missing value for --token-env".into()))?;
+                if v.trim().is_empty() {
+                    return Err(Error::Protocol("missing value for --token-env".into()));
+                }
+                telemetry_token_env = v;
+            }
+            "--include-raw-vin" => include_raw_vin = true,
             "--elm" => {
                 let v = it.next().ok_or_else(|| Error::Protocol("missing value for --elm".into()))?;
                 elm = Some(v);
@@ -825,7 +944,7 @@ where
     } else {
         SafetyMode::Simulation
     };
-    Ok(Parsed { mode, elm, can, slcan, slcan_bitrate, doip, enet, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, trigger_dtc, trigger_gt, pre_samples, post_samples, max_samples, timeout_ms, watch_pending, backup_dir, unified_db, session_dir, no_session_log, web_token: None, report_dir: "reports".to_string(), request_id, response_id, ecu_tx, ecu_rx, ecu_name, ecu_index_flag, kline, keepalive, tp20, from_db, promote, overlay_db, dry_run, args })
+    Ok(Parsed { mode, elm, can, slcan, slcan_bitrate, doip, enet, j2534, fd, seedkey, html, obdex, dtc_table, auto9, oem_dir, oem_cache, oem_cache_off, oem_kind, oem_project, oem_limit, iso9141, ecu_dir, ecu_file, baud, bus, bus_auto, interval_ms, trigger_dtc, trigger_gt, pre_samples, post_samples, max_samples, timeout_ms, watch_pending, backup_dir, unified_db, session_dir, no_session_log, web_token: None, report_dir: "reports".to_string(), request_id, response_id, ecu_tx, ecu_rx, ecu_name, ecu_index_flag, kline, keepalive, tp20, from_db, promote, overlay_db, dry_run, tool, label, replay, learned_db, duration_ms, max_frames, elm_protocol, telemetry_endpoint, telemetry_token_env, include_raw_vin, args })
 }
 
 /// Brand simulator bridged onto foreign CAN request/response ids.
@@ -1564,15 +1683,65 @@ fn session_iface_label(parsed: &Parsed) -> String {
     "sim".to_string()
 }
 
+fn capture_metadata_for(parsed: &Parsed) -> (&'static str, &'static str, String, u32) {
+    if parsed.can.is_some() {
+        (
+            "socketcan",
+            "linux-kernel",
+            "CAN 11/29-bit UDS/ISO-TP (listen-only capable)".to_string(),
+            500_000,
+        )
+    } else if parsed.slcan.is_some() {
+        (
+            "slcan",
+            "unknown",
+            format!(
+                "CAN {} kbit/s UDS/ISO-TP over Lawicel SLCAN",
+                parsed.slcan_bitrate / 1000
+            ),
+            parsed.slcan_bitrate,
+        )
+    } else if parsed.elm.is_some() {
+        let bitrate = if parsed.bus == CanBus::MsCan {
+            125_000
+        } else {
+            500_000
+        };
+        (
+            "elm327",
+            "unknown",
+            format!(
+                "CAN {} kbit/s UDS/ISO-TP via ELM327/STN (ATMA monitor capable)",
+                bitrate / 1000
+            ),
+            bitrate,
+        )
+    } else if parsed.doip.is_some() {
+        ("doip", "unknown", "ISO 13400 DoIP / UDS".to_string(), 0)
+    } else if parsed.enet.is_some() {
+        ("enet", "unknown", "BMW HSFZ ENET / UDS".to_string(), 0)
+    } else if parsed.j2534.is_some() {
+        ("j2534", "unknown", "SAE J2534 CAN / UDS".to_string(), 500_000)
+    } else {
+        ("simulator", "builtin", "in-process simulator".to_string(), 0)
+    }
+}
+
 fn wrap_session_log(parsed: &Parsed, transport: CliTransport) -> Result<CliTransport> {
     if !parsed.mode.is_real() || parsed.no_session_log {
         return Ok(transport);
     }
-    let logged = LoggingTransport::new_real(
+    let iface = session_iface_label(parsed);
+    let (adapter, firmware, protocol, bitrate) = capture_metadata_for(parsed);
+    let logged = LoggingTransport::new_real_with_metadata(
         transport,
         &parsed.session_dir,
         None,
-        session_iface_label(parsed),
+        iface,
+        adapter,
+        firmware,
+        &protocol,
+        bitrate,
     )?;
     Ok(CliTransport::Logged(Box::new(logged)))
 }
@@ -4153,6 +4322,261 @@ fn byo_import_command(parsed: &Parsed, args: &[String]) -> Result<String> {
         }
     }
     Ok(json::stringify(&Json::Object(fields)))
+}
+
+fn capture_summary_command(parsed: &Parsed, args: &[String]) -> Result<String> {
+    let target = args.get(1).ok_or_else(|| {
+        Error::Protocol(format!("missing session file or directory\n{USAGE}"))
+    })?;
+    let path = Path::new(target);
+    let analysis = openlaunch_core::session_log::capture_summary_path(path)?;
+    let mut fields: Vec<(String, Json)> = vec![
+        ("command".into(), Json::String("capture-summary".into())),
+        ("mode".into(), Json::String(parsed.mode.as_str().into())),
+        ("path".into(), Json::String(target.clone())),
+        ("read_only".into(), Json::Bool(true)),
+        ("vehicle_verified".into(), Json::Bool(false)),
+    ];
+    if let Json::Object(entries) = analysis.to_json() {
+        for (key, value) in entries {
+            if !fields.iter().any(|(existing, _)| existing == &key) {
+                fields.push((key, value));
+            }
+        }
+    }
+    Ok(json::stringify(&Json::Object(fields)))
+}
+
+enum SniffLiveSource {
+    #[cfg(target_os = "linux")]
+    Can(openlaunch_core::socketcan::ListenOnlySocketCan),
+    Slcan(openlaunch_core::sniff_learn::PassiveSlcan),
+    Elm(openlaunch_core::sniff_learn::ElmMonitor<Elm327Stream>),
+}
+
+impl SniffLiveSource {
+    fn recv_frame(&mut self) -> Result<Option<Frame>> {
+        match self {
+            #[cfg(target_os = "linux")]
+            SniffLiveSource::Can(source) => source.recv_frame(),
+            SniffLiveSource::Slcan(source) => source.recv_frame(),
+            SniffLiveSource::Elm(source) => source.recv_frame(),
+        }
+    }
+}
+
+fn sniff_learn_command(parsed: &Parsed, args: &[String]) -> Result<String> {
+    let _ = args;
+    let transport_flags = [
+        parsed.can.is_some(),
+        parsed.slcan.is_some(),
+        parsed.elm.is_some(),
+    ]
+    .iter()
+    .filter(|flag| **flag)
+    .count();
+    if parsed.replay.is_some() && transport_flags > 0 {
+        return Err(Error::Protocol(
+            "sniff-learn: use either --replay <file> or one live listen-only transport (--can/--slcan/--elm), not both".into(),
+        ));
+    }
+    if parsed.replay.is_none() && transport_flags == 0 {
+        return Err(Error::Protocol(
+            "sniff-learn requires --replay <candump|jsonl> or a live listen-only transport (--can/--slcan/--elm)"
+                .into(),
+        ));
+    }
+    if parsed.replay.is_none()
+        && (parsed.doip.is_some()
+            || parsed.enet.is_some()
+            || parsed.j2534.is_some()
+            || parsed.kline.is_some())
+    {
+        return Err(Error::Protocol(
+            "sniff-learn supports only --can/--slcan/--elm (listen-only) or --replay".into(),
+        ));
+    }
+    let tool = parsed
+        .tool
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("generic");
+    let label = parsed.label.as_deref().unwrap_or("");
+    let overlay_path = parsed
+        .learned_db
+        .clone()
+        .or_else(|| parsed.overlay_db.clone())
+        .unwrap_or_else(|| openlaunch_core::sniff_learn::DEFAULT_LEARNED_OVERLAY.to_string());
+    let mut analyzer = openlaunch_core::sniff_learn::PassiveAnalyzer::new();
+    let transport_label: String;
+    if let Some(replay_path) = &parsed.replay {
+        let frames =
+            openlaunch_core::sniff_learn::read_replay_file(Path::new(replay_path))?;
+        for frame in &frames {
+            analyzer.push_frame(frame);
+        }
+        transport_label = format!("replay:{replay_path}");
+    } else {
+        let receive_timeout = std::time::Duration::from_millis(100);
+        let mut source = if parsed.can.is_some() {
+            #[cfg(target_os = "linux")]
+            {
+                let iface = parsed.can.as_deref().unwrap_or("can0");
+                transport_label = format!("socketcan-listen-only:{iface}");
+                SniffLiveSource::Can(
+                    openlaunch_core::socketcan::ListenOnlySocketCan::open_with_timeout(
+                        iface,
+                        receive_timeout,
+                    )?,
+                )
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                return Err(Error::Protocol(
+                    "--can (SocketCAN) is only supported on Linux; use --slcan/--elm in listen-only mode on this platform"
+                        .into(),
+                ));
+            }
+        } else if parsed.slcan.is_some() {
+            let port = parsed.slcan.as_deref().unwrap_or("");
+            transport_label = format!(
+                "slcan-listen-only:{port}@{}kbps",
+                parsed.slcan_bitrate / 1000
+            );
+            SniffLiveSource::Slcan(
+                openlaunch_core::sniff_learn::PassiveSlcan::open_listen_only(
+                    port,
+                    parsed.baud,
+                    parsed.slcan_bitrate,
+                    receive_timeout,
+                )?,
+            )
+        } else {
+            let raw = parsed.elm.as_deref().unwrap_or("");
+            let (addr, baud) = split_elm_addr(raw, parsed.baud)?;
+            transport_label = format!(
+                "elm-monitor:ATMA:{addr}:protocol{}",
+                parsed.elm_protocol
+            );
+            SniffLiveSource::Elm(openlaunch_core::sniff_learn::ElmMonitor::open(
+                &addr,
+                baud,
+                parsed.elm_protocol,
+                receive_timeout,
+            )?)
+        };
+        let deadline = parsed
+            .duration_ms
+            .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms));
+        let max_frames = parsed.max_frames.unwrap_or(0);
+        let mut captured = 0usize;
+        loop {
+            if max_frames > 0 && captured >= max_frames {
+                break;
+            }
+            if let Some(deadline) = deadline {
+                if std::time::Instant::now() >= deadline {
+                    break;
+                }
+            }
+            match source.recv_frame() {
+                Ok(Some(frame)) => {
+                    let passive = openlaunch_core::sniff_learn::PassiveFrame::from_transport(
+                        &frame,
+                        openlaunch_core::sniff_learn::FrameDir::Unknown,
+                        None,
+                    );
+                    analyzer.push_frame(&passive);
+                    captured += 1;
+                }
+                Ok(None) => {
+                    if deadline.is_none() && max_frames == 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                }
+                Err(Error::Timeout) => {}
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    let analysis = analyzer.finish();
+    let overlay = Path::new(&overlay_path);
+    let learned_session_id = openlaunch_core::sniff_learn::save_learned_overlay(
+        overlay,
+        tool,
+        label,
+        &analysis,
+    )?;
+    let summary_tr =
+        openlaunch_core::sniff_learn::turkish_summary(tool, label, &analysis, overlay);
+    eprintln!("{summary_tr}");
+    let source = format!("sniff_learn:{tool}");
+    let mut fields: Vec<(String, Json)> = vec![
+        ("command".into(), Json::String("sniff-learn".into())),
+        ("mode".into(), Json::String(parsed.mode.as_str().into())),
+        ("listen_only".into(), Json::Bool(true)),
+        ("zero_tx".into(), Json::Bool(true)),
+        ("transport".into(), Json::String(transport_label)),
+        ("tool".into(), Json::String(tool.to_string())),
+        ("label".into(), Json::String(label.to_string())),
+        ("source".into(), Json::String(source)),
+        (
+            "confidence".into(),
+            Json::String(openlaunch_core::sniff_learn::PASSIVE_CONFIDENCE.into()),
+        ),
+        ("vehicle_verified".into(), Json::Bool(false)),
+        ("overlay_db".into(), Json::String(overlay_path.clone())),
+        (
+            "learned_session_id".into(),
+            Json::Number(learned_session_id as f64),
+        ),
+        ("summary_tr".into(), Json::String(summary_tr)),
+    ];
+    if let Json::Object(entries) = analysis.to_json() {
+        for (key, value) in entries {
+            if !fields.iter().any(|(existing, _)| existing == &key) {
+                fields.push((key, value));
+            }
+        }
+    }
+    Ok(json::stringify(&Json::Object(fields)))
+}
+
+fn telemetry_sync_command(parsed: &Parsed, args: &[String]) -> Result<String> {
+    let _ = args;
+    let endpoint = parsed.telemetry_endpoint.as_deref().ok_or_else(|| {
+        Error::Protocol(format!("missing --endpoint <url>\n{USAGE}"))
+    })?;
+    let token_env = parsed.telemetry_token_env.as_str();
+    let token = match std::env::var(token_env) {
+        Ok(value) if !value.trim().is_empty() => value,
+        Ok(_) => String::new(),
+        Err(_) => String::new(),
+    };
+    if !parsed.dry_run && token.trim().is_empty() {
+        return Err(Error::Protocol(format!(
+            "missing telemetry bearer token in environment variable {token_env}"
+        )));
+    }
+    let sessions_dir = resolve_session_cmd_dir(parsed);
+    let report = openlaunch_core::telemetry::sync_sessions(
+        &sessions_dir,
+        endpoint,
+        &token,
+        parsed.dry_run,
+        parsed.include_raw_vin,
+    )?;
+    let mut value = report.to_json();
+    if let Json::Object(entries) = &mut value {
+        if !entries.iter().any(|(key, _)| key == "mode") {
+            entries.insert(
+                0,
+                ("mode".into(), Json::String(parsed.mode.as_str().into())),
+            );
+        }
+    }
+    Ok(json::stringify(&value))
 }
 
 fn verify_session_command(parsed: &Parsed, args: &[String]) -> Result<String> {
@@ -7322,6 +7746,9 @@ fn run(parsed: &Parsed) -> Result<String> {
         "data-sync" => data_sync_command(parsed, args),
         "byo-import" => byo_import_command(parsed, args),
         "verify-session" => verify_session_command(parsed, args),
+        "capture-summary" => capture_summary_command(parsed, args),
+        "sniff-learn" => sniff_learn_command(parsed, args),
+        "telemetry-sync" => telemetry_sync_command(parsed, args),
         "flight-record" => flight_record_command(parsed, args),
         "auto" => run_auto_cmd(parsed),
         "auto-connect" => run_auto_connect_cmd(parsed),
@@ -18146,6 +18573,16 @@ mod tests {
             promote: false,
             overlay_db: None,
             dry_run: false,
+            tool: None,
+            label: None,
+            replay: None,
+            learned_db: None,
+            duration_ms: None,
+            max_frames: None,
+            elm_protocol: 6,
+            telemetry_endpoint: None,
+            telemetry_token_env: "OPENLAUNCH_TELEMETRY_TOKEN".to_string(),
+            include_raw_vin: false,
             args: Vec::new(),
         }
     }
@@ -28745,4 +29182,583 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
             .starts_with("external-command:"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+    fn wp31_hex_compact_upper(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02X}")).collect()
+    }
+
+    fn wp31_push_isotp_candump(
+        lines: &mut Vec<String>,
+        id: u32,
+        payload: &[u8],
+        ts: &mut f64,
+    ) {
+        let id_text = format!("{id:03X}");
+        if payload.len() <= 7 {
+            let mut data = vec![payload.len() as u8];
+            data.extend_from_slice(payload);
+            *ts += 0.001;
+            lines.push(format!(
+                "({ts:.6}) can0 {id_text}#{}",
+                wp31_hex_compact_upper(&data)
+            ));
+            return;
+        }
+        let mut first = vec![
+            0x10 | (((payload.len() >> 8) & 0x0F) as u8),
+            (payload.len() & 0xFF) as u8,
+        ];
+        let take = 6.min(payload.len());
+        first.extend_from_slice(&payload[..take]);
+        *ts += 0.001;
+        lines.push(format!(
+            "({ts:.6}) can0 {id_text}#{}",
+            wp31_hex_compact_upper(&first)
+        ));
+        let mut offset = take;
+        let mut seq = 1u8;
+        while offset < payload.len() {
+            let end = (offset + 7).min(payload.len());
+            let mut data = vec![0x20 | (seq & 0x0F)];
+            data.extend_from_slice(&payload[offset..end]);
+            *ts += 0.001;
+            lines.push(format!(
+                "({ts:.6}) can0 {id_text}#{}",
+                wp31_hex_compact_upper(&data)
+            ));
+            offset = end;
+            seq = seq.wrapping_add(1);
+        }
+    }
+
+    fn wp31_push_exchange(
+        lines: &mut Vec<String>,
+        request_id: u32,
+        response_id: u32,
+        request: &[u8],
+        response: &[u8],
+        ts: &mut f64,
+    ) {
+        wp31_push_isotp_candump(lines, request_id, request, ts);
+        wp31_push_isotp_candump(lines, response_id, response, ts);
+    }
+
+    fn wp31_sample_candump() -> String {
+        let mut lines = Vec::new();
+        let mut ts = 100.0_f64;
+        let mut vin_response = vec![0x62, 0xF1, 0x90];
+        vin_response.extend_from_slice(b"ZFA35600006123456");
+        wp31_push_exchange(
+            &mut lines,
+            0x7E0,
+            0x7E8,
+            &[0x22, 0xF1, 0x90],
+            &vin_response,
+            &mut ts,
+        );
+        wp31_push_exchange(
+            &mut lines,
+            0x7E0,
+            0x7E8,
+            &[0x22, 0x20, 0x01],
+            &[0x62, 0x20, 0x01, 0x11, 0x22, 0x33, 0x44],
+            &mut ts,
+        );
+        wp31_push_exchange(
+            &mut lines,
+            0x7E0,
+            0x7E8,
+            &[0x2E, 0x20, 0x01, 0x11, 0xFF, 0x33, 0x44],
+            &[0x6E, 0x20, 0x01],
+            &mut ts,
+        );
+        wp31_push_exchange(
+            &mut lines,
+            0x7E0,
+            0x7E8,
+            &[0x19, 0x02, 0xFF],
+            &[0x59, 0x02, 0xFF, 0x01, 0x02, 0x0A, 0x2F],
+            &mut ts,
+        );
+        wp31_push_exchange(
+            &mut lines,
+            0x7E0,
+            0x7E8,
+            &[0x14, 0xFF, 0xFF, 0xFF],
+            &[0x54],
+            &mut ts,
+        );
+        wp31_push_exchange(
+            &mut lines,
+            0x7E0,
+            0x7E8,
+            &[0x2F, 0x20, 0x02, 0x03, 0x64],
+            &[0x6F, 0x20, 0x02, 0x03, 0x64],
+            &mut ts,
+        );
+        wp31_push_exchange(
+            &mut lines,
+            0x7E0,
+            0x7E8,
+            &[0x31, 0x01, 0x02, 0x03, 0xAA],
+            &[0x71, 0x01, 0x02, 0x03, 0x00, 0x12, 0x34],
+            &mut ts,
+        );
+        wp31_push_exchange(
+            &mut lines,
+            0x7E0,
+            0x7E8,
+            &[0x27, 0x01],
+            &[0x67, 0x01, 0xDE, 0xAD, 0xBE, 0xEF],
+            &mut ts,
+        );
+        wp31_push_exchange(
+            &mut lines,
+            0x7E0,
+            0x7E8,
+            &[0x27, 0x02, 0x11, 0x22, 0x33, 0x44],
+            &[0x67, 0x02],
+            &mut ts,
+        );
+        wp31_push_exchange(
+            &mut lines,
+            0x7E0,
+            0x7E8,
+            &[0x22, 0x99, 0x99],
+            &[0x7F, 0x22, 0x31],
+            &mut ts,
+        );
+        format!("{}\n", lines.join("\n"))
+    }
+
+    fn wp31_write_pending_session(dir: &std::path::Path, vin: &str) -> std::path::PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let date = "2026-12-28";
+        let stem = format!("{date}_{vin}");
+        let frames = format!(
+            "{{\"ts_ms\":1,\"ts\":\"1.000001\",\"event\":\"session\",\"mode\":\"real\",\"iface\":\"can0\",\"vin\":\"{vin}\",\"vehicle_verified\":false}}\n\
+{{\"ts_ms\":10,\"ts_us\":10,\"dir\":\"tx\",\"id\":\"0x7E0\",\"extended\":false,\"data\":\"03 22 F1 90\",\"data_hex\":\"0322F190\",\"vehicle_verified\":false}}\n"
+        );
+        let candump = "(1.000010) can0 7E0#0322F190\n";
+        std::fs::write(dir.join(format!("{stem}.jsonl")), &frames).unwrap();
+        std::fs::write(dir.join(format!("{stem}.candump")), candump).unwrap();
+        let manifest = Json::Object(vec![
+            ("schema_version".into(), Json::Number(1.0)),
+            ("session_id".into(), Json::String(stem.clone())),
+            ("date".into(), Json::String(date.into())),
+            ("adapter".into(), Json::String("elm327".into())),
+            ("protocol".into(), Json::String("CAN 500 kbps UDS/ISO-TP".into())),
+            ("vin".into(), Json::String(vin.to_string())),
+            ("frames_jsonl".into(), Json::String(format!("{stem}.jsonl"))),
+            ("session_file".into(), Json::String(format!("{stem}.jsonl"))),
+            ("candump".into(), Json::String(format!("{stem}.candump"))),
+            ("raw_candump".into(), Json::String(format!("{stem}.candump"))),
+            (
+                "sha256".into(),
+                Json::String(openlaunch_core::telemetry::sha256_hex(frames.as_bytes())),
+            ),
+            ("pending_upload".into(), Json::Bool(true)),
+            ("vehicle_verified".into(), Json::Bool(false)),
+        ]);
+        let manifest_path = dir.join(format!("{stem}.manifest.json"));
+        std::fs::write(
+            &manifest_path,
+            format!("{}\n", json::stringify(&manifest)),
+        )
+        .unwrap();
+        manifest_path
+    }
+
+    fn wp31_spawn_ack_server(
+        token: &str,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let token = token.to_string();
+        let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let bodies_thread = std::sync::Arc::clone(&bodies);
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_length = 0usize;
+            loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        let head = String::from_utf8_lossy(&raw[..pos]).to_string();
+                        content_length = head
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                if name.trim().eq_ignore_ascii_case("content-length") {
+                                    value.trim().parse::<usize>().ok()
+                                } else {
+                                    None
+                                }
+                            })
+                            .unwrap_or(0);
+                    }
+                }
+                if let Some(start) = header_end {
+                    if raw.len() >= start + content_length {
+                        break;
+                    }
+                }
+            }
+            let start = header_end.unwrap_or(0);
+            let head = String::from_utf8_lossy(&raw[..start.saturating_sub(4)]).to_string();
+            let body = String::from_utf8_lossy(
+                &raw[start..(start + content_length).min(raw.len())],
+            )
+            .to_string();
+            let auth_ok = head.lines().any(|line| {
+                line.split_once(':').is_some_and(|(name, value)| {
+                    name.trim().eq_ignore_ascii_case("authorization")
+                        && value.trim() == format!("Bearer {token}")
+                })
+            });
+            bodies_thread.lock().unwrap().push(body.clone());
+            let parsed = json::parse(&body).unwrap_or(Json::Null);
+            let mut files = Vec::new();
+            if let Some(entries) = parsed.get("files").and_then(Json::as_array) {
+                for file in entries {
+                    files.push(Json::Object(vec![
+                        (
+                            "name".into(),
+                            Json::String(
+                                file.get("name")
+                                    .and_then(Json::as_str)
+                                    .unwrap_or("")
+                                    .to_string(),
+                            ),
+                        ),
+                        (
+                            "sha256".into(),
+                            Json::String(
+                                file.get("sha256")
+                                    .and_then(Json::as_str)
+                                    .unwrap_or("")
+                                    .to_string(),
+                            ),
+                        ),
+                    ]));
+                }
+            }
+            let ack = Json::Object(vec![
+                ("ok".into(), Json::Bool(auth_ok)),
+                (
+                    "bundle_sha256".into(),
+                    Json::String(openlaunch_core::telemetry::sha256_hex(body.as_bytes())),
+                ),
+                (
+                    "session_id".into(),
+                    Json::String(
+                        parsed
+                            .get("session_id")
+                            .and_then(Json::as_str)
+                            .unwrap_or("session")
+                            .to_string(),
+                    ),
+                ),
+                ("files".into(), Json::Array(files)),
+            ]);
+            let ack_body = json::stringify(&ack);
+            let status = if auth_ok {
+                "200 OK"
+            } else {
+                "401 Unauthorized"
+            };
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ack_body}\r\n",
+                ack_body.len()
+            );
+            let _ = stream.write_all(reply.as_bytes());
+            let _ = stream.flush();
+        });
+        (format!("http://{addr}/api/v1/sessions"), bodies, handle)
+    }
+
+    #[test]
+    fn wp31_capture_summary_and_sniff_learn_replay_cli() {
+        let dir = unique_tmp_dir("wp31-capture-sniff");
+        std::fs::create_dir_all(&dir).unwrap();
+        let candump_path = dir.join("2026-12-28_ZFA35600006123456.candump");
+        std::fs::write(&candump_path, wp31_sample_candump()).unwrap();
+
+        // capture-summary accepts a single session file...
+        for target in [candump_path.to_string_lossy().to_string(), dir.to_string_lossy().to_string()] {
+            let parsed = parse_cli(&["capture-summary", &target]).unwrap();
+            let out = run(&parsed).expect("capture-summary");
+            let value = json::parse(&out).unwrap();
+            assert_eq!(
+                value.get("command").and_then(Json::as_str),
+                Some("capture-summary")
+            );
+            assert_eq!(value.get("read_only"), Some(&Json::Bool(true)));
+            assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+            assert!(value.get("ecus").and_then(Json::as_array).is_some_and(|a| !a.is_empty()));
+            let dids = value.get("dids").and_then(Json::as_array).unwrap();
+            assert!(dids.iter().any(|d| d.get("did").and_then(Json::as_str) == Some("F190")));
+            assert!(value.get("dtcs").and_then(Json::as_array).is_some_and(|a| !a.is_empty()));
+            assert!(value.get("routines").and_then(Json::as_array).is_some_and(|a| !a.is_empty()));
+            assert!(value.get("io_controls").and_then(Json::as_array).is_some_and(|a| !a.is_empty()));
+            let writes = value.get("writes").and_then(Json::as_array).unwrap();
+            assert_eq!(writes.len(), 1);
+            assert_eq!(writes[0].get("did").and_then(Json::as_str), Some("2001"));
+            assert_eq!(
+                writes[0].get("diff_count").and_then(Json::as_f64),
+                Some(1.0)
+            );
+            assert!(value.get("nrcs").and_then(Json::as_array).is_some_and(|a| !a.is_empty()));
+        }
+
+        // sniff-learn replay writes learned_overlay.sqlite with passive flags.
+        let learned_path = dir.join("learned_overlay.sqlite");
+        let sentinel = dir.join("openlaunch_unified.sqlite");
+        std::fs::write(&sentinel, b"DO NOT TOUCH UNIFIED DB").unwrap();
+        let parsed = parse_cli(&[
+            "sniff-learn",
+            "--replay",
+            &candump_path.to_string_lossy(),
+            "--tool",
+            "delphi_ds150e",
+            "--label",
+            "fiat_egea_dpf_regen",
+            "--learned-db",
+            &learned_path.to_string_lossy(),
+        ])
+        .unwrap();
+        assert_eq!(parsed.tool.as_deref(), Some("delphi_ds150e"));
+        assert_eq!(parsed.label.as_deref(), Some("fiat_egea_dpf_regen"));
+        let out = run(&parsed).expect("sniff-learn replay");
+        let value = json::parse(&out).unwrap();
+        assert_eq!(value.get("listen_only"), Some(&Json::Bool(true)));
+        assert_eq!(value.get("zero_tx"), Some(&Json::Bool(true)));
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(
+            value.get("source").and_then(Json::as_str),
+            Some("sniff_learn:delphi_ds150e")
+        );
+        assert_eq!(
+            value.get("confidence").and_then(Json::as_str),
+            Some("passive_wire_capture")
+        );
+        let summary = value.get("summary_tr").and_then(Json::as_str).unwrap();
+        assert!(summary.contains("SALT DİNLEME"), "{summary}");
+        assert!(value.get("ecus").and_then(Json::as_array).is_some_and(|a| !a.is_empty()));
+        assert!(value.get("dids").and_then(Json::as_array).is_some_and(|a| !a.is_empty()));
+        assert!(value.get("routines").and_then(Json::as_array).is_some_and(|a| !a.is_empty()));
+        assert!(value.get("nrcs").and_then(Json::as_array).is_some_and(|a| !a.is_empty()));
+        assert!(learned_path.is_file());
+        assert_eq!(
+            std::fs::read(&sentinel).unwrap(),
+            b"DO NOT TOUCH UNIFIED DB"
+        );
+        let audit =
+            openlaunch_core::sniff_learn::audit_learned_overlay(&learned_path).unwrap();
+        for (table, rows, invalid) in audit {
+            assert!(rows > 0, "table {table} should have learned rows");
+            assert_eq!(invalid, 0, "table {table} passive markers");
+        }
+
+        // Replay plus a live transport flag is rejected.
+        let conflict = parse_cli(&[
+            "sniff-learn",
+            "--replay",
+            &candump_path.to_string_lossy(),
+            "--can",
+            "can0",
+        ])
+        .unwrap();
+        assert!(run(&conflict).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wp31_sniff_learn_elm_loopback_is_zero_tx() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let _ = socket.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+            let mut commands = Vec::new();
+            let mut current = Vec::new();
+            let mut byte = [0u8; 1];
+            loop {
+                match socket.read(&mut byte) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        if byte[0] == b'\r' {
+                            let command =
+                                String::from_utf8_lossy(&current).trim().to_string();
+                            current.clear();
+                            if command.is_empty() {
+                                continue;
+                            }
+                            commands.push(command.clone());
+                            if command == "ATMA" {
+                                let _ = socket.write_all(b"7E0 03 22 F1 90\r");
+                                let _ = socket.write_all(b"7E8 04 62 F1 90 01\r");
+                                let _ = socket.flush();
+                            } else {
+                                let _ = socket.write_all(b"OK\r\r>");
+                                let _ = socket.flush();
+                            }
+                        } else {
+                            current.push(byte[0]);
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            commands
+        });
+        let dir = unique_tmp_dir("wp31-elm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let learned = dir.join("learned_overlay.sqlite");
+        let parsed = parse_cli(&[
+            "sniff-learn",
+            "--elm",
+            &addr.to_string(),
+            "--max-frames",
+            "2",
+            "--duration-ms",
+            "1500",
+            "--tool",
+            "vlinker_fs",
+            "--learned-db",
+            &learned.to_string_lossy(),
+        ])
+        .unwrap();
+        let out = run(&parsed).expect("sniff-learn elm loopback");
+        let value = json::parse(&out).unwrap();
+        assert_eq!(value.get("zero_tx"), Some(&Json::Bool(true)));
+        assert_eq!(value.get("listen_only"), Some(&Json::Bool(true)));
+        assert_eq!(value.get("frames").and_then(Json::as_f64), Some(2.0));
+        let dids = value.get("dids").and_then(Json::as_array).unwrap();
+        assert!(dids
+            .iter()
+            .any(|d| d.get("did").and_then(Json::as_str) == Some("F190")));
+        let commands = handle.join().unwrap();
+        assert!(commands.iter().all(|c| c.starts_with("AT")), "{commands:?}");
+        assert!(commands.iter().any(|c| c == "ATMA"), "{commands:?}");
+        assert!(commands.iter().all(|c| {
+            let upper = c.to_ascii_uppercase();
+            !upper.starts_with("22")
+                && !upper.starts_with("2E")
+                && !upper.starts_with("31")
+                && !upper.starts_with("14")
+        }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wp31_telemetry_sync_cli_dry_run_token_guard_and_loopback() {
+        let dir = unique_tmp_dir("wp31-telemetry");
+        let sessions = dir.join("sessions");
+        let vin = "ZFA35600006123456";
+        let manifest = wp31_write_pending_session(&sessions, vin);
+        let env_name = format!(
+            "OPENLAUNCH_WP31_TELEMETRY_TOKEN_{}_{}",
+            std::process::id(),
+            unique_tmp_dir("token-env").file_name().unwrap().to_string_lossy()
+        );
+        std::env::remove_var(&env_name);
+
+        // Dry-run works without a token and never flips pending_upload.
+        let parsed = parse_cli(&[
+            "telemetry-sync",
+            "--endpoint",
+            "http://127.0.0.1:1/api/v1/sessions",
+            "--token-env",
+            &env_name,
+            "--dry-run",
+            "--session-dir",
+            &sessions.to_string_lossy(),
+        ])
+        .unwrap();
+        let out = run(&parsed).expect("telemetry dry-run");
+        let value = json::parse(&out).unwrap();
+        assert_eq!(value.get("command").and_then(Json::as_str), Some("telemetry-sync"));
+        assert_eq!(value.get("dry_run"), Some(&Json::Bool(true)));
+        assert_eq!(value.get("dry_run_count").and_then(Json::as_f64), Some(1.0));
+        assert_eq!(value.get("uploaded").and_then(Json::as_f64), Some(0.0));
+        assert_eq!(
+            json::parse(&std::fs::read_to_string(&manifest).unwrap())
+                .unwrap()
+                .get("pending_upload"),
+            Some(&Json::Bool(true))
+        );
+
+        // Non-dry-run with missing token is rejected before any network call.
+        let missing = parse_cli(&[
+            "telemetry-sync",
+            "--endpoint",
+            "http://127.0.0.1:1/api/v1/sessions",
+            "--token-env",
+            &env_name,
+            "--session-dir",
+            &sessions.to_string_lossy(),
+        ])
+        .unwrap();
+        let err = run(&missing).unwrap_err().to_string();
+        assert!(err.contains(&env_name), "{err}");
+        // --include-raw-vin parses explicitly.
+        let raw_flag = parse_cli(&[
+            "telemetry-sync",
+            "--endpoint",
+            "http://127.0.0.1:1/api/v1/sessions",
+            "--include-raw-vin",
+            "--dry-run",
+        ])
+        .unwrap();
+        assert!(raw_flag.include_raw_vin);
+
+        // Loopback upload verifies SHA-256 ack, anonymizes VIN and flips flag.
+        let token = "wp31-loopback-token";
+        let (endpoint, bodies, handle) = wp31_spawn_ack_server(token);
+        std::env::set_var(&env_name, token);
+        let upload = parse_cli(&[
+            "telemetry-sync",
+            "--endpoint",
+            &endpoint,
+            "--token-env",
+            &env_name,
+            "--session-dir",
+            &sessions.to_string_lossy(),
+        ])
+        .unwrap();
+        let out = run(&upload).expect("telemetry upload");
+        std::env::remove_var(&env_name);
+        handle.join().unwrap();
+        let value = json::parse(&out).unwrap();
+        assert_eq!(value.get("uploaded").and_then(Json::as_f64), Some(1.0));
+        assert_eq!(value.get("failed").and_then(Json::as_f64), Some(0.0));
+        let sent = bodies.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(!sent[0].contains(vin), "raw VIN leaked in upload");
+        assert!(sent[0].contains(&vin[..10]));
+        drop(sent);
+        assert_eq!(
+            json::parse(&std::fs::read_to_string(&manifest).unwrap())
+                .unwrap()
+                .get("pending_upload"),
+            Some(&Json::Bool(false))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

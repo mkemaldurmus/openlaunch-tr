@@ -14,7 +14,11 @@
 //! VIN (UDS DID `0xF190` or OBD Mode 09 PID 02) is seen on the bus, the
 //! logger renames both files to `<date>_<VIN>.*` and keeps recording.
 //! Writes are flushed per frame so an unexpected cable pull does not lose
-//! the frames captured before it.
+//! the frames captured before it. A sibling `<stem>.manifest.json` records
+//! adapter/protocol/version metadata, `sha256` of the frame log and
+//! `pending_upload: true` for `telemetry-sync`; each frame line also carries
+//! monotonic `ts_us`, `bus`/`bitrate`, `can_id`/`is_ext`/`data_hex` plus
+//! best-effort UDS/KWP service and NRC annotations.
 
 use crate::brands::BRANDS;
 use crate::isotp::Reassembler;
@@ -109,11 +113,12 @@ pub fn create_private_session_dir(dir: &Path) -> Result<()> {
     }
 }
 
-/// Paths of the two session log files.
+/// Paths of the session log files (raw JSONL, candump and manifest).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionLogPaths {
     pub jsonl: PathBuf,
     pub candump: PathBuf,
+    pub manifest: PathBuf,
 }
 
 /// One grouped `<date>_<vin>` session found under a session directory.
@@ -327,6 +332,157 @@ fn parse_session_frame(value: &Json) -> Option<SessionFrame> {
     })
 }
 
+/// Sidecar manifest writer for an active session capture. Kept in a separate
+/// guard so `LoggingTransport::into_inner` still works and the manifest is
+/// finalized automatically when the transport is dropped.
+struct ManifestGuard {
+    manifest_path: PathBuf,
+    jsonl_path: PathBuf,
+    candump_path: PathBuf,
+    stem: String,
+    vin: String,
+    iface: String,
+    mode: String,
+    adapter: String,
+    adapter_firmware: String,
+    protocol: String,
+    bitrate: u32,
+    created_utc: String,
+    frames_logged: u64,
+    pending_upload: bool,
+}
+
+impl ManifestGuard {
+    fn write(&self) -> Result<()> {
+        let sha256 = sha256_file_hex(&self.jsonl_path).unwrap_or_default();
+        let candump_sha256 = sha256_file_hex(&self.candump_path).unwrap_or_default();
+        let jsonl_bytes = fs::metadata(&self.jsonl_path).map(|m| m.len()).unwrap_or(0);
+        let candump_bytes = fs::metadata(&self.candump_path).map(|m| m.len()).unwrap_or(0);
+        let jsonl_name = self
+            .jsonl_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("frames.jsonl")
+            .to_string();
+        let candump_name = self
+            .candump_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("raw.candump")
+            .to_string();
+        let manifest = Json::Object(vec![
+            ("schema_version".into(), Json::Number(1.0)),
+            ("session_id".into(), Json::String(self.stem.clone())),
+            ("stem".into(), Json::String(self.stem.clone())),
+            ("created_utc".into(), Json::String(self.created_utc.clone())),
+            ("updated_utc".into(), Json::String(utc_iso_now())),
+            ("adapter".into(), Json::String(self.adapter.clone())),
+            ("adapter_model".into(), Json::String(self.adapter.clone())),
+            (
+                "adapter_firmware".into(),
+                Json::String(self.adapter_firmware.clone()),
+            ),
+            ("os".into(), Json::String(std::env::consts::OS.to_string())),
+            (
+                "openlaunch_version".into(),
+                Json::String(env!("CARGO_PKG_VERSION").to_string()),
+            ),
+            ("protocol".into(), Json::String(self.protocol.clone())),
+            ("bitrate".into(), Json::Number(f64::from(self.bitrate))),
+            ("iface".into(), Json::String(self.iface.clone())),
+            ("mode".into(), Json::String(self.mode.clone())),
+            (
+                "vin".into(),
+                if self.vin == "unknown" {
+                    Json::Null
+                } else {
+                    Json::String(self.vin.clone())
+                },
+            ),
+            ("frames_jsonl".into(), Json::String(jsonl_name)),
+            ("session_file".into(), Json::String(
+                self.jsonl_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("frames.jsonl")
+                    .to_string(),
+            )),
+            ("candump".into(), Json::String(candump_name)),
+            ("raw_candump".into(), Json::String(
+                self.candump_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("raw.candump")
+                    .to_string(),
+            )),
+            ("sha256".into(), Json::String(sha256.clone())),
+            ("frames_sha256".into(), Json::String(sha256)),
+            ("candump_sha256".into(), Json::String(candump_sha256)),
+            (
+                "frames_count".into(),
+                Json::Number(self.frames_logged as f64),
+            ),
+            ("jsonl_bytes".into(), Json::Number(jsonl_bytes as f64)),
+            (
+                "candump_bytes".into(),
+                Json::Number(candump_bytes as f64),
+            ),
+            (
+                "pending_upload".into(),
+                Json::Bool(self.pending_upload),
+            ),
+            ("vehicle_verified".into(), Json::Bool(false)),
+        ]);
+        let mut body = crate::json::stringify(&manifest);
+        body.push('\n');
+        let tmp_path = PathBuf::from(format!("{}.tmp", self.manifest_path.display()));
+        {
+            let mut options = OpenOptions::new();
+            options.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&tmp_path).map_err(|e| {
+                Error::Io(format!(
+                    "write session manifest {}: {e}",
+                    tmp_path.display()
+                ))
+            })?;
+            file.write_all(body.as_bytes()).map_err(|e| {
+                Error::Io(format!(
+                    "write session manifest {}: {e}",
+                    tmp_path.display()
+                ))
+            })?;
+            file.flush().map_err(|e| {
+                Error::Io(format!(
+                    "flush session manifest {}: {e}",
+                    tmp_path.display()
+                ))
+            })?;
+        }
+        if fs::rename(&tmp_path, &self.manifest_path).is_err() {
+            let _ = fs::remove_file(&self.manifest_path);
+            fs::rename(&tmp_path, &self.manifest_path).map_err(|e| {
+                Error::Io(format!(
+                    "rename session manifest {}: {e}",
+                    self.manifest_path.display()
+                ))
+            })?;
+        }
+        set_private_file_permissions(&self.manifest_path)?;
+        Ok(())
+    }
+}
+
+impl Drop for ManifestGuard {
+    fn drop(&mut self) {
+        let _ = self.write();
+    }
+}
+
 /// Transport wrapper that logs all raw frames and learns the VIN.
 pub struct LoggingTransport<T: Transport> {
     inner: T,
@@ -339,7 +495,10 @@ pub struct LoggingTransport<T: Transport> {
     jsonl_file: File,
     candump_file: File,
     sniffer: HashMap<u32, Reassembler>,
+    active_services: HashMap<u32, u8>,
     started_utc_ms: u64,
+    started_instant: Instant,
+    manifest: ManifestGuard,
 }
 
 impl<T: Transport> LoggingTransport<T> {
@@ -365,6 +524,58 @@ impl<T: Transport> LoggingTransport<T> {
         Self::open(inner, dir, vin, iface, Some("real"))
     }
 
+    /// Start a real-vehicle session log with adapter/protocol metadata
+    /// recorded in the sidecar manifest.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_real_with_metadata(
+        inner: T,
+        dir: impl AsRef<Path>,
+        vin: Option<&str>,
+        iface: impl Into<String>,
+        adapter: &str,
+        adapter_firmware: &str,
+        protocol: &str,
+        bitrate: u32,
+    ) -> Result<Self> {
+        let mut logged = Self::open(inner, dir, vin, iface, Some("real"))?;
+        logged.set_capture_metadata(
+            adapter,
+            adapter_firmware,
+            protocol,
+            bitrate,
+        )?;
+        Ok(logged)
+    }
+
+    /// Update adapter/protocol metadata and refresh the manifest.
+    pub fn set_capture_metadata(
+        &mut self,
+        adapter: &str,
+        adapter_firmware: &str,
+        protocol: &str,
+        bitrate: u32,
+    ) -> Result<()> {
+        if !adapter.trim().is_empty() {
+            self.manifest.adapter = adapter.trim().to_string();
+        }
+        if !adapter_firmware.trim().is_empty() {
+            self.manifest.adapter_firmware = adapter_firmware.trim().to_string();
+        }
+        if !protocol.trim().is_empty() {
+            self.manifest.protocol = protocol.trim().to_string();
+        }
+        self.manifest.bitrate = bitrate;
+        self.finalize_manifest()
+    }
+
+    /// Flush both raw logs and atomically rewrite the sidecar manifest with
+    /// fresh SHA-256 hashes.
+    pub fn finalize_manifest(&mut self) -> Result<()> {
+        let _ = self.jsonl_file.flush();
+        let _ = self.candump_file.flush();
+        self.manifest.write()
+    }
+
     fn open(
         inner: T,
         dir: impl AsRef<Path>,
@@ -377,9 +588,27 @@ impl<T: Transport> LoggingTransport<T> {
         let (date, started_utc_ms) = utc_date_and_millis();
         let vin = normalize_vin(vin.unwrap_or("unknown"));
         let iface = sanitize_iface(&iface.into());
-        let (jsonl_path, candump_path) = session_paths(&dir, &date, &vin);
+        let (jsonl_path, candump_path, manifest_path) = session_paths(&dir, &date, &vin);
         let jsonl_file = open_append(&jsonl_path)?;
         let candump_file = open_append(&candump_path)?;
+        let stem = format!("{date}_{vin}");
+        let mode = header_mode.unwrap_or("capture").to_string();
+        let manifest = ManifestGuard {
+            manifest_path: manifest_path.clone(),
+            jsonl_path: jsonl_path.clone(),
+            candump_path: candump_path.clone(),
+            stem,
+            vin: vin.clone(),
+            iface: iface.clone(),
+            mode: mode.clone(),
+            adapter: "unknown".to_string(),
+            adapter_firmware: "unknown".to_string(),
+            protocol: "UDS/ISO-TP over CAN".to_string(),
+            bitrate: 500_000,
+            created_utc: utc_iso_now(),
+            frames_logged: 0,
+            pending_upload: true,
+        };
         let mut logged = LoggingTransport {
             inner,
             dir,
@@ -391,11 +620,15 @@ impl<T: Transport> LoggingTransport<T> {
             jsonl_file,
             candump_file,
             sniffer: HashMap::new(),
+            active_services: HashMap::new(),
             started_utc_ms,
+            started_instant: Instant::now(),
+            manifest,
         };
         if let Some(mode) = header_mode {
             logged.log_session_header(mode);
         }
+        logged.finalize_manifest().ok();
         Ok(logged)
     }
 
@@ -435,6 +668,7 @@ impl<T: Transport> LoggingTransport<T> {
         SessionLogPaths {
             jsonl: self.jsonl_path.clone(),
             candump: self.candump_path.clone(),
+            manifest: self.manifest.manifest_path.clone(),
         }
     }
 
@@ -455,35 +689,106 @@ impl<T: Transport> LoggingTransport<T> {
         }
         self.jsonl_file.flush().ok();
         self.candump_file.flush().ok();
-        let (new_jsonl, new_candump) = session_paths(&self.dir, &self.date, &normalized);
+        let old_manifest = self.manifest.manifest_path.clone();
+        let (new_jsonl, new_candump, new_manifest) =
+            session_paths(&self.dir, &self.date, &normalized);
         move_or_append(&self.jsonl_path, &new_jsonl)?;
         move_or_append(&self.candump_path, &new_candump)?;
-        self.vin = normalized;
-        self.jsonl_path = new_jsonl;
-        self.candump_path = new_candump;
+        if old_manifest != new_manifest && old_manifest.exists() {
+            let _ = fs::remove_file(&old_manifest);
+        }
+        self.vin = normalized.clone();
+        self.jsonl_path = new_jsonl.clone();
+        self.candump_path = new_candump.clone();
         self.jsonl_file = open_append(&self.jsonl_path)?;
         self.candump_file = open_append(&self.candump_path)?;
+        self.manifest.manifest_path = new_manifest;
+        self.manifest.jsonl_path = new_jsonl;
+        self.manifest.candump_path = new_candump;
+        self.manifest.vin = normalized;
+        self.manifest.stem = format!("{}_{}", self.date, self.manifest.vin);
+        self.finalize_manifest()?;
         Ok(())
     }
 
     fn log_frame(&mut self, direction: &str, frame: &Frame) {
         let (secs, micros, millis) = now_parts();
+        let ts_us = self.started_instant.elapsed().as_micros() as u64;
         let data_spaces: Vec<String> = frame.data.iter().map(|b| format!("{b:02X}")).collect();
         let data_hex: String = frame.data.iter().map(|b| format!("{b:02X}")).collect();
+        let id_text = format!("0x{:X}", frame.id);
+        let pci = frame.data.first().map(|byte| byte >> 4);
+        let (mut service_id, _annotated_name, nrc_code, nrc_text) =
+            annotate_frame_payload(&frame.data);
+        if service_id.is_none() && pci == Some(0x2) {
+            service_id = self.active_services.get(&frame.id).copied();
+        }
+        if let (Some(sid), Some(0x1)) = (service_id, pci) {
+            self.active_services.insert(frame.id, sid);
+        }
+        let service_name = service_id
+            .and_then(uds_service_name)
+            .map(str::to_string);
         let line = Json::Object(vec![
             ("ts_ms".into(), Json::Number(millis as f64)),
+            ("ts_us".into(), Json::Number(ts_us as f64)),
             (
                 "ts".into(),
                 Json::String(format!("{secs}.{micros:06}")),
             ),
-            ("dir".into(), Json::String(direction.to_string())),
             (
-                "id".into(),
-                Json::String(format!("0x{:X}", frame.id)),
+                "bus".into(),
+                Json::String(self.iface.clone()),
             ),
+            (
+                "bitrate".into(),
+                Json::Number(f64::from(self.manifest.bitrate)),
+            ),
+            ("dir".into(), Json::String(direction.to_string())),
+            ("id".into(), Json::String(id_text.clone())),
+            ("can_id".into(), Json::String(id_text)),
             ("extended".into(), Json::Bool(frame.extended)),
+            ("is_ext".into(), Json::Bool(frame.extended)),
             ("dlc".into(), Json::Number(frame.data.len() as f64)),
             ("data".into(), Json::String(data_spaces.join(" "))),
+            ("data_hex".into(), Json::String(data_hex.clone())),
+            (
+                "service".into(),
+                service_id
+                    .map(|s| Json::String(format!("0x{s:02X}")))
+                    .unwrap_or(Json::Null),
+            ),
+            (
+                "service_name".into(),
+                service_name
+                    .map(Json::String)
+                    .unwrap_or(Json::Null),
+            ),
+            (
+                "nrc".into(),
+                nrc_code
+                    .map(|n| Json::String(format!("0x{n:02X}")))
+                    .unwrap_or(Json::Null),
+            ),
+            (
+                "nrc_name".into(),
+                nrc_text
+                    .as_ref()
+                    .map(|_| {
+                        Json::String(
+                            nrc_name(nrc_code.unwrap_or(0))
+                                .unwrap_or("unknownNrc")
+                                .to_string(),
+                        )
+                    })
+                    .unwrap_or(Json::Null),
+            ),
+            (
+                "nrc_text".into(),
+                nrc_text
+                    .map(Json::String)
+                    .unwrap_or(Json::Null),
+            ),
             ("vehicle_verified".into(), Json::Bool(false)),
         ]);
         let mut json_line = crate::json::stringify(&line);
@@ -499,6 +804,10 @@ impl<T: Transport> LoggingTransport<T> {
             format!("({secs}.{micros:06}) {} {id_token}#{data_hex}\n", self.iface);
         let _ = self.candump_file.write_all(candump_line.as_bytes());
         let _ = self.candump_file.flush();
+        self.manifest.frames_logged += 1;
+        if self.manifest.frames_logged.is_multiple_of(64) {
+            let _ = self.finalize_manifest();
+        }
     }
 
     fn log_error(&mut self, direction: &str, message: &str) {
@@ -609,11 +918,12 @@ fn set_private_file_permissions(_path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn session_paths(dir: &Path, date: &str, vin: &str) -> (PathBuf, PathBuf) {
+fn session_paths(dir: &Path, date: &str, vin: &str) -> (PathBuf, PathBuf, PathBuf) {
     let stem = format!("{date}_{vin}");
     (
         dir.join(format!("{stem}.jsonl")),
         dir.join(format!("{stem}.candump")),
+        dir.join(format!("{stem}.manifest.json")),
     )
 }
 
@@ -1201,6 +1511,77 @@ fn nrc_name(code: u8) -> Option<&'static str> {
         0x7F => "serviceNotSupportedInActiveSession",
         _ => return None,
     })
+}
+
+fn uds_service_name(service: u8) -> Option<&'static str> {
+    Some(match service {
+        0x10 | 0x50 => "DiagnosticSessionControl",
+        0x11 | 0x51 => "ECUReset",
+        0x14 | 0x54 => "ClearDiagnosticInformation",
+        0x18 | 0x58 => "ReadDTCByStatus",
+        0x19 | 0x59 => "ReadDTCInformation",
+        0x1A | 0x5A => "ReadEcuIdentification",
+        0x21 | 0x61 => "ReadDataByLocalIdentifier",
+        0x22 | 0x62 => "ReadDataByIdentifier",
+        0x23 | 0x63 => "ReadMemoryByAddress",
+        0x27 | 0x67 => "SecurityAccess",
+        0x28 | 0x68 => "CommunicationControl",
+        0x29 | 0x69 => "Authentication",
+        0x2E | 0x6E => "WriteDataByIdentifier",
+        0x2F | 0x6F => "InputOutputControlByIdentifier",
+        0x31 | 0x71 => "RoutineControl",
+        0x34 | 0x74 => "RequestDownload",
+        0x35 | 0x75 => "RequestUpload",
+        0x36 | 0x76 => "TransferData",
+        0x37 | 0x77 => "RequestTransferExit",
+        0x3E | 0x7E => "TesterPresent",
+        0x85 | 0xC5 => "ControlDTCSetting",
+        0x86 | 0xC6 => "ResponseOnEvent",
+        0x87 | 0xC7 => "LinkControl",
+        0x7F => "NegativeResponse",
+        _ => return None,
+    })
+}
+
+/// Best-effort UDS/KWP annotation for a raw CAN frame: extracts the service
+/// byte (and NRC for `0x7F`) from ISO-TP single/first frames without
+/// buffering state.
+fn annotate_frame_payload(data: &[u8]) -> (Option<u8>, Option<String>, Option<u8>, Option<String>) {
+    if data.is_empty() {
+        return (None, None, None, None);
+    }
+    let pci = data[0] >> 4;
+    let payload: &[u8] = match pci {
+        0x0 => {
+            let len = (data[0] & 0x0F) as usize;
+            if len == 0 || 1 + len > data.len() {
+                return (None, None, None, None);
+            }
+            &data[1..1 + len]
+        }
+        0x1 => {
+            if data.len() < 3 {
+                return (None, None, None, None);
+            }
+            &data[2..]
+        }
+        _ => return (None, None, None, None),
+    };
+    let Some(&service) = payload.first() else {
+        return (None, None, None, None);
+    };
+    let service_name = uds_service_name(service).map(str::to_string);
+    if service == 0x7F && payload.len() >= 3 {
+        let nrc = payload[2];
+        let name = nrc_name(nrc).unwrap_or("unknownNrc");
+        return (
+            Some(service),
+            service_name,
+            Some(nrc),
+            Some(format!("0x{nrc:02X} {name}")),
+        );
+    }
+    (Some(service), service_name, None, None)
 }
 
 fn is_other_request_service(service: u8) -> bool {
@@ -3448,6 +3829,132 @@ pub fn run_flight_recorder<T: Transport>(
     Ok(FlightRun { capture, files })
 }
 
+/// Resolve and analyze a session file or directory for `capture-summary`.
+/// Supports `.jsonl`, `.candump`, `manifest.json` and directories of session
+/// logs. Read-only: never writes to the session or any database.
+pub fn capture_summary_path(path: &Path) -> Result<crate::sniff_learn::PassiveAnalysis> {
+    use crate::sniff_learn::{analyze_frames, read_replay_file, PassiveAnalysis};
+    if path.is_file() {
+        let manifest_frames = if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "manifest.json" || n.ends_with(".manifest.json"))
+        {
+            resolve_manifest_frames(path)?
+        } else {
+            None
+        };
+        let target = manifest_frames.unwrap_or_else(|| path.to_path_buf());
+        let frames = read_replay_file(&target)?;
+        return Ok(analyze_frames(&frames));
+    }
+    if !path.is_dir() {
+        return Err(Error::Io(format!(
+            "session path not found: {}",
+            path.display()
+        )));
+    }
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut entries: Vec<PathBuf> = fs::read_dir(path)
+        .map_err(|e| Error::Io(format!("read session dir {}: {e}", path.display())))?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .collect();
+    entries.sort();
+    let mut top_jsonl: HashMap<String, PathBuf> = HashMap::new();
+    let mut top_candump: HashMap<String, PathBuf> = HashMap::new();
+    for entry in entries {
+        let Some(name) = entry.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if is_temp_session_name(name) {
+            continue;
+        }
+        if entry.is_file() {
+            match entry.extension().and_then(|e| e.to_str()) {
+                Some("jsonl") => {
+                    if let Some(stem) = entry.file_stem().and_then(|s| s.to_str()) {
+                        top_jsonl.insert(stem.to_string(), entry.clone());
+                    }
+                }
+                Some("candump") => {
+                    if let Some(stem) = entry.file_stem().and_then(|s| s.to_str()) {
+                        top_candump.insert(stem.to_string(), entry.clone());
+                    }
+                }
+                _ => {}
+            }
+        } else if entry.is_dir() {
+            let manifest = entry.join("manifest.json");
+            if manifest.is_file() {
+                if let Ok(Some(frames)) = resolve_manifest_frames(&manifest) {
+                    files.push(frames);
+                }
+            } else {
+                let jsonl = entry.join("frames.jsonl");
+                let candump = entry.join("raw.candump");
+                if jsonl.is_file() {
+                    files.push(jsonl);
+                } else if candump.is_file() {
+                    files.push(candump);
+                }
+            }
+        }
+    }
+    let mut stems: BTreeSet<String> = BTreeSet::new();
+    stems.extend(top_jsonl.keys().cloned());
+    stems.extend(top_candump.keys().cloned());
+    for stem in stems {
+        if let Some(jsonl) = top_jsonl.get(&stem) {
+            files.push(jsonl.clone());
+        } else if let Some(candump) = top_candump.get(&stem) {
+            files.push(candump.clone());
+        }
+    }
+    let mut merged = PassiveAnalysis::default();
+    for file in files {
+        let frames = read_replay_file(&file)?;
+        merged.merge(analyze_frames(&frames));
+    }
+    Ok(merged)
+}
+
+fn resolve_manifest_frames(manifest_path: &Path) -> Result<Option<PathBuf>> {
+    let text = fs::read_to_string(manifest_path).map_err(|e| {
+        Error::Io(format!(
+            "read session manifest {}: {e}",
+            manifest_path.display()
+        ))
+    })?;
+    let value = crate::json::parse(&text).map_err(|e| {
+        Error::Protocol(format!(
+            "invalid session manifest {}: {e}",
+            manifest_path.display()
+        ))
+    })?;
+    let parent = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+    for key in ["frames_jsonl", "session_file", "frames_file", "jsonl"] {
+        if let Some(name) = value.get(key).and_then(|v| v.as_str()) {
+            let candidate = parent.join(name);
+            if candidate.is_file() {
+                return Ok(Some(candidate));
+            }
+        }
+    }
+    for key in ["raw_candump", "candump"] {
+        if let Some(name) = value.get(key).and_then(|v| v.as_str()) {
+            let candidate = parent.join(name);
+            if candidate.is_file() {
+                return Ok(Some(candidate));
+            }
+        }
+    }
+    let candidate = parent.join("frames.jsonl");
+    if candidate.is_file() {
+        return Ok(Some(candidate));
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5036,6 +5543,171 @@ mod tests {
         assert_eq!(total, 0);
         assert_eq!(malformed, 0);
         assert_eq!(events, 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manifest_contains_metadata_sha_and_structured_frames() {
+        let dir = tmp_dir("manifest-structured");
+        let brand = by_id("renault").unwrap();
+        let mut logged = LoggingTransport::new_real_with_metadata(
+            MockTransport::new(brand),
+            &dir,
+            None,
+            "can0",
+            "elm327",
+            "v1.5",
+            "CAN 500 kbps UDS/ISO-TP",
+            500_000,
+        )
+        .unwrap();
+        {
+            let mut client = UdsClient::new(&mut logged, SafetyMode::RealReadOnly);
+            assert_eq!(client.read_vin(0x7E0).unwrap(), brand.vin);
+        }
+        logged.log_frame(
+            "rx",
+            &Frame::standard(0x7E8, vec![0x03, 0x7F, 0x22, 0x31]),
+        );
+        logged.finalize_manifest().unwrap();
+        let paths = logged.paths();
+        assert!(paths.manifest.is_file());
+        assert!(paths
+            .manifest
+            .to_string_lossy()
+            .ends_with(".manifest.json"));
+        let manifest_text = fs::read_to_string(&paths.manifest).unwrap();
+        let manifest = crate::json::parse(&manifest_text).unwrap();
+        assert_eq!(manifest.get("adapter").and_then(Json::as_str), Some("elm327"));
+        assert_eq!(
+            manifest.get("adapter_firmware").and_then(Json::as_str),
+            Some("v1.5")
+        );
+        assert_eq!(
+            manifest.get("protocol").and_then(Json::as_str),
+            Some("CAN 500 kbps UDS/ISO-TP")
+        );
+        assert_eq!(
+            manifest.get("pending_upload"),
+            Some(&Json::Bool(true))
+        );
+        assert_eq!(
+            manifest.get("vehicle_verified"),
+            Some(&Json::Bool(false))
+        );
+        assert_eq!(
+            manifest.get("sha256").and_then(Json::as_str),
+            Some(sha256_file_hex(&paths.jsonl).unwrap().as_str())
+        );
+        assert_eq!(
+            manifest.get("openlaunch_version").and_then(Json::as_str),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(
+            manifest.get("frames_jsonl").and_then(Json::as_str),
+            paths.jsonl.file_name().and_then(|n| n.to_str())
+        );
+        let jsonl = fs::read_to_string(&paths.jsonl).unwrap();
+        let mut last_ts_us = 0.0_f64;
+        let mut saw_did_request = false;
+        let mut saw_nrc = false;
+        for line in jsonl.lines() {
+            let value = crate::json::parse(line).unwrap();
+            if value.get("event").and_then(Json::as_str) == Some("session") {
+                continue;
+            }
+            let ts_us = value.get("ts_us").and_then(Json::as_f64).expect("ts_us");
+            assert!(ts_us >= last_ts_us);
+            last_ts_us = ts_us;
+            assert_eq!(value.get("bus").and_then(Json::as_str), Some("can0"));
+            assert_eq!(value.get("bitrate").and_then(Json::as_f64), Some(500_000.0));
+            assert!(value.get("can_id").and_then(Json::as_str).is_some());
+            assert_eq!(value.get("is_ext"), Some(&Json::Bool(false)));
+            assert!(value.get("data_hex").and_then(Json::as_str).is_some());
+            if value.get("data_hex").and_then(Json::as_str) == Some("0322F190") {
+                saw_did_request = true;
+                assert_eq!(value.get("service").and_then(Json::as_str), Some("0x22"));
+                assert_eq!(
+                    value.get("service_name").and_then(Json::as_str),
+                    Some("ReadDataByIdentifier")
+                );
+            }
+            if value.get("data_hex").and_then(Json::as_str) == Some("037F2231") {
+                saw_nrc = true;
+                assert_eq!(value.get("service_name").and_then(Json::as_str), Some("NegativeResponse"));
+                assert_eq!(value.get("nrc").and_then(Json::as_str), Some("0x31"));
+                assert_eq!(value.get("nrc_name").and_then(Json::as_str), Some("requestOutOfRange"));
+                assert_eq!(
+                    value.get("nrc_text").and_then(Json::as_str),
+                    Some("0x31 requestOutOfRange")
+                );
+            }
+        }
+        assert!(saw_did_request, "structured DID request missing: {jsonl}");
+        assert!(saw_nrc, "structured NRC missing: {jsonl}");
+        // capture-summary accepts the sidecar manifest path directly.
+        let analysis = capture_summary_path(&paths.manifest).expect("summary from manifest");
+        assert!(analysis.dids.iter().any(|d| d.did == 0xF190));
+        assert_eq!(analysis.nrcs.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn capture_summary_parses_file_and_prefers_jsonl_in_directory() {
+        let dir = tmp_dir("capture-summary");
+        let session_dir = dir.join("sessions");
+        fs::create_dir_all(&session_dir).unwrap();
+        let frames = [
+            ("tx", "0x7E0", "03 22 F1 90"),
+            ("rx", "0x7E8", "04 62 F1 90 01"),
+            ("tx", "0x7E0", "03 22 20 01"),
+            ("rx", "0x7E8", "07 62 20 01 11 22 33 44"),
+            ("tx", "0x7E0", "07 2E 20 01 11 FF 33 44"),
+            ("rx", "0x7E8", "03 6E 20 01"),
+            ("tx", "0x7E0", "03 19 02 FF"),
+            ("rx", "0x7E8", "07 59 02 FF 01 02 0A 2F"),
+            ("tx", "0x7E0", "04 14 FF FF FF"),
+            ("rx", "0x7E8", "01 54"),
+            ("tx", "0x7E0", "05 2F 20 02 03 64"),
+            ("rx", "0x7E8", "05 6F 20 02 03 64"),
+            ("tx", "0x7E0", "05 31 01 02 03 AA"),
+            ("rx", "0x7E8", "07 71 01 02 03 00 12 34"),
+            ("tx", "0x7E0", "03 22 99 99"),
+            ("rx", "0x7E8", "03 7F 22 31"),
+        ];
+        let jsonl = session_dir.join("2026-12-28_TESTVIN000000001.jsonl");
+        write_session_lines(
+            &jsonl,
+            Some(&real_header(
+                "real",
+                "can0",
+                "ZFA35600006123456",
+            )),
+            &frames,
+            None,
+        );
+        // Add a duplicate candump sibling; directory summary prefers .jsonl.
+        let candump = session_dir.join("2026-12-28_TESTVIN000000001.candump");
+        fs::write(&candump, "(1.0) can0 7E0#0322F190
+").unwrap();
+
+        for target in [&jsonl, &session_dir] {
+            let analysis = capture_summary_path(target).expect("capture summary");
+            assert!(analysis.pairs.iter().any(|p| p.request_id == 0x7E0 && p.response_id == 0x7E8));
+            assert!(analysis.dids.iter().any(|d| d.did == 0xF190));
+            assert_eq!(analysis.dtcs.len(), 1);
+            assert_eq!(analysis.dtcs[0].code, "P0102");
+            assert_eq!(analysis.clear_masks.len(), 1);
+            assert_eq!(analysis.writes.len(), 1);
+            assert_eq!(analysis.writes[0].diff.len(), 1);
+            assert_eq!(analysis.writes[0].diff[0].offset, 1);
+            assert_eq!(analysis.io_controls.len(), 1);
+            assert_eq!(analysis.routines.len(), 1);
+            assert_eq!(analysis.routines[0].rid, 0x0203);
+            assert_eq!(analysis.nrcs.len(), 1);
+            assert_eq!(analysis.nrcs[0].nrc, 0x31);
+            assert_eq!(analysis.frames, frames.len());
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

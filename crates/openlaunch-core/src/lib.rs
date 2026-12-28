@@ -77,11 +77,13 @@ pub mod session_log;
 pub mod serial;
 pub mod keepalive;
 pub mod signals;
+pub mod sniff_learn;
 pub mod sim;
 pub mod slcan;
 #[cfg(target_os = "linux")]
 pub mod socketcan;
 pub mod subaru_dit;
+pub mod telemetry;
 pub mod tp20;
 pub mod transport;
 pub mod uds;
