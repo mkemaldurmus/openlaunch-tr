@@ -529,7 +529,14 @@ fn handle_uds(
                 let sub = payload[1];
                 let rid = u16::from_be_bytes([payload[2], payload[3]]);
                 if routine_name(rid).is_none() {
-                    nrc(0x31, 0x31)
+                    if sub == 0x01 && payload.len() > 4 {
+                        // Generic simulator slot for ODX-resolved SFD2
+                        // challenge/token startRoutine payloads with option
+                        // bytes (never used for real-ECU conformance claims).
+                        vec![0x71, 0x01, payload[2], payload[3], 0x01]
+                    } else {
+                        nrc(0x31, 0x31)
+                    }
                 } else {
                     match sub {
                         0x01 => {
@@ -650,6 +657,38 @@ fn handle_uds(
         0x14 => {
             ecu.dtcs_cleared = true;
             vec![0x54]
+        }
+        0x29 => {
+            // Minimal ISO 14229-1:2020 Authentication (APCE) simulator used
+            // by the simulator-only SFD2 prepare/write test flow. Never used
+            // as evidence of real-ECU authentication conformance.
+            match payload.get(1).copied() {
+                Some(0x00) => vec![0x69, 0x00, 0x00],
+                Some(sub @ (0x01 | 0x02)) => {
+                    match crate::uds::VerifyCertificateRequest::decode(payload) {
+                        Ok(_) => crate::uds::VerifyCertificateResponse {
+                            subfunction: sub,
+                            return_value: 0x00,
+                            ecu_challenge: vec![0x11, 0x22, 0x33, 0x44],
+                            ephemeral_pub_key: vec![0x05, 0x06, 0x07, 0x08],
+                        }
+                        .encode()
+                        .unwrap_or_else(|_| nrc(0x29, 0x13)),
+                        Err(_) => nrc(0x29, 0x13),
+                    }
+                }
+                Some(0x03) => match crate::uds::ProofOfOwnershipRequest::decode(payload) {
+                    Ok(_) => vec![0x69, 0x03, 0x00],
+                    Err(_) => nrc(0x29, 0x13),
+                },
+                Some(0x04) => match crate::uds::TransmitCertificateRequest::decode(payload) {
+                    Ok(_) => vec![0x69, 0x04, 0x00],
+                    Err(_) => nrc(0x29, 0x13),
+                },
+                Some(0x08) => vec![0x69, 0x08, 0x01],
+                Some(_) => nrc(0x29, 0x12),
+                None => nrc(0x29, 0x13),
+            }
         }
         _ => nrc(sid, 0x11), // serviceNotSupported
     };

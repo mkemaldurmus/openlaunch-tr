@@ -321,15 +321,15 @@ pub fn verify_rollback_vin(record: &BackupRecord, live_vin: Option<&str>) -> Res
     Ok(())
 }
 
-/// Mandatory read-before-write transaction for a UDS DID.
+/// Phase 1+2 of the read-before-write guard: read the current DID value with
+/// `0x22` and atomically persist the SHA-256 JSON backup in `backup_dir`.
 ///
-/// Steps: (1) `0x22` read of the current value, (2) atomic JSON backup in
-/// `backup_dir`, (3) `0x2E` write of `new_data`, (4) `0x22` readback
-/// verification via [`verify_after_write`]. Any failure in steps 1 or 2
-/// guarantees zero `0x2E` frames on the wire. A failure in step 3 or 4 leaves
-/// the backup on disk. In `RealReadOnly` mode the guard returns
-/// [`Error::Blocked`] before reading, creating a backup, or sending a frame.
-pub fn backup_write_did<T: Transport>(
+/// Returns the validated backup record while leaving any subsequent write /
+/// token-submission steps to the caller. Used by multi-step flows (e.g. SFD2
+/// token submission followed by `0x2E`) that need the backup on disk before
+/// ANY write-class frame reaches the bus. Refuses in modes that do not allow
+/// `0x2E` (RealReadOnly/RealClearDtc) before any read, backup or frame.
+pub fn write_backup_record_for_did<T: Transport>(
     client: &mut UdsClient<T>,
     request_id: u32,
     did: u16,
@@ -366,7 +366,28 @@ pub fn backup_write_did<T: Transport>(
     // 2) Atomic backup persistence. If this fails we abort before any 0x2E.
     let stem = backup_stem(&record);
     let path = write_backup_atomic(backup_dir, &stem, &record.to_json())?;
-    record.backup_path = Some(path.clone());
+    record.backup_path = Some(path);
+    Ok(record)
+}
+
+/// Mandatory read-before-write transaction for a UDS DID.
+///
+/// Steps: (1) `0x22` read of the current value, (2) atomic JSON backup in
+/// `backup_dir`, (3) `0x2E` write of `new_data`, (4) `0x22` readback
+/// verification via [`verify_after_write`]. Any failure in steps 1 or 2
+/// guarantees zero `0x2E` frames on the wire. A failure in step 3 or 4 leaves
+/// the backup on disk. In `RealReadOnly` mode the guard returns
+/// [`Error::Blocked`] before reading, creating a backup, or sending a frame.
+pub fn backup_write_did<T: Transport>(
+    client: &mut UdsClient<T>,
+    request_id: u32,
+    did: u16,
+    new_data: &[u8],
+    backup_dir: &Path,
+    meta: BackupMeta,
+) -> Result<BackupRecord> {
+    let record = write_backup_record_for_did(client, request_id, did, new_data, backup_dir, meta)?;
+    let path = record.backup_path.clone().unwrap_or_default();
 
     // 3) Write. On failure the error propagates and the backup remains.
     client.write_did(request_id, did, new_data)?;

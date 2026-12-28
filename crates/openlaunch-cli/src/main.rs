@@ -32,6 +32,11 @@ use openlaunch_core::macro_runner::{run_macro, Macro, MacroRun};
 use openlaunch_core::obd::{pid_meta, ObdClient, PidReading};
 use openlaunch_core::oem::{OemCatalog, OemGroup, OemProject, OemSearchKind};
 use openlaunch_core::serial;
+use openlaunch_core::sfd::{
+    prepare_sfd2_bundle, submit_user_sfd_token, ExternalCommandProvider, ManualTokenFileProvider,
+    SecurityUnlockProvider, Sfd2ChallengeMechanism, Sfd2PrepareOptions, Sfd2TargetService,
+    Sfd2WriteBundle,
+};
 use openlaunch_core::session_log::{
     default_session_dir, list_sessions, read_session_frames, run_flight_recorder, FlightConfig,
     FlightTrigger, LoggingTransport, SessionFrame, SessionLogPaths, DEFAULT_FLIGHT_POST,
@@ -56,8 +61,9 @@ use openlaunch_core::socketcan::SocketCanTransport;
 use openlaunch_core::transport::{Error, Frame, Result, SafetyMode, Transport};
 use openlaunch_core::vin::{brand_for_manufacturer, decode_vin, identify_vehicle};
 use openlaunch_core::uds::{
-    autoscan, scan_dids, sweep, DtcExtendedDataRecord, DtcSnapshotRecord, UdsClient,
-    STANDARD_SWEEP_RANGES,
+    autoscan, encode_proof_of_ownership_request, scan_dids, sweep,
+    AuthenticationReturnValueResponse, DtcExtendedDataRecord, DtcSnapshotRecord, UdsClient,
+    AUTHENTICATION_PROOF_OF_OWNERSHIP, STANDARD_SWEEP_RANGES,
 };
 
 /// Version banner printed by `--version` / `-V`.
@@ -116,6 +122,8 @@ commands:\n\
   read-vin <brand> <ecu_index>\n\
   read-did <brand> <ecu_index> <did_hex>\n\
   write-did <brand> <ecu_index> <did_hex> <hex_data> (sim or --allow-write: backup guard + voltage/RPM preflight)\n\
+  sfd2-prepare <brand> <ecu_idx> --did <hex> --data <hex> (--challenge-rid <hex> | --auth-0x29) --out <bundle.json>  read-only payload-bound SFD2 bundle prep (vehicle_verified:false; real challenge fetch needs --allow-write)\n\
+  sfd2-write <brand> <ecu_idx> --bundle <bundle.json> (--token-file <tok> | --auth-cmd <cmd>) (--submit-rid <hex> | --auth-0x29) [--backup-dir <dir>]  payload-bound token + backup-guarded 0x2E write (sim or --allow-write; vehicle_verified:false)\n\
   routine <brand> <ecu_index> <start|stop|results> <routine_id_hex>\n\
   read-dtc <brand> <ecu_index>\n\
   clear-dtc <brand> <ecu_index> [--group all|powertrain|chassis|hex] [--protocol uds|kwp] [--dry-run]  UDS 3-byte / KWP 2-byte 0x14 clear (real needs --allow-clear-dtc + JSON backup; preview works read-only)\n\
@@ -252,7 +260,16 @@ flags:\n\
   --post <n>             flight-record post-trigger samples (default 30)\n\
   --max-samples <n>      flight-record pre-trigger sample cap (default pre+post+1)\n\
   --timeout-ms <n>       flight-record wall-clock timeout in ms (default 60000; 0 disables)\n\
-  --backup-dir <dir>     read-before-write JSON backup dir for write-did/rollback (default backups)\n\
+  --backup-dir <dir>     read-before-write JSON backup dir for write-did/rollback/sfd2-write (default backups)\n\
+  --did <hex>            sfd2-prepare: target 16-bit DID for 0x2E WriteDataByIdentifier\n\
+  --data <hex>           sfd2-prepare: new payload bytes to bind into the SFD2 bundle\n\
+  --challenge-rid <hex>  sfd2-prepare/sfd2-write: ODX-resolved challenge routine RID (0x31 0x01)\n\
+  --auth-0x29            sfd2-prepare/sfd2-write: use ISO 14229-1:2020 0x29 Authentication path\n\
+  --out <bundle.json>    sfd2-prepare: write deterministic bundle JSON to path\n\
+  --bundle <bundle.json> sfd2-write: load payload-bound SFD2 bundle JSON\n\
+  --token-file <path>    sfd2-write: manual user-obtained token file (raw hex or JSON token_hex+payload_sha256)\n\
+  --auth-cmd <program>   sfd2-write: local authorized signing helper (bundle JSON on stdin, token JSON on stdout)\n\
+  --submit-rid <hex>     sfd2-write: ODX-resolved token-submission routine RID (0x31 0x01)\n\
   --unified-db <path>    override the unified SQLite DB path (default data/openlaunch_unified.sqlite)\n\
   --promote              verify-session: promote real-vehicle positive 0x62/0x59/0x58 evidence into the verified overlay\n\
   --overlay-db <path>    verify-session --promote: override verified overlay SQLite path (default $OPENLAUNCH_VERIFIED_OVERLAY or sibling verified_overlay.sqlite next to --unified-db)\n\
@@ -6655,6 +6672,612 @@ fn tp20_command(parsed: &Parsed, cmd: &str, args: &[String]) -> Result<String> {
     outcome
 }
 
+fn parse_sfd2_hex_u16(raw: &str, what: &str) -> Result<u16> {
+    let trimmed = raw.trim();
+    let digits = strip_hex(trimmed);
+    if digits.is_empty() || digits.len() > 4 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::Protocol(format!(
+            "bad {what} '{raw}' (expected 16-bit hex, e.g. F199)"
+        )));
+    }
+    u16::from_str_radix(digits, 16)
+        .map_err(|_| Error::Protocol(format!("bad {what} '{raw}' (expected 16-bit hex)")))
+}
+
+fn parse_sfd2_hex_bytes(raw: &str, what: &str) -> Result<Vec<u8>> {
+    let trimmed = raw.trim();
+    let digits = strip_hex(trimmed);
+    if digits.is_empty()
+        || !digits.len().is_multiple_of(2)
+        || !digits.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(Error::Protocol(format!(
+            "bad {what} '{raw}' (expected non-empty even-length hex)"
+        )));
+    }
+    let bytes = digits.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.as_chunks::<2>().0 {
+        let hi = (pair[0] as char).to_digit(16).unwrap();
+        let lo = (pair[1] as char).to_digit(16).unwrap();
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Ok(out)
+}
+
+fn take_sfd2_flag_value(
+    inline: Option<&str>,
+    i: &mut usize,
+    args: &[String],
+    flag: &str,
+) -> Result<String> {
+    if let Some(value) = inline {
+        if value.is_empty() {
+            return Err(Error::Protocol(format!("empty value for {flag}")));
+        }
+        return Ok(value.to_string());
+    }
+    *i += 1;
+    let value = args
+        .get(*i)
+        .ok_or_else(|| Error::Protocol(format!("missing value for {flag}")))?;
+    if value.is_empty() {
+        return Err(Error::Protocol(format!("empty value for {flag}")));
+    }
+    Ok(value.clone())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sfd2PrepareChallengeArg {
+    Routine(u16),
+    Auth0x29,
+}
+
+struct Sfd2PrepareCli {
+    brand: String,
+    ecu_index: usize,
+    did: u16,
+    data: Vec<u8>,
+    challenge: Sfd2PrepareChallengeArg,
+    out: String,
+    hood_status: Option<Vec<u8>>,
+    unece: bool,
+}
+
+fn parse_sfd2_prepare_args(args: &[String]) -> Result<Sfd2PrepareCli> {
+    let mut positionals: Vec<String> = Vec::new();
+    let mut did_raw: Option<String> = None;
+    let mut data_raw: Option<String> = None;
+    let mut challenge_rid_raw: Option<String> = None;
+    let mut auth_0x29 = false;
+    let mut out: Option<String> = None;
+    let mut hood_raw: Option<String> = None;
+    let mut unece = false;
+    let mut i = 1usize;
+    while i < args.len() {
+        let token = &args[i];
+        let (flag, inline) = match token.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f, Some(v)),
+            _ => (token.as_str(), None),
+        };
+        match flag {
+            "--did" => did_raw = Some(take_sfd2_flag_value(inline, &mut i, args, "--did")?),
+            "--data" => data_raw = Some(take_sfd2_flag_value(inline, &mut i, args, "--data")?),
+            "--challenge-rid" => {
+                challenge_rid_raw = Some(take_sfd2_flag_value(
+                    inline,
+                    &mut i,
+                    args,
+                    "--challenge-rid",
+                )?)
+            }
+            "--auth-0x29" => {
+                if inline.is_some() {
+                    return Err(Error::Protocol("--auth-0x29 does not take a value".into()));
+                }
+                auth_0x29 = true;
+            }
+            "--out" => out = Some(take_sfd2_flag_value(inline, &mut i, args, "--out")?),
+            "--hood-status" => {
+                hood_raw = Some(take_sfd2_flag_value(inline, &mut i, args, "--hood-status")?)
+            }
+            "--unece" => unece = true,
+            "--allow-write" => {}
+            _ if token.starts_with("--") => {
+                return Err(Error::Protocol(format!(
+                    "unknown sfd2-prepare flag '{token}'"
+                )))
+            }
+            _ => positionals.push(token.clone()),
+        }
+        i += 1;
+    }
+    if positionals.len() != 2 {
+        return Err(Error::Protocol(format!(
+            "sfd2-prepare expects <brand> <ecu_idx> (got {} positional arg(s))\n{USAGE}",
+            positionals.len()
+        )));
+    }
+    let brand = positionals[0].clone();
+    let ecu_index = positionals[1]
+        .parse::<usize>()
+        .map_err(|_| Error::Protocol(format!("bad ecu_idx '{}'", positionals[1])))?;
+    let did_raw = did_raw.ok_or_else(|| Error::Protocol("missing --did <hex>".into()))?;
+    let data_raw = data_raw.ok_or_else(|| Error::Protocol("missing --data <hex>".into()))?;
+    let out = out.ok_or_else(|| Error::Protocol("missing --out <bundle.json>".into()))?;
+    let challenge = match (challenge_rid_raw, auth_0x29) {
+        (Some(_), true) => {
+            return Err(Error::Protocol(
+                "choose only one challenge fetch: --challenge-rid <hex> or --auth-0x29".into(),
+            ))
+        }
+        (None, false) => {
+            return Err(Error::Protocol(
+                "missing challenge fetch: pass --challenge-rid <hex> or --auth-0x29".into(),
+            ))
+        }
+        (Some(raw), false) => {
+            Sfd2PrepareChallengeArg::Routine(parse_sfd2_hex_u16(&raw, "--challenge-rid")?)
+        }
+        (None, true) => Sfd2PrepareChallengeArg::Auth0x29,
+    };
+    let hood_status = match hood_raw {
+        Some(raw) => Some(parse_sfd2_hex_bytes(&raw, "--hood-status")?),
+        None => None,
+    };
+    Ok(Sfd2PrepareCli {
+        brand,
+        ecu_index,
+        did: parse_sfd2_hex_u16(&did_raw, "--did")?,
+        data: parse_sfd2_hex_bytes(&data_raw, "--data")?,
+        challenge,
+        out,
+        hood_status,
+        unece,
+    })
+}
+
+fn sfd2_prepare_command(parsed: &Parsed, args: &[String]) -> Result<String> {
+    let opts = parse_sfd2_prepare_args(args)?;
+    if !matches!(parsed.mode, SafetyMode::Simulation | SafetyMode::RealWrite) {
+        return Err(Error::Blocked(format!(
+            "sfd2-prepare challenge fetch via 0x31/0x29 is write-tier on real vehicles; current mode '{}' has no write tier (use --allow-write / SafetyMode::RealWrite, or --mode sim for simulation). No frames sent",
+            parsed.mode.as_str()
+        )));
+    }
+    let brand_profile = brand(Some(&opts.brand))?;
+    let ecu = brand_profile
+        .ecus
+        .get(opts.ecu_index)
+        .ok_or_else(|| Error::Protocol(format!("ecu_idx {} out of range", opts.ecu_index)))?;
+    let mut transport = open_transport(parsed, brand_profile)?;
+    let mut client = make_client(&mut transport, parsed);
+    let challenge = match opts.challenge {
+        Sfd2PrepareChallengeArg::Routine(rid) => {
+            Sfd2ChallengeMechanism::RoutineControl { challenge_rid: rid }
+        }
+        Sfd2PrepareChallengeArg::Auth0x29 => {
+            Sfd2ChallengeMechanism::UdsAuthentication0x29 { subfunction: 0x01 }
+        }
+    };
+    let security_access_level = if parsed.mode == SafetyMode::Simulation || parsed.seedkey.is_some()
+    {
+        Some(0x01)
+    } else {
+        None
+    };
+    let prepare_options = Sfd2PrepareOptions {
+        target_did: opts.did,
+        target_payload: opts.data,
+        challenge,
+        security_access_level,
+        hood_open_firewall_status: opts.hood_status,
+        unece_override: opts.unece,
+    };
+    let bundle = prepare_sfd2_bundle(&mut client, ecu.request_id, &prepare_options)?;
+    let out_path = Path::new(&opts.out);
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                Error::Io(format!(
+                    "create bundle output dir {}: {e}",
+                    parent.display()
+                ))
+            })?;
+        }
+    }
+    bundle.write_to_file(out_path)?;
+    Ok(json::stringify(&Json::Object(vec![
+        ("command".into(), Json::String("sfd2-prepare".into())),
+        ("mode".into(), Json::String(parsed.mode.as_str().into())),
+        ("brand".into(), Json::String(brand_profile.id.into())),
+        ("ecu".into(), Json::String(ecu.name.into())),
+        (
+            "did".into(),
+            Json::String(format!("0x{:04X}", bundle.target_id)),
+        ),
+        (
+            "target_service".into(),
+            Json::String(format!("0x{:02X}", bundle.target_service.service_id())),
+        ),
+        (
+            "target_id".into(),
+            Json::String(format!("0x{:04X}", bundle.target_id)),
+        ),
+        ("vin".into(), Json::String(bundle.vin.clone())),
+        (
+            "ecu_part_number".into(),
+            Json::String(bundle.ecu_part_number.clone()),
+        ),
+        ("ecu_serial".into(), Json::String(bundle.ecu_serial.clone())),
+        (
+            "asam_odx_id".into(),
+            Json::String(bundle.asam_odx_id.clone()),
+        ),
+        (
+            "asam_odx_version".into(),
+            Json::String(bundle.asam_odx_version.clone()),
+        ),
+        ("is_sfd2_unece".into(), Json::Bool(bundle.is_sfd2_unece)),
+        (
+            "hood_open_firewall_status_hex".into(),
+            bundle
+                .hood_open_firewall_status
+                .clone()
+                .map(Json::String)
+                .unwrap_or(Json::Null),
+        ),
+        (
+            "previous_value_hex".into(),
+            Json::String(bundle.previous_value_hex.clone()),
+        ),
+        (
+            "target_payload_hex".into(),
+            Json::String(bundle.target_payload_hex.clone()),
+        ),
+        (
+            "payload_sha256".into(),
+            Json::String(bundle.payload_sha256.clone()),
+        ),
+        (
+            "challenge_mechanism".into(),
+            bundle.challenge_mechanism.to_json(),
+        ),
+        (
+            "ecu_challenge_hex".into(),
+            Json::String(bundle.ecu_challenge_hex.clone()),
+        ),
+        (
+            "bundle".into(),
+            Json::String(out_path.display().to_string()),
+        ),
+        (
+            "bundle_version".into(),
+            Json::String(bundle.bundle_version.clone()),
+        ),
+        ("wrote_ecu".into(), Json::Bool(false)),
+        ("vehicle_verified".into(), Json::Bool(false)),
+    ])))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sfd2SubmitArg {
+    Routine(u16),
+    Auth0x29,
+}
+
+struct Sfd2WriteCli {
+    brand: String,
+    ecu_index: usize,
+    bundle: String,
+    token_file: Option<String>,
+    auth_cmd: Option<String>,
+    submit: Sfd2SubmitArg,
+    backup_dir_override: Option<String>,
+}
+
+fn parse_sfd2_write_args(args: &[String]) -> Result<Sfd2WriteCli> {
+    let mut positionals: Vec<String> = Vec::new();
+    let mut bundle: Option<String> = None;
+    let mut token_file: Option<String> = None;
+    let mut auth_cmd: Option<String> = None;
+    let mut submit_rid_raw: Option<String> = None;
+    let mut auth_0x29 = false;
+    let mut backup_dir_override: Option<String> = None;
+    let mut i = 1usize;
+    while i < args.len() {
+        let token = &args[i];
+        let (flag, inline) = match token.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f, Some(v)),
+            _ => (token.as_str(), None),
+        };
+        match flag {
+            "--bundle" => bundle = Some(take_sfd2_flag_value(inline, &mut i, args, "--bundle")?),
+            "--token-file" => {
+                token_file = Some(take_sfd2_flag_value(inline, &mut i, args, "--token-file")?)
+            }
+            "--auth-cmd" => {
+                auth_cmd = Some(take_sfd2_flag_value(inline, &mut i, args, "--auth-cmd")?)
+            }
+            "--submit-rid" => {
+                submit_rid_raw = Some(take_sfd2_flag_value(inline, &mut i, args, "--submit-rid")?)
+            }
+            "--auth-0x29" => {
+                if inline.is_some() {
+                    return Err(Error::Protocol("--auth-0x29 does not take a value".into()));
+                }
+                auth_0x29 = true;
+            }
+            "--backup-dir" => {
+                backup_dir_override =
+                    Some(take_sfd2_flag_value(inline, &mut i, args, "--backup-dir")?)
+            }
+            "--allow-write" => {}
+            _ if token.starts_with("--") => {
+                return Err(Error::Protocol(format!(
+                    "unknown sfd2-write flag '{token}'"
+                )))
+            }
+            _ => positionals.push(token.clone()),
+        }
+        i += 1;
+    }
+    if positionals.len() != 2 {
+        return Err(Error::Protocol(format!(
+            "sfd2-write expects <brand> <ecu_idx> (got {} positional arg(s))\n{USAGE}",
+            positionals.len()
+        )));
+    }
+    let brand = positionals[0].clone();
+    let ecu_index = positionals[1]
+        .parse::<usize>()
+        .map_err(|_| Error::Protocol(format!("bad ecu_idx '{}'", positionals[1])))?;
+    let bundle = bundle.ok_or_else(|| Error::Protocol("missing --bundle <bundle.json>".into()))?;
+    match (&token_file, &auth_cmd) {
+        (Some(_), Some(_)) => {
+            return Err(Error::Protocol(
+                "choose only one token provider: --token-file <path> or --auth-cmd <program>"
+                    .into(),
+            ))
+        }
+        (None, None) => {
+            return Err(Error::Protocol(
+                "missing token provider: pass --token-file <path> or --auth-cmd <program>".into(),
+            ))
+        }
+        _ => {}
+    }
+    let submit = match (submit_rid_raw, auth_0x29) {
+        (Some(_), true) => {
+            return Err(Error::Protocol(
+                "choose only one token submission path: --submit-rid <hex> or --auth-0x29".into(),
+            ))
+        }
+        (None, false) => {
+            return Err(Error::Protocol(
+                "missing token submission path: pass --submit-rid <hex> or --auth-0x29".into(),
+            ))
+        }
+        (Some(raw), false) => Sfd2SubmitArg::Routine(parse_sfd2_hex_u16(&raw, "--submit-rid")?),
+        (None, true) => Sfd2SubmitArg::Auth0x29,
+    };
+    Ok(Sfd2WriteCli {
+        brand,
+        ecu_index,
+        bundle,
+        token_file,
+        auth_cmd,
+        submit,
+        backup_dir_override,
+    })
+}
+
+fn sfd2_write_command(parsed: &Parsed, args: &[String]) -> Result<String> {
+    if !matches!(parsed.mode, SafetyMode::Simulation | SafetyMode::RealWrite) {
+        return Err(Error::Blocked(format!(
+            "sfd2-write is blocked in '{}' mode: real writes require --allow-write / SafetyMode::RealWrite (live VIN match, payload-bound token, mandatory pre-write SHA-256 backup and KOEO preflight); no frames sent",
+            parsed.mode.as_str()
+        )));
+    }
+    let opts = parse_sfd2_write_args(args)?;
+    let brand_profile = brand(Some(&opts.brand))?;
+    let ecu = brand_profile
+        .ecus
+        .get(opts.ecu_index)
+        .ok_or_else(|| Error::Protocol(format!("ecu_idx {} out of range", opts.ecu_index)))?;
+    let bundle_path = Path::new(&opts.bundle);
+    let bundle = Sfd2WriteBundle::from_file(bundle_path)?;
+    if bundle.target_service != Sfd2TargetService::WriteDataByIdentifier {
+        return Err(Error::Protocol(format!(
+            "sfd2-write only executes backup-guarded 0x2E WriteDataByIdentifier bundles; bundle target_service is {} (0x{:02X})",
+            bundle.target_service.as_str(),
+            bundle.target_service.service_id()
+        )));
+    }
+    let target_payload = bundle.target_payload_bytes()?;
+    if target_payload.is_empty() {
+        return Err(Error::Protocol(
+            "sfd2-write bundle target payload must not be empty".into(),
+        ));
+    }
+    let mut transport = open_transport(parsed, brand_profile)?;
+    let mut client = make_client(&mut transport, parsed);
+    let live_vin = client.read_vin(ecu.request_id)?;
+    let normalize_vin = |vin: &str| vin.trim().to_ascii_uppercase();
+    let live_norm = normalize_vin(&live_vin);
+    let bundle_norm = normalize_vin(&bundle.vin);
+    if live_norm.is_empty() || live_norm != bundle_norm {
+        return Err(Error::Blocked(format!(
+            "sfd2-write live VIN mismatch: bundle VIN '{}' != live VIN '{}'; refusing write",
+            bundle.vin, live_vin
+        )));
+    }
+    let preflight = if parsed.mode == SafetyMode::RealWrite {
+        Some(client.enforce_write_preflight()?.to_json())
+    } else {
+        None
+    };
+    let mut provider: Box<dyn SecurityUnlockProvider> = match (&opts.token_file, &opts.auth_cmd) {
+        (Some(path), None) => Box::new(ManualTokenFileProvider::new(path.clone())),
+        (None, Some(program)) => Box::new(ExternalCommandProvider::new(program.clone())),
+        _ => unreachable!("validated by parse_sfd2_write_args"),
+    };
+    let token = provider.sign_bundle(&bundle)?;
+    token.verify_for_bundle(&bundle)?;
+    let expected_sha = bundle.computed_payload_sha256()?;
+    if token.payload_sha256 != expected_sha {
+        return Err(Error::Protocol(format!(
+            "sfd2-write token payload mismatch: token {} != bundle {}; refusing write",
+            token.payload_sha256, expected_sha
+        )));
+    }
+    let token_provenance = token.provenance.clone();
+    let token_payload_sha = token.payload_sha256.clone();
+    let token_len = token.token_bytes.len();
+    let token_bytes = token.token_bytes.clone();
+    client.diagnostic_session_control(ecu.request_id, SESSION_EXTENDED)?;
+    if parsed.mode == SafetyMode::Simulation || parsed.seedkey.is_some() {
+        client.security_access_auto(ecu.request_id, 0x01)?;
+    }
+    let backup_dir = opts
+        .backup_dir_override
+        .clone()
+        .unwrap_or_else(|| parsed.backup_dir.clone());
+    let meta = BackupMeta::new(
+        brand_profile.id,
+        ecu.name,
+        opts.ecu_index as u32,
+        live_vin.clone(),
+    );
+    // Mandatory read-before-write SHA-256 backup file BEFORE any token or
+    // 0x2E write frame reaches the bus.
+    let record = backup_guard::write_backup_record_for_did(
+        &mut client,
+        ecu.request_id,
+        bundle.target_id,
+        &target_payload,
+        Path::new(&backup_dir),
+        meta,
+    )?;
+    record.validate()?;
+    let backup_path = record
+        .backup_path
+        .as_ref()
+        .map(|path| path.display().to_string())
+        .unwrap_or_default();
+
+    let submission = match opts.submit {
+        Sfd2SubmitArg::Routine(rid) => {
+            if parsed.mode == SafetyMode::Simulation {
+                let status = client
+                    .routine_control(ecu.request_id, 0x01, rid, &token_bytes)
+                    .map_err(|e| {
+                        Error::Protocol(format!(
+                            "sfd2-write simulator token submission via routine 0x31 0x01 0x{rid:04X} failed: {e}"
+                        ))
+                    })?;
+                Json::Object(vec![
+                    (
+                        "method".into(),
+                        Json::String("routine_control_start".into()),
+                    ),
+                    (
+                        "resolved_routine_id".into(),
+                        Json::String(format!("0x{rid:04X}")),
+                    ),
+                    ("status_hex".into(), Json::String(hex(&status))),
+                    ("token_len".into(), Json::Number(token_len as f64)),
+                ])
+            } else {
+                let submission =
+                    submit_user_sfd_token(&mut client, ecu.request_id, rid, &token_bytes)?;
+                submission.to_json()
+            }
+        }
+        Sfd2SubmitArg::Auth0x29 => {
+            let response = if parsed.mode == SafetyMode::Simulation {
+                let payload = encode_proof_of_ownership_request(&token_bytes, None)?;
+                let data = client.request(ecu.request_id, &payload)?;
+                let response = AuthenticationReturnValueResponse::decode(
+                    &data,
+                    AUTHENTICATION_PROOF_OF_OWNERSHIP,
+                )?;
+                if !response.is_success() {
+                    return Err(Error::Protocol(format!(
+                        "sfd2-write 0x29 0x03 proofOfOwnership did not complete: returnValue 0x{:02X}",
+                        response.return_value
+                    )));
+                }
+                response
+            } else {
+                client.proof_of_ownership(ecu.request_id, &token_bytes, None)?
+            };
+            Json::Object(vec![
+                (
+                    "method".into(),
+                    Json::String("uds_auth_0x29_proof_of_ownership".into()),
+                ),
+                (
+                    "return_value".into(),
+                    Json::Number(response.return_value as f64),
+                ),
+                ("token_len".into(), Json::Number(token_len as f64)),
+            ])
+        }
+    };
+
+    client.write_did(ecu.request_id, bundle.target_id, &target_payload)?;
+    if let Err(e) = backup_guard::verify_after_write(
+        &mut client,
+        ecu.request_id,
+        bundle.target_id,
+        &target_payload,
+    ) {
+        return Err(Error::Protocol(format!(
+            "sfd2-write post-write verification failed for DID 0x{:04X}: {e}; backup preserved at {}",
+            bundle.target_id, backup_path
+        )));
+    }
+    let readback = client.read_did(ecu.request_id, bundle.target_id)?;
+    if readback != target_payload {
+        return Err(Error::Protocol(format!(
+            "sfd2-write readback mismatch for DID 0x{:04X}: expected {}, got {}; backup preserved at {}",
+            bundle.target_id,
+            hex(&target_payload),
+            hex(&readback),
+            backup_path
+        )));
+    }
+    Ok(json::stringify(&Json::Object(vec![
+        ("command".into(), Json::String("sfd2-write".into())),
+        ("mode".into(), Json::String(parsed.mode.as_str().into())),
+        ("brand".into(), Json::String(brand_profile.id.into())),
+        ("ecu".into(), Json::String(ecu.name.into())),
+        (
+            "did".into(),
+            Json::String(format!("0x{:04X}", bundle.target_id)),
+        ),
+        ("target_service".into(), Json::String("0x2E".into())),
+        (
+            "target_id".into(),
+            Json::String(format!("0x{:04X}", bundle.target_id)),
+        ),
+        ("written".into(), Json::String(hex(&target_payload))),
+        ("readback".into(), Json::String(hex(&readback))),
+        ("bundle".into(), Json::String(opts.bundle.clone())),
+        ("bundle_payload_sha256".into(), Json::String(expected_sha)),
+        (
+            "token_payload_sha256".into(),
+            Json::String(token_payload_sha),
+        ),
+        ("token_provenance".into(), Json::String(token_provenance)),
+        ("token_submission".into(), submission),
+        ("backup".into(), Json::String(backup_path)),
+        ("preflight".into(), preflight.unwrap_or(Json::Null)),
+        ("vehicle_verified".into(), Json::Bool(false)),
+    ])))
+}
+
 fn run(parsed: &Parsed) -> Result<String> {
     let args = &parsed.args;
     let cmd = args
@@ -12315,6 +12938,8 @@ fn run(parsed: &Parsed) -> Result<String> {
                 hex(&data)
             ))
         }
+        "sfd2-prepare" => sfd2_prepare_command(parsed, args),
+        "sfd2-write" => sfd2_write_command(parsed, args),
         "write-did" => {
             let brand = brand(args.get(1))?;
             let ecu = ecu_at(brand, args)?;
@@ -16466,6 +17091,17 @@ const MCP_BLOCKED_FLAGS: &[&str] = &[
     "--backup-dir",
     "--session-dir",
     "--no-session-log",
+    "--did",
+    "--data",
+    "--challenge-rid",
+    "--auth-0x29",
+    "--out",
+    "--bundle",
+    "--token-file",
+    "--auth-cmd",
+    "--submit-rid",
+    "--hood-status",
+    "--unece",
 ];
 
 const MCP_TOOLS_JSON: &str = r#"{"tools":[{"name":"openlaunch","description":"Run a read-only openlaunch-cli diagnostic command. Writes, control actions, raw frames, --mode and --html file output are blocked.","inputSchema":{"type":"object","properties":{"args":{"type":"array","items":{"type":"string"},"description":"Command and arguments, e.g. [\"brands\"] or [\"health\",\"renault\"]"}},"required":["args"]}},{"name":"dtc_lookup","description":"Look up a DTC code in the built-in EN/TR description table (read-only).","inputSchema":{"type":"object","properties":{"code":{"type":"string","description":"DTC code such as P0301 or P033F"}},"required":["code"]}},{"name":"unified_search","description":"Full-text search the read-only unified SQLite/FTS5 index (vehicle_verified:false).","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Search text such as P0100 or oxygen sensor"},"limit":{"type":"integer","description":"Maximum results (default 10, max 100)"}},"required":["query"]}}]}"#;
@@ -27747,5 +28383,364 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
         assert!(out.contains("\"logical_address\":\"0x0012\""), "{out}");
         assert!(out.contains("\"logical_address\":\"0x0060\""), "{out}");
         handle.join().unwrap();
+    }
+
+
+    #[test]
+    fn wp30_sfd2_prepare_and_write_cli_roundtrip() {
+        let dir = unique_tmp_dir("wp30-sfd2-cli");
+        std::fs::create_dir_all(&dir).unwrap();
+        let bundle_path = dir.join("bundle.json");
+        let token_path = dir.join("token.json");
+        let backup_dir = dir.join("backups");
+        let bundle_str = bundle_path.to_string_lossy().to_string();
+        let token_str = token_path.to_string_lossy().to_string();
+        let backup_str = backup_dir.to_string_lossy().to_string();
+
+        // 1) sfd2-prepare (Simulation): read-only DID reads + challenge fetch
+        // via ODX-resolved simulator routine FF00; writes only bundle file.
+        let prepare = parse_cli(&[
+            "sfd2-prepare",
+            "renault",
+            "0",
+            "--did",
+            "F199",
+            "--data",
+            "00112233",
+            "--challenge-rid",
+            "FF00",
+            "--out",
+            &bundle_str,
+        ])
+        .unwrap();
+        assert_eq!(prepare.mode, SafetyMode::Simulation);
+        let out = run(&prepare).unwrap();
+        let summary = json::parse(&out).unwrap();
+        assert_eq!(
+            summary.get("command").and_then(Json::as_str),
+            Some("sfd2-prepare")
+        );
+        assert_eq!(summary.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(summary.get("wrote_ecu"), Some(&Json::Bool(false)));
+        assert_eq!(summary.get("did").and_then(Json::as_str), Some("0xF199"));
+        assert_eq!(
+            summary.get("target_service").and_then(Json::as_str),
+            Some("0x2E")
+        );
+        assert_eq!(
+            summary.get("target_payload_hex").and_then(Json::as_str),
+            Some("00112233")
+        );
+        assert_eq!(
+            summary.get("previous_value_hex").and_then(Json::as_str),
+            Some("00000000")
+        );
+        assert_eq!(summary.get("is_sfd2_unece"), Some(&Json::Bool(false)));
+        assert_eq!(
+            summary
+                .get("challenge_mechanism")
+                .and_then(|m| m.get("type"))
+                .and_then(Json::as_str),
+            Some("routine_control")
+        );
+
+        // Bundle file is deterministic JSON with vehicle_verified:false.
+        let bundle_text = std::fs::read_to_string(&bundle_path).unwrap();
+        assert!(bundle_text.contains("\"vehicle_verified\":false"));
+        assert!(bundle_text.contains("\"bundle_version\":\"openlaunch-sfd2-v1\""));
+        let bundle_json = json::parse(&bundle_text).unwrap();
+        let sha = bundle_json
+            .get("payload_sha256")
+            .and_then(Json::as_str)
+            .unwrap()
+            .to_string();
+        assert_eq!(sha.len(), 64);
+        assert_eq!(
+            openlaunch_core::sfd::compute_sfd2_payload_sha256(
+                0x2E,
+                0xF199,
+                &[0x00, 0x11, 0x22, 0x33]
+            ),
+            sha
+        );
+        assert_eq!(
+            Sfd2WriteBundle::from_file(&bundle_path)
+                .unwrap()
+                .payload_sha256,
+            sha
+        );
+
+        // 2) sfd2-write (Simulation test flow): payload-bound token,
+        // pre-write backup, 0x31 token submission, 0x2E write, readback.
+        std::fs::write(
+            &token_path,
+            format!("{{\"token_hex\":\"deadbeef\",\"payload_sha256\":\"{sha}\"}}"),
+        )
+        .unwrap();
+        let mut write = parse_cli(&[
+            "sfd2-write",
+            "renault",
+            "0",
+            "--bundle",
+            &bundle_str,
+            "--token-file",
+            &token_str,
+            "--submit-rid",
+            "FF00",
+            "--backup-dir",
+            &backup_str,
+        ])
+        .unwrap();
+        assert_eq!(write.mode, SafetyMode::Simulation);
+        assert_eq!(write.backup_dir, backup_str);
+        let out = run(&write).unwrap();
+        let value = json::parse(&out).unwrap();
+        assert_eq!(
+            value.get("command").and_then(Json::as_str),
+            Some("sfd2-write")
+        );
+        assert_eq!(value.get("did").and_then(Json::as_str), Some("0xF199"));
+        assert_eq!(
+            value.get("written").and_then(Json::as_str),
+            Some("00112233")
+        );
+        assert_eq!(
+            value.get("readback").and_then(Json::as_str),
+            Some("00112233")
+        );
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(
+            value
+                .get("token_submission")
+                .and_then(|s| s.get("method"))
+                .and_then(Json::as_str),
+            Some("routine_control_start")
+        );
+        let backup_path = value
+            .get("backup")
+            .and_then(Json::as_str)
+            .unwrap()
+            .to_string();
+        let record = BackupRecord::from_file(std::path::Path::new(&backup_path)).unwrap();
+        record.validate().unwrap();
+        assert_eq!(record.did, 0xF199);
+        assert_eq!(record.old_hex, "00000000");
+        assert_eq!(record.new_hex, "00112233");
+        assert_eq!(record.source, backup_guard::SOURCE_READ_BEFORE_WRITE);
+        assert!(!record.vehicle_verified);
+        assert_eq!(
+            std::fs::read_dir(&backup_dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
+                .count(),
+            1
+        );
+
+        // 3) --auth-0x29 prepare + write path through the simulator APCE mock.
+        let auth_bundle_path = dir.join("bundle-auth.json");
+        let auth_bundle_str = auth_bundle_path.to_string_lossy().to_string();
+        let auth_token_path = dir.join("token-auth.json");
+        let auth_token_str = auth_token_path.to_string_lossy().to_string();
+        let prepare_auth = parse_cli(&[
+            "sfd2-prepare",
+            "renault",
+            "0",
+            "--did",
+            "F199",
+            "--data",
+            "55667788",
+            "--auth-0x29",
+            "--out",
+            &auth_bundle_str,
+        ])
+        .unwrap();
+        let out = run(&prepare_auth).unwrap();
+        let auth_summary = json::parse(&out).unwrap();
+        assert_eq!(
+            auth_summary
+                .get("challenge_mechanism")
+                .and_then(|m| m.get("type"))
+                .and_then(Json::as_str),
+            Some("uds_authentication_0x29")
+        );
+        assert_eq!(
+            auth_summary.get("ecu_challenge_hex").and_then(Json::as_str),
+            Some("11223344")
+        );
+        let auth_bundle = Sfd2WriteBundle::from_file(&auth_bundle_path).unwrap();
+        std::fs::write(
+            &auth_token_path,
+            format!(
+                "{{\"token_hex\":\"cafebabe\",\"payload_sha256\":\"{}\"}}",
+                auth_bundle.payload_sha256
+            ),
+        )
+        .unwrap();
+        let write_auth = parse_cli(&[
+            "sfd2-write",
+            "renault",
+            "0",
+            "--bundle",
+            &auth_bundle_str,
+            "--token-file",
+            &auth_token_str,
+            "--auth-0x29",
+            "--backup-dir",
+            &backup_str,
+        ])
+        .unwrap();
+        let out = run(&write_auth).unwrap();
+        let auth_value = json::parse(&out).unwrap();
+        assert_eq!(
+            auth_value.get("readback").and_then(Json::as_str),
+            Some("55667788")
+        );
+        assert_eq!(
+            auth_value
+                .get("token_submission")
+                .and_then(|s| s.get("method"))
+                .and_then(Json::as_str),
+            Some("uds_auth_0x29_proof_of_ownership")
+        );
+        assert_eq!(
+            std::fs::read_dir(&backup_dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
+                .count(),
+            2
+        );
+
+        // 4) RealReadOnly (--mode real) blocks write and prepare before any
+        // frame or new backup file.
+        let real_backup = dir.join("real-backups");
+        let real_backup_str = real_backup.to_string_lossy().to_string();
+        write.mode = SafetyMode::RealReadOnly;
+        let err = run(&write).unwrap_err();
+        assert!(
+            matches!(err, Error::Blocked(ref m) if m.contains("sfd2-write")),
+            "{err:?}"
+        );
+        assert!(!real_backup.exists());
+        let real_prepare = parse_cli(&[
+            "sfd2-prepare",
+            "renault",
+            "0",
+            "--did",
+            "F199",
+            "--data",
+            "00112233",
+            "--challenge-rid",
+            "FF00",
+            "--out",
+            &bundle_str,
+            "--mode",
+            "real",
+        ])
+        .unwrap();
+        assert_eq!(real_prepare.mode, SafetyMode::RealReadOnly);
+        let err = run(&real_prepare).unwrap_err();
+        assert!(matches!(err, Error::Blocked(_)), "{err:?}");
+
+        // 5) RealWrite with the MockTransport fails KOEO preflight before
+        // creating a backup or sending a token/write frame.
+        let mut real_write = write.clone();
+        real_write.mode = SafetyMode::RealWrite;
+        real_write.backup_dir = real_backup_str.clone();
+        let err = run(&real_write).unwrap_err();
+        assert!(
+            matches!(err, Error::Blocked(ref m) if m.contains("engine speed") || m.contains("preflight")),
+            "{err:?}"
+        );
+        assert!(
+            !real_backup.exists()
+                || std::fs::read_dir(&real_backup)
+                    .map(|mut rd| rd.next().is_none())
+                    .unwrap_or(true),
+            "preflight failure must not create a backup"
+        );
+
+        // 6) MCP read-only filter keeps SFD2 write commands/flags blocked.
+        assert!(!MCP_READ_ONLY_COMMANDS.contains(&"sfd2-write"));
+        assert!(!MCP_READ_ONLY_COMMANDS.contains(&"sfd2-prepare"));
+        assert_eq!(
+            mcp_blocked_flag(&[
+                "read-did".into(),
+                "renault".into(),
+                "0".into(),
+                "--token-file=x".into()
+            ]),
+            Some("--token-file")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wp30_sfd2_cli_auth_cmd_provider() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = unique_tmp_dir("wp30-sfd2-authcmd");
+        std::fs::create_dir_all(&dir).unwrap();
+        let bundle_path = dir.join("bundle.json");
+        let backup_dir = dir.join("backups");
+        let bundle_str = bundle_path.to_string_lossy().to_string();
+        let backup_str = backup_dir.to_string_lossy().to_string();
+        let prepare = parse_cli(&[
+            "sfd2-prepare",
+            "renault",
+            "0",
+            "--did",
+            "F199",
+            "--data",
+            "a1b2c3d4",
+            "--challenge-rid",
+            "FF00",
+            "--out",
+            &bundle_str,
+        ])
+        .unwrap();
+        run(&prepare).unwrap();
+        let bundle = Sfd2WriteBundle::from_file(&bundle_path).unwrap();
+        let script = dir.join("sign.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{{\"token_hex\":\"01020304\",\"payload_sha256\":\"{}\"}}'\n",
+                bundle.payload_sha256
+            ),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        let script_str = script.to_string_lossy().to_string();
+        let write = parse_cli(&[
+            "sfd2-write",
+            "renault",
+            "0",
+            "--bundle",
+            &bundle_str,
+            "--auth-cmd",
+            &script_str,
+            "--submit-rid",
+            "FF00",
+            "--backup-dir",
+            &backup_str,
+        ])
+        .unwrap();
+        let out = run(&write).unwrap();
+        let value = json::parse(&out).unwrap();
+        assert_eq!(
+            value.get("readback").and_then(Json::as_str),
+            Some("A1B2C3D4")
+        );
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert!(value
+            .get("token_provenance")
+            .and_then(Json::as_str)
+            .unwrap()
+            .starts_with("external-command:"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
