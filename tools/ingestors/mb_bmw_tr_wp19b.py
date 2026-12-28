@@ -87,6 +87,22 @@ ECU_CATALOG_NOTE = "reference metadata only"
 
 FORBIDDEN_SOURCE_TOKENS = ("password", "passwords", "gm5byte", "security")
 
+# UnlockECU db.json is a multi-brand corpus.  Map the providers whose brand is
+# explicit from the provider/algorithm name; everything else in this file is
+# the Daimler/Mercedes instrument/powertrain family.
+UNLOCKECU_PROVIDER_BRANDS = {
+    "HondaAlgo1": "honda",
+    "SubaruSecurityAccess2018CY1": "subaru",
+    "SecurityAlgorithmRenault": "renault",
+    "RenaultRadio": "renault",
+    "HyundaiSIMKAlgo": "hyundai",
+    "NetaAlgo1": "neta",
+}
+
+
+def _unlockecu_brand(provider: Any) -> str:
+    return UNLOCKECU_PROVIDER_BRANDS.get(str(provider or "").strip(), "mercedes")
+
 
 def _path(data_root: Path, rel: str) -> Path:
     if rel.startswith("data/"):
@@ -194,7 +210,7 @@ def _load_unlockecu(batch: NormalizedBatch, data_root: Path) -> dict[str, Any]:
                 "access_level": access_level or None,
                 "seed_length": seed_length,
                 "key_length": key_length,
-                "brand": "mercedes",
+                "brand": _unlockecu_brand(provider),
                 "scope": f"unlockecu_mercedes_ref:{idx:04d}",
                 "keys": {
                     "seed_length": seed_length,
@@ -211,6 +227,7 @@ def _load_unlockecu(batch: NormalizedBatch, data_root: Path) -> dict[str, Any]:
             agg = {
                 "record_count": 0,
                 "providers": set(),
+                "brands": set(),
                 "seed_lengths": set(),
                 "key_lengths": set(),
                 "access_levels": set(),
@@ -221,6 +238,7 @@ def _load_unlockecu(batch: NormalizedBatch, data_root: Path) -> dict[str, Any]:
         agg["record_count"] += 1
         if provider:
             agg["providers"].add(provider)
+        agg["brands"].add(_unlockecu_brand(provider))
         if seed_length is not None:
             agg["seed_lengths"].add(seed_length)
         if key_length is not None:
@@ -240,10 +258,15 @@ def _load_unlockecu(batch: NormalizedBatch, data_root: Path) -> dict[str, Any]:
     ecu_rows: list[dict[str, Any]] = []
     for raw_name in sorted(ecu_aggs, key=lambda n: (name_to_identifier[n], n)):
         agg = ecu_aggs[raw_name]
+        # A handful of ECUs (e.g. DummyZkb) are shared across providers; prefer
+        # the explicit non-Mercedes brand when a provider identifies one.
+        non_mercedes = sorted(b for b in agg["brands"] if b != "mercedes")
+        ecu_brand = non_mercedes[0] if non_mercedes else "mercedes"
         extra = {
             "format": "unlockecu_ecu_catalog",
             "record_count": agg["record_count"],
             "providers": sorted(agg["providers"]),
+            "brands": sorted(agg["brands"]),
             "seed_lengths": sorted(agg["seed_lengths"]),
             "key_lengths": sorted(agg["key_lengths"]),
             "access_levels": sorted(
@@ -256,7 +279,7 @@ def _load_unlockecu(batch: NormalizedBatch, data_root: Path) -> dict[str, Any]:
                 "kind": "unlockecu_ecu_ref",
                 "identifier": name_to_identifier[raw_name],
                 "name": raw_name,
-                "brand": "mercedes",
+                "brand": ecu_brand,
                 "scope": "unlockecu_ecu_catalog",
                 "aliases": sorted(agg["aliases"]),
                 "extra": extra,
@@ -634,7 +657,7 @@ def selftest() -> int:
     assert len(seed_rows) == 3039, f"seedkey_refs rows != 3039: {len(seed_rows)}"
     seed_keys: set[tuple[str, str, str, str]] = set()
     for row in seed_rows:
-        assert row["brand"] == "mercedes"
+        assert row["brand"] == _unlockecu_brand(row.get("provider"))
         assert row["kind"] == "unlockecu_ref"
         assert str(row["scope"]).startswith("unlockecu_mercedes_ref:")
         assert row["source"] == DB_REL
@@ -678,7 +701,7 @@ def selftest() -> int:
     ecu_keys: set[tuple[str, str, str, str]] = set()
     catalog_record_total = 0
     for row in ecu_rows:
-        assert row["brand"] == "mercedes"
+        assert row["brand"] in set(UNLOCKECU_PROVIDER_BRANDS.values()) | {"mercedes"}
         assert row["kind"] == "unlockecu_ecu_ref"
         assert row["scope"] == "unlockecu_ecu_catalog"
         assert row["source"] == DB_REL

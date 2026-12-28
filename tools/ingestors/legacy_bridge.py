@@ -888,6 +888,40 @@ def ingest_nexon(batch: NormalizedBatch, data_root: Path) -> None:
 # ---------------------------------------------------------------------------
 # VAG community coding JSON snapshots
 # ---------------------------------------------------------------------------
+_COMMUNITY_BRAND_TOKENS = (
+    ("bmw", "bmw"), ("mini", "mini"), ("mercedes-benz", "mercedes"),
+    ("mercedes", "mercedes"), ("volvo", "volvo"), ("ford", "ford"),
+    ("citroen", "citroen"), ("peugeot", "peugeot"), ("saab", "saab"),
+    ("toyota", "toyota"), ("lexus", "lexus"), ("hyundai", "hyundai"),
+    ("kia", "kia"), ("audi", "audi"), ("skoda", "skoda"), ("seat", "seat"),
+    ("porsche", "porsche"), ("volkswagen", "volkswagen"), ("vw", "volkswagen"),
+    ("fiat", "fiat"), ("alfa", "alfaromeo"), ("lancia", "lancia"),
+    ("opel", "opel"), ("vauxhall", "opel"), ("honda", "honda"),
+    ("nissan", "nissan"), ("mazda", "mazda"), ("subaru", "subaru"),
+    ("mitsubishi", "mitsubishi"), ("suzuki", "suzuki"), ("jaguar", "jaguar"),
+    ("land rover", "landrover"), ("dacia", "dacia"), ("renault", "renault"),
+    ("psa", "psa"), ("dodge", "dodge"), ("chrysler", "chrysler"), ("jeep", "jeep"),
+    ("ram", "ram"), ("tesla", "tesla"), ("byd", "byd"), ("mg", "mg"),
+    ("chery", "chery"), ("geely", "geely"), ("gwm", "gwm"), ("haval", "haval"),
+    ("togg", "togg"),
+)
+_NON_AUTOMOTIVE_COMMUNITY_RE = re.compile(
+    r"baking soda|sodium bicarbonate|blasting car parts|toy drone|karcher|puzzi|"
+    r"aliexpress|prof?i auto show|new year resolutions|phone apps|hud, lane assist",
+    re.IGNORECASE,
+)
+
+
+def _community_coding_brand(title: str, url: str) -> str:
+    text = f"{title} {url}".lower()
+    for tok, brand in _COMMUNITY_BRAND_TOKENS:
+        if tok in text:
+            return brand
+    if _NON_AUTOMOTIVE_COMMUNITY_RE.search(title or "") or _NON_AUTOMOTIVE_COMMUNITY_RE.search(url or ""):
+        return "generic"
+    return "volkswagen"
+
+
 def ingest_vag_community_coding(batch: NormalizedBatch, data_root: Path) -> None:
     base = data_root / "vag/community_coding"
     if not base.is_dir():
@@ -921,7 +955,7 @@ def ingest_vag_community_coding(batch: NormalizedBatch, data_root: Path) -> None
                     "chars": len(text),
                     "keywords": {"source_file": path.name, "url": item.get("url")},
                     "content": text,
-                    "brand": "volkswagen",
+                    "brand": _community_coding_brand(title, str(item.get("url") or "")),
                     "scope": f"community_coding:{path.stem}",
                     "extra": {"format": "vag_community_coding_json", "file": rel, "source_json": data.get("source")},
                 })

@@ -51,20 +51,40 @@ BRAND_WORDS = [
     ("mazda", "mazda"), ("mitsubishi", "mitsubishi"), ("subaru", "subaru"),
     ("suzuki", "suzuki"), ("opel", "opel"), ("vauxhall", "opel"),
     ("psa", "psa"), ("peugeot", "peugeot"), ("citroen", "citroen"),
-    ("fiat", "fiat"), ("alfa", "alfa_romeo"), ("jeep", "jeep"),
+    ("fiat", "fiat"), ("alfa", "alfaromeo"), ("jeep", "jeep"),
     ("lancia", "lancia"), ("abarth", "abarth"), ("maserati", "maserati"),
     ("dodge", "dodge"), ("chrysler", "chrysler"), ("ram", "ram"),
     ("bmw", "bmw"), ("mini", "mini"), ("volkswagen", "volkswagen"),
-    ("vw", "volkswagen"), ("audi", "audi"), ("skoda", "skoda"),
-    ("seat", "seat"), ("cupra", "cupra"), ("porsche", "porsche"),
-    ("byd", "byd"), ("mg", "mg"), ("chery", "chery"), ("geely", "geely"),
-    ("gwm", "gwm"), ("haval", "haval"), ("changan", "changan"),
-    ("gm", "gm"), ("chevrolet", "chevrolet"), ("cadillac", "cadillac"),
-    ("buick", "buick"), ("gmc", "gmc"), ("tesla", "tesla"),
-    ("volvo", "volvo"), ("polestar", "polestar"), ("jaguar", "jaguar"),
-    ("landrover", "land_rover"), ("land rover", "land_rover"),
-    ("togg", "togg"), ("isuzu", "isuzu"), ("daihatsu", "daihatsu"),
-    ("ssangyong", "ssangyong"),
+    ("vw", "volkswagen"), ("vag", "volkswagen"), ("audi", "audi"),
+    ("skoda", "skoda"), ("seat", "seat"), ("cupra", "cupra"),
+    ("porsche", "porsche"), ("byd", "byd"), ("mg", "mg"),
+    ("chery", "chery"), ("omoda", "omoda"), ("jaecoo", "jaecoo"),
+    ("geely", "geely"), ("gwm", "gwm"), ("haval", "haval"),
+    ("changan", "changan"), ("gm", "gm"), ("chevrolet", "chevrolet"),
+    ("cadillac", "cadillac"), ("buick", "buick"), ("gmc", "gmc"),
+    ("tesla", "tesla"), ("volvo", "volvo"), ("polestar", "polestar"),
+    ("jaguar", "jaguar"), ("landrover", "landrover"),
+    ("land rover", "landrover"), ("jlr", "jlr"), ("togg", "togg"),
+    ("isuzu", "isuzu"), ("daihatsu", "daihatsu"),
+    ("ssangyong", "ssangyong"), ("aiways", "aiways"), ("gac", "gac"),
+    ("maxus", "maxus"), ("rivian", "rivian"), ("saab", "saab"),
+    ("holden", "holden"), ("neta", "neta"), ("ds", "ds"),
+    ("datsun", "datsun"), ("scion", "scion"),
+    ("rolls royce", "rollsroyce"), ("rollsroyce", "rollsroyce"),
+    ("vauxhallopel", "opel"), ("alfaromeo", "alfaromeo"),
+    ("mercedesbenz", "mercedes"), ("landrover", "landrover"),
+    ("astonmartin", "astonmartin"), ("greatwall", "greatwall"),
+    ("mg4", "mg"), ("mg5", "mg"), ("mazda3", "mazda"),
+    ("nissaninfiniti", "nissan"),
+    # OVMS component folder names (vehicle_<name>) that embed model suffixes
+    ("bmwi3", "bmw"), ("minise", "mini"), ("vwegolf", "volkswagen"),
+    ("vweup", "volkswagen"), ("fiat500", "fiat"), ("fiatedoblo", "fiat"),
+    ("jaguaripace", "jaguar"), ("kianiroev", "kia"), ("kiasoulev", "kia"),
+    ("mercedesb250e", "mercedes"), ("mgev", "mg"), ("nissanleaf", "nissan"),
+    ("renaulttwizy", "renault"), ("renaultzoe", "renault"),
+    ("smarted", "smart"), ("smarteq", "smart"),
+    ("teslamodel3", "tesla"), ("teslamodels", "tesla"),
+    ("teslaroadster", "tesla"), ("toyotarav4ev", "toyota"),
 ]
 
 WICAN_PREFIXES = [
@@ -100,12 +120,60 @@ def _rel(data_root: Path, path: Path) -> str:
         return "data/" + path.relative_to(data_root).as_posix()
 
 
-def _brand_text(text: Any, default: str = "generic") -> str:
-    low = str(text or "").lower()
-    for tok, brand in BRAND_WORDS:
-        if tok in low:
+_EOBD1260_TYPO_BRANDS = (
+    ("MITSUBISCHI", "mitsubishi"),
+    ("CPEUGEOT", "peugeot"),
+    ("CCITROEN", "citroen"),
+    ("CRENAULT", "renault"),
+    ("CMERCEDES", "mercedes"),
+    ("CSSANGYONG", "ssangyong"),
+    ("CVOLKSWAGEN", "volkswagen"),
+    ("CPORSCHE", "porsche"),
+)
+
+
+def _eobd1260_brand(profile: dict) -> str:
+    """Derive eobd1260 profile brand from name first (incl. C-prefixed typos)
+    and then vehicles/model lists."""
+    name = str(profile.get("name") or "").strip()
+    upper = name.upper()
+    for typo, brand in _EOBD1260_TYPO_BRANDS:
+        if upper.startswith(typo):
             return brand
-    return default
+    # Profile name is authoritative; use left-most brand token there so
+    # combined "Fiat/Alfa/Lancia" profiles keep their primary family brand.
+    low_name = name.lower()
+    best_pos = None
+    best_brand = None
+    for tok, brand in BRAND_WORDS:
+        pos = low_name.find(tok)
+        if pos >= 0 and (best_pos is None or pos < best_pos):
+            best_pos = pos
+            best_brand = brand
+    if best_brand:
+        return best_brand
+    vehicles = " ".join(str(x) for x in (profile.get("vehicles") or []))
+    return _brand_text(name + " " + vehicles)
+
+
+def _brand_text(text: Any, default: str = "generic") -> str:
+    low = str(text or "").lower().replace("-", " ").replace("_", " ")
+    if not low:
+        return default
+    # Pick the right-most brand token so a file's own brand (e.g. fiat.json,
+    # mazda.json, mazda.csv) wins over parent path tokens such as psa/ford.
+    # Use token boundaries so short tokens (gac/ds/gm/ram) do not match inside
+    # words such as legacy/program/seatbelt.
+    best_pos = -1
+    best_brand = default
+    for tok, brand in BRAND_WORDS:
+        pat = r"(?<![a-z0-9])" + re.escape(tok) + r"(?![a-z0-9])"
+        for m in re.finditer(pat, low):
+            pos = m.start()
+            if pos > best_pos:
+                best_pos = pos
+                best_brand = brand
+    return best_brand
 
 
 def _wican_brand(model: Any) -> str:
@@ -752,8 +820,18 @@ def _ingest_topology_sources(batch: NormalizedBatch, data_root: Path, seen: set)
         if not isinstance(obj, dict):
             continue
         parts = path.relative_to(data_root).parts
-        brand_hint = parts[0] if len(parts) > 1 and parts[0] != "obdb" else path.stem
-        if parts[0] == "obdb":
+        # OBDb trees are <top>/obdb/<Model>/signalsets/v3/default.json; the
+        # model folder (or JSON make metadata) is the brand source, not the
+        # top-level data folder (ev/global/ford/...).
+        brand_hint = ""
+        if "obdb" in parts:
+            oi = parts.index("obdb")
+            if oi + 1 < len(parts) - 1 and parts[oi + 1] != "signalsets":
+                brand_hint = parts[oi + 1]
+        if not brand_hint:
+            brand_hint = str(obj.get("make") or obj.get("manufacturer") or "") if isinstance(obj, dict) else ""
+        if not brand_hint:
+            # Flat OBDb file (e.g. data/obdb/nissan-leaf.json): use file stem.
             brand_hint = path.stem
         brand = _brand_text(brand_hint)
         repo = parts[-2] if len(parts) >= 2 else path.stem
@@ -1432,7 +1510,11 @@ def _ingest_psa_re_security_refs(batch: NormalizedBatch, data_root: Path) -> Non
                         "name": f"{eid} security access {level}",
                         "provider": "psa-re",
                         "access_level": str(level),
-                        "brand": "psa",
+                        "brand": {
+                            "FIAT.full": "fiat",
+                            "MMC.full": "mitsubishi",
+                            "TOYOTA.full": "toyota",
+                        }.get(str(e.get("platform") or path.stem), "psa"),
                         "scope": str(e.get("platform") or path.stem),
                         "keys": json_compact([str(level)]),
                         "extra": json_compact({
@@ -2787,7 +2869,7 @@ def _ingest_staged_wp28_wp29(batch: NormalizedBatch, data_root: Path, seen_topo:
                         "kind": "eobd1260_ecu_profile",
                         "identifier": f"{prof_idx}:{str(name)[:180]}"[:200],
                         "name": str(name),
-                        "brand": _brand_text(" ".join(str(x) for x in (e.get("vehicles") or []))),
+                        "brand": _eobd1260_brand(e),
                         "scope": "eobd1260",
                         "platform": ",".join(str(x) for x in (e.get("ids") or [])[:16]),
                         "vehicle": ", ".join(str(x) for x in (e.get("vehicles") or [])[:8]),
@@ -3219,6 +3301,67 @@ def _ingest_csv_generic(batch: NormalizedBatch, data_root: Path, path: Path, rel
     stem = path.stem
     low = path.name.lower()
     path_low = rel.lower()
+    # sensei-caruspex DTC support tables: headerless semicolon files with a
+    # leading brand-family column. Parse them explicitly so the brand is not
+    # lost and the first data row is not mistaken for a header.
+    if "global/sensei-caruspex/tools/dtc/" in path_low:
+        raw_rows = [ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")]
+        n_s = 0
+        fname = path.name
+        for ridx, raw_line in enumerate(raw_rows, 1):
+            try:
+                fields = next(csv.reader([raw_line], delimiter=";"))
+            except Exception:
+                continue
+            if not fields:
+                continue
+            family = fields[0].strip()
+            row_brand = _brand_text(family) if family else "generic"
+            if fname == "unconfirmed.csv":
+                if len(fields) < 2 or not fields[1].strip():
+                    continue
+                code = fields[1].strip().upper()
+                desc = f"Unconfirmed {family} DTC {code} (no free source found)"
+                scope_s = "sensei_unconfirmed"
+            elif fname == "scopes.csv":
+                if len(fields) < 3 or not fields[1].strip():
+                    continue
+                code = fields[1].strip().upper()
+                last_code = fields[2].strip().upper()
+                cnt = fields[3].strip() if len(fields) > 3 else ""
+                cars = fields[4].strip() if len(fields) > 4 else ""
+                desc = f"{family} model scope {code}..{last_code} ({cnt} codes; cars: {cars})"
+                scope_s = "sensei_scopes"
+            elif fname == "variants.csv":
+                if len(fields) < 2 or not fields[1].strip():
+                    continue
+                code = fields[1].strip().upper()
+                note_de = fields[2].strip() if len(fields) > 2 else ""
+                note_en = fields[3].strip() if len(fields) > 3 else ""
+                desc = note_en or note_de or f"Variant note for {family} {code}"
+                scope_s = "sensei_variants"
+            else:
+                continue
+            batch.add_row(
+                "dtcs",
+                {
+                    "code": code[:32],
+                    "brand": row_brand,
+                    "scope": scope_s,
+                    "title": (f"{family} {code}" if fname != "scopes.csv" else code)[:400],
+                    "description": desc[:2000] or None,
+                    "extra": json_compact({
+                        "format": "sensei_caruspex_tool_row",
+                        "file": src,
+                        "row": ridx,
+                        "family": family,
+                        "fields": fields[:8],
+                    }),
+                },
+                source=src, confidence=CONF, tier="sensei_caruspex_tools",
+            )
+            n_s += 1
+        return n_s
     lines_semi = []
     delimiter = ";" if (non_comment[0].count(";") > non_comment[0].count(",")) else ","
     try:
@@ -3454,6 +3597,11 @@ def _ingest_json_generic(batch: NormalizedBatch, data_root: Path, path: Path, re
     # OVMS component table definitions
     if isinstance(data, dict) and isinstance(data.get("tables"), dict):
         n = 0
+        ovms_comp = next(
+            (p for p in path.parts if str(p).startswith("vehicle_")),
+            path.parent.parent.name if path.parent.parent else path.parent.name,
+        )
+        ovms_brand = _brand_text(ovms_comp) if _brand_text(ovms_comp) != "generic" else _brand_text(path.parent.name)
         for tname, entries in data["tables"].items():
             if not isinstance(entries, list):
                 continue
@@ -3469,13 +3617,13 @@ def _ingest_json_generic(batch: NormalizedBatch, data_root: Path, path: Path, re
                         "identifier": f"{path.parent.name}:{tname}:{wert}:{i}"[:220],
                         "name": txt[:240],
                         "description": f"OVMS component table {path.parent.name}/{tname}",
-                        "brand": _brand_text(path.parent.name),
+                        "brand": ovms_brand,
                         "scope": "ovms_vehicles",
                         "header": f"{path.parent.name}/{tname}",
                         "ecu": path.parent.name,
                         "unit": None,
                         "formula": f"enum_value={wert}",
-                        "extra": json_compact({"format": "ovms_component_table_entry", "table": tname, "entry": e, "file": src}),
+                        "extra": json_compact({"format": "ovms_component_table_entry", "table": tname, "entry": e, "file": src, "ovms_component": ovms_comp}),
                     },
                     source=src, confidence=CONF, tier="ovms",
                 )
@@ -3490,7 +3638,7 @@ def _ingest_json_generic(batch: NormalizedBatch, data_root: Path, path: Path, re
                     "bus": "OVMS",
                     "content": json_compact(data)[:2000],
                     "fields_json": json_compact({"bytes": path.stat().st_size}),
-                    "brand": _brand_text(path.parent.name),
+                    "brand": ovms_brand,
                     "scope": "ovms_vehicles",
                     "extra": json_compact({"format": "ovms_component_definition", "file": src}),
                 },

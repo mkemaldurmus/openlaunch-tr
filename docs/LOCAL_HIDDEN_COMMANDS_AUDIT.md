@@ -6,15 +6,15 @@ in `data/openlaunch_unified.sqlite`.
 
 ## Machine-readable snapshot
 
-- generated_at: 2026-12-28T08:25:45Z
-- generated_at_epoch: 1798446345
+- generated_at: 2026-12-28T12:01:06Z
+- generated_at_epoch: 1798459266
 - db_path: data/openlaunch_unified.sqlite
-- db_mtime_ns: 1798446230827926516
-- db_size_bytes: 2386911232
-- routines_total: 170221
-- proxi_coding_total: 104094
-- routines_signature: 170221:14487679531:170221
-- proxi_coding_signature: 104094:5417832465:104094
+- db_mtime_ns: 1798459116724252517
+- db_size_bytes: 2518327296
+- routines_total: 176360
+- proxi_coding_total: 107756
+- routines_signature: 176360:15551512980:176360
+- proxi_coding_signature: 107756:5805731646:107756
 - routines_wp32: 236
 - proxi_wp32: 167
 - scanned_files: 81419
@@ -27,12 +27,12 @@ in `data/openlaunch_unified.sqlite`.
 - files_with_findings: 153
 - findings_total: 836
 - unique_signatures: 286
-- covered_findings: 430
-- uncovered_findings: 406
+- covered_findings: 494
+- uncovered_findings: 342
 - wp32_findings: 8
 - wp32_uncovered_findings: 0
 - audit_ok: false
-- elapsed_s: 114.81
+- elapsed_s: 141.61
 
 ## Scope & method
 
@@ -59,7 +59,7 @@ in `data/openlaunch_unified.sqlite`.
 | `31 0D 00` | dpf, fap, ima | 11 | yes | `data/renault/wp19_deep_hunt/Renault_Studio/packages/core-uds/bench_simulator.ts:943` |
 | `2E 5F 90` | ima | 10 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:962` |
 | `31 30 00` | abs, egr | 10 | yes | `data/bmw/ediabasx-docs-sgbd/docs/sgbd/MS450DS0.md:242` |
-| `2E 5F 91` | ima | 9 | NO | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:975` |
+| `2E 5F 91` | ima | 9 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:975` |
 | `30 00 00` | actuator, bms, egr, ima, injector, oil | 9 | yes | `data/bmw/ediabasx-docs-sgbd/docs/sgbd/ARS_70.md:1534` |
 | `30 16 00` | abs, egr, sas | 8 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/spikes/2026-12-05-activations-tailgate.md:24` |
 | `30 55 55` | ima | 8 | NO | `data/vag/meb-ev-can/VW MEB UDS PIDs list.csv:184` |
@@ -78,17 +78,17 @@ in `data/openlaunch_unified.sqlite`.
 | `30 FB 00` | abs | 8 | NO | `data/bmw/ediabasx-docs-sgbd/docs/sgbd/MSS60.md:151` |
 | `30 FB 07` | abs | 8 | NO | `data/bmw/ediabasx-docs-sgbd/docs/sgbd/MSS60.md:150` |
 | `31 01 F0` | abs, actuator, egr, ima, injector | 8 | yes | `data/bmw/wp18_deep_hunt/klartext/docs/superpowers/plans/2026-07-03-m8-service-function-engine.md:36` |
-| `31 01 FF` | egr, ima | 7 | NO | `data/staged/seedkey_and_routines/mqb_contitool/docs/can-read-write.en.md:155` |
+| `31 01 FF` | egr, ima | 7 | yes | `data/staged/seedkey_and_routines/mqb_contitool/docs/can-read-write.en.md:155` |
 | `2E 10 01` | egr, sas | 6 | yes | `data/bmw/wp18_deep_hunt/klartext/crates/semantic/src/service_function.rs:512` |
 | `30 01 08` | abs, sas | 6 | NO | `data/stellantis/fiat_tr/suzuki-passthru-pro/suzuki_diag_server.cpp:1525` |
 | `30 16 07` | egr | 6 | NO | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/spikes/2026-12-05-activations-tailgate.md:186` |
-| `30 21 02` | abs, bleed | 6 | NO | `data/staged/wp33_remaining_gaps/toyota_hkmc/extracted/toyota_gon7187_abs_bleed_routines.json:76` |
+| `30 21 02` | abs, bleed | 6 | yes | `data/staged/wp33_remaining_gaps/toyota_hkmc/extracted/toyota_gon7187_abs_bleed_routines.json:76` |
 | `31 01 10` | abs, egr, ima | 6 | yes | `data/staged/wp33_remaining_gaps/toyota_hkmc/extracted/toyota_gon7187_abs_bleed_routines.json:255` |
 | `3B 55 55` | ima | 6 | NO | `data/vag/meb-ev-can/VW MEB UDS PIDs list.csv:9` |
 | `31 01 20` | abs, bleed, bms | 5 | yes | `data/ev/nexon/ROUTINE_CONTROL.md:33` |
 | `3B 7E FE` | epb, ima, injector | 5 | yes | `data/stellantis/fiat_tr/suzuki-passthru-pro/README.md:105` |
 | `3B AD FF` | epb, ima, injector, oil | 5 | NO | `data/renault/wp19_deep_hunt/Renault_Studio/packages/core-uds/bench_simulator.ts:880` |
-| `2E 20 02` | abs, bleed | 4 | NO | `data/staged/wp33_remaining_gaps/toyota_hkmc/extracted/toyota_gon7187_abs_bleed_routines.json:213` |
+| `2E 20 02` | abs, bleed | 4 | yes | `data/staged/wp33_remaining_gaps/toyota_hkmc/extracted/toyota_gon7187_abs_bleed_routines.json:213` |
 | `2E 5F 84` | oil, sas | 4 | NO | `data/bmw/wp18_deep_hunt/klartext/crates/client/src/client.rs:935` |
 | `30 01 00` | actuator, bms | 4 | yes | `data/ev/battery-emulator/Software/src/battery/NISSAN-LEAF-BATTERY.cpp:1853` |
 | `30 04 01` | egr, throttle | 4 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/plans/2026-12-24-next-car-session.md:72` |
@@ -117,11 +117,11 @@ in `data/openlaunch_unified.sqlite`.
 | `2E 02 02` | ima | 3 | yes | `data/staged/wp33_remaining_gaps/toyota_hkmc/kaikozlov__ghidra_rh850/data/techstream/lifecycle/cuw_utility.json:5422` |
 | `2E 02 03` | ima | 3 | yes | `data/staged/wp33_remaining_gaps/toyota_hkmc/kaikozlov__ghidra_rh850/data/techstream/lifecycle/cuw_utility.json:5422` |
 | `2E 5F 8A` | abs, sas | 3 | yes | `data/bmw/wp18_deep_hunt/klartext/crates/semantic/src/service_function.rs:264` |
-| `2E 5F 92` | ima | 3 | NO | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:47656` |
-| `2E 5F 93` | ima | 3 | NO | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:47451` |
-| `2E 5F 94` | ima | 3 | NO | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:47410` |
-| `2E 5F 95` | ima | 3 | NO | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:47533` |
-| `2E 5F 96` | ima | 3 | NO | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:47615` |
+| `2E 5F 92` | ima | 3 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:47656` |
+| `2E 5F 93` | ima | 3 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:47451` |
+| `2E 5F 94` | ima | 3 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:47410` |
+| `2E 5F 95` | ima | 3 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:47533` |
+| `2E 5F 96` | ima | 3 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:47615` |
 | `30 02 C0` | oil | 3 | NO | `data/bmw/node-bmw-ref/ibus/bus-lib-full.txt:1370` |
 | `30 03 01` | egr, throttle | 3 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/plans/2026-12-24-next-car-session.md:72` |
 | `30 03 07` | egr | 3 | NO | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/spikes/2026-12-05-activations-tailgate.md:279` |
@@ -138,12 +138,12 @@ in `data/openlaunch_unified.sqlite`.
 | `3B DA FF` | ima, injector, oil | 3 | NO | `data/hyundai/gds4all/decrypted_xef/keyvalue.xml:26300` |
 | `2E 10 00` | egr | 2 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/plans/2026-11-29-safety-review-fixes.md:67` |
 | `2E 20 12` | abs, egr | 2 | NO | `data/staged/wp33_remaining_gaps/toyota_hkmc/kaikozlov__ghidra_rh850/docs/security/fuzz-oracle-methodology.md:323` |
-| `2E 5F 97` | ima | 2 | NO | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:47492` |
-| `2E 5F 98` | ima | 2 | NO | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:47328` |
-| `2E 5F 99` | ima | 2 | NO | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:47779` |
-| `2E 5F 9A` | ima | 2 | NO | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:47697` |
-| `2E 5F 9B` | ima | 2 | NO | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:47574` |
-| `2E 5F 9C` | ima | 2 | NO | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:47369` |
+| `2E 5F 97` | ima | 2 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:47492` |
+| `2E 5F 98` | ima | 2 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:47328` |
+| `2E 5F 99` | ima | 2 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:47779` |
+| `2E 5F 9A` | ima | 2 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:47697` |
+| `2E 5F 9B` | ima | 2 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:47574` |
+| `2E 5F 9C` | ima | 2 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:47369` |
 | `2E 60 06` | ima | 2 | NO | `data/bmw/ediabasx-docs-sgbd/docs/sgbd/rem_20.md:63` |
 | `2E 60 07` | egr, ima | 2 | NO | `data/bmw/ediabasx-docs-sgbd/docs/sgbd/rem_20.md:63` |
 | `2F 50 11` | ima | 2 | NO | `data/stellantis/wp23_deep_hunt/gaucho1978__BACCAble/firmware/ledsStripController/Core/Src/functions_C1baccable.c:868` |
@@ -165,12 +165,12 @@ in `data/openlaunch_unified.sqlite`.
 | `30 22 01` | oil | 2 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/results/2026-12-26-car-session.md:40` |
 | `30 22 02` | abs | 2 | yes | `data/staged/wp33_remaining_gaps/toyota_hkmc/extracted/toyota_gon7187_abs_bleed_routines.json:271` |
 | `30 2D 00` | abs | 2 | yes | `data/staged/wp33_remaining_gaps/toyota_hkmc/extracted/toyota_gon7187_abs_bleed_routines.json:111` |
-| `30 2E 00` | abs | 2 | NO | `data/staged/wp33_remaining_gaps/toyota_hkmc/extracted/toyota_gon7187_abs_bleed_routines.json:96` |
+| `30 2E 00` | abs | 2 | yes | `data/staged/wp33_remaining_gaps/toyota_hkmc/extracted/toyota_gon7187_abs_bleed_routines.json:96` |
 | `30 36 32` | proxi | 2 | NO | `data/staged/wp33_remaining_gaps/renault_dacia/repos/ddt4all-5.6.0/ddt4all560/ecu.py:1404` |
 | `30 3F 01` | egr | 2 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/spikes/2026-12-05-activations-tailgate.md:126` |
 | `30 D7 07` | ima | 2 | NO | `data/bmw/ediabasx-docs-sgbd/docs/sgbd/MS450DS0.md:197` |
 | `30 F5 04` | egr | 2 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bimmer_bridge_confirmed_telegrams_wp33.json:61` |
-| `30 F5 07` | egr | 2 | NO | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bimmer_bridge_confirmed_telegrams_wp33.json:60` |
+| `30 F5 07` | egr | 2 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bimmer_bridge_confirmed_telegrams_wp33.json:60` |
 | `31 00 11` | oil | 2 | yes | `data/bmw/node-bmw-ref/rls/e46.txt:137` |
 | `31 01 C0` | sas | 2 | NO | `data/staged/seedkey_and_routines/mqb_contitool/docs/engineering-and-swap.en.md:218` |
 | `31 01 F5` | dpf | 2 | NO | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:1094` |
@@ -199,15 +199,15 @@ in `data/openlaunch_unified.sqlite`.
 | `2E 01 02` | egr | 1 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/server/test/format.test.ts:22` |
 | `2E 01 74` | bms | 1 | yes | `data/ev/ovms-vehicles/vehicle/OVMS.V3/components/vehicle_vwegolf/tests/test_cells.cpp:78` |
 | `2E 04 10` | sas | 1 | yes | `data/staged/seedkey_and_routines/mqb_contitool/docs/can-read-write.en.md:104` |
-| `2E 20 14` | dpf | 1 | NO | `data/staged/wp33_remaining_gaps/toyota_hkmc/extracted/toyota_gon7187_diesel_hybrid_routines.json:61` |
-| `2E 20 17` | dpf | 1 | NO | `data/staged/wp33_remaining_gaps/toyota_hkmc/extracted/toyota_gon7187_diesel_hybrid_routines.json:60` |
+| `2E 20 14` | dpf | 1 | yes | `data/staged/wp33_remaining_gaps/toyota_hkmc/extracted/toyota_gon7187_diesel_hybrid_routines.json:61` |
+| `2E 20 17` | dpf | 1 | yes | `data/staged/wp33_remaining_gaps/toyota_hkmc/extracted/toyota_gon7187_diesel_hybrid_routines.json:60` |
 | `2E 30 00` | egr | 1 | NO | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/spikes/2026-12-05-write-classes.md:159` |
 | `2E 31 34` | ima | 1 | NO | `data/staged/wp33_remaining_gaps/toyota_hkmc/kaikozlov__ghidra_rh850/docs/diagnostics/application.md:59` |
 | `2E 3F FF` | egr | 1 | NO | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/spikes/2026-12-05-write-classes.md:161` |
 | `2E 50 74` | bms | 1 | NO | `data/ev/ovms-vehicles/vehicle/OVMS.V3/components/vehicle_vwegolf/tests/test_cells.cpp:75` |
-| `2E 5F AE` | dpf | 1 | NO | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:1110` |
+| `2E 5F AE` | dpf | 1 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:1110` |
 | `2E 5F AF` | dpf | 1 | NO | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:1110` |
-| `2E 5F B4` | dpf | 1 | NO | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:1118` |
+| `2E 5F B4` | dpf | 1 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json:1118` |
 | `2E 60 89` | ima | 1 | NO | `data/mercedes/wp24_deep_hunt/om642-edc16cp31/securityaccess.md:109` |
 | `2E 62 00` | actuator | 1 | NO | `data/bmw/wp18_deep_hunt/klartext/docs/superpowers/plans/2026-07-03-m8-service-function-engine.md:35` |
 | `2E 74 2F` | bms | 1 | NO | `data/ev/ovms-vehicles/vehicle/OVMS.V3/components/vehicle_vwegolf/tests/test_cells.cpp:65` |
@@ -229,7 +229,7 @@ in `data/openlaunch_unified.sqlite`.
 | `30 02 00` | injector | 1 | yes | `data/hyundai/wp23_deep_hunt/universal-diagnostic-tool/internal/ecu/defs/vaz-m154n-euro2.json:119` |
 | `30 02 06` | injector | 1 | NO | `data/hyundai/wp23_deep_hunt/universal-diagnostic-tool/internal/ecu/defs/vaz-m154n-euro2.json:119` |
 | `30 03 00` | injector | 1 | yes | `data/hyundai/wp23_deep_hunt/universal-diagnostic-tool/internal/ecu/defs/vaz-m154n-euro2.json:120` |
-| `30 03 05` | abs | 1 | NO | `data/staged/wp33_remaining_gaps/toyota_hkmc/extracted/toyota_gon7187_abs_bleed_routines.json:177` |
+| `30 03 05` | abs | 1 | yes | `data/staged/wp33_remaining_gaps/toyota_hkmc/extracted/toyota_gon7187_abs_bleed_routines.json:177` |
 | `30 03 06` | injector | 1 | NO | `data/hyundai/wp23_deep_hunt/universal-diagnostic-tool/internal/ecu/defs/vaz-m154n-euro2.json:120` |
 | `30 04 00` | injector | 1 | yes | `data/hyundai/wp23_deep_hunt/universal-diagnostic-tool/internal/ecu/defs/vaz-m154n-euro2.json:121` |
 | `30 04 06` | injector | 1 | NO | `data/hyundai/wp23_deep_hunt/universal-diagnostic-tool/internal/ecu/defs/vaz-m154n-euro2.json:121` |
@@ -245,8 +245,8 @@ in `data/openlaunch_unified.sqlite`.
 | `30 15 15` | ima | 1 | NO | `data/bmw/gtsulaia-bimmercode/js/admin_utils.js:9` |
 | `30 15 31` | abs | 1 | NO | `data/staged/manuals_pipeline/pdfs/vw_ssp_287.pdf.txt:524` |
 | `30 20 20` | oil | 1 | NO | `data/bmw/node-bmw-ref/ibus/e53/log-e53-filter.txt:90` |
-| `30 21 08` | abs | 1 | NO | `data/staged/wp33_remaining_gaps/toyota_hkmc/extracted/toyota_gon7187_abs_bleed_routines.json:77` |
-| `30 22 0C` | abs | 1 | NO | `data/staged/wp33_remaining_gaps/toyota_hkmc/extracted/toyota_gon7187_abs_bleed_routines.json:78` |
+| `30 21 08` | abs | 1 | yes | `data/staged/wp33_remaining_gaps/toyota_hkmc/extracted/toyota_gon7187_abs_bleed_routines.json:77` |
+| `30 22 0C` | abs | 1 | yes | `data/staged/wp33_remaining_gaps/toyota_hkmc/extracted/toyota_gon7187_abs_bleed_routines.json:78` |
 | `30 24 01` | egr | 1 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/spikes/2026-12-05-activations-tailgate.md:312` |
 | `30 29 01` | egr | 1 | yes | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/spikes/2026-12-05-activations-tailgate.md:312` |
 | `30 2E 35` | oil | 1 | NO | `data/bmw/node-bmw-ref/ibus/e53/log-e53-filter.txt:91` |
@@ -559,59 +559,16 @@ in `data/openlaunch_unified.sqlite`.
 | `data/staged/seedkey_and_routines/beemuu/src/js/replay_bundle.test.js` | 179 | `31 32 33` | throttle | `const vinHex = "57 42 41 56 42 31 33 35 30 36 4B 54 31 32 33 34 35";` |
 | `data/staged/seedkey_and_routines/mqb_contitool/README.en.md` | 250 | `2E 00 BE` | sas | `- **[`docs/component-protection.en.md`](docs/component-protection.en.md)** — `KSCHUTZ` & `ICUS0` internals, 38-byte hybrid trampoline disassembly, `ST M95640` mask bypass, full...` |
 | `data/staged/seedkey_and_routines/mqb_contitool/README.en.md` | 250 | `2E 00 BD` | sas | `- **[`docs/component-protection.en.md`](docs/component-protection.en.md)** — `KSCHUTZ` & `ICUS0` internals, 38-byte hybrid trampoline disassembly, `ST M95640` mask bypass, full...` |
-| `data/staged/seedkey_and_routines/mqb_contitool/docs/can-read-write.en.md` | 155 | `31 01 FF` | ima | `- **Curing an already-affected gateway (`can_cure_fbl_fingerprint` in `v2.0.2`):** on `Stage1SilentError`, `ContiTool` offers **one UDS reflash of the unit's own `CodeFlash` app...` |
 | `data/staged/seedkey_and_routines/mqb_contitool/docs/engineering-and-swap.en.md` | 218 | `31 01 C0` | sas | `1. `10 40` — enter `EOLSession` (`31 01 C0 01` is rejected in `10 03`).` |
 | `data/staged/seedkey_and_routines/mqb_contitool/docs/engineering-and-swap.md` | 218 | `31 01 C0` | sas | `1. `10 40` — вход строго в `EOLSession` (в сессии `10 03` команда `31 01 C0 01` отклоняется).` |
-| `data/staged/seedkey_and_routines/mqb_contitool/src/contitool/core/crypto.py` | 524 | `31 01 FF` | ima | `"Поле [0x0000C21E] == 0! Бутлодер FBL в CheckProgrammingDependencies (31 01 FF 01) "` |
-| `data/staged/seedkey_and_routines/mqb_contitool/src/contitool/core/crypto.py` | 526 | `31 01 FF` | ima | `"Header field [0x0000C21E] == 0! FBL CheckProgrammingDependencies (31 01 FF 01) "` |
 | `data/staged/wp29_asian_ford_years/mondeo-mk4-tdci-obd/README.md` | 32 | `2F 30 31` | dpf | `Podporované: `01 04 05 0B 0C 0D 0F 10 1C 1E 1F 20 21 23 2F 30 31 33 40 41 42 49 4A 4D 4E`.` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bimmer_bridge_confirmed_telegrams_wp33.json` | 60 | `30 F5 07` | egr | `"telegram_hex": "B8 12 F1 00 30 F5 07 FF",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 975 | `2E 5F 91` | ima | `"hex": "2E 5F 91",` |
 | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 1094 | `31 01 F5` | dpf | `"hex": "31 01 F5 70",` |
 | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 1102 | `31 01 F5` | dpf | `"hex": "31 01 F5 96",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 1110 | `2E 5F AE` | dpf | `"hex": "2E 5F AE / 2E 5F AF",` |
 | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 1110 | `2E 5F AF` | dpf | `"hex": "2E 5F AE / 2E 5F AF",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 1118 | `2E 5F B4` | dpf | `"hex": "22 5F B4 / 2E 5F B4",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 46173 | `2E 5F 91` | ima | `"derived_request_hex": "2E 5F 91",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 46432 | `2E 5F 91` | ima | `"derived_request_hex": "2E 5F 91",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 46806 | `2E 5F 91` | ima | `"derived_request_hex": "2E 5F 91",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 47328 | `2E 5F 98` | ima | `"derived_request_hex": "2E 5F 98",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 47369 | `2E 5F 9C` | ima | `"derived_request_hex": "2E 5F 9C",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 47410 | `2E 5F 94` | ima | `"derived_request_hex": "2E 5F 94",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 47451 | `2E 5F 93` | ima | `"derived_request_hex": "2E 5F 93",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 47492 | `2E 5F 97` | ima | `"derived_request_hex": "2E 5F 97",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 47533 | `2E 5F 95` | ima | `"derived_request_hex": "2E 5F 95",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 47574 | `2E 5F 9B` | ima | `"derived_request_hex": "2E 5F 9B",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 47615 | `2E 5F 96` | ima | `"derived_request_hex": "2E 5F 96",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 47656 | `2E 5F 92` | ima | `"derived_request_hex": "2E 5F 92",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 47697 | `2E 5F 9A` | ima | `"derived_request_hex": "2E 5F 9A",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 47738 | `2E 5F 91` | ima | `"derived_request_hex": "2E 5F 91",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 47779 | `2E 5F 99` | ima | `"derived_request_hex": "2E 5F 99",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 48254 | `2E 5F 98` | ima | `"derived_request_hex": "2E 5F 98",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 48295 | `2E 5F 9C` | ima | `"derived_request_hex": "2E 5F 9C",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 48336 | `2E 5F 94` | ima | `"derived_request_hex": "2E 5F 94",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 48377 | `2E 5F 93` | ima | `"derived_request_hex": "2E 5F 93",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 48418 | `2E 5F 97` | ima | `"derived_request_hex": "2E 5F 97",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 48459 | `2E 5F 95` | ima | `"derived_request_hex": "2E 5F 95",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 48500 | `2E 5F 9B` | ima | `"derived_request_hex": "2E 5F 9B",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 48541 | `2E 5F 96` | ima | `"derived_request_hex": "2E 5F 96",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 48582 | `2E 5F 92` | ima | `"derived_request_hex": "2E 5F 92",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 48623 | `2E 5F 9A` | ima | `"derived_request_hex": "2E 5F 9A",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 48664 | `2E 5F 91` | ima | `"derived_request_hex": "2E 5F 91",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 48705 | `2E 5F 99` | ima | `"derived_request_hex": "2E 5F 99",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 48934 | `2E 5F 91` | ima | `"derived_request_hex": "2E 5F 91",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 48970 | `2E 5F 92` | ima | `"derived_request_hex": "2E 5F 92",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 49006 | `2E 5F 93` | ima | `"derived_request_hex": "2E 5F 93",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 49042 | `2E 5F 94` | ima | `"derived_request_hex": "2E 5F 94",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 49078 | `2E 5F 95` | ima | `"derived_request_hex": "2E 5F 95",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 49114 | `2E 5F 96` | ima | `"derived_request_hex": "2E 5F 96",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 53110 | `2E 5F 91` | ima | `"derived_request_hex": "2E 5F 91",` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/bmw_sgbd_service_hex_wp33.json` | 56945 | `2E 5F 91` | ima | `"derived_request_hex": "2E 5F 91",` |
 | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/plans/2026-12-24-next-car-session.md` | 75 | `30 4E 01` | throttle | `\| 2.10 \| Engine → *ME 9 For N62*, only if a menu with *disa values* is offered \| *disa values* \| throttle angle and pedal voltages \| `30 4E 01`, `30 4C 01`, `30 46 01`, `30 47 0...` |
 | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/plans/2026-12-24-next-car-session.md` | 75 | `30 4C 01` | throttle | `\| 2.10 \| Engine → *ME 9 For N62*, only if a menu with *disa values* is offered \| *disa values* \| throttle angle and pedal voltages \| `30 4E 01`, `30 4C 01`, `30 46 01`, `30 47 0...` |
 | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/plans/2026-12-24-next-car-session.md` | 75 | `30 46 01` | throttle | `\| 2.10 \| Engine → *ME 9 For N62*, only if a menu with *disa values* is offered \| *disa values* \| throttle angle and pedal voltages \| `30 4E 01`, `30 4C 01`, `30 46 01`, `30 47 0...` |
 | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/plans/2026-12-24-next-car-session.md` | 75 | `30 47 01` | throttle | `\| 2.10 \| Engine → *ME 9 For N62*, only if a menu with *disa values* is offered \| *disa values* \| throttle angle and pedal voltages \| `30 4E 01`, `30 4C 01`, `30 46 01`, `30 47 0...` |
-| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/research/2026-11-29-n62-tue-sgbd.md` | 63 | `30 F5 07` | egr | `- **Sends:** `B8 12 F1 00 30 F5 07 FF`: `$30` InputOutputControlByLocalIdentifier, local id` |
 | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/research/native-engine/notes/protocols_and_cable.md` | 279 | `31 80 28` | egr | `- BMW-FAST (sum checksum, verified): `83 F1 01 59 02 7F 4F` (response to `83 01 F1 19 02 ..`); `93 F1 01 62 20 00 01 00 12 28 80 32 80 28 80 31 80 28 01 00 20 28 3E`. — [SIM]` |
 | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/results/m2-results.md` | 224 | `2E 99 02` | ima | ``85 01 F1 2E 99 02 FF FF` (0x2E WriteDataByCommonIdentifier). `FLA_65` `STATUS_SENSORPARAMETER`,` |
 | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/results/m2-results.md` | 225 | `3B FA 01` | ima | `"Auslesen diverser Imager-parameter", sends `83 5F F1 3B FA 01` (0x3B` |
@@ -637,8 +594,51 @@ in `data/openlaunch_unified.sqlite`.
 | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/spikes/2026-12-05-activations-tailgate.md` | 278 | `30 16 07` | egr | `\| Tailgate button press (`KBM_60 STEUERN_DIGITAL` `S_HKL;ein`) \| `72`: `30 16 07 01` \| `72`: `30 16 07 00`, then `72`: `30 16 00` \| no \|` |
 | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/spikes/2026-12-05-activations-tailgate.md` | 279 | `30 03 07` | egr | `\| Tailgate, HKL's own button (`HKL_65_2 STEUERN_TOEHK` `EIN`), only if the trace shows INPA uses it \| `6B`: `30 03 07 01` \| `6B`: `30 03 07 00` (no return-control form exists) \|...` |
 | `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/spikes/2026-12-05-activations-tailgate.md` | 279 | `30 03 07` | egr | `\| Tailgate, HKL's own button (`HKL_65_2 STEUERN_TOEHK` `EIN`), only if the trace shows INPA uses it \| `6B`: `30 03 07 01` \| `6B`: `30 03 07 00` (no return-control form exists) \|...` |
+| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/spikes/2026-12-05-activations-tailgate.md` | 346 | `30 03 07` | egr | ``30 03 07 01` to `6B`, `30 16 07 01` to `72`, or something else? How long between press and` |
+| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/spikes/2026-12-05-activations-tailgate.md` | 346 | `30 16 07` | egr | ``30 03 07 01` to `6B`, `30 16 07 01` to `72`, or something else? How long between press and` |
+| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/spikes/2026-12-05-write-classes.md` | 134 | `30 42 08` | egr | `\| `EHC_E65 FAHRZEUG_HOEHE_ABGLEICHEN 5;5;2` \| 9 reads (`22 38 21` … `22 31 26`), then `30 42 08 …`, `30 43 08 …`, then `11 01` \| several steps; it measures, adjusts, then resets...` |
+| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/spikes/2026-12-05-write-classes.md` | 134 | `30 43 08` | egr | `\| `EHC_E65 FAHRZEUG_HOEHE_ABGLEICHEN 5;5;2` \| 9 reads (`22 38 21` … `22 31 26`), then `30 42 08 …`, `30 43 08 …`, then `11 01` \| several steps; it measures, adjusts, then resets...` |
+| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/spikes/2026-12-05-write-classes.md` | 159 | `2E 30 00` | egr | `\| `C_C_SCHREIBEN` (block `3000`, 8 bytes) \| `8B xx F1 2E 30 00 11 22 33 44 55 66 77 88` \| one telegram, the block as given \|` |
+| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/spikes/2026-12-05-write-classes.md` | 161 | `2E 3F FF` | egr | `\| `C_AEI_LESEN` / `C_AEI_SCHREIBEN` \| `22 3F FF` / `2E 3F FF <2 bytes>` \| the coding change index \|` |
+| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/spikes/2026-12-05-write-classes.md` | 164 | `2E F0 03` | egr | `\| `SET_ENDE_CODIERUNG` (`CCC_60`, `CCCA60`, `CCCG60`, `ASK_60`) \| `2E F0 03 00`, `2E F0 06`, `2E F0 60 00` \| "store coding data" at the end, on the head units \|` |
+| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/spikes/2026-12-05-write-classes.md` | 164 | `2E F0 06` | egr | `\| `SET_ENDE_CODIERUNG` (`CCC_60`, `CCCA60`, `CCCG60`, `ASK_60`) \| `2E F0 03 00`, `2E F0 06`, `2E F0 60 00` \| "store coding data" at the end, on the head units \|` |
+| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/docs/history/spikes/2026-12-05-write-classes.md` | 164 | `2E F0 60` | egr | `\| `SET_ENDE_CODIERUNG` (`CCC_60`, `CCCA60`, `CCCG60`, `ASK_60`) \| `2E F0 03 00`, `2E F0 06`, `2E F0 60 00` \| "store coding data" at the end, on the head units \|` |
+| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/policy/cases/telegram-cases.json` | 223 | `30 0E 00` | oil | `"frame": "83 12 F1 30 0E 00",` |
+| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/policy/cases/telegram-cases.json` | 230 | `30 0E 02` | oil | `"frame": "83 12 F1 30 0E 02",` |
+| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/policy/cases/telegram-cases.json` | 237 | `30 0E 04` | oil | `"frame": "83 12 F1 30 0E 04",` |
+| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/policy/cases/telegram-cases.json` | 244 | `30 0E 07` | oil | `"frame": "83 12 F1 30 0E 07",` |
+| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/policy/cases/telegram-cases.json` | 251 | `30 0E 08` | oil | `"frame": "83 12 F1 30 0E 08",` |
+| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/policy/cases/telegram-cases.json` | 258 | `30 0E 07` | oil | `"frame": "85 12 F1 30 0E 07 FF 00",` |
+| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/policy/cases/telegram-cases.json` | 300 | `30 48 00` | egr | `"frame": "83 12 F1 30 48 00",` |
+| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/policy/cases/telegram-cases.json` | 552 | `2E 00 00` | egr | `"frame": "A3 12 F1 22 2E 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",` |
+| `data/staged/wp33_remaining_gaps/bmw_mb/bmw/repos/bimmer-bridge/server/test/obd/reply.test.ts` | 116 | `31 32 33` | ima | `const raw = "7E8 10 14 49 02 01 57 42 41\r7E8 21 53 59 4E 54 48 30 54\r7E8 22 45 53 54 31 32 33 34\r";` |
+| `data/staged/wp33_remaining_gaps/renault_dacia/repos/ddt4all-5.6.0/ddt4all560/ecu.py` | 1404 | `30 36 32` | proxi | `can_response = "61 80 30 36 32 36 52 35 37 31 31 35 32 31 36 52 01 99 00 00 00 00 02 00 00 88"` |
+| `data/staged/wp33_remaining_gaps/renault_dacia/repos/ddt4all-5.6.0/ddt4all560/ecu.py` | 1404 | `31 31 35` | proxi | `can_response = "61 80 30 36 32 36 52 35 37 31 31 35 32 31 36 52 01 99 00 00 00 00 02 00 00 88"` |
+| `data/staged/wp33_remaining_gaps/renault_dacia/repos/ddt4all-5.6.0/ddt4all560/ecu.py` | 1404 | `31 36 52` | proxi | `can_response = "61 80 30 36 32 36 52 35 37 31 31 35 32 31 36 52 01 99 00 00 00 00 02 00 00 88"` |
+| `data/staged/wp33_remaining_gaps/renault_dacia/repos/ddt4all-5.6.0/ddt4all560/ecu.py` | 1406 | `31 33 21` | proxi | `can_response = "61 80 82 00 45 15 05 08 32 31 33 21 11 31 39 09 00 09 06 02 05 01 0D 8D 39 00"` |
+| `data/staged/wp33_remaining_gaps/renault_dacia/repos/ddt4all-5.6.0/ddt4all560/ecu.py` | 1406 | `31 39 09` | proxi | `can_response = "61 80 82 00 45 15 05 08 32 31 33 21 11 31 39 09 00 09 06 02 05 01 0D 8D 39 00"` |
+| `data/staged/wp33_remaining_gaps/renault_dacia/repos/ddt4all-5.6.0/ddt4all560/ecu.py` | 1409 | `31 33 82` | proxi | `can_response = "61 80 82 00 44 66 27 44 32 31 33 82 00 38 71 38 00 A7 75 00 56 05 02 01 00 00"` |
+| `data/staged/wp33_remaining_gaps/renault_dacia/repos/renault_dacia_ddt4all/src/ddt4all/core/ecu/ecu_scanner.py` | 54 | `30 36 32` | proxi | `can_response = "61 80 30 36 32 36 52 35 37 31 31 35 32 31 36 52 01 99 00 00 00 00 02 00 00 88"` |
+| `data/staged/wp33_remaining_gaps/renault_dacia/repos/renault_dacia_ddt4all/src/ddt4all/core/ecu/ecu_scanner.py` | 54 | `31 31 35` | proxi | `can_response = "61 80 30 36 32 36 52 35 37 31 31 35 32 31 36 52 01 99 00 00 00 00 02 00 00 88"` |
+| `data/staged/wp33_remaining_gaps/renault_dacia/repos/renault_dacia_ddt4all/src/ddt4all/core/ecu/ecu_scanner.py` | 54 | `31 36 52` | proxi | `can_response = "61 80 30 36 32 36 52 35 37 31 31 35 32 31 36 52 01 99 00 00 00 00 02 00 00 88"` |
+| `data/staged/wp33_remaining_gaps/renault_dacia/repos/renault_dacia_ddt4all/src/ddt4all/core/ecu/ecu_scanner.py` | 56 | `31 33 21` | proxi | `can_response = "61 80 82 00 45 15 05 08 32 31 33 21 11 31 39 09 00 09 06 02 05 01 0D 8D 39 00"` |
+| `data/staged/wp33_remaining_gaps/renault_dacia/repos/renault_dacia_ddt4all/src/ddt4all/core/ecu/ecu_scanner.py` | 56 | `31 39 09` | proxi | `can_response = "61 80 82 00 45 15 05 08 32 31 33 21 11 31 39 09 00 09 06 02 05 01 0D 8D 39 00"` |
+| `data/staged/wp33_remaining_gaps/renault_dacia/repos/renault_dacia_ddt4all/src/ddt4all/core/ecu/ecu_scanner.py` | 59 | `31 33 82` | proxi | `can_response = "61 80 82 00 44 66 27 44 32 31 33 82 00 38 71 38 00 A7 75 00 56 05 02 01 00 00"` |
+| `data/staged/wp33_remaining_gaps/toyota_hkmc/kaikozlov__ghidra_rh850/data/techstream/lifecycle/cuw_utility.json` | 5402 | `2E F1 98` | ima | `{"id":"FlashWritersA.SuzukiUDS","source":"TCUWCanSuzukiUDSFlashWriter.dll","entry":"10001e10","worker":"100011f0","inputs":"Uses first communication-address row regardlessctx ac...` |
+| `data/staged/wp33_remaining_gaps/toyota_hkmc/kaikozlov__ghidra_rh850/data/techstream/lifecycle/cuw_utility.json` | 5402 | `2E F1 99` | ima | `{"id":"FlashWritersA.SuzukiUDS","source":"TCUWCanSuzukiUDSFlashWriter.dll","entry":"10001e10","worker":"100011f0","inputs":"Uses first communication-address row regardlessctx ac...` |
+| `data/staged/wp33_remaining_gaps/toyota_hkmc/kaikozlov__ghidra_rh850/docs/diagnostics/application.md` | 59 | `2E 31 34` | ima | `10 11 14 19 22 23 27 28 2E 31 34 36 37 3E 85 AB BA` |
+| `data/staged/wp33_remaining_gaps/toyota_hkmc/kaikozlov__ghidra_rh850/docs/security/fuzz-oracle-methodology.md` | 323 | `2E 20 12` | abs | `single-frame `2E 20 12 01` reaches `0x95674` at 39,289,285 and transmits` |
+| `data/staged/wp33_remaining_gaps/toyota_hkmc/kaikozlov__ghidra_rh850/docs/security/mackey-registration.md` | 173 | `31 01 30` | abs | `The `start_key_update_3002` frame is exactly 68 bytes: the 4-byte `31 01 30 02`` |
+| `data/staged/wp33_remaining_gaps/toyota_hkmc/kaikozlov__ghidra_rh850/docs/variants/camry-2026-live-baseline.md` | 1559 | `30 00 28` | ima | `call's CTS queue entry: `30 00 28 00 00 00 00 00`, source PDU `0x0801`, CAN ID` |
+| `data/staged/wp33_remaining_gaps/toyota_hkmc/kaikozlov__ghidra_rh850/docs/variants/camry-2026-live-baseline.md` | 8646 | `2E 20 12` | egr | `single-frame `2E 20 12 01` positive control reaches` |
+| `data/staged/wp33_v1_other_brands/mitsubishi/ecu-explorer/specs/EVO_X_KERNEL_RESEARCH.md` | 387 | `2E 7F F0` | sas | `For example, wire bytes `cc fb 54 d4` decode to `2e 7f f0 00`, which` |
+| `data/staged/wp33_v1_other_brands/mitsubishi/ecu-explorer/specs/table-editing.md` | 786 | `30 40 50` | abs | `10 20 30 40 50 60` |
+| `data/stellantis/fiat_tr/suzuki-passthru-pro/README.md` | 105 | `3B AD FF` | epb | `- **Injector IMA Coding Box:** Cylinder 1–4 individual 7-character IMA code read (`21 AD` / `21 54`) and write (`3B AD FF`) with automated Zero Fuel Calibration (`3B 7E FE`) reset.` |
+| `data/stellantis/fiat_tr/suzuki-passthru-pro/README.md` | 106 | `2E F1 90` | injector | `- **17-Digit VIN Read & Write Box:** ECM chassis number read (`1A 90`, `22 F1 90`, `21 90`, `09 02`) and registration/write (`3B 90` / `2E F1 90`) with security access unlock.` |
+| `data/stellantis/fiat_tr/suzuki-passthru-pro/suzuki_diag_server.cpp` | 1525 | `30 01 08` | sas | `// Mode 1: CAN ABS/ESP (0x261/0x661) TypeD/E (ABS-03.js: 30 01 08 80 80 00 00) & VDC-101.js (30 16 00 00 -> 22 11 01)` |
+| `data/stellantis/fiat_tr/suzuki-passthru-pro/suzuki_diag_server.cpp` | 1526 | `30 01 08` | sas | `// Mode 2: K-Line ABS/ESP (0x29, Pin 7, 56100-65J0 Grand Vitara JB) TypeB/C (ABS-03.js: A5 01 80 00 00 00) & TypeA (30 01 08 80 00 00 00)` |
 
-*… 106 additional uncovered rows omitted from this table.*
+*… 42 additional uncovered rows omitted from this table.*
 
 ## WP32 deep-hunt subset
 
@@ -700,9 +700,9 @@ in `data/openlaunch_unified.sqlite`.
 
 ## SQLite cross-check snapshot
 
-- `routines` rows scanned: **170221** (`wp32` kinds: 236)
-- `proxi_coding` rows scanned: **104094** (`wp32` kinds: 167)
-- Distinct diagnostic 3-byte signatures found in SQLite: **1804**
+- `routines` rows scanned: **176360** (`wp32` kinds: 236)
+- `proxi_coding` rows scanned: **107756** (`wp32` kinds: 167)
+- Distinct diagnostic 3-byte signatures found in SQLite: **1844**
 
 ## Freshness & verification
 

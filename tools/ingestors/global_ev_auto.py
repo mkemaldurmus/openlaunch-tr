@@ -124,6 +124,14 @@ BRAND_TOKENS = {
     "vauxhall": "vauxhall", "volkswagen": "volkswagen", "volvo": "volvo",
     "vw": "volkswagen", "xiaomi": "xiaomi", "xpeng": "xpeng", "zeekr": "zeekr",
     "zeva": "zeva", "energica": "energica", "niu": "niu",
+    # WP33 brand-token fixes: model/family tokens that were falling back to
+    # generic or to a parent path brand (Holden OBDb, MG4/MG5 Torque CSVs,
+    # Mazda3 gist, HKMC EV PID JSONs, wiki page names).
+    "holden": "holden", "mg4": "mg", "mg5": "mg", "mg3": "mg", "mg6": "mg",
+    "mg7": "mg", "mazda3": "mazda", "hkmc": "hyundai", "ioniq": "hyundai",
+    "ioniq5": "hyundai", "leaf": "nissan", "fiesta": "ford",
+    "tiggo": "chery", "jaecoo": "jaecoo", "omoda": "omoda",
+    "togg": "togg", "zeekr": "zeekr",
 }
 
 COMPOUND_REPLACEMENTS = [
@@ -1940,6 +1948,11 @@ def auto_sniff_dataset(dataset_dir: Path | str, data_root: Path | str | None = N
         pid_rows = parse_pid_json_obj(obj)
         if pid_rows:
             brand = brand_for_file(path)
+            # HKMC EV PID JSONs live under a shared renault/ staging folder;
+            # prefer the hkmc directory/file tokens when present.
+            rel_low = rel.lower()
+            if "/hkmc/" in rel_low or path.stem.lower().startswith(("ioniq", "hkmc", "kona", "niro")):
+                brand = "hyundai"
             # parhipov family field gives better brand
             if isinstance(obj, dict) and isinstance(obj.get("family"), str):
                 b = brand_from_text(obj["family"])
@@ -2321,6 +2334,8 @@ def auto_sniff_dataset(dataset_dir: Path | str, data_root: Path | str | None = N
                     lic = lic_finder.for_path(path)
                     source = _src_key(path, dr)
                     brand = brand_for_file(path)
+                    if brand == "generic":
+                        brand = brand_from_text(doc.get("title") or "", (doc.get("content") or "")[:400])
                     rel = rel_in_dataset(path)
                     row = {
                         "kind": "markdown_doc",
@@ -2349,6 +2364,8 @@ def auto_sniff_dataset(dataset_dir: Path | str, data_root: Path | str | None = N
                     lic = lic_finder.for_path(path)
                     source = _src_key(path, dr)
                     brand = brand_for_file(path)
+                    if brand == "generic":
+                        brand = brand_from_text(title or "", body[:400])
                     rel = rel_in_dataset(path)
                     content = body[:15000]
                     row = {

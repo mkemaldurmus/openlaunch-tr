@@ -5427,7 +5427,9 @@ mod tests {
             && r.key_length == Some(4)));
         let sample = &anc[0];
         assert_eq!(sample.kind, "unlockecu_ecu");
-        assert_eq!(sample.brand, "generic");
+        // WP33: UnlockECU staged rows map Daimler providers to mercedes
+        // instead of the old generic hardcode.
+        assert_eq!(sample.brand, "mercedes");
         assert!(sample.source.ends_with("UnlockECU/db.json"));
         assert!(sample.keys_json.starts_with('['));
         assert_json_roundtrip(&sample.to_json());
@@ -5515,10 +5517,11 @@ mod tests {
         assert!(summary.routine_count >= 180);
         assert!(!summary.vehicle_verified);
         assert!(!summary.top_ecus.is_empty());
+        // WP33 re-branded the Citroen Saxo line (1 of 13) from fiat to citroen.
         assert!(summary
             .top_ecus
             .iter()
-            .any(|c| c.name == "IAW8P.12/2" && c.count >= 13));
+            .any(|c| c.name == "IAW8P.12/2" && c.count >= 12));
         assert_eq!(summary.sample_ecus.len(), 5);
         assert_eq!(summary.sample_dtcs.len(), 5);
         assert_eq!(summary.sample_dids.len(), 5);
@@ -7727,7 +7730,10 @@ mod tests {
         // Real DB (when present and rebuilt with WP25 tables) must resolve
         // Alfa 22 10 00 to the CarScanner PID with the Torque RPM formula.
         if let Some(real) = real_db() {
-            if let Ok(alfa_real) = real.live_dids_for_brand("alfa", "221000", 20) {
+            // WP33 re-branded 223 Alfa Giulia/Stelvio Fiat-TR rows to
+            // alfaromeo; use the max limit so the exact 221000 fiat_uds_pid
+            // row does not push the CarScanner PID out of the top-20 window.
+            if let Ok(alfa_real) = real.live_dids_for_brand("alfa", "221000", 200) {
                 if !alfa_real.is_empty() {
                     assert!(alfa_real.iter().any(|row| {
                         row.kind == "alfa_carscanner_pid"

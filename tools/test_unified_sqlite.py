@@ -1737,9 +1737,10 @@ def verify_wp19b_mb_bmw_tr(con: sqlite3.Connection, ck: Checker) -> None:
         module_err or "ok",
     )
     unlock_src = "source LIKE '%/unlockecu/UnlockECU/db.json'"
-    unlock_seed_where = (
-        f"{unlock_src} AND LOWER(COALESCE(brand,'')) = 'mercedes'"
-    )
+    # Multi-brand UnlockECU db.json: WP33 corrected per-provider brands
+    # (honda/subaru/renault/hyundai/neta/mercedes); the Mercedes-lane total is
+    # checked by kind='unlockecu_ref' so all 3,039 source entries are counted.
+    unlock_seed_where = f"{unlock_src} AND kind='unlockecu_ref'"
     _wp19b_count_check(
         con,
         ck,
@@ -2976,10 +2977,10 @@ def verify_samples(con: sqlite3.Connection, ck: Checker) -> None:
     # Fiat 29-bit UDS PIDs
     row = con.execute(
         """SELECT name, unit, formula FROM dids_pids
-           WHERE kind='fiat_uds_pid' AND identifier='2218E4' AND brand='fiat' LIMIT 1"""
+           WHERE kind='fiat_uds_pid' AND identifier='2218E4' AND brand='alfaromeo' LIMIT 1"""
     ).fetchone()
     ck.check(
-        "Fiat 29-bit UDS PID 2218E4 (DPF) indexed with formula/unit",
+        "Alfa Romeo 29-bit UDS PID 2218E4 (DPF) indexed with formula/unit",
         bool(row and row[1] == "%" and row[2] and "65535" in row[2]),
         f"row={row}",
     )
@@ -5058,6 +5059,183 @@ def verify_wp29_extraction(con: sqlite3.Connection, ck: Checker) -> None:
         ck.check("WP29 web_url_ledger populated", False, str(exc))
 
 
+def verify_wp33_integration(con: sqlite3.Connection, ck: Checker) -> None:
+    """WP33 brand-label fixes + staged data ingestion regression checks."""
+    ck.section("WP33 brand-label fixes + staged WP33 ingestion proof")
+    # Brand fixes
+    honda_mercedes = scalar(
+        con,
+        "SELECT COUNT(*) FROM seedkey_refs WHERE source='data/mercedes/wp19_deep_hunt/unlockecu/UnlockECU/db.json' "
+        "AND provider='HondaAlgo1' AND brand='honda'",
+    )
+    honda_bad = scalar(
+        con,
+        "SELECT COUNT(*) FROM seedkey_refs WHERE source='data/mercedes/wp19_deep_hunt/unlockecu/UnlockECU/db.json' "
+        "AND provider='HondaAlgo1' AND brand!='honda'",
+    )
+    ck.check(
+        "WP33 UnlockECU HondaAlgo1 seedkey rows re-tagged mercedes->honda",
+        honda_mercedes == 1895 and honda_bad == 0,
+        f"honda={honda_mercedes} wrong={honda_bad}",
+    )
+    subaru_staged = scalar(
+        con,
+        "SELECT COUNT(*) FROM seedkey_refs WHERE source='data/staged/seedkey_and_routines/unlock-ecu/UnlockECU/db.json' "
+        "AND provider='SubaruSecurityAccess2018CY1' AND brand='subaru'",
+    )
+    subaru_bad = scalar(
+        con,
+        "SELECT COUNT(*) FROM seedkey_refs WHERE provider='SubaruSecurityAccess2018CY1' AND brand NOT IN ('subaru')",
+    )
+    ck.check(
+        "WP33 UnlockECU SubaruSecurityAccess2018CY1 rows branded subaru",
+        subaru_staged == 43 and subaru_bad == 0,
+        f"staged_subaru={subaru_staged} wrong={subaru_bad}",
+    )
+    psa_dtc = scalar(
+        con,
+        "SELECT COUNT(*) FROM dtcs WHERE source='data/stellantis/psa-re-parsed/dtc/fiat.json' AND brand='fiat'",
+    )
+    peugeot_dtc = scalar(
+        con,
+        "SELECT COUNT(*) FROM dtcs WHERE source='data/stellantis/psa-re-parsed/dtc/peugeot.json' AND brand='peugeot'",
+    )
+    citroen_dtc = scalar(
+        con,
+        "SELECT COUNT(*) FROM dtcs WHERE source='data/stellantis/psa-re-parsed/dtc/citroen.json' AND brand='citroen'",
+    )
+    ds_dtc = scalar(
+        con,
+        "SELECT COUNT(*) FROM dtcs WHERE source='data/stellantis/psa-re-parsed/dtc/ds.json' AND brand='ds'",
+    )
+    ck.check(
+        "WP33 PSA-RE per-brand DTC JSONs correctly branded (fiat/peugeot/citroen/ds)",
+        psa_dtc == 1955 and peugeot_dtc == 5778 and citroen_dtc == 5778 and ds_dtc == 5778,
+        f"fiat={psa_dtc} peugeot={peugeot_dtc} citroen={citroen_dtc} ds={ds_dtc}",
+    )
+    aee_dtc = scalar(
+        con,
+        "SELECT COUNT(*) FROM dtcs WHERE source='data/stellantis/psa-re-parsed/dtc/mazda.json'",
+    )
+    mazda_ford = scalar(
+        con,
+        "SELECT COUNT(*) FROM dtcs WHERE source='data/ford/dtc/mazda.json' AND brand='mazda'",
+    )
+    ck.check(
+        "WP33 ford/dtc/mazda.json DTCs branded mazda (139 rows)",
+        mazda_ford == 139,
+        f"mazda={mazda_ford}",
+    )
+    sec_bad = scalar(
+        con,
+        "SELECT COUNT(*) FROM seedkey_refs WHERE kind='psa_re_security_access' AND brand='psa' "
+        "AND scope IN ('FIAT.full','MMC.full','TOYOTA.full')",
+    )
+    sec_ok = scalar(
+        con,
+        "SELECT COUNT(*) FROM seedkey_refs WHERE kind='psa_re_security_access' AND "
+        "((scope='FIAT.full' AND brand='fiat') OR (scope='MMC.full' AND brand='mitsubishi') OR (scope='TOYOTA.full' AND brand='toyota'))",
+    )
+    ck.check(
+        "WP33 PSA-RE security refs per-platform brands (fiat/mitsubishi/toyota)",
+        sec_ok == 82 and sec_bad == 0,
+        f"ok={sec_ok} wrong={sec_bad}",
+    )
+    nea = scalar(
+        con,
+        "SELECT COUNT(*) FROM ecus WHERE source='data/stellantis/psa-re-parsed/topology.json' AND brand='psa'",
+    )
+    nea_bad = scalar(
+        con, "SELECT COUNT(*) FROM ecus WHERE brand='nea2020full'"
+    )
+    ck.check("WP33 NEA2020 topology brand mapped to psa (no nea2020full slug)", nea >= 616 and nea_bad == 0, f"psa={nea} bad={nea_bad}")
+    obdb_bad = scalar(
+        con,
+        "SELECT COUNT(*) FROM ecu_topology WHERE source LIKE '%/obdb/%' AND ("
+        "(source LIKE 'data/ford/obdb/Mazda-%' AND brand!='mazda') OR "
+        "(source LIKE 'data/gm/obdb/VauxhallOpel/%' AND brand!='opel') OR "
+        "(source LIKE 'data/gm/obdb/Buick/%' AND brand!='buick') OR "
+        "(source LIKE 'data/honda/obdb/Acura/%' AND brand!='acura') OR "
+        "(source LIKE 'data/hyundai/obdb/Genesis/%' AND brand!='genesis') OR "
+        "(source LIKE 'data/hyundai/obdb/Kia-Carens/%' AND brand!='kia') OR "
+        "(source LIKE 'data/mercedes/obdb/smart/%' AND brand!='smart') OR "
+        "(source LIKE 'data/nissan/obdb/Datsun/%' AND brand!='datsun') OR "
+        "(source LIKE 'data/renault/obdb/Dacia-%' AND brand!='dacia') OR "
+        "(source LIKE 'data/toyota/obdb/Daihatsu/%' AND brand!='daihatsu') OR "
+        "(source LIKE 'data/toyota/obdb/Scion/%' AND brand!='scion') OR "
+        "(source LIKE 'data/bmw/obdb/Rolls-Royce/%' AND brand!='rollsroyce') OR "
+        "(source LIKE 'data/global/obdb/Land-Rover/%' AND brand!='landrover') OR "
+        "(source = 'data/obdb/nissan-leaf.json' AND brand!='nissan') OR "
+        "(brand='generic' AND source LIKE '%/obdb/%'))"
+    )
+    ck.check("WP33 OBDb topology brands derived from model folder (284 audit rows + residuals)", obdb_bad == 0, f"wrong={obdb_bad}")
+    delphi_bad = scalar(
+        con,
+        "SELECT (SELECT COUNT(*) FROM dids_pids WHERE brand IN ('mitsu','stla','volvotr','ddc','rnlt')) + "
+        "(SELECT COUNT(*) FROM ecus WHERE brand IN ('mitsu','stla','volvotr','ddc','rnlt')) + "
+        "(SELECT COUNT(*) FROM routines WHERE brand IN ('mitsu','stla','volvotr','ddc','rnlt')) + "
+        "(SELECT COUNT(*) FROM proxi_coding WHERE brand IN ('mitsu','stla','volvotr','ddc','rnlt'))",
+    )
+    ck.check("WP33 Delphi short slugs canonicalized (mitsu/stla/volvotr/ddc/rnlt = 0)", delphi_bad == 0, f"remaining={delphi_bad}")
+    split_brand = scalar(
+        con,
+        "SELECT COUNT(*) FROM routines WHERE source='data/global/erdesigns-delphi-obd/catalogs/service-routines.json' "
+        "AND brand LIKE '%vwaudi%'",
+    )
+    ck.check("WP33 service-routines.json composite brands removed", split_brand == 0, f"composite={split_brand}")
+    ovms_bmw = scalar(
+        con,
+        "SELECT COUNT(*) FROM dids_pids WHERE source LIKE '%/vehicle_bmwi3/dev/%' AND brand='bmw'",
+    )
+    ovms_mini = scalar(
+        con,
+        "SELECT COUNT(*) FROM dids_pids WHERE source LIKE '%/vehicle_minise/dev/%' AND brand='mini'",
+    )
+    ck.check(
+        "WP33 OVMS component tables branded bmw/mini (no generic collapse)",
+        ovms_bmw == 27442 and ovms_mini >= 27000,
+        f"bmwi3_bmw={ovms_bmw} minise_mini={ovms_mini}",
+    )
+
+    # Staged WP33 ingestion coverage
+    checks = [
+        ("HondaReflashTool ECUS_KEYS 4,749 rows", "SELECT COUNT(*) FROM seedkey_refs WHERE kind='wp33_honda_ecu_key'", 4749),
+        ("Honda HDS Help.html 20,315 mnemonics", "SELECT COUNT(*) FROM manuals WHERE kind='wp33_honda_hds_mnemonic'", 20315),
+        ("VehicleDiagnostic 30 params", "SELECT COUNT(*) FROM dids_pids WHERE kind='wp33_vehicle_diagnostic_param'", 30),
+        ("Mazda agronick 51 PIDs", "SELECT COUNT(*) FROM dids_pids WHERE kind='wp33_mazda_agronick_pid'", 51),
+        ("FreeSSM SSM1 MB rows (340)", "SELECT COUNT(*) FROM dids_pids WHERE kind='wp33_subaru_ssm1_mb'", 340),
+        ("FreeSSM SSM1 SW rows (250)", "SELECT COUNT(*) FROM dids_pids WHERE kind='wp33_subaru_ssm1_sw'", 250),
+        ("VolvoDiagToolkit P1 params (435)", "SELECT COUNT(*) FROM dids_pids WHERE kind='wp33_volvo_p1_param'", 435),
+        ("Volvo P1 ECM DTCs (154)", "SELECT COUNT(*) FROM dtcs WHERE scope='volvo_p1_ecm_dtc'", 154),
+        ("Outlander 4N14 profile params+std+roles (284)", "SELECT COUNT(*) FROM dids_pids WHERE scope='wp33_obd_profile:mitsubishi-outlander-2016-4n14'", 284),
+        ("VolvoDiagToolkit CEM config rows (99 options + 23 modules + 11 identity)", "SELECT COUNT(*) FROM proxi_coding WHERE scope='volvo_p1_config_cem'", 133),
+        ("DiagBox telecoding XML params (3,511)", "SELECT COUNT(*) FROM proxi_coding WHERE kind='wp33_psa_diagbox_telecoding_param'", 3511),
+        ("Fiat PROXI net-new/enrichment rows (18)", "SELECT COUNT(*) FROM proxi_coding WHERE scope='wp33_fiat_proxi_remaining'", 18),
+        ("BMW SGBD service hex+matrix rows (3,883)", "SELECT COUNT(*) FROM routines WHERE kind IN ('wp33_bmw_sgbd_service_hex','wp33_bmw_sgbd_matrix_row')", 3883),
+        ("Toyota catalog unique DTCs (23,505)", "SELECT COUNT(*) FROM dtcs WHERE scope='wp33_toyota_catalog_dtc'", 23505),
+        ("MG4 OEM DTCs (1,171)", "SELECT COUNT(*) FROM dtcs WHERE scope='mg4_eh32'", 1171),
+        ("BYD ATTO3 DTCs (527)", "SELECT COUNT(*) FROM dtcs WHERE scope='byd_atto3_rhd'", 527),
+        ("Chery T19C DTCs (433)", "SELECT COUNT(*) FROM dtcs WHERE scope='chery_omoda_t19c'", 433),
+        ("Jaecoo J7 DTCs (657)", "SELECT COUNT(*) FROM dtcs WHERE scope='jaecoo_j7_t1ej'", 657),
+        ("Renault DF chassis topology rows (5,208)", "SELECT COUNT(*) FROM ecu_topology WHERE scope LIKE 'renault_chassis:%'", 5208),
+        ("HKMC canair PID rows (104)", "SELECT COUNT(*) FROM dids_pids WHERE kind='wp33_hkmc_canair_pid'", 104),
+        ("HKMC canair DTC rows (377)", "SELECT COUNT(*) FROM dtcs WHERE scope LIKE 'wp33_hkmc_canair:%'", 377),
+    ]
+    for label, sql, expected in checks:
+        n = scalar(con, sql)
+        ck.check(f"WP33 {label}", n == expected, f"rows={n} expected={expected}")
+    bad_vv = scalar(
+        con,
+        "SELECT (SELECT COUNT(*) FROM seedkey_refs WHERE kind LIKE 'wp33_%' AND vehicle_verified != 0) + "
+        "(SELECT COUNT(*) FROM manuals WHERE kind LIKE 'wp33_%' AND vehicle_verified != 0) + "
+        "(SELECT COUNT(*) FROM dtcs WHERE scope LIKE 'wp33_%' AND vehicle_verified != 0) + "
+        "(SELECT COUNT(*) FROM proxi_coding WHERE kind LIKE 'wp33_%' AND vehicle_verified != 0) + "
+        "(SELECT COUNT(*) FROM routines WHERE kind LIKE 'wp33_%' AND vehicle_verified != 0) + "
+        "(SELECT COUNT(*) FROM dids_pids WHERE kind LIKE 'wp33_%' AND vehicle_verified != 0)",
+    )
+    ck.check("WP33 all staged rows keep vehicle_verified=0", bad_vv == 0, f"violations={bad_vv}")
+
+
 def main() -> int:
     t_start = time.perf_counter()
     ck = Checker()
@@ -5099,6 +5277,7 @@ def main() -> int:
         verify_wp23_wp24(con, ck)
         verify_wp25_ecu_topology(con, ck)
         verify_wp29_extraction(con, ck)
+        verify_wp33_integration(con, ck)
         verify_dataset_ledger(con, ck)
         verify_file_ledger(con, ck)
         verify_fts(con, ck)

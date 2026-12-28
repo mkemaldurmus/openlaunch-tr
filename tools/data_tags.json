@@ -1,7 +1,7 @@
 {
   "schema": "openlaunch.data_tags.v1",
-  "generated": "2026-12-27",
-  "updated_by": "wp27-integration",
+  "generated": "2026-12-28",
+  "updated_by": "wp33-integration",
   "allowed_tags": [
     "INTEGRATED",
     "UNLINKED_DATA",
@@ -2011,25 +2011,25 @@
       "updated_by": "wp32-integration"
     },
     "staged/wp33_remaining_gaps": {
-      "tag": "EXTERNAL_TOOL",
-      "reason": "WP33 deep-hunt remaining-gaps staged research data; global_ev_auto auto-sniff skipped to preserve WP23/WP24 exact DBC counts, structured files quarantined pending dedicated WP33 ingestor; vehicle_verified=false.",
+      "tag": "INTEGRATED",
+      "reason": "WP33 remaining-gaps staged data ingested by wp33_ingest.py: Renault/Dacia DF+chassis+write refs, Fiat PROXI/BCM/oil refs, PSA/Opel DiagBox XML+OTA+BMF+uds-map, BMW SGBD 2,890 records, Toyota catalog.sqlite+plan routines/HKMC canair, Chery/MG/BYD/Togg DTC/routines/manuals; pure code/RE repos tracked in tools/url_ledger_tool_refs.json; vehicle_verified=false.",
       "date": "2026-12-28",
-      "records": 0,
-      "updated_by": "wp32-integration"
+      "records": 1,
+      "updated_by": "wp33-integration"
     },
     "staged/wp33_v1_honda_nissan": {
-      "tag": "EXTERNAL_TOOL",
-      "reason": "WP33 V1 Honda/Nissan deep-hunt staged research data; auto-sniff skipped pending dedicated WP33 ingestor; vehicle_verified=false.",
+      "tag": "INTEGRATED",
+      "reason": "WP33 V1 Honda/Nissan staged data ingested by wp33_ingest.py: HondaReflashTool 4,749 0x27 0x01 keys + 958 bootloader sums + 1,445 OBD2 DTCs, 20,315 HDS mnemonics, Keihin K-Line trace, VehicleDiagnostic 30 params; pure code/ref repos tracked in tools/url_ledger_tool_refs.json; vehicle_verified=false.",
       "date": "2026-12-28",
-      "records": 0,
-      "updated_by": "wp32-integration"
+      "records": 1,
+      "updated_by": "wp33-integration"
     },
     "staged/wp33_v1_other_brands": {
-      "tag": "EXTERNAL_TOOL",
-      "reason": "WP33 V1 other-brands deep-hunt staged research data; auto-sniff skipped pending dedicated WP33 ingestor; vehicle_verified=false.",
+      "tag": "INTEGRATED",
+      "reason": "WP33 V1 other-brands staged data ingested by wp33_ingest.py: Mazda 51+14 PIDs, FreeSSM SSM1 XML, Outlander 4N14 75 blocks/273 params, VolvoDiagToolkit 14 YAML (435 params/154 DTC/99 config options+11 identity fields+23 modules), ecu-explorer TS tables; pure code/RE repos tracked in tools/url_ledger_tool_refs.json; vehicle_verified=false.",
       "date": "2026-12-28",
-      "records": 0,
-      "updated_by": "wp32-integration"
+      "records": 1,
+      "updated_by": "wp33-integration"
     }
   }
 }

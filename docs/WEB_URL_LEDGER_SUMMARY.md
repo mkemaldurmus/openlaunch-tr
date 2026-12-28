@@ -1,22 +1,22 @@
 # Web URL / Repo / Clone Ledger Summary (WP29)
 
-- generated: 2026-12-28T08:23:50Z
-- unique canonical URLs: **3459** (target >= 1,323)
+- generated: 2026-12-28T11:58:36Z
+- unique canonical URLs: **3460** (target >= 1,323)
 - unique GitHub/GitLab/Codeberg repo slugs: **810** (target >= 599)
 - cloned `.git` folders: **325** (target >= 286)
 - strict problems: **0**
 
 ## Status counts
 
-- `CHECKED_NO_DATA`: 2835
-- `DOWNLOADED_INGESTED`: 399
-- `DOWNLOADED_TOOL_OR_REF`: 225
+- `CHECKED_NO_DATA`: 2836
+- `DOWNLOADED_INGESTED`: 430
+- `DOWNLOADED_TOOL_OR_REF`: 194
 
 ## Source types
 
 - `git_clone`: 325
 - `repo_url`: 1065
-- `url`: 2069
+- `url`: 2070
 
 ## Top domains
 

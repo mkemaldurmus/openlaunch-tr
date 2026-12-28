@@ -170,6 +170,12 @@ BRAND_ALIASES = {
     "aston martin": "astonmartin",
     "land rover": "landrover",
     "alfa": "alfa",
+    # WP33 brand-label canonicalization for Delphi/UnlockECU/PSA-RE short slugs
+    "stla": "stellantis",
+    "mitsu": "mitsubishi",
+    "volvotr": "volvotrucks",
+    "ddc": "detroit",
+    "rnlt": "renault",
 }
 
 
@@ -3701,7 +3707,7 @@ def load_fiat_tr_dids(m: RowMerger, reg: SourceRegistry) -> None:
             continue
         name = entry.get("name") or entry.get("short")
         m.add(
-            ("fiat_uds_pid", command, "fiat", f"danardi78|{entry.get('header','')}|{entry.get('name','')}"),
+            ("fiat_uds_pid", command, "alfaromeo", f"danardi78|{entry.get('header','')}|{entry.get('name','')}"),
             {
                 "name": name,
                 "description": entry.get("short"),
@@ -3729,7 +3735,7 @@ def load_fiat_tr_dids(m: RowMerger, reg: SourceRegistry) -> None:
             (
                 "fiat_dpf_pid",
                 did,
-                "fiat",
+                "alfaromeo",
                 f"dpf_monitor|{entry.get('group','')}|{entry.get('header','')}|{entry.get('name','')}",
             ),
             {
@@ -3771,7 +3777,7 @@ def load_fiat_tr_dids(m: RowMerger, reg: SourceRegistry) -> None:
             if low in txt.lower():
                 matched.append(txt)
         m.add(
-            ("clubalfa_forum_pid", pid, "fiat", "clubalfa"),
+            ("clubalfa_forum_pid", pid, "alfaromeo", "clubalfa"),
             {
                 "description": (matched[0] if matched else None),
                 "extra": json_compact({"format": "clubalfa_forum_pid", "contexts": matched[:10]}),
@@ -4526,7 +4532,7 @@ def load_subaru_dit_can(m: RowMerger, reg: SourceRegistry) -> None:
 
 
 def _psa_re_brand(platform: str) -> str:
-    if platform.startswith("AEE"):
+    if platform.startswith("AEE") or platform.startswith("NEA"):
         return "psa"
     mapping = {"FIAT.full": "fiat", "MMC.full": "mitsubishi", "TOYOTA.full": "toyota"}
     return mapping.get(platform, norm_brand(platform, "psa"))
@@ -5509,6 +5515,11 @@ def load_fiat_ecus(m: RowMerger, reg: SourceRegistry) -> None:
     rel = relpath(path)
     lines = [line.strip() for line in read_text(path).splitlines() if line.strip()]
     n = 0
+    marelli_brand_tokens = (
+        ("PEUGEOT", "peugeot"), ("CITROEN", "citroen"), ("LANCIA", "lancia"),
+        ("RENAULT", "renault"), ("ALFA", "alfaromeo"), ("JEEP", "jeep"),
+        ("ABARTH", "abarth"), ("FIAT", "fiat"),
+    )
     for raw in lines:
         line = re.sub(r"\s+", " ", raw).strip()
         part_match = re.search(r"\b(\d{12})\b", line)
@@ -5516,8 +5527,13 @@ def load_fiat_ecus(m: RowMerger, reg: SourceRegistry) -> None:
         ecu_tokens = re.findall(r"\b(?:MJD[0-9A-Z]+|IAW[0-9A-Z./]+)\b", line.upper())
         ecu = ecu_tokens[-1] if ecu_tokens else None
         name = ecu or line[:200]
+        upper_line = line.upper()
+        line_brand = next(
+            (b for tok, b in marelli_brand_tokens if tok in upper_line),
+            "fiat",
+        )
         m.add(
-            ("marelli_catalog", norm_key(line), "fiat", "magneti_marelli_kalkofen"),
+            ("marelli_catalog", norm_key(line), line_brand, "magneti_marelli_kalkofen"),
             {
                 "name": name,
                 "platform": "Magneti Marelli MJD/IAW (kalkofen 2010-11)",
@@ -5824,6 +5840,37 @@ def load_beemuu_ecus(m: RowMerger, reg: SourceRegistry) -> None:
 # ---------------------------------------------------------------------------
 # Loaders: seedkey_refs
 # ---------------------------------------------------------------------------
+UNLOCKECU_PROVIDER_BRANDS = {
+    "HondaAlgo1": "honda",
+    "SubaruSecurityAccess2018CY1": "subaru",
+    "SecurityAlgorithmRenault": "renault",
+    "RenaultRadio": "renault",
+    "HyundaiSIMKAlgo": "hyundai",
+    "NetaAlgo1": "neta",
+}
+
+UNLOCKECU_ALGO_BRANDS = {
+    "HondaAlgo1": "honda",
+    "SubaruSecurityAccess2018CY1": "subaru",
+    "RenaultRadio": "renault",
+    "SecurityAlgorithmRenault": "renault",
+    "HyundaiSIMKAlgo": "hyundai",
+    "NetaAlgo1": "neta",
+    "VolkswagenSA2": "volkswagen",
+    "DaimlerStandardSecurityAlgo": "mercedes",
+    "DaimlerStandardSecurityAlgoMod": "mercedes",
+    "DaimlerStandardSecurityAlgoRefG": "mercedes",
+}
+
+
+def _unlockecu_provider_brand(provider: str) -> str:
+    return UNLOCKECU_PROVIDER_BRANDS.get(str(provider or "").strip(), "mercedes")
+
+
+def _unlockecu_algo_brand(stem: str) -> str:
+    return UNLOCKECU_ALGO_BRANDS.get(str(stem or "").strip(), "generic")
+
+
 def load_seedkey_refs(m: RowMerger, reg: SourceRegistry) -> None:
     path = DATA / "staged/seedkey_and_routines/unlock-ecu/UnlockECU/db.json"
     rel = relpath(path)
@@ -5863,7 +5910,7 @@ def load_seedkey_refs(m: RowMerger, reg: SourceRegistry) -> None:
             ("unlockecu_ecu", name, provider, access),
             {
                 "name": first.get("EcuName"),
-                "brand": "generic",
+                "brand": _unlockecu_provider_brand(provider),
                 "provider": provider,
                 "access_level": access or None,
                 "seed_length": first.get("SeedLength"),
@@ -5888,7 +5935,7 @@ def load_seedkey_refs(m: RowMerger, reg: SourceRegistry) -> None:
             ("unlockecu_algorithm", norm_key(stem), "UnlockECU", ""),
             {
                 "name": stem,
-                "brand": "generic",
+                "brand": _unlockecu_algo_brand(stem),
                 "provider": "UnlockECU",
                 "keys": json_compact([]),
                 "extra": json_compact({"format": "unlockecu_security_cs", "file": rel}),
@@ -6108,8 +6155,21 @@ def load_routines(m: RowMerger, reg: SourceRegistry) -> None:
         key = clean_text(entry.get("key"))
         if not key:
             continue
+        applicability = entry.get("applicability")
+        raw_apps = [p.strip() for p in str(applicability or "").split(",") if p.strip()]
+        app_brands = []
+        for part in raw_apps:
+            nb = norm_brand(part)
+            if nb != "generic" and nb not in app_brands:
+                app_brands.append(nb)
+        if len(app_brands) <= 1:
+            sr_brand = app_brands[0] if app_brands else "generic"
+        else:
+            # Applicability spans multiple makes; keep the row generic instead
+            # of concatenating brand slugs (e.g. vwaudibmwmercedes).
+            sr_brand = "generic"
         m.add(
-            ("service_routine", norm_key(key), norm_brand(entry.get("applicability")), "workshop"),
+            ("service_routine", norm_key(key), sr_brand, "workshop"),
             {
                 "name": entry.get("display_name") or key,
                 "description": " | ".join(
@@ -6119,7 +6179,8 @@ def load_routines(m: RowMerger, reg: SourceRegistry) -> None:
                 "routine_id": entry.get("routine_identifier"),
                 "options": entry.get("option_record_hex"),
                 "procedure": entry.get("citation"),
-                "brand": norm_brand(entry.get("applicability")),
+                "brand": sr_brand,
+                "applicability_brands": app_brands,
                 "extra": json_compact({"format": "erdesigns_service_routine", **entry}),
             },
             source=rel,
@@ -6524,7 +6585,11 @@ def load_manuals(m: RowMerger, reg: SourceRegistry) -> None:
         pdf_name = path.name[:-4]
         rep = report_map.get(pdf_name, {})
         prefix = pdf_name.split("_", 1)[0].lower()
-        brand = norm_brand(prefix) if prefix in ("dacia", "renault", "peugeot", "vw", "volkswagen", "volvo") else "generic"
+        brand = norm_brand(prefix) if prefix in (
+            "dacia", "renault", "peugeot", "vw", "volkswagen", "volvo", "honda",
+            "toyota", "ford", "fiat", "opel", "citroen", "nissan", "hyundai", "kia",
+            "mazda", "bmw", "mercedes", "audi", "skoda", "seat",
+        ) else "generic"
         m.add(
             ("diag_report", norm_key(pdf_name)),
             {
@@ -6619,6 +6684,13 @@ def load_manuals(m: RowMerger, reg: SourceRegistry) -> None:
             if tpath and tpath.is_file():
                 text = read_text(tpath)
                 reg.add(tp, kind="ocr_schematic_text", title=f"OCR schematic {Path(tp).name}", confidence="imported_unverified", license=license_for(rel), records=1)
+            ocr_ident_low = (ident + " " + str(e.get("pdf") or "") + " " + str(e.get("source") or "")).lower()
+            if "volvo" in ocr_ident_low:
+                ocr_brand = "volvo"
+            elif any(w in ocr_ident_low for w in ("wican", "wi-can")):
+                ocr_brand = "generic"
+            else:
+                ocr_brand = "generic"
             m.add(
                 ("ocr_schematic", norm_key(ident)),
                 {
@@ -6627,7 +6699,7 @@ def load_manuals(m: RowMerger, reg: SourceRegistry) -> None:
                     "chars": int(e.get("chars") or len(text)),
                     "keywords": json_compact(keyword_counts(text)),
                     "content": text or None,
-                    "brand": "generic",
+                    "brand": ocr_brand,
                     "extra": json_compact({"format": "ocr_schematic", "source": e.get("source"), "ocr_lang": e.get("ocr_lang"), "pages": e.get("pages"), "sha256": e.get("sha256"), "vehicle_verified": False}),
                 },
                 source=rel,
