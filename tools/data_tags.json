@@ -1,7 +1,7 @@
 {
   "schema": "openlaunch.data_tags.v1",
   "generated": "2026-12-28",
-  "updated_by": "wp33-integration",
+  "updated_by": "wp34-integration",
   "allowed_tags": [
     "INTEGRATED",
     "UNLINKED_DATA",
@@ -2030,6 +2030,34 @@
       "date": "2026-12-28",
       "records": 1,
       "updated_by": "wp33-integration"
+    },
+    "staged/wp34_fiat_proxi": {
+      "tag": "INTEGRATED",
+      "reason": "WP34 Fiat/Alfa/Jeep PROXI byte maps ingested by wp34_ingest.py: 602 deduplicated rows (552 local PSA-RE Apache-2.0 + 50 web Alfa/Fiat/Jeep incl. Renegade BU and Giulia/Stelvio PROXICONFIG.pdf) into proxi_coding; component extract JSONs quarantined as consolidated evidence; vehicle_verified=false.",
+      "date": "2026-12-28",
+      "records": 602,
+      "updated_by": "wp34-integration"
+    },
+    "staged/wp34_opel": {
+      "tag": "INTEGRATED",
+      "reason": "WP34 Opel/Vauxhall staged data ingested by wp34_ingest.py: 186 GM GMLAN owner CSV commands, 670 Corsa E IPC options/742 named bits, 47 PyPSADiag Opel coding rows, 711 PSA-RE platform routines/ioctls, 38 TELEMAT EHU commands, Corsa E GMLAN commands/frames + OpenLAN cross-label note; code/RE repos tracked in tools/url_ledger_tool_refs.json; vehicle_verified=false.",
+      "date": "2026-12-28",
+      "records": 1665,
+      "updated_by": "wp34-integration"
+    },
+    "staged/wp34_vag": {
+      "tag": "INTEGRATED",
+      "reason": "WP34 VAG staged data ingested by wp34_ingest.py: 70 VCDS label commands, 36 Ross-Tech/public procedures, 10 Scapy RIDs, 12 J533 UDS 0x31, 4 AL551, 17 KWP1281 frames, 8 DPF read DIDs, 90 CAN IDs, 10,153-row TR VAG dictionary, 56 Typhoniks CAN/U codes; Smart69 all-rights-reserved Seat/Skoda lists quarantined as unlicensed reference (not imported); repos tracked; vehicle_verified=false.",
+      "date": "2026-12-28",
+      "records": 10597,
+      "updated_by": "wp34-integration"
+    },
+    "staged/wp34_hkmc_coding": {
+      "tag": "INTEGRATED",
+      "reason": "WP34 HKMC gds4all + EOL/TSB staged data ingested by wp34_ingest.py: 393 decoded ADD-ENG/ADD-TUR labels, 7,918 matched gds4all_addfunction rows enriched, 2,379 high-value routine flags, 48 curated service selections, 17 EV6 ACU EOL codes + Sorento MQ4 R503, 5 cluster TPMS EOL examples, 5 OEM articles, 9 TSB docs, 48 CAN-CODER models/24 options, 279 NEXPEAK functions, 2,245 G-Scan items, 93 read-only PIDs; vehicle_verified=false.",
+      "date": "2026-12-28",
+      "records": 11956,
+      "updated_by": "wp34-integration"
     }
   }
 }

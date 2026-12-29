@@ -3896,6 +3896,11 @@ AUTO_SKIP_PREFIXES = (
     # and test DBCs would inflate the exact WP23/WP24 DBC totals.
     "staged/wp32_deep_hunt", "staged/wp33_remaining_gaps",
     "staged/wp33_v1_honda_nissan", "staged/wp33_v1_other_brands",
+    # WP34 staged deep-hunt trees are ingested explicitly by wp34_ingest.py
+    # (and Smart69 unlicensed lists are intentionally quarantined, never
+    # auto-sniffed as bulk DTC rows).
+    "staged/wp34_fiat_proxi", "staged/wp34_opel", "staged/wp34_vag",
+    "staged/wp34_hkmc_coding",
     "stellantis/psa-re", "stellantis/psa-re-parsed",
     "ev/zoeweb", "ev/nexon", "ev/battery-emulator",
     "ev/byd-dolphin-hacking", "ev/saic-python-client-ng", "ev/mgzsev-uk-torque-pids",

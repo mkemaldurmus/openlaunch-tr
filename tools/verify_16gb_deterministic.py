@@ -352,6 +352,256 @@ def main() -> int:
             )
             check("WP32 all imported rows keep vehicle_verified=0", wp32_vv_bad == 0, f"violations={wp32_vv_bad}")
 
+            # 11b) WP34 integration counts (Fiat PROXI + Opel + VAG + HKMC)
+            wp34_fiat_total = scalar(
+                "SELECT COUNT(*) FROM proxi_coding WHERE kind='wp34_fiat_proxi_byte'"
+            )
+            wp34_fiat_local = scalar(
+                "SELECT COUNT(*) FROM proxi_coding WHERE kind='wp34_fiat_proxi_byte' "
+                "AND confidence='imported_unverified' AND license='Apache-2.0'"
+            )
+            wp34_fiat_web_forum = scalar(
+                "SELECT COUNT(*) FROM proxi_coding WHERE kind='wp34_fiat_proxi_byte' "
+                "AND confidence='forum_reported'"
+            )
+            wp34_fiat_web_multi = scalar(
+                "SELECT COUNT(*) FROM proxi_coding WHERE kind='wp34_fiat_proxi_byte' "
+                "AND confidence='multi_source_confirmed'"
+            )
+            wp34_fiat_brand_bad = scalar(
+                "SELECT (SELECT COUNT(*) FROM proxi_coding WHERE kind='wp34_fiat_proxi_byte' AND brand='fiat') + "
+                "(SELECT COUNT(*) FROM proxi_coding WHERE kind='wp34_fiat_proxi_byte' AND brand='alfaromeo') + "
+                "(SELECT COUNT(*) FROM proxi_coding WHERE kind='wp34_fiat_proxi_byte' AND brand='jeep')"
+            )
+            wp34_jeep = scalar(
+                "SELECT COUNT(*) FROM proxi_coding WHERE kind='wp34_fiat_proxi_byte' AND brand='jeep' "
+                "AND byte_index IN (68, 123, 133)"
+            )
+            wp34_jeep_bytes = scalar(
+                "SELECT COUNT(DISTINCT byte_index) FROM proxi_coding WHERE kind='wp34_fiat_proxi_byte' "
+                "AND brand='jeep' AND byte_index IN (68, 123, 133)"
+            )
+            wp34_alfa_pdf = scalar(
+                "SELECT COUNT(*) FROM proxi_coding WHERE kind='wp34_fiat_proxi_byte' "
+                "AND brand='alfaromeo' AND byte_index=166 AND UPPER(COALESCE(bit_mask,''))='0X04'"
+            )
+            check(
+                "WP34 Fiat/Alfa/Jeep PROXI 602 rows (552 Apache-2.0 + 50 web; fiat 564/alfa 33/jeep 5)",
+                wp34_fiat_total == 602
+                and wp34_fiat_local == 552
+                and wp34_fiat_web_forum == 48
+                and wp34_fiat_web_multi == 2
+                and wp34_fiat_brand_bad == 602
+                and wp34_jeep == 4
+                and wp34_jeep_bytes == 3
+                and wp34_alfa_pdf == 1,
+                f"total={wp34_fiat_total} local={wp34_fiat_local} forum={wp34_fiat_web_forum} "
+                f"multi={wp34_fiat_web_multi} brands={wp34_fiat_brand_bad} jeep_bytes={wp34_jeep}/{wp34_jeep_bytes} alfa166={wp34_alfa_pdf}",
+            )
+
+            wp34_opel_gm = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp34_opel_gm_gmlan_command' "
+                "AND tier='owner_csv_community' AND confidence='imported_unverified'"
+            )
+            wp34_corsa_opts = scalar(
+                "SELECT COUNT(*) FROM proxi_coding WHERE kind='wp34_opel_corsa_e_ipc_option'"
+            )
+            wp34_corsa_bits = scalar(
+                "SELECT COALESCE(SUM(CAST(json_extract(values_json,'$.named_bits') AS INTEGER)),0) "
+                "FROM proxi_coding WHERE kind='wp34_opel_corsa_e_ipc_option'"
+            )
+            wp34_pypsa = scalar(
+                "SELECT COUNT(*) FROM proxi_coding WHERE kind='wp34_opel_pypsadiag_coding'"
+            )
+            wp34_psa_routines = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp34_opel_psa_re_routine'"
+            )
+            wp34_psa_ioctls = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp34_opel_psa_re_ioctl'"
+            )
+            wp34_telematic = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp34_opel_telematic_ehu_command'"
+            )
+            wp34_opel_extra = scalar(
+                "SELECT (SELECT COUNT(*) FROM routines WHERE kind='wp34_opel_corsa_e_gmlan_command') + "
+                "(SELECT COUNT(*) FROM can_messages WHERE kind='wp34_opel_corsa_e_bus_frame') + "
+                "(SELECT COUNT(*) FROM manuals WHERE kind IN ('wp34_opel_corsa_e_reference','wp34_opel_openlan_crosslabel_note'))"
+            )
+            check(
+                "WP34 Opel: 186 GM GMLAN owner CSV + 670 Corsa E IPC options/742 bits + 47 PyPSADiag + 711 PSA-RE routines/ioctls + 38 TELEMAT",
+                wp34_opel_gm == 186
+                and wp34_corsa_opts == 670
+                and wp34_corsa_bits == 742
+                and wp34_pypsa == 47
+                and wp34_psa_routines == 379
+                and wp34_psa_ioctls == 332
+                and wp34_telematic == 38
+                and wp34_opel_extra == 13,
+                f"gm={wp34_opel_gm} corsa_opts={wp34_corsa_opts} bits={wp34_corsa_bits} "
+                f"pypsa={wp34_pypsa} psa={wp34_psa_routines}+{wp34_psa_ioctls} "
+                f"telematic={wp34_telematic} extra={wp34_opel_extra}",
+            )
+
+            wp34_vag_labels = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp34_vag_vcds_label_command'"
+            )
+            wp34_vag_seat_skoda = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp34_vag_vcds_label_command' "
+                "AND (options LIKE '%Seat%' OR options LIKE '%Skoda%')"
+            )
+            wp34_vag_seat_brand = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp34_vag_vcds_label_command' AND brand='seat'"
+            )
+            wp34_vag_skoda_brand = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp34_vag_vcds_label_command' AND brand='skoda'"
+            )
+            wp34_vag_proc = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp34_vag_ross_tech_procedure'"
+            )
+            wp34_vag_j533 = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp34_vag_j533_uds_routine'"
+            )
+            wp34_vag_al551 = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp34_vag_al551_uds_routine'"
+            )
+            wp34_vag_scapy = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp34_vag_scapy_uds_routine'"
+            )
+            wp34_vag_kwp = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp34_vag_kwp1281_frame'"
+            )
+            wp34_vag_dids = scalar(
+                "SELECT COUNT(*) FROM dids_pids WHERE kind='wp34_vag_dpf_read_did'"
+            )
+            wp34_vag_can = scalar(
+                "SELECT COUNT(*) FROM ecu_topology WHERE scope='wp34_vag_uds_can_ids'"
+            )
+            wp34_vag_tr = scalar(
+                "SELECT COUNT(*) FROM dtcs WHERE scope='wp34_vag_tr_dictionary'"
+            )
+            wp34_vag_tr_titles = scalar(
+                "SELECT COUNT(*) FROM dtcs WHERE scope='wp34_vag_tr_dictionary' "
+                "AND COALESCE(title_tr,'') != ''"
+            )
+            wp34_vag_typh = scalar(
+                "SELECT COUNT(*) FROM dtcs WHERE scope='wp34_vag_typhoniks_can_u'"
+            )
+            wp34_smart69_rows = scalar(
+                "SELECT COUNT(*) FROM dtcs WHERE source LIKE '%smart69%' OR scope LIKE '%smart69%'"
+            )
+            wp34_smart69_ledger = scalar(
+                "SELECT COUNT(*) FROM file_ledger WHERE rel_path IN ("
+                "'data/staged/wp34_vag/extracted/05_smart69_skoda_dtcs.json',"
+                "'data/staged/wp34_vag/extracted/06_smart69_seat_dtcs.json') "
+                "AND status='QUARANTINED' AND LOWER(reason) LIKE '%all rights reserved%'"
+            )
+            check(
+                "WP34 VAG: 70 VCDS label cmds (Seat/Skoda coverage) + 36 procedures + 12 J533 + 4 AL551 + 10 Scapy + 17 KWP1281 + 90 CAN IDs + TR dict/Typhoniks",
+                wp34_vag_labels == 70
+                and wp34_vag_seat_skoda == 50
+                and wp34_vag_seat_brand == 5
+                and wp34_vag_skoda_brand == 8
+                and wp34_vag_proc == 36
+                and wp34_vag_j533 == 12
+                and wp34_vag_al551 == 4
+                and wp34_vag_scapy == 10
+                and wp34_vag_kwp == 17
+                and wp34_vag_dids == 8
+                and wp34_vag_can == 90
+                and wp34_vag_tr == 10153
+                and wp34_vag_tr_titles == 971
+                and wp34_vag_typh == 56,
+                f"labels={wp34_vag_labels} seat_skoda={wp34_vag_seat_skoda} "
+                f"seat={wp34_vag_seat_brand} skoda={wp34_vag_skoda_brand} proc={wp34_vag_proc} "
+                f"j533={wp34_vag_j533} al551={wp34_vag_al551} scapy={wp34_vag_scapy} "
+                f"kwp={wp34_vag_kwp} dpf_dids={wp34_vag_dids} can_ids={wp34_vag_can} "
+                f"tr_dict={wp34_vag_tr}/{wp34_vag_tr_titles} typhoniks={wp34_vag_typh}",
+            )
+            check(
+                "WP34 Smart69 unlicensed all-rights-reserved DTC lists quarantined, not imported",
+                wp34_smart69_rows == 0 and wp34_smart69_ledger == 2,
+                f"rows={wp34_smart69_rows} quarantined_ledger={wp34_smart69_ledger}",
+            )
+
+            wp34_hk_gds_total = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='gds4all_addfunction'"
+            )
+            wp34_hk_gds_decoded = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='gds4all_addfunction' "
+                "AND options LIKE '%\"wp34_decoded\":true%'"
+            )
+            wp34_hk_gds_high = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='gds4all_addfunction' "
+                "AND options LIKE '%\"high_value\":true%'"
+            )
+            wp34_hk_gds_curated = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='gds4all_addfunction' "
+                "AND options LIKE '%\"curated_service_hex\":true%'"
+            )
+            wp34_hk_labels = scalar(
+                "SELECT COUNT(*) FROM manuals WHERE kind='wp34_hkmc_gds4all_label'"
+            )
+            wp34_hk_acu = scalar(
+                "SELECT COUNT(*) FROM proxi_coding WHERE kind='wp34_hkmc_acu_eol_code'"
+            )
+            wp34_hk_cluster = scalar(
+                "SELECT COUNT(*) FROM proxi_coding WHERE kind='wp34_hkmc_cluster_eol_example'"
+            )
+            wp34_hk_models = scalar(
+                "SELECT COUNT(*) FROM manuals WHERE kind='wp34_hkmc_can_coder_model'"
+            )
+            wp34_hk_opts = scalar(
+                "SELECT COUNT(*) FROM manuals WHERE kind='wp34_hkmc_can_coder_option'"
+            )
+            wp34_hk_articles = scalar(
+                "SELECT COUNT(*) FROM manuals WHERE kind='wp34_hkmc_oem_article'"
+            )
+            wp34_hk_tsb = scalar(
+                "SELECT COUNT(*) FROM manuals WHERE kind='wp34_hkmc_tsb_document'"
+            )
+            wp34_hk_nexpeak = scalar(
+                "SELECT COUNT(*) FROM manuals WHERE kind='wp34_hkmc_nexpeak_function'"
+            )
+            wp34_hk_gscan = scalar(
+                "SELECT COUNT(*) FROM manuals WHERE kind='wp34_hkmc_gscan_support_item'"
+            )
+            wp34_hk_pids = scalar(
+                "SELECT COUNT(*) FROM dids_pids WHERE kind='wp34_hkmc_readonly_pid'"
+            )
+            check(
+                "WP34 HKMC: 393 labels + 7,918 decoded gds4all rows / 2,379 high-value / 48 curated + 18 ACU EOL + 5 cluster EOL",
+                wp34_hk_gds_total == 7923
+                and wp34_hk_gds_decoded == 7918
+                and wp34_hk_gds_high == 2379
+                and wp34_hk_gds_curated == 48
+                and wp34_hk_labels == 393
+                and wp34_hk_acu == 18
+                and wp34_hk_cluster == 5
+                and wp34_hk_models == 48
+                and wp34_hk_opts == 24
+                and wp34_hk_articles == 5
+                and wp34_hk_tsb == 9
+                and wp34_hk_nexpeak == 279
+                and wp34_hk_gscan == 2245
+                and wp34_hk_pids == 93,
+                f"gds={wp34_hk_gds_total} decoded={wp34_hk_gds_decoded} high={wp34_hk_gds_high} "
+                f"curated={wp34_hk_gds_curated} labels={wp34_hk_labels} acu={wp34_hk_acu} "
+                f"cluster={wp34_hk_cluster} models={wp34_hk_models} opts={wp34_hk_opts} "
+                f"articles={wp34_hk_articles} tsb={wp34_hk_tsb} nexpeak={wp34_hk_nexpeak} "
+                f"gscan={wp34_hk_gscan} pids={wp34_hk_pids}",
+            )
+            wp34_vv_bad = scalar(
+                "SELECT "
+                "(SELECT COUNT(*) FROM dtcs WHERE (scope LIKE 'wp34_%' OR source LIKE 'data/staged/wp34_%') AND vehicle_verified != 0) + "
+                "(SELECT COUNT(*) FROM dids_pids WHERE (kind LIKE 'wp34_%' OR scope LIKE 'wp34_%' OR source LIKE 'data/staged/wp34_%') AND vehicle_verified != 0) + "
+                "(SELECT COUNT(*) FROM proxi_coding WHERE (kind LIKE 'wp34_%' OR scope LIKE 'wp34_%' OR source LIKE 'data/staged/wp34_%') AND vehicle_verified != 0) + "
+                "(SELECT COUNT(*) FROM routines WHERE (kind LIKE 'wp34_%' OR scope LIKE 'wp34_%' OR source LIKE 'data/staged/wp34_%') AND vehicle_verified != 0) + "
+                "(SELECT COUNT(*) FROM can_messages WHERE (kind LIKE 'wp34_%' OR scope LIKE 'wp34_%' OR source LIKE 'data/staged/wp34_%') AND vehicle_verified != 0) + "
+                "(SELECT COUNT(*) FROM manuals WHERE (kind LIKE 'wp34_%' OR scope LIKE 'wp34_%' OR source LIKE 'data/staged/wp34_%') AND vehicle_verified != 0) + "
+                "(SELECT COUNT(*) FROM ecu_topology WHERE (scope LIKE 'wp34_%' OR source LIKE 'data/staged/wp34_%') AND vehicle_verified != 0)"
+            )
+            check("WP34 all imported rows keep vehicle_verified=0", wp34_vv_bad == 0, f"violations={wp34_vv_bad}")
+
             audit_path = ROOT / "docs" / "LOCAL_HIDDEN_COMMANDS_AUDIT.md"
             audit_ok = False
             audit_detail = "report missing"

@@ -5236,6 +5236,121 @@ def verify_wp33_integration(con: sqlite3.Connection, ck: Checker) -> None:
     ck.check("WP33 all staged rows keep vehicle_verified=0", bad_vv == 0, f"violations={bad_vv}")
 
 
+def verify_wp34_integration(con: sqlite3.Connection, ck: Checker) -> None:
+    """WP34 Fiat PROXI, Opel GMLAN/PSA, VAG KWP/DTC, HKMC gds4all checks."""
+    ck.section("WP34 Fiat PROXI + Opel + VAG + HKMC gds4all integration")
+    checks = [
+        ("Fiat/Alfa/Jeep PROXI 602 rows", "SELECT COUNT(*) FROM proxi_coding WHERE kind='wp34_fiat_proxi_byte'", 602),
+        ("Fiat PROXI local Apache-2.0 552", "SELECT COUNT(*) FROM proxi_coding WHERE kind='wp34_fiat_proxi_byte' AND confidence='imported_unverified' AND license='Apache-2.0'", 552),
+        ("Fiat PROXI web 50", "SELECT COUNT(*) FROM proxi_coding WHERE kind='wp34_fiat_proxi_byte' AND confidence IN ('forum_reported','multi_source_confirmed')", 50),
+        ("Opel GM GMLAN owner CSV 186", "SELECT COUNT(*) FROM routines WHERE kind='wp34_opel_gm_gmlan_command' AND tier='owner_csv_community'", 186),
+        ("Opel Corsa E IPC 670 options", "SELECT COUNT(*) FROM proxi_coding WHERE kind='wp34_opel_corsa_e_ipc_option'", 670),
+        ("Opel Corsa E IPC 742 named bits", "SELECT COALESCE(SUM(CAST(json_extract(values_json,'$.named_bits') AS INTEGER)),0) FROM proxi_coding WHERE kind='wp34_opel_corsa_e_ipc_option'", 742),
+        ("Opel PyPSADiag 47 coding", "SELECT COUNT(*) FROM proxi_coding WHERE kind='wp34_opel_pypsadiag_coding'", 47),
+        ("Opel PSA-RE 379 routines + 332 ioctls", "SELECT COUNT(*) FROM routines WHERE kind IN ('wp34_opel_psa_re_routine','wp34_opel_psa_re_ioctl')", 711),
+        ("Opel TELEMAT EHU 38 commands", "SELECT COUNT(*) FROM routines WHERE kind='wp34_opel_telematic_ehu_command'", 38),
+        ("VAG VCDS label commands 70", "SELECT COUNT(*) FROM routines WHERE kind='wp34_vag_vcds_label_command'", 70),
+        ("VAG Seat/Skoda applicable labels 50", "SELECT COUNT(*) FROM routines WHERE kind='wp34_vag_vcds_label_command' AND (options LIKE '%Seat%' OR options LIKE '%Skoda%')", 50),
+        ("VAG Ross-Tech procedures 36", "SELECT COUNT(*) FROM routines WHERE kind='wp34_vag_ross_tech_procedure'", 36),
+        ("VAG J533 UDS 0x31 12", "SELECT COUNT(*) FROM routines WHERE kind='wp34_vag_j533_uds_routine'", 12),
+        ("VAG AL551 UDS 4", "SELECT COUNT(*) FROM routines WHERE kind='wp34_vag_al551_uds_routine'", 4),
+        ("VAG Scapy RID map 10", "SELECT COUNT(*) FROM routines WHERE kind='wp34_vag_scapy_uds_routine'", 10),
+        ("VAG KWP1281 frames 17", "SELECT COUNT(*) FROM routines WHERE kind='wp34_vag_kwp1281_frame'", 17),
+        ("VAG DPF read DIDs 8", "SELECT COUNT(*) FROM dids_pids WHERE kind='wp34_vag_dpf_read_did'", 8),
+        ("VAG UDS CAN IDs 90", "SELECT COUNT(*) FROM ecu_topology WHERE scope='wp34_vag_uds_can_ids'", 90),
+        ("VAG TR dictionary 10,153", "SELECT COUNT(*) FROM dtcs WHERE scope='wp34_vag_tr_dictionary'", 10153),
+        ("VAG TR dictionary Turkish titles 971", "SELECT COUNT(*) FROM dtcs WHERE scope='wp34_vag_tr_dictionary' AND COALESCE(title_tr,'') != ''", 971),
+        ("VAG Typhoniks CAN/U 56", "SELECT COUNT(*) FROM dtcs WHERE scope='wp34_vag_typhoniks_can_u'", 56),
+        ("Smart69 unlicensed DTC rows = 0", "SELECT COUNT(*) FROM dtcs WHERE source LIKE '%smart69%' OR scope LIKE '%smart69%'", 0),
+        ("Smart69 JSON files quarantined with licence reason", "SELECT COUNT(*) FROM file_ledger WHERE rel_path IN ('data/staged/wp34_vag/extracted/05_smart69_skoda_dtcs.json','data/staged/wp34_vag/extracted/06_smart69_seat_dtcs.json') AND status='QUARANTINED' AND LOWER(reason) LIKE '%all rights reserved%'", 2),
+        ("HKMC gds4all addfunction total still 7923", "SELECT COUNT(*) FROM routines WHERE kind='gds4all_addfunction'", 7923),
+        ("HKMC gds4all decoded matched rows 7918", "SELECT COUNT(*) FROM routines WHERE kind='gds4all_addfunction' AND options LIKE '%\"wp34_decoded\":true%'", 7918),
+        ("HKMC gds4all high-value 2379", "SELECT COUNT(*) FROM routines WHERE kind='gds4all_addfunction' AND options LIKE '%\"high_value\":true%'", 2379),
+        ("HKMC gds4all curated 48", "SELECT COUNT(*) FROM routines WHERE kind='gds4all_addfunction' AND options LIKE '%\"curated_service_hex\":true%'", 48),
+        ("HKMC gds4all labels 393", "SELECT COUNT(*) FROM manuals WHERE kind='wp34_hkmc_gds4all_label'", 393),
+        ("HKMC ACU EOL codes 18 (17 EV6 + Sorento MQ4)", "SELECT COUNT(*) FROM proxi_coding WHERE kind='wp34_hkmc_acu_eol_code'", 18),
+        ("HKMC cluster TPMS EOL examples 5", "SELECT COUNT(*) FROM proxi_coding WHERE kind='wp34_hkmc_cluster_eol_example'", 5),
+        ("HKMC CAN-CODER models 48", "SELECT COUNT(*) FROM manuals WHERE kind='wp34_hkmc_can_coder_model'", 48),
+        ("HKMC CAN-CODER options 24", "SELECT COUNT(*) FROM manuals WHERE kind='wp34_hkmc_can_coder_option'", 24),
+        ("HKMC OEM articles 5", "SELECT COUNT(*) FROM manuals WHERE kind='wp34_hkmc_oem_article'", 5),
+        ("HKMC TSB documents 9", "SELECT COUNT(*) FROM manuals WHERE kind='wp34_hkmc_tsb_document'", 9),
+        ("HKMC NEXPEAK functions 279", "SELECT COUNT(*) FROM manuals WHERE kind='wp34_hkmc_nexpeak_function'", 279),
+        ("HKMC G-Scan items 2245", "SELECT COUNT(*) FROM manuals WHERE kind='wp34_hkmc_gscan_support_item'", 2245),
+        ("HKMC read-only PIDs 93", "SELECT COUNT(*) FROM dids_pids WHERE kind='wp34_hkmc_readonly_pid'", 93),
+    ]
+    for label, sql, expected in checks:
+        n = scalar(con, sql)
+        ck.check(f"WP34 {label}", n == expected, f"rows={n} expected={expected}")
+
+    bad_vv = scalar(
+        con,
+        "SELECT "
+        "(SELECT COUNT(*) FROM dtcs WHERE (scope LIKE 'wp34_%' OR source LIKE 'data/staged/wp34_%') AND vehicle_verified != 0) + "
+        "(SELECT COUNT(*) FROM dids_pids WHERE (kind LIKE 'wp34_%' OR scope LIKE 'wp34_%' OR source LIKE 'data/staged/wp34_%') AND vehicle_verified != 0) + "
+        "(SELECT COUNT(*) FROM proxi_coding WHERE (kind LIKE 'wp34_%' OR scope LIKE 'wp34_%' OR source LIKE 'data/staged/wp34_%') AND vehicle_verified != 0) + "
+        "(SELECT COUNT(*) FROM routines WHERE (kind LIKE 'wp34_%' OR scope LIKE 'wp34_%' OR source LIKE 'data/staged/wp34_%') AND vehicle_verified != 0) + "
+        "(SELECT COUNT(*) FROM can_messages WHERE (kind LIKE 'wp34_%' OR scope LIKE 'wp34_%' OR source LIKE 'data/staged/wp34_%') AND vehicle_verified != 0) + "
+        "(SELECT COUNT(*) FROM manuals WHERE (kind LIKE 'wp34_%' OR scope LIKE 'wp34_%' OR source LIKE 'data/staged/wp34_%') AND vehicle_verified != 0) + "
+        "(SELECT COUNT(*) FROM ecu_topology WHERE (scope LIKE 'wp34_%' OR source LIKE 'data/staged/wp34_%') AND vehicle_verified != 0)",
+    )
+    ck.check("WP34 all imported rows keep vehicle_verified=0", bad_vv == 0, f"violations={bad_vv}")
+
+    wp34_files = (
+        "data/staged/wp34_fiat_proxi/extracted/wp34_proxi_deduped.json",
+        "data/staged/wp34_opel/extracted/opel_gm_gmlan_commands.json",
+        "data/staged/wp34_opel/extracted/corsa_e_ipc_coding.json",
+        "data/staged/wp34_opel/extracted/pypsadiag_opel_coding.json",
+        "data/staged/wp34_opel/extracted/psa_re_opel_platform_routines.json",
+        "data/staged/wp34_opel/extracted/telematic_ehu_active_commands.json",
+        "data/staged/wp34_vag/extracted/02_vag_uds_routines_and_ecu_ids.json",
+        "data/staged/wp34_vag/extracted/03_vag_kwp_vci_and_service_commands.json",
+        "data/staged/wp34_vag/extracted/04_vag_kwp1281_raw_frames.json",
+        "data/staged/wp34_vag/repos/bbbb-basa-vag-ariza-sozluk/dtc_sozluk.json",
+        "data/staged/wp34_vag/repos/typhoniks-can-bus-fault-codes/data/fault-codes.json",
+        "data/staged/wp34_hkmc_coding/extracted/gds4all_addfunction_labels_i18n.json",
+        "data/staged/wp34_hkmc_coding/extracted/gds4all_named_addfunction_index.json",
+        "data/staged/wp34_hkmc_coding/extracted/gds4all_high_value_service_routines.json",
+        "data/staged/wp34_hkmc_coding/extracted/hkmc_selected_service_hex.json",
+        "data/staged/wp34_hkmc_coding/extracted/hkmc_eol_coding_evidence.json",
+        "data/staged/wp34_hkmc_coding/extracted/hkmc_kia_support_oem_articles.json",
+        "data/staged/wp34_hkmc_coding/extracted/hkmc_official_tsb_service_procedures.json",
+        "data/staged/wp34_hkmc_coding/extracted/hkmc_can_coder_l2_manual_extract.json",
+    )
+    missing = []
+    for rel in wp34_files:
+        row = con.execute(
+            "SELECT status, sqlite_rows FROM file_ledger WHERE rel_path=?", (rel,)
+        ).fetchone()
+        if not row or row[0] != "INGESTED" or int(row[1] or 0) <= 0:
+            missing.append((rel, row))
+    ck.check(
+        "WP34 structured source files are INGESTED with sqlite_rows > 0 in file_ledger",
+        not missing,
+        f"bad={missing[:4]}",
+    )
+
+    tags = {}
+    try:
+        tags = json.loads((ROOT / "tools" / "data_tags.json").read_text(encoding="utf-8")).get("tags", {})
+    except Exception:
+        tags = {}
+    tag_bad = []
+    for ds, token in (
+        ("staged/wp34_fiat_proxi", "602"),
+        ("staged/wp34_opel", "186"),
+        ("staged/wp34_vag", "Smart69"),
+        ("staged/wp34_hkmc_coding", "7,918"),
+    ):
+        entry = tags.get(ds) or {}
+        if entry.get("tag") != "INTEGRATED" or token not in str(entry.get("reason") or ""):
+            tag_bad.append((ds, entry))
+    ck.check(
+        "WP34 data_tags.json 4 datasets INTEGRATED with ingestor evidence",
+        not tag_bad,
+        f"bad={[x[0] for x in tag_bad]}",
+    )
+
+
 def main() -> int:
     t_start = time.perf_counter()
     ck = Checker()
@@ -5278,6 +5393,7 @@ def main() -> int:
         verify_wp25_ecu_topology(con, ck)
         verify_wp29_extraction(con, ck)
         verify_wp33_integration(con, ck)
+        verify_wp34_integration(con, ck)
         verify_dataset_ledger(con, ck)
         verify_file_ledger(con, ck)
         verify_fts(con, ck)

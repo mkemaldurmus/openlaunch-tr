@@ -559,6 +559,76 @@
    "local_path": "data/staged/wp33_v1_other_brands/volvo/VolvoDiagToolkit",
    "reason": "WP33 ingested: 14 YAML P1 definitions (params/DTC/CEM config) + protocol doc parsed by wp33_ingest.py",
    "repo_slug": "marvinparanoid/volvodiagtoolkit"
+  },
+  {
+   "local_path": "data/staged/wp34_opel/downloads/CarCluster",
+   "reason": "WP34 registered: CarCluster source used via extracted wp34_opel/extracted/corsa_e_gmlan_commands.json (reference/code repo, 0 rows from clone path directly)",
+   "repo_slug": "r00li/carcluster"
+  },
+  {
+   "local_path": "data/staged/wp34_opel/downloads/CorsaEIPC",
+   "reason": "WP34 registered: CorsaEIPC source used via extracted wp34_opel/extracted/corsa_e_ipc_coding.json (670 options decoded; code repo reference only)",
+   "repo_slug": "breakgimme/corsaeipc"
+  },
+  {
+   "local_path": "data/staged/wp34_opel/downloads/Mearman-obd",
+   "reason": "WP34 registered: read-only PSA UDS/KWP profile reference audited (no coding/routine payload; code repo reference only)",
+   "repo_slug": "mearman/obd"
+  },
+  {
+   "local_path": "data/staged/wp34_opel/downloads/Opel-Delphi-BCM-Manager",
+   "reason": "WP34 registered: 93C86 EEPROM VIN/PIN decoder reference audited (no diagnostic routine/coding hex; never executed)",
+   "repo_slug": "yozlenaliev/opel-delphi-bcm-manager"
+  },
+  {
+   "local_path": "data/staged/wp34_opel/downloads/OpelCan",
+   "reason": "WP34 registered: STM32 CAN sniffer hardware reference audited (no diagnostic data; code repo reference only)",
+   "repo_slug": "max1666/opelcan"
+  },
+  {
+   "local_path": "data/staged/wp34_opel/downloads/UDSNexus-arduino-psa-diag",
+   "reason": "WP34 registered: duplicate/reference copy of data/stellantis/arduino-psa-diag; TELEMAT commands ingested from local original via wp34_ingest.py",
+   "repo_slug": "udsnexus/arduino-psa-diag"
+  },
+  {
+   "local_path": "data/staged/wp34_opel/downloads/gminfo_resources",
+   "reason": "WP34 registered: GM Global A/B GMLAN/UDS reference repo audited (no Opel active routine/coding bytes found)",
+   "repo_slug": "lvalen91/gminfo_resources"
+  },
+  {
+   "local_path": "data/staged/wp34_opel/downloads/smo_decode",
+   "reason": "WP34 registered: ScanMyOpel log decoder reference audited (no structured diagnostic table data)",
+   "repo_slug": "tabookot/smo_decode"
+  },
+  {
+   "local_path": "data/staged/wp34_opel/downloads/v-cu-DPFMonitor",
+   "reason": "WP34 registered: VAG-only DPF monitor reference audited (irrelevant to Opel; no diagnostic rows)",
+   "repo_slug": "v-cu/dpfmonitor"
+  },
+  {
+   "local_path": "data/staged/wp34_vag/repos/ConnorHowell-vag-uds-ids",
+   "reason": "WP34 registered: VAG UDS CAN ID table ingested via extracted wp34_vag/extracted/02_vag_uds_routines_and_ecu_ids.json (repo code/markdown reference only)",
+   "repo_slug": "connorhowell/vag-uds-ids"
+  },
+  {
+   "local_path": "data/staged/wp34_vag/repos/autodiag2-database",
+   "reason": "WP34 registered: audited ODbL/GPL Autodiag2 release DB has 0 Seat/Skoda-linked DTC rows; local reference only (release SQLite quarantined as reference)",
+   "repo_slug": "autodiag2/database"
+  },
+  {
+   "local_path": "data/staged/wp34_vag/repos/ddieseljohnny-Remote-Diag",
+   "reason": "WP34 registered: VAG UDS CAN IDs ingested via extracted wp34_vag/extracted/02_vag_uds_routines_and_ecu_ids.json (reference repo only)",
+   "repo_slug": "ddieseljohnny/remote-diag"
+  },
+  {
+   "local_path": "data/staged/wp34_vag/repos/pashokitsme-vagcan",
+   "reason": "WP34 registered: vagcan ODIS/VCDS registry evidence ingested via extracted wp34_vag/extracted/02_vag_uds_routines_and_ecu_ids.json (PolyForm Noncommercial reference repo only; no licensed .rod files)",
+   "repo_slug": "pashokitsme/vagcan"
+  },
+  {
+   "local_path": "data/staged/wp34_vag/repos/riz4d-OpenVAG",
+   "reason": "WP34 registered: OpenVAG MIT code-only reference repo (no release DB assets; 0 diagnostic SQLite rows)",
+   "repo_slug": "riz4d/openvag"
   }
  ],
  "note": "Explicitly verified DOWNLOADED_TOOL_OR_REF repositories with 0 diagnostic SQLite rows (WP29 url_ledger strict policy).",

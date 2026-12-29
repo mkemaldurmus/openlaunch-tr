@@ -1009,6 +1009,7 @@ INGESTOR_MODULES = (
     "suzuki_fiat_ford_toyota",
     "global_ev_auto",
     "wp32_ingest",
+    "wp34_ingest",
 )
 
 INGESTOR_KEY_FIELDS: dict[str, tuple[str, ...]] = {
@@ -1406,6 +1407,16 @@ def merge_ingestor_rows(
                 confidence = "imported_unverified"
             license_name = clean_text(row.get("license")) or reg.docs[src].get("license") or "unspecified"
             tier = clean_text(row.get("tier")) or reg.docs[src].get("tier")
+            if (
+                module == "wp34_ingest"
+                and table == "routines"
+                and row.get("kind") == "gds4all_addfunction"
+            ):
+                # WP34 enriches existing gds4all_addfunction rows with decoded
+                # ADD-ENG/ADD-TUR label metadata in name/description/options
+                # while preserving the WP23 full-step extra JSON untouched.
+                values.pop("extra", None)
+            priority = 70 if module == "wp34_ingest" else 80
             m.add(
                 key,
                 values,
@@ -1413,7 +1424,7 @@ def merge_ingestor_rows(
                 confidence=confidence,
                 license=license_name,
                 tier=tier,
-                priority=80,
+                priority=priority,
             )
             ds = dataset_of_path(src)
             if ds:
@@ -2788,6 +2799,65 @@ def classify_file_ledger_path(
             "wp29_hunt_pending_review",
             "WP29 hunt research data present but without a matching unified SQLite importer "
             "(unclassified source requiring importer review)",
+        )
+    # WP34 research package explicit accounting. The ingested WP34 structured
+    # files are matched earlier by exact file sources; these rules cover
+    # reference/audit metadata plus the deliberately unlicensed Smart69 DTC
+    # lists that must NOT be bulk-imported into SQLite.
+    if rel in (
+        "data/staged/wp34_fiat_proxi/extracted/local_psa_re_proxi_config_maps.json",
+        "data/staged/wp34_fiat_proxi/extracted/web_proxi_findings_wp34.json",
+    ):
+        return quarantine(
+            "wp34_fiat_proxi_components",
+            "component WP34 Fiat PROXI extract consolidated into ingested "
+            "data/staged/wp34_fiat_proxi/extracted/wp34_proxi_deduped.json "
+            "(552 local PSA-RE + 50 web = 602 rows); retained as extraction evidence only",
+        )
+    if rel in (
+        "data/staged/wp34_vag/extracted/05_smart69_skoda_dtcs.json",
+        "data/staged/wp34_vag/extracted/06_smart69_seat_dtcs.json",
+    ):
+        return quarantine(
+            "wp34_smart69_license",
+            "Smart69 Seat/Skoda DTC lists are all rights reserved (© Smart69 2007-2026) "
+            "with no open license; retained as local gitignored research reference only "
+            "and intentionally NOT bulk-imported into SQLite (1,267 Skoda + 578 Seat codes)",
+        )
+    if rel == "data/staged/wp34_vag/raw/autodiag2_ad_database.sqlite":
+        return quarantine(
+            "wp34_autodiag2_reference",
+            "audited ODbL/GPL Autodiag2 SQLite DB contains 0 Seat/Skoda-linked DTC rows "
+            "(635 Seat text matches are power-seat component codes); local reference only, not imported",
+        )
+    if rel == "data/staged/wp34_vag/repos/typhoniks-can-bus-fault-codes/data/fault-codes.csv":
+        return out(
+            "DUPLICATE_OF:data/staged/wp34_vag/repos/typhoniks-can-bus-fault-codes/data/fault-codes.json",
+            0,
+            "wp34_vag_typhoniks",
+            "CSV mirror of the same 56 CAN/U codes ingested from fault-codes.json",
+        )
+    if rel in (
+        "data/staged/wp34_fiat_proxi/extracted/wp34_sources_and_dead_ends.json",
+        "data/staged/wp34_fiat_proxi/extracted/wp34_manifest.json",
+        "data/staged/wp34_opel/extracted/baseline_counts.json",
+        "data/staged/wp34_opel/extracted/dead_ends.json",
+        "data/staged/wp34_vag/extracted/00_staged_manifest_and_hashes.json",
+        "data/staged/wp34_vag/extracted/01_sqlite_baseline_audit.json",
+        "data/staged/wp34_vag/extracted/07_other_dtc_sources_audit.json",
+        "data/staged/wp34_vag/extracted/08_new_urls_and_dead_ends.json",
+        "data/staged/wp34_hkmc_coding/extracted/gds4all_target_model_mapping.json",
+        "data/staged/wp34_hkmc_coding/extracted/local_sqlite_hkmc_coverage.json",
+        "data/staged/wp34_hkmc_coding/extracted/gds4all_category_summary.json",
+        "data/staged/wp34_hkmc_coding/extracted/hkmc_web_findings_and_dead_ends.json",
+    ):
+        return out(
+            "NON_DATA_CODE",
+            0,
+            "wp34_research_metadata",
+            "WP34 research audit/manifest/dead-end/coverage metadata JSON "
+            "(URLs synced to web_url_ledger; no standalone diagnostic rows; "
+            "underlying diagnostic data is ingested from dedicated WP34 extract files)",
         )
     if rel.startswith("data/staged/"):
         return quarantine(
