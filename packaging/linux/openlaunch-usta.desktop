@@ -1,0 +1,18 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=OpenLaunch Usta
+Name[tr]=OpenLaunch Usta
+GenericName=Automotive Diagnostics
+GenericName[tr]=Otomotiv Arıza Tespiti
+Comment=OpenLaunch Usta otomotiv arıza tespit arayüzünü başlatır
+Comment[tr]=OpenLaunch Usta otomotiv arıza tespit arayüzünü başlatır
+Comment[en]=Launch the OpenLaunch Usta automotive diagnostic interface
+Exec=/home/kemal/Desktop/openlaunch-tr-ui/openlaunch-usta.sh
+Path=/home/kemal/Desktop/openlaunch-tr-ui
+Icon=/home/kemal/Desktop/openlaunch-tr-ui/packaging/linux/openlaunch-usta.svg
+Terminal=false
+Categories=Utility;Automotive;
+StartupNotify=true
+StartupWMClass=openlaunch-usta
+Keywords=OBD;CAN;diagnostic;diagnostics;arıza;teşhis;otomotiv;

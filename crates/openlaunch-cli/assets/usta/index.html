@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>OpenLaunch Usta — Atölye Tablet Arayüzü</title>
+  <link rel="stylesheet" href="/usta/usta.css">
+  <script>
+  window.USTA_CONFIG={token:"__OPENLAUNCH_TOKEN__",mode:"__OPENLAUNCH_MODE__",modeLabel:"__OPENLAUNCH_MODE_LABEL__",version:"__USTA_VERSION__"};
+  (function () {
+    // Erken hata yakalama: tüm JS hataları ve promise redleri gizli pre'ye yazılır.
+    window.__USTA_ERR_QUEUE = [];
+    window.__ustaRecordError = function (msg) {
+      var text = String(msg == null ? "" : msg);
+      try {
+        var el = document.getElementById("__usta_js_errors");
+        if (el) { el.textContent += text + "\n"; }
+        else { window.__USTA_ERR_QUEUE.push(text); }
+      } catch (_) { /* yoksay */ }
+    };
+    window.addEventListener("error", function (e) {
+      var t = e && e.target;
+      if (t && t !== window && (t.src || t.href)) {
+        window.__ustaRecordError("Kaynak yüklenemedi: " + (t.src || t.href));
+        return;
+      }
+      window.__ustaRecordError("JS Hatası: " + (e && e.message ? e.message : "bilinmeyen hata") + (e && e.filename ? " @ " + e.filename + ":" + e.lineno : ""));
+    }, true);
+    window.addEventListener("unhandledrejection", function (e) {
+      var r = e && e.reason;
+      window.__ustaRecordError("Promise Hatası: " + (r && r.message ? r.message : String(r)));
+      if (e && e.preventDefault) { e.preventDefault(); }
+    });
+  })();
+  </script>
+  <script src="/usta/charts.js" defer></script>
+  <script src="/usta/core.js" defer></script>
+  <script src="/usta/app.js" defer></script>
+</head>
+<body>
+<pre id="__usta_js_errors" hidden></pre>
+
+<!-- ===================== ÜST DURUM ÇUBUĞU ===================== -->
+<header id="statusBar" class="status-bar" aria-label="Canlı durum çubuğu">
+  <div class="sb-brand">
+    <div class="brand-mark" aria-hidden="true">OL</div>
+    <div class="brand-text">
+      <div class="brand-name">OpenLaunch <span>Usta</span></div>
+      <div class="brand-sub">Atölye Teşhis Tableti <span id="ustaVersion" class="ver"></span></div>
+    </div>
+  </div>
+
+  <div class="sb-items">
+    <div class="sb-item sb-adapter">
+      <div class="sb-label">Bağlantı / Adaptör</div>
+      <div class="sb-value" id="sbAdapter">Algılanan port yok — Simülatör hazır</div>
+      <div class="sb-sub" id="sbAdapterSub">Linux port taraması bekleniyor</div>
+      <button type="button" class="sb-link" id="btnAdapterDetail" aria-expanded="false" aria-controls="adapterDetail">Port ayrıntıları ▾</button>
+      <div id="adapterDetail" class="adapter-detail" hidden></div>
+    </div>
+
+    <div class="sb-item sb-vehicle">
+      <div class="sb-label">Araç / VIN</div>
+      <div class="sb-value" id="sbVehicle">Araç seçilmedi</div>
+      <div class="sb-sub" id="sbVin">Auto-VIN hazır</div>
+    </div>
+
+    <div class="sb-item sb-metric">
+      <div class="sb-label">Akü Voltajı</div>
+      <div class="sb-value" id="sbVoltage">--.- V</div>
+      <div class="sb-sub" id="sbVoltageSub">Ölçüm bekleniyor</div>
+    </div>
+
+    <div class="sb-item sb-metric sb-rpm">
+      <div class="sb-label">Motor Devri</div>
+      <div class="sb-value" id="sbRpm">0 dev/dk • KOEO</div>
+      <div class="sb-sub" id="sbKoeo">Kontak durumu okunuyor</div>
+    </div>
+
+    <div class="sb-item sb-mes">
+      <button type="button" class="mes-pill" id="btnMesInfo" aria-haspopup="dialog">⚠️ MES A1-A6 Kablo Rengi Uyarısı</button>
+      <div class="sb-sub" id="sbMesWarn">Fiat / Alfa / Jeep / Lancia için MES kablo rengini kontrol edin</div>
+    </div>
+
+    <div class="sb-item sb-safety">
+      <div class="sb-label">Güvenlik Modu</div>
+      <span id="safetyBadge" class="mode-badge mode-sim" title="Güvenlik modu yalnızca sunucu tarafından belirlenir (görüntüleme)">Simülasyon</span>
+      <div class="sb-sub">Sunucu tarafından belirlenir</div>
+    </div>
+  </div>
+
+  <div class="sb-actions">
+    <button type="button" id="btnExpert" class="btn btn-ghost btn-expert" aria-controls="expertDrawer" aria-expanded="false">🧰 Uzman / Ham Veri</button>
+  </div>
+</header>
+
+<main id="main">
+
+  <!-- ===================== 1) TARA ===================== -->
+  <section id="screenScan" class="screen" data-screen-panel="scan" role="tabpanel" aria-labelledby="tabScan">
+    <div class="hero card">
+      <div class="hero-copy">
+        <span class="eyebrow">LAUNCH / AUTEL TARZI ATÖLYE TEŞHİSİ</span>
+        <h1>Akıllı Otomatik Bağlan &amp; Tam Sistem Tara</h1>
+        <p class="muted">Portu algıla, VIN oku, tüm ECU'ları tara ve müşteri raporunu tek dokunuşla hazırla. Araç bağlı değilse aşağıdan bir <strong>Simülatör Demo Aracı</strong> seçin — tek tıkla yüklenir ve taranır.</p>
+        <div class="hint-line" id="scanHint">Örnek/Simülatör ile dene: araç bağlı değilse Simülatör Demo Aracı ile deneyin.</div>
+      </div>
+      <div class="hero-actions">
+        <button type="button" id="btnAutoScan" class="btn btn-primary btn-hero">⚡ Akıllı Otomatik Bağlan &amp; Tam Sistem Tara</button>
+        <div class="scan-steps" id="scanSteps" aria-live="polite">
+          <span class="scan-step" data-scan-step="0">1 · Port Algıla</span>
+          <span class="scan-step-arrow" aria-hidden="true">→</span>
+          <span class="scan-step" data-scan-step="1">2 · VIN Oku</span>
+          <span class="scan-step-arrow" aria-hidden="true">→</span>
+          <span class="scan-step" data-scan-step="2">3 · ECU Tarama</span>
+          <span class="scan-step-arrow" aria-hidden="true">→</span>
+          <span class="scan-step" data-scan-step="3">4 · Rapor</span>
+        </div>
+        <div class="muted small">Aktif seçim: <strong id="scanSelection">—</strong></div>
+      </div>
+    </div>
+
+    <div class="card demo-card">
+      <div class="card-head">
+        <div><h2>🚗 Simülatör Demo Aracı</h2><span class="muted small">Tek tıkla demo aracını yükle &amp; tara — gerçek araç gerekmez</span></div>
+      </div>
+      <div id="scanDemoStrip" class="demo-buttons" role="group" aria-label="Simülatör Demo Aracı"></div>
+    </div>
+
+    <div id="scanResults" class="stack" aria-live="polite"></div>
+
+    <div class="card report-card" id="reportCard">
+      <div class="report-head">
+        <div>
+          <span class="eyebrow">MÜŞTERİ ÇIKTISI</span>
+          <h2>Müşteri Raporu</h2>
+          <p class="muted small">Tarama sonucunun müşteriye uygun özetini <code>reports/</code> klasörüne kaydeder. Rapor <code>vehicle_verified:false</code> aday veri içerir.</p>
+        </div>
+        <button type="button" id="btnReport" class="btn btn-accent">📄 Müşteri Raporu Oluştur</button>
+      </div>
+      <div id="reportResult" class="mt" aria-live="polite"></div>
+    </div>
+
+    <details class="card mode-help">
+      <summary>Güvenlik modları ve veri doğrulama hakkında</summary>
+      <p>Güvenlik Modu yalnızca sunucu tarafından belirlenir ve bu arayüzden değiştirilemez: <strong>Simülasyon</strong>, <strong>Salt Okunur</strong>, <strong>Arıza Silme</strong>, <strong>Servis Yazma</strong>. Tüm içe aktarılan veriler <code>vehicle_verified:false</code> aday veridir; gerçek araç doğrulaması gerektirir.</p>
+    </details>
+  </section>
+
+  <!-- ===================== 2) ARIZA KODLARI ===================== -->
+  <section id="screenDtc" class="screen" data-screen-panel="dtc" role="tabpanel" aria-labelledby="tabDtc" hidden>
+    <div class="screen-head">
+      <div>
+        <span class="eyebrow">DTC OKUMA VE GÜVENLİ SİLME</span>
+        <h1>Arıza Kodları (Oku &amp; Yedekli Sil)</h1>
+        <p class="muted">Önce SHA-256 yedeği alınır, ardından onayınızla arıza kodları silinir. Freeze-frame değerleri insan dilinde gösterilir; ham veriler Teknik detay altındadır. <code>vehicle_verified:false</code></p>
+      </div>
+      <div class="head-actions">
+        <button type="button" id="btnReadDtcs" class="btn btn-primary">🔎 Arızaları Oku</button>
+        <button type="button" id="btnDtcBackup" class="btn btn-danger-outline">🧾 Yedekli Sil</button>
+      </div>
+    </div>
+    <div id="dtcStatus" class="inline-note" aria-live="polite"></div>
+    <div id="dtcResults" class="stack"></div>
+  </section>
+
+  <!-- ===================== 3) SERVİS & BAKIM ===================== -->
+  <section id="screenService" class="screen" data-screen-panel="service" role="tabpanel" aria-labelledby="tabService" hidden>
+    <div class="screen-head">
+      <div>
+        <span class="eyebrow">LAUNCH TARZI SERVİS FONKSİYONLARI</span>
+        <h1>Servis &amp; Bakım</h1>
+        <p class="muted">10 popüler servis fonksiyonu. Her kart adım adım ön kontrol sihirbazı açar: kontak/motor, akü voltajı, MES kablo rengi ve aday veri onayı. <code>vehicle_verified:false</code></p>
+      </div>
+    </div>
+    <div id="serviceGrid" class="service-grid"></div>
+    <details class="card extra-services">
+      <summary>Diğer servis fonksiyonları</summary>
+      <div id="extraServiceGrid" class="service-grid extra-grid"></div>
+    </details>
+  </section>
+
+  <!-- ===================== 4) CANLI DEĞERLER ===================== -->
+  <section id="screenLive" class="screen" data-screen-panel="live" role="tabpanel" aria-labelledby="tabLive" hidden>
+    <div class="screen-head">
+      <div>
+        <span class="eyebrow">OBD-II CANLI VERİ</span>
+        <h1>Canlı Değerler (Grafik &amp; Göstergeler)</h1>
+        <p class="muted">Saniyede bir örneklenen canlı göstergeler, çok kanallı zaman grafiği, kayıt ve veritabanı PID formülleri. <code>vehicle_verified:false</code></p>
+      </div>
+      <div class="head-actions">
+        <span id="liveStatus" class="live-status" aria-live="polite">Canlı akış: bekleniyor</span>
+      </div>
+    </div>
+
+    <div class="live-layout">
+      <div class="card chart-card">
+        <div class="card-head">
+          <div><h2>Canlı Grafik</h2><span class="muted small">Zaman ekseni (sn) • kanal düğmelerine dokunarak aç/kapat</span></div>
+          <span id="liveLastSample" class="tag">Son örnek: —</span>
+        </div>
+        <div id="chartLegend" class="legend" role="group" aria-label="Grafik kanalları"></div>
+        <div class="chart-wrap">
+          <canvas id="liveChart" class="live-chart" height="380" role="img" aria-label="Canlı değerler zaman grafiği">Tarayıcınız canvas desteklemiyor.</canvas>
+        </div>
+        <div class="rec-bar">
+          <button type="button" id="btnRecToggle" class="btn btn-danger-outline">⏺ Kayıt Başlat</button>
+          <button type="button" id="btnCsv" class="btn btn-ghost">⬇️ CSV İndir</button>
+          <span id="recInfo" class="muted small" aria-live="polite">Kayıt durduruldu • 0 örnek</span>
+        </div>
+        <div id="recordResult" class="mt" aria-live="polite"></div>
+      </div>
+
+      <div class="card gauges-card">
+        <div class="card-head">
+          <div><h2>Göstergeler</h2><span class="muted small">Motor Devri, Hız, Soğutma Suyu, Akü Voltajı, Gaz Kelebeği, Motor Yükü</span></div>
+        </div>
+        <div id="liveGauges" class="gauge-grid"></div>
+        <div class="rec-bar">
+          <button type="button" id="btnLiveRefresh" class="btn btn-ghost btn-small">🔄 Hemen Örnek Al</button>
+          <span class="muted small">Otomatik örnekleme ~1000 ms</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div><h2>Veritabanı PID / Formül Arama</h2><span class="muted small">Birleşik veritabanında ara, formülü gör, canlı oku. <code>vehicle_verified:false</code></span></div>
+      </div>
+      <div class="search-row">
+        <input id="liveSearchInput" class="input" type="search" placeholder="PID, DID veya ad ara (örn. F190, 2001, RPM)..." aria-label="Canlı değer veritabanı arama" autocomplete="off">
+        <button type="button" id="btnLiveSearch" class="btn btn-primary">🔎 Ara</button>
+      </div>
+      <div class="chip-row" id="liveQuickChips" role="group" aria-label="Hızlı sorgular">
+        <span class="muted small">Hızlı sorgu:</span>
+        <button type="button" class="chip" data-live-q="F190">F190</button>
+        <button type="button" class="chip" data-live-q="2001">2001</button>
+        <button type="button" class="chip" data-live-q="2002">2002</button>
+        <button type="button" class="chip" data-live-q="2008">2008</button>
+      </div>
+      <div id="liveSearchResults" class="stack-sm mt" aria-live="polite"></div>
+    </div>
+  </section>
+
+  <!-- ===================== 5) MARKA & MODEL ===================== -->
+  <section id="screenBrands" class="screen" data-screen-panel="brands" role="tabpanel" aria-labelledby="tabBrands" hidden>
+    <div class="screen-head">
+      <div>
+        <span class="eyebrow">BİRLEŞİK VERİTABANI</span>
+        <h1>Marka &amp; Model Seçimi</h1>
+        <p class="muted">Popüler TR markaları önce, tüm markalar alfabetik. Bir markaya dokunun; DTC, DID/PID, ECU, PROXI, rutin ve topoloji sayıları anında açılır. <code>vehicle_verified:false</code></p>
+      </div>
+      <div class="head-actions">
+        <input id="brandFilter" class="input" type="search" placeholder="Marka veya model ara..." aria-label="Marka ara" autocomplete="off">
+      </div>
+    </div>
+    <div id="brandDbPanel" class="stack" aria-live="polite"></div>
+    <h2 class="section-title">Popüler Markalar <span id="popularCount" class="muted small"></span></h2>
+    <div id="popularBrands" class="brand-grid"></div>
+    <h2 class="section-title">Tüm Markalar <span id="allBrandsCount" class="muted small"></span></h2>
+    <div id="allBrands" class="brand-grid"></div>
+  </section>
+
+  <!-- ===================== 6) GİZLİ ÖZELLİK & KODLAMA ===================== -->
+  <section id="screenCoding" class="screen" data-screen-panel="coding" role="tabpanel" aria-labelledby="tabCoding" hidden>
+    <div class="screen-head">
+      <div>
+        <span class="eyebrow">PROXI / VARYANT KODLAMA</span>
+        <h1>Gizli Özellik &amp; Kodlama (PROXI / Variant)</h1>
+        <p class="muted">Veritabanındaki PROXI / variant satırlarını arayın. Kodlama yalnızca SHA-256 yedeği alındıktan sonra denenebilir.</p>
+      </div>
+    </div>
+    <div class="banner banner-warn">
+      <strong>Önce yedek alınmadan kodlama yapılmaz — vehicle_verified:false aday veri</strong>
+      <span>Gerçek Salt Okunur modda sunucu güvenlik katmanı bu işlemi engeller.</span>
+    </div>
+    <div class="card">
+      <div class="coding-toolbar">
+        <input id="proxiSearch" class="input" type="search" placeholder="Özellik, identifier veya açıklama ara..." aria-label="PROXI satırı ara" autocomplete="off">
+        <button type="button" id="btnProxiSearch" class="btn">🔎 Ara</button>
+        <button type="button" id="btnProxiBackup" class="btn btn-accent">🔐 Yedek Al (SHA-256)</button>
+        <button type="button" id="btnProxiApply" class="btn btn-danger" disabled>Aday Kodlamayı Uygula</button>
+      </div>
+      <div id="proxiBackupCard" class="mt"></div>
+      <div id="proxiApplyResult" class="mt" aria-live="polite"></div>
+    </div>
+    <div id="proxiResults" class="stack-sm" aria-live="polite"></div>
+  </section>
+
+  <!-- ===================== 7) ARAÇLAR & DOCTOR ===================== -->
+  <section id="screenTools" class="screen" data-screen-panel="tools" role="tabpanel" aria-labelledby="tabTools" hidden>
+    <div class="screen-head">
+      <div>
+        <span class="eyebrow">ATÖLYE ARAÇLARI</span>
+        <h1>Araçlar &amp; Doctor</h1>
+        <p class="muted">Pasif Y-kablo öğrenme ve salt okunur kablo/cihaz doktoru. Tüm çıktılar <code>vehicle_verified:false</code> aday veridir.</p>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div><span class="eyebrow">PASİF DİNLEME</span><h2>Delphi Y-Kablo Öğrenme (Sniff-Learn)</h2></div>
+        <span class="tag tag-teal">Zero-TX</span>
+      </div>
+      <p class="muted">Yakalama dinlenir, ders kartları çıkarılır. <strong>Zero-TX / listen-only / pasif öğrenme — vehicle_verified:false</strong></p>
+      <div class="row wrap mt">
+        <button type="button" id="btnSniffDemo" class="btn btn-primary">🎧 Demo Yakalama Dinle &amp; Öğren</button>
+      </div>
+      <div class="form-block mt">
+        <label class="label" for="sniffCandump">İsteğe bağlı: candump metnini yapıştırın</label>
+        <textarea id="sniffCandump" class="textarea code" rows="4" spellcheck="false" placeholder="(1.0) can0 7E8#03410C...&#10;(1.2) can0 7E0#0327..."></textarea>
+        <div class="row wrap mt-sm">
+          <button type="button" id="btnSniffReplay" class="btn">📼 Replay ile Öğren</button>
+          <span class="muted small">Sunucuya yalnızca metin gönderilir; araca TX yapılmaz.</span>
+        </div>
+      </div>
+      <div id="sniffResults" class="stack-sm mt" aria-live="polite"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div><span class="eyebrow">SALT OKUNUR TEŞHİS</span><h2>Kablo / Cihaz Doktoru</h2></div>
+        <span class="tag">Read-Only</span>
+      </div>
+      <div class="row wrap">
+        <label class="label" for="doctorBrand">Marka</label>
+        <select id="doctorBrand" class="select" aria-label="Doktor için marka"></select>
+        <button type="button" id="btnDoctor" class="btn btn-primary">🩺 Doktoru Çalıştır</button>
+      </div>
+      <p class="muted small mt-sm">Adaptör, Linux portları, SGW/SFD güvenlik kapısı, kablo rehberi ve MES A1-A6 renkleri raporlanır. Salt okunur — araç üzerinde değişiklik yapılmaz.</p>
+      <div id="doctorResults" class="stack-sm mt" aria-live="polite"></div>
+    </div>
+  </section>
+</main>
+
+<!-- ===================== ALT NAVİGASYON ===================== -->
+<nav class="nav-wrap" aria-label="Ana ekranlar">
+  <div id="navTabs" class="nav-tabs" role="tablist">
+    <button type="button" id="tabScan" class="nav-tab active" role="tab" data-screen="scan" aria-selected="true" aria-controls="screenScan"><span class="nav-ico" aria-hidden="true">⚡</span><span>Tara</span></button>
+    <button type="button" id="tabDtc" class="nav-tab" role="tab" data-screen="dtc" aria-selected="false" aria-controls="screenDtc"><span class="nav-ico" aria-hidden="true">🧾</span><span>Arıza Kodları</span></button>
+    <button type="button" id="tabService" class="nav-tab" role="tab" data-screen="service" aria-selected="false" aria-controls="screenService"><span class="nav-ico" aria-hidden="true">🛠️</span><span>Servis &amp; Bakım</span></button>
+    <button type="button" id="tabLive" class="nav-tab" role="tab" data-screen="live" aria-selected="false" aria-controls="screenLive"><span class="nav-ico" aria-hidden="true">📈</span><span>Canlı Değerler</span></button>
+    <button type="button" id="tabBrands" class="nav-tab" role="tab" data-screen="brands" aria-selected="false" aria-controls="screenBrands"><span class="nav-ico" aria-hidden="true">🚘</span><span>Marka &amp; Model</span></button>
+    <button type="button" id="tabCoding" class="nav-tab" role="tab" data-screen="coding" aria-selected="false" aria-controls="screenCoding"><span class="nav-ico" aria-hidden="true">🧩</span><span>Gizli Özellik</span></button>
+    <button type="button" id="tabTools" class="nav-tab" role="tab" data-screen="tools" aria-selected="false" aria-controls="screenTools"><span class="nav-ico" aria-hidden="true">🧰</span><span>Araçlar &amp; Doctor</span></button>
+  </div>
+</nav>
+
+<!-- ===================== UZMAN / HAM VERİ ÇEKMECESİ ===================== -->
+<div id="expertBackdrop" class="drawer-backdrop" hidden></div>
+<aside id="expertDrawer" class="expert-drawer" aria-label="Uzman / Ham Veri" aria-hidden="true">
+  <div class="drawer-head">
+    <div><span class="eyebrow">GELİŞMİŞ</span><h2>Uzman / Ham Veri</h2></div>
+    <button type="button" id="btnExpertClose" class="icon-btn" aria-label="Uzman panelini kapat">✕</button>
+  </div>
+  <p class="small muted">Ham JSON, hex ve birleşik FTS5 araması. Tüm veriler <strong>vehicle_verified:false</strong> aday kayıtlardır.</p>
+
+  <div class="drawer-section">
+    <h3>FTS5 Birleşik Veri Arama</h3>
+    <div class="row">
+      <input id="expertSearchInput" class="input" type="search" placeholder="DTC, DID, ECU, PROXI ara..." aria-label="FTS5 birleşik veri arama" autocomplete="off">
+      <button type="button" id="expertSearchBtn" class="btn btn-small">Ara</button>
+    </div>
+    <div id="expertSearchResults" class="stack-sm mt-sm" aria-live="polite"></div>
+  </div>
+
+  <div class="drawer-section">
+    <div class="row between">
+      <h3>API Ham JSON Günlüğü</h3>
+      <button type="button" id="btnExpertClear" class="btn btn-small btn-ghost">Temizle</button>
+    </div>
+    <pre id="expertLog" class="code-block">Henüz kayıt yok.</pre>
+  </div>
+
+  <div class="drawer-section">
+    <h3>Ham Hex / Teknik Detay</h3>
+    <pre id="expertRaw" class="code-block">Henüz ham veri yok.</pre>
+  </div>
+</aside>
+
+<div id="modalRoot"></div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<noscript><div class="noscript">OpenLaunch Usta için JavaScript gerekir.</div></noscript>
+</body>
+</html>

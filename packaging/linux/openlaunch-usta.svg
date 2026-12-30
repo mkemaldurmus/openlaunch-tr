@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="OpenLaunch Usta automotive diagnostic gauge">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#111827"/>
+      <stop offset="1" stop-color="#070b12"/>
+    </linearGradient>
+    <linearGradient id="gauge" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#f59e0b"/>
+      <stop offset="0.55" stop-color="#fbbf24"/>
+      <stop offset="1" stop-color="#22c55e"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Dark rounded square -->
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#bg)" stroke="#1f2937" stroke-width="4"/>
+
+  <!-- OBD gauge arc (amber to green) -->
+  <path d="M 63.9 169 A 74 74 0 1 1 192.1 169" fill="none" stroke="url(#gauge)" stroke-width="14" stroke-linecap="round"/>
+
+  <!-- Gauge needle and hub -->
+  <line x1="128" y1="132" x2="163.4" y2="96.6" stroke="#f8fafc" stroke-width="9" stroke-linecap="round"/>
+  <circle cx="128" cy="132" r="13" fill="#0b1220" stroke="#f59e0b" stroke-width="5"/>
+  <circle cx="128" cy="132" r="4" fill="#f8fafc"/>
+
+  <!-- Diagnostic waveform -->
+  <polyline points="46,210 84,210 96,192 108,226 120,198 132,214 144,210 210,210" fill="none" stroke="#34d399" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

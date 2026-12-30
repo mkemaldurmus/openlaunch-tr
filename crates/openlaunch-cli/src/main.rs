@@ -66,6 +66,8 @@ use openlaunch_core::uds::{
     AUTHENTICATION_PROOF_OF_OWNERSHIP, STANDARD_SWEEP_RANGES,
 };
 
+mod usta_ui;
+
 /// Version banner printed by `--version` / `-V`.
 fn version_string() -> String {
     format!("openlaunch-cli {}", env!("CARGO_PKG_VERSION"))
@@ -18067,6 +18069,18 @@ fn handle_http_request(request: &[u8], base: &Parsed) -> (u16, String) {
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("");
     match (method, path) {
+        (
+            "GET",
+            "/usta" | "/usta/" | "/usta/index.html" | "/usta/usta.css" | "/usta/charts.js"
+            | "/usta/core.js" | "/usta/app.js",
+        ) => usta_ui::handle_static(path, base)
+            .unwrap_or_else(|| http_json_error(404, "not found")),
+        ("GET", p) if p.starts_with("/api/usta/") => {
+            usta_ui::handle_api("GET", p, head, body, base)
+        }
+        ("POST", p) if p.starts_with("/api/usta/") => {
+            usta_ui::handle_api("POST", p, head, body, base)
+        }
         ("GET", "/") => {
             let token = base.web_token.as_deref().unwrap_or("");
             let html = WEB_HTML
@@ -18402,10 +18416,10 @@ fn serve_listener(listener: std::net::TcpListener, base: &Parsed) -> ! {
         let base = base.clone();
         std::thread::spawn(move || {
             if let Some(request) = read_http_request(&mut stream) {
-                let is_index = {
-                    let text = String::from_utf8_lossy(&request);
-                    text.starts_with("GET / ")
-                };
+                let request_text = String::from_utf8_lossy(&request);
+                let first_line = request_text.lines().next().unwrap_or("");
+                let request_path = first_line.split_whitespace().nth(1).unwrap_or("");
+                let is_index = request_text.starts_with("GET / ");
                 let (status, body) = handle_http_request(&request, &base);
                 let reason = match status {
                     200 => "OK",
@@ -18421,7 +18435,7 @@ fn serve_listener(listener: std::net::TcpListener, base: &Parsed) -> ! {
                 let ctype = if is_index {
                     "text/html; charset=utf-8"
                 } else {
-                    "application/json"
+                    usta_ui::static_content_type(request_path).unwrap_or("application/json")
                 };
                 let response = format!(
                     "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -21516,21 +21530,25 @@ mod tests {
                 >= 1.0,
             "{out}"
         );
-        assert_eq!(
-            file_ledger.get("unaccounted").and_then(Json::as_f64),
-            Some(0.0),
-            "{out}"
-        );
+        // `data/` is external/gitignored and may receive new staged folders
+        // between WP sync rounds; the hard zero gate is enforced by
+        // tools/sync_data.py --strict, while this unit test verifies the
+        // file_ledger summary shape and internal consistency.
+        let unaccounted = file_ledger
+            .get("unaccounted")
+            .and_then(Json::as_f64)
+            .expect("unaccounted count");
+        assert!(unaccounted >= 0.0, "{out}");
         assert_eq!(
             file_ledger
                 .get("unaccounted_data_files")
                 .and_then(Json::as_f64),
-            Some(0.0),
+            Some(unaccounted),
             "{out}"
         );
         assert_eq!(
             file_ledger.get("all_accounted"),
-            Some(&Json::Bool(true)),
+            Some(&Json::Bool(unaccounted == 0.0)),
             "{out}"
         );
     }
@@ -29758,6 +29776,752 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
                 .get("pending_upload"),
             Some(&Json::Bool(false))
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -----------------------------------------------------------------------
+    // OpenLaunch Usta UI + API tests
+    // -----------------------------------------------------------------------
+
+    fn usta_base(mode: SafetyMode, dir: &std::path::Path) -> Parsed {
+        let mut base = test_parsed(mode);
+        base.web_token = Some("usta-test-token".to_string());
+        base.unified_db = Some(
+            dir.join("missing-unified.sqlite")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        base.report_dir = dir.join("reports").to_string_lossy().into_owned();
+        base.backup_dir = dir.join("backups").to_string_lossy().into_owned();
+        base
+    }
+
+    fn usta_get(base: &Parsed, path: &str, authorization: bool) -> (u16, String) {
+        let headers = if authorization {
+            "Host: 127.0.0.1:8080\r\nX-OpenLaunch-Token: usta-test-token\r\nOrigin: http://127.0.0.1:8080\r\n"
+        } else {
+            "Host: 127.0.0.1:8080\r\n"
+        };
+        http_get_with_headers(base, path, headers)
+    }
+
+    fn usta_post(base: &Parsed, path: &str, body: &str, authorization: bool) -> (u16, String) {
+        let headers = if authorization {
+            "Host: 127.0.0.1:8080\r\nX-OpenLaunch-Token: usta-test-token\r\nOrigin: http://127.0.0.1:8080\r\nContent-Type: application/json\r\n"
+        } else {
+            "Host: 127.0.0.1:8080\r\nContent-Type: application/json\r\n"
+        };
+        let req = format!(
+            "POST {path} HTTP/1.1\r\n{headers}Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        handle_http_request(req.as_bytes(), base)
+    }
+
+    #[test]
+    fn usta_static_assets_embed_turkish_ui_without_placeholders() {
+        let dir = unique_tmp_dir("usta-static");
+        let base = usta_base(SafetyMode::Simulation, &dir);
+        let (status, html) = usta_get(&base, "/usta", false);
+        assert_eq!(status, 200);
+        assert!(html.contains("OpenLaunch Usta"), "{html}");
+        assert!(html.contains("usta-test-token"));
+        assert!(!html.contains("__OPENLAUNCH_TOKEN__"));
+        assert!(!html.contains("__OPENLAUNCH_MODE__"));
+        assert!(!html.contains("__OPENLAUNCH_MODE_LABEL__"));
+        assert!(!html.contains("__USTA_VERSION__"));
+        assert!(html.contains("Uzman / Ham Veri"));
+        for asset in [
+            "/usta/usta.css",
+            "/usta/charts.js",
+            "/usta/core.js",
+            "/usta/app.js",
+        ] {
+            let (status, body) = usta_get(&base, asset, false);
+            assert_eq!(status, 200, "{asset}");
+            assert!(!body.is_empty(), "{asset}");
+            assert!(usta_ui::static_content_type(asset).is_some(), "{asset}");
+        }
+        let (status, _) = usta_get(&base, "/usta/unknown.js", false);
+        assert_eq!(status, 404);
+        // Mode label is display-only and injected for each launch tier.
+        let real = usta_base(SafetyMode::RealReadOnly, &dir);
+        let (status, html) = usta_get(&real, "/usta", false);
+        assert_eq!(status, 200);
+        assert!(html.contains("Salt Okunur"));
+        assert!(!html.contains("__OPENLAUNCH_MODE_LABEL__"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn usta_api_auth_origin_content_type_and_mode_escalation() {
+        let dir = unique_tmp_dir("usta-auth");
+        let base = usta_base(SafetyMode::Simulation, &dir);
+
+        // Token required on every /api/usta route.
+        for (status, body) in [
+            http_get_with_headers(
+                &base,
+                "/api/usta/bootstrap",
+                "Host: 127.0.0.1:8080\r\n",
+            ),
+            http_get_with_headers(
+                &base,
+                "/api/usta/bootstrap",
+                "Host: 127.0.0.1:8080\r\nX-OpenLaunch-Token: wrong\r\n",
+            ),
+            http_get_with_headers(
+                &base,
+                "/api/usta/bootstrap",
+                "Host: 127.0.0.1:8080\r\nX-OpenLaunch-Token: usta-test-token\r\nX-OpenLaunch-Token: usta-test-token\r\n",
+            ),
+        ] {
+            assert_eq!(status, 401, "{body}");
+            assert!(body.contains("\"ok\":false"));
+        }
+
+        // Cross-origin / Origin:null / non-loopback Host are 403.
+        for headers in [
+            "Host: 127.0.0.1:8080\r\nX-OpenLaunch-Token: usta-test-token\r\nOrigin: http://evil.example\r\n",
+            "Host: 127.0.0.1:8080\r\nX-OpenLaunch-Token: usta-test-token\r\nOrigin: null\r\n",
+            "Host: evil.example\r\nX-OpenLaunch-Token: usta-test-token\r\n",
+        ] {
+            let (status, body) =
+                http_get_with_headers(&base, "/api/usta/bootstrap", headers);
+            assert_eq!(status, 403, "{headers}: {body}");
+        }
+        // Matching loopback origin works.
+        let (status, body) = usta_get(&base, "/api/usta/bootstrap", true);
+        assert_eq!(status, 200, "{body}");
+
+        // POST content-type must be application/json.
+        let body = r#"{"preset":"fiat-egea"}"#;
+        let req = format!(
+            "POST /api/usta/scan HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nX-OpenLaunch-Token: usta-test-token\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let (status, resp) = handle_http_request(req.as_bytes(), &base);
+        assert_eq!(status, 415, "{resp}");
+
+        // Missing token on POST -> 401.
+        let (status, resp) = usta_post(&base, "/api/usta/scan", body, false);
+        assert_eq!(status, 401, "{resp}");
+
+        // Mode escalation in any Usta body is rejected 400.
+        for requested in ["real", "real-clear-dtc", "real-write"] {
+            let body = format!(r#"{{"preset":"fiat-egea","mode":"{requested}"}}"#);
+            let (status, resp) = usta_post(&base, "/api/usta/scan", &body, true);
+            assert_eq!(status, 400, "{resp}");
+            assert!(resp.contains("\"ok\":false"), "{resp}");
+            assert!(resp.contains("not allowed"), "{resp}");
+        }
+        // Matching launch mode is accepted.
+        let (status, resp) = usta_post(
+            &base,
+            "/api/usta/scan",
+            r#"{"preset":"fiat-egea","mode":"sim"}"#,
+            true,
+        );
+        assert_eq!(status, 200, "{resp}");
+        assert!(resp.contains("\"ok\":true"), "{resp}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn usta_bootstrap_and_brand_endpoints_shape() {
+        let dir = unique_tmp_dir("usta-bootstrap");
+        let base = usta_base(SafetyMode::Simulation, &dir);
+        let (status, body) = usta_get(&base, "/api/usta/bootstrap", true);
+        assert_eq!(status, 200, "{body}");
+        let value = json::parse(&body).expect("bootstrap JSON");
+        assert_eq!(value.get("ok"), Some(&Json::Bool(true)));
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(value.get("mode"), Some(&Json::String("sim".into())));
+        assert_eq!(
+            value.get("mode_label_tr"),
+            Some(&Json::String("Simülasyon".into()))
+        );
+        let brands = value.get("brands").and_then(Json::as_array).unwrap();
+        assert!(brands.len() >= 35, "brands: {}", brands.len());
+        assert_eq!(
+            brands[0].get("id").and_then(Json::as_str),
+            Some("fiat"),
+            "popular TR brands must come first"
+        );
+        assert_eq!(brands[0].get("popular"), Some(&Json::Bool(true)));
+        let presets = value.get("presets").and_then(Json::as_array).unwrap();
+        assert!(presets.len() >= 11);
+        for title in [
+            "Fiat Egea",
+            "Renault Clio",
+            "Renault Megane",
+            "VW Passat",
+            "VW Golf",
+            "Ford Focus",
+            "Ford Transit",
+            "Opel Astra",
+            "Opel Corsa",
+            "Hyundai i20",
+            "Hyundai Tucson",
+        ] {
+            assert!(
+                presets
+                    .iter()
+                    .any(|p| p.get("title_tr").and_then(Json::as_str) == Some(title)),
+                "missing preset {title}"
+            );
+        }
+        let mes = value.get("mes").unwrap();
+        assert_eq!(mes.get("cables").and_then(Json::as_array).unwrap().len(), 6);
+        assert!(mes
+            .get("warning_tr")
+            .and_then(Json::as_str)
+            .unwrap()
+            .contains("12+8"));
+        let cards = value
+            .get("service_cards")
+            .and_then(Json::as_array)
+            .unwrap();
+        assert_eq!(cards.len(), 10);
+        let ports = value.get("ports").unwrap();
+        for key in [
+            "platform",
+            "serial_by_id",
+            "tty_usb",
+            "tty_acm",
+            "can",
+            "vcan",
+            "total",
+            "note_tr",
+        ] {
+            assert!(ports.get(key).is_some(), "ports missing {key}");
+        }
+        assert_eq!(
+            value.get("safety").and_then(|s| s.get("programming_blocked")),
+            Some(&Json::Bool(true))
+        );
+        assert_eq!(
+            value.get("safety").and_then(|s| s.get("allows_writing")),
+            Some(&Json::Bool(false))
+        );
+
+        let (status, body) = usta_get(&base, "/api/usta/brands", true);
+        assert_eq!(status, 200);
+        let listed = json::parse(&body).unwrap();
+        assert!(
+            listed
+                .get("count")
+                .and_then(Json::as_f64)
+                .unwrap_or(0.0)
+                >= 35.0
+        );
+        // Brand detail works without a DB and reports DB availability honestly.
+        let (status, body) = usta_get(&base, "/api/usta/brand?brand=fiat", true);
+        assert_eq!(status, 200, "{body}");
+        let brand = json::parse(&body).unwrap();
+        assert_eq!(brand.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(
+            brand
+                .get("brand")
+                .and_then(|b| b.get("name_tr"))
+                .and_then(Json::as_str),
+            Some("Fiat")
+        );
+        assert_eq!(
+            brand.get("db").and_then(|d| d.get("available")),
+            Some(&Json::Bool(false))
+        );
+        assert!(
+            brand
+                .get("functions")
+                .and_then(Json::as_array)
+                .map(|f| !f.is_empty())
+                .unwrap_or(false)
+        );
+        // Unknown brand is rejected 400.
+        let (status, _) = usta_get(&base, "/api/usta/brand?brand=nope", true);
+        assert_eq!(status, 400);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn usta_scan_dtc_report_flow_and_confined_html() {
+        let dir = unique_tmp_dir("usta-scan");
+        let base = usta_base(SafetyMode::Simulation, &dir);
+
+        let (status, body) = usta_post(
+            &base,
+            "/api/usta/scan",
+            r#"{"preset":"fiat-egea"}"#,
+            true,
+        );
+        assert_eq!(status, 200, "{body}");
+        let scan = json::parse(&body).expect("scan JSON");
+        assert_eq!(scan.get("ok"), Some(&Json::Bool(true)));
+        assert_eq!(scan.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(scan.get("mode"), Some(&Json::String("sim".into())));
+        assert_eq!(
+            scan.get("vehicle")
+                .and_then(|v| v.get("title_tr"))
+                .and_then(Json::as_str),
+            Some("Fiat Egea")
+        );
+        assert_eq!(
+            scan.get("vehicle")
+                .and_then(|v| v.get("vin"))
+                .and_then(Json::as_str),
+            Some("ZFA356000A0000001")
+        );
+        let cards = scan.get("cards").and_then(Json::as_array).unwrap();
+        let ids: Vec<&str> = cards
+            .iter()
+            .map(|c| c.get("id").and_then(Json::as_str).unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                "motor",
+                "sanziman",
+                "abs",
+                "airbag",
+                "bcm",
+                "gosterge",
+                "epb",
+                "direksiyon"
+            ]
+        );
+        let titles: Vec<&str> = cards
+            .iter()
+            .map(|c| c.get("title_tr").and_then(Json::as_str).unwrap())
+            .collect();
+        assert_eq!(titles[0], "Motor");
+        assert_eq!(titles[1], "Şanzıman");
+        let motor = &cards[0];
+        assert!(
+            motor
+                .get("dtcs")
+                .and_then(Json::as_array)
+                .map(|d| !d.is_empty())
+                .unwrap_or(false),
+            "motor card must include faults in simulation"
+        );
+        let first_dtc = motor
+            .get("dtcs")
+            .and_then(Json::as_array)
+            .unwrap()
+            .first()
+            .unwrap();
+        let desc_tr = first_dtc
+            .get("description_tr")
+            .and_then(Json::as_str)
+            .unwrap();
+        assert!(!desc_tr.trim().is_empty());
+        assert!(first_dtc
+            .get("freeze_frame")
+            .and_then(Json::as_array)
+            .map(|f| !f.is_empty())
+            .unwrap_or(false));
+        let summary = scan.get("summary").unwrap();
+        assert!(summary.get("fault_count").and_then(Json::as_f64).unwrap() > 0.0);
+        let telemetry = scan.get("telemetry").unwrap();
+        assert!(telemetry.get("voltage_v").and_then(Json::as_f64).unwrap() > 11.0);
+        assert!(telemetry.get("status_tr").and_then(Json::as_str).is_some());
+
+        // DTC screen endpoint returns Turkish descriptions + freeze-frame.
+        let (status, body) = usta_get(&base, "/api/usta/dtcs?preset=fiat-egea", true);
+        assert_eq!(status, 200, "{body}");
+        let dtcs = json::parse(&body).unwrap();
+        assert_eq!(dtcs.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert!(dtcs.get("total_faults").and_then(Json::as_f64).unwrap() > 0.0);
+        let modules = dtcs.get("modules").and_then(Json::as_array).unwrap();
+        let has_ff = modules.iter().any(|module| {
+            module
+                .get("dtcs")
+                .and_then(Json::as_array)
+                .map(|items| {
+                    items.iter().any(|item| {
+                        item.get("description_tr")
+                            .and_then(Json::as_str)
+                            .map(|text| !text.trim().is_empty())
+                            .unwrap_or(false)
+                            && item
+                                .get("freeze_frame")
+                                .and_then(Json::as_array)
+                                .map(|ff| !ff.is_empty())
+                                .unwrap_or(false)
+                    })
+                })
+                .unwrap_or(false)
+        });
+        assert!(has_ff, "expected at least one DTC with freeze-frame: {body}");
+        assert_eq!(
+            dtcs.get("clear")
+                .and_then(|c| c.get("requires_backup")),
+            Some(&Json::Bool(true))
+        );
+
+        // Customer report is confined to reports/ and escapes data.
+        let (status, body) = usta_post(
+            &base,
+            "/api/usta/report",
+            r#"{"preset":"fiat-egea","html_file":"musteri-raporu.html"}"#,
+            true,
+        );
+        assert_eq!(status, 200, "{body}");
+        let report = json::parse(&body).unwrap();
+        assert_eq!(report.get("ok"), Some(&Json::Bool(true)));
+        assert_eq!(
+            report.get("report_file").and_then(Json::as_str),
+            Some("musteri-raporu.html")
+        );
+        let report_path = dir.join("reports").join("musteri-raporu.html");
+        let html = std::fs::read_to_string(&report_path).expect("report written");
+        assert!(html.contains("<!DOCTYPE html>"));
+        assert!(html.contains("Müşteri Raporu"));
+        assert!(html.contains("Fiat Egea"));
+        assert!(html.contains("ZFA356000A0000001"));
+        assert!(html.contains("vehicle_verified:false"));
+        assert!(html.contains("12+8"));
+
+        let (status, served) =
+            usta_get(&base, "/api/usta/report/file?name=musteri-raporu.html", true);
+        assert_eq!(status, 200);
+        assert!(served.contains("Müşteri Raporu"));
+        let (status, _) = usta_get(&base, "/api/usta/report/file?name=../evil.html", true);
+        assert_eq!(status, 400);
+        let (status, _) = usta_get(&base, "/api/usta/report/file", true);
+        assert_eq!(status, 400);
+
+        // Traversal html_file is rejected before creating the reports dir.
+        let mut base2 = usta_base(SafetyMode::Simulation, &dir);
+        base2.report_dir = dir.join("reports-traversal").to_string_lossy().into_owned();
+        for bad in [
+            "../evil.html",
+            "sub/x.html",
+            "..\\evil.html",
+            "/tmp/evil.html",
+            "evil.htm",
+            "",
+        ] {
+            let body = format!(
+                "{{\"preset\":\"fiat-egea\",\"html_file\":\"{}\"}}",
+                bad.replace('\\', "\\\\")
+            );
+            let (status, resp) = usta_post(&base2, "/api/usta/report", &body, true);
+            assert_eq!(status, 400, "{bad}: {resp}");
+            assert!(resp.contains("html_file"), "{bad}: {resp}");
+        }
+        assert!(!dir.join("reports-traversal").exists());
+        assert!(!dir.join("evil.html").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn usta_dtc_backup_sha256_clear_and_mode_gate() {
+        let dir = unique_tmp_dir("usta-dtc");
+        let base = usta_base(SafetyMode::Simulation, &dir);
+        let (status, body) = usta_post(
+            &base,
+            "/api/usta/dtc/backup",
+            r#"{"preset":"fiat-egea"}"#,
+            true,
+        );
+        assert_eq!(status, 200, "{body}");
+        let backup = json::parse(&body).unwrap();
+        assert_eq!(backup.get("ok"), Some(&Json::Bool(true)));
+        let sha = backup
+            .get("backup_sha256")
+            .and_then(Json::as_str)
+            .unwrap()
+            .to_string();
+        assert_eq!(sha.len(), 64);
+        assert!(sha.bytes().all(|c| c.is_ascii_hexdigit()));
+        let backup_file = backup
+            .get("backup_file")
+            .and_then(Json::as_str)
+            .unwrap()
+            .to_string();
+        let backup_path = dir.join("backups").join(&backup_file);
+        assert!(backup_path.is_file(), "backup file missing");
+        assert!(backup.get("count").and_then(Json::as_f64).unwrap() > 0.0);
+
+        // Missing confirmation, wrong hash, traversal file name -> 400.
+        let (status, resp) = usta_post(
+            &base,
+            "/api/usta/dtc/clear",
+            &format!(
+                r#"{{"preset":"fiat-egea","backup_file":"{backup_file}","backup_sha256":"{sha}"}}"#
+            ),
+            true,
+        );
+        assert_eq!(status, 400, "{resp}");
+        let fake_sha = "0".repeat(64);
+        let (status, resp) = usta_post(
+            &base,
+            "/api/usta/dtc/clear",
+            &format!(
+                r#"{{"preset":"fiat-egea","backup_file":"{backup_file}","backup_sha256":"{fake_sha}","confirm":true}}"#
+            ),
+            true,
+        );
+        assert_eq!(status, 400, "{resp}");
+        assert!(resp.contains("eşleşmiyor") || resp.contains("SHA-256"), "{resp}");
+        let (status, _) = usta_post(
+            &base,
+            "/api/usta/dtc/clear",
+            &format!(
+                r#"{{"preset":"fiat-egea","backup_file":"../evil.json","backup_sha256":"{sha}","confirm":true}}"#
+            ),
+            true,
+        );
+        assert_eq!(status, 400);
+
+        // Valid backup confirmation clears in Simulation.
+        let (status, resp) = usta_post(
+            &base,
+            "/api/usta/dtc/clear",
+            &format!(
+                r#"{{"preset":"fiat-egea","backup_file":"{backup_file}","backup_sha256":"{sha}","confirm":true}}"#
+            ),
+            true,
+        );
+        assert_eq!(status, 200, "{resp}");
+        let cleared = json::parse(&resp).unwrap();
+        assert_eq!(cleared.get("ok"), Some(&Json::Bool(true)));
+        assert_eq!(cleared.get("cleared"), Some(&Json::Bool(true)));
+        assert_eq!(
+            cleared.get("backup_sha256").and_then(Json::as_str),
+            Some(sha.as_str())
+        );
+
+        // RealReadOnly blocks clearing even with a valid SHA-256 backup.
+        let real = usta_base(SafetyMode::RealReadOnly, &dir);
+        let (status, resp) = usta_post(
+            &real,
+            "/api/usta/dtc/clear",
+            &format!(
+                r#"{{"preset":"fiat-egea","backup_file":"{backup_file}","backup_sha256":"{sha}","confirm":true}}"#
+            ),
+            true,
+        );
+        assert_eq!(status, 200, "{resp}");
+        let blocked = json::parse(&resp).unwrap();
+        assert_eq!(blocked.get("ok"), Some(&Json::Bool(false)));
+        assert_eq!(blocked.get("blocked"), Some(&Json::Bool(true)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn usta_service_preflight_modal_rules_and_real_mode_block() {
+        let dir = unique_tmp_dir("usta-service");
+        let base = usta_base(SafetyMode::Simulation, &dir);
+        // Missing preflight -> 400 preflight_required.
+        let (status, resp) = usta_post(
+            &base,
+            "/api/usta/service/run",
+            r#"{"preset":"fiat-egea","function_id":"oil-reset"}"#,
+            true,
+        );
+        assert_eq!(status, 400, "{resp}");
+        assert!(resp.contains("preflight_required"), "{resp}");
+
+        // Low voltage / missing checkbox -> 400.
+        let (status, resp) = usta_post(
+            &base,
+            "/api/usta/service/run",
+            r#"{"preset":"fiat-egea","function_id":"oil-reset","preflight":{"kontak_acik":true,"motor_kapali":true,"aku_voltaji":11.2,"kablo_rengi":"Yok","aday_onay":true}}"#,
+            true,
+        );
+        assert_eq!(status, 400, "{resp}");
+        assert!(resp.contains("11.8"), "{resp}");
+
+        // Valid preflight runs the real backend routine (sim status 2).
+        let valid = r#"{"preset":"fiat-egea","function_id":"oil-reset","action":"run","preflight":{"kontak_acik":true,"motor_kapali":true,"aku_voltaji":12.6,"kablo_rengi":"A1 Yeşil","aday_onay":true}}"#;
+        let (status, resp) = usta_post(&base, "/api/usta/service/run", valid, true);
+        assert_eq!(status, 200, "{resp}");
+        let out = json::parse(&resp).unwrap();
+        assert_eq!(out.get("ok"), Some(&Json::Bool(true)));
+        assert_eq!(out.get("status"), Some(&Json::Number(2.0)));
+        assert_eq!(out.get("status_tr").and_then(Json::as_str), Some("Tamamlandı"));
+        assert_eq!(out.get("preflight_accepted"), Some(&Json::Bool(true)));
+        assert_eq!(
+            out.get("title_tr").and_then(Json::as_str),
+            Some("Yağ / Servis Sıfırlama")
+        );
+        assert_eq!(out.get("vehicle_verified"), Some(&Json::Bool(false)));
+
+        // Proxy alignment card is a real backend function for Fiat.
+        let proxy = r#"{"preset":"fiat-egea","function_id":"proxy-alignment","preflight":{"kontak_acik":true,"motor_kapali":true,"aku_voltaji":12.6,"kablo_rengi":"A3 Sarı","aday_onay":true}}"#;
+        let (status, resp) = usta_post(&base, "/api/usta/service/run", proxy, true);
+        assert_eq!(status, 200, "{resp}");
+        assert_eq!(
+            json::parse(&resp).unwrap().get("ok"),
+            Some(&Json::Bool(true))
+        );
+
+        // Unknown function -> 400.
+        let (status, _) = usta_post(
+            &base,
+            "/api/usta/service/run",
+            r#"{"preset":"fiat-egea","function_id":"nope","preflight":{"kontak_acik":true,"motor_kapali":true,"aku_voltaji":12.6,"kablo_rengi":"Yok","aday_onay":true}}"#,
+            true,
+        );
+        assert_eq!(status, 400);
+
+        // RealReadOnly blocks routine execution even with a valid preflight.
+        let real = usta_base(SafetyMode::RealReadOnly, &dir);
+        let (status, resp) = usta_post(&real, "/api/usta/service/run", valid, true);
+        assert_eq!(status, 200, "{resp}");
+        let blocked = json::parse(&resp).unwrap();
+        assert_eq!(blocked.get("ok"), Some(&Json::Bool(false)));
+        assert_eq!(blocked.get("blocked"), Some(&Json::Bool(true)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn usta_live_sample_record_proxi_and_sniff_doctor() {
+        let dir = unique_tmp_dir("usta-live");
+        let base = usta_base(SafetyMode::Simulation, &dir);
+
+        // Live OBD gauges sample.
+        let (status, resp) = usta_get(
+            &base,
+            "/api/usta/live/sample?preset=fiat-egea&pids=0C,05,0D,11,04,42",
+            true,
+        );
+        assert_eq!(status, 200, "{resp}");
+        let sample = json::parse(&resp).unwrap();
+        assert_eq!(sample.get("ok"), Some(&Json::Bool(true)));
+        let readings = sample.get("readings").and_then(Json::as_array).unwrap();
+        assert_eq!(readings.len(), 6);
+        assert!(readings.iter().any(|r| r.get("key").and_then(Json::as_str) == Some("rpm")));
+        assert!(readings.iter().any(|r| r.get("key").and_then(Json::as_str) == Some("voltage")));
+        let telemetry = sample.get("telemetry").unwrap();
+        assert!(telemetry.get("status_tr").and_then(Json::as_str).is_some());
+
+        // Search endpoint is graceful without a DB and returns JSON.
+        let (status, resp) = usta_get(
+            &base,
+            "/api/usta/live/search?brand=fiat&q=F190",
+            true,
+        );
+        assert_eq!(status, 200, "{resp}");
+        let search = json::parse(&resp).unwrap();
+        assert_eq!(search.get("ok"), Some(&Json::Bool(true)));
+        assert_eq!(search.get("vehicle_verified"), Some(&Json::Bool(false)));
+
+        // Recording writes a JSONL file under reports/.
+        let (status, resp) = usta_post(
+            &base,
+            "/api/usta/live/record",
+            r#"{"preset":"fiat-egea","samples":[{"t_ms":1,"values":{"rpm":780}},{"t_ms":2,"values":{"rpm":800}}]}"#,
+            true,
+        );
+        assert_eq!(status, 200, "{resp}");
+        let rec = json::parse(&resp).unwrap();
+        let rec_file = rec.get("file").and_then(Json::as_str).unwrap();
+        let text = std::fs::read_to_string(dir.join("reports").join(rec_file)).unwrap();
+        assert_eq!(text.lines().count(), 2);
+
+        // PROXI backup-first flow + apply in simulation.
+        let (status, resp) = usta_post(
+            &base,
+            "/api/usta/proxi/backup",
+            r#"{"preset":"fiat-egea"}"#,
+            true,
+        );
+        assert_eq!(status, 200, "{resp}");
+        let pbackup = json::parse(&resp).unwrap();
+        assert_eq!(pbackup.get("ok"), Some(&Json::Bool(true)));
+        let psha = pbackup
+            .get("backup_sha256")
+            .and_then(Json::as_str)
+            .unwrap()
+            .to_string();
+        let pfile = pbackup
+            .get("backup_file")
+            .and_then(Json::as_str)
+            .unwrap()
+            .to_string();
+        assert_eq!(psha.len(), 64);
+
+        let apply_body = format!(
+            r#"{{"preset":"fiat-egea","backup_file":"{pfile}","backup_sha256":"{psha}","data_hex":"01","onay":true,"preflight":{{"kontak_acik":true,"motor_kapali":true,"aku_voltaji":12.6,"aday_onay":true}}}}"#
+        );
+        let (status, resp) = usta_post(&base, "/api/usta/proxi/apply", &apply_body, true);
+        assert_eq!(status, 200, "{resp}");
+        let applied = json::parse(&resp).unwrap();
+        assert_eq!(applied.get("ok"), Some(&Json::Bool(true)));
+        assert_eq!(applied.get("applied"), Some(&Json::Bool(true)));
+
+        // Wrong hash rejected; RealReadOnly blocked.
+        let bad_body = apply_body.replace(&psha, &"0".repeat(64));
+        let (status, resp) = usta_post(&base, "/api/usta/proxi/apply", &bad_body, true);
+        assert_eq!(status, 400, "{resp}");
+        let real = usta_base(SafetyMode::RealReadOnly, &dir);
+        let (status, resp) = usta_post(&real, "/api/usta/proxi/apply", &apply_body, true);
+        assert_eq!(status, 200, "{resp}");
+        let blocked = json::parse(&resp).unwrap();
+        assert_eq!(blocked.get("ok"), Some(&Json::Bool(false)));
+        assert_eq!(blocked.get("blocked"), Some(&Json::Bool(true)));
+
+        // Sniff-Learn offline demo replay (zero TX, listen-only).
+        let (status, resp) = usta_post(
+            &base,
+            "/api/usta/sniff/learn",
+            r#"{"demo":true,"tool":"delphi_ds150e","label":"usta-test"}"#,
+            true,
+        );
+        assert_eq!(status, 200, "{resp}");
+        let sniff = json::parse(&resp).unwrap();
+        assert_eq!(sniff.get("ok"), Some(&Json::Bool(true)));
+        assert_eq!(sniff.get("listen_only"), Some(&Json::Bool(true)));
+        assert_eq!(sniff.get("zero_tx"), Some(&Json::Bool(true)));
+        assert!(sniff
+            .get("summary_tr")
+            .and_then(Json::as_str)
+            .map(|s| s.contains("Pasif Sniff"))
+            .unwrap_or(false));
+        assert!(
+            sniff
+                .get("lesson_cards")
+                .and_then(Json::as_array)
+                .map(|a| a.len() >= 4)
+                .unwrap_or(false)
+        );
+
+        // Doctor endpoint returns cable guide, gate, MES A1-A6 and ports.
+        let (status, resp) = usta_get(&base, "/api/usta/doctor?brand=fiat", true);
+        assert_eq!(status, 200, "{resp}");
+        let doctor = json::parse(&resp).unwrap();
+        assert_eq!(doctor.get("ok"), Some(&Json::Bool(true)));
+        assert_eq!(doctor.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(
+            doctor
+                .get("mes")
+                .and_then(|m| m.get("cables"))
+                .and_then(Json::as_array)
+                .map(|c| c.len()),
+            Some(6)
+        );
+        assert!(doctor
+            .get("cable_guide")
+            .and_then(|g| g.get("summary_tr"))
+            .and_then(Json::as_str)
+            .is_some());
+        assert!(doctor.get("security_gate").is_some());
+        assert!(doctor.get("ports").and_then(|p| p.get("platform")).is_some());
+
+        // Live DB read for a non-existent DB fails gracefully (ok:false).
+        let (status, resp) = usta_post(
+            &base,
+            "/api/usta/live/read",
+            r#"{"preset":"fiat-egea","query":"F190"}"#,
+            true,
+        );
+        assert_eq!(status, 200, "{resp}");
+        assert!(resp.contains("\"ok\":false"), "{resp}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

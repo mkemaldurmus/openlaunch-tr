@@ -436,6 +436,13 @@ impl DtcClearBackup {
     }
 }
 
+/// Lowercase hex SHA-256 over arbitrary bytes (shared with derived backup
+/// records such as the Usta UI PROXI/coding pre-change snapshot).
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Convenience helper: build, checksum and atomically write a pre-clear
 /// backup, returning `(path, record)`.
 pub fn write_clear_backup(
