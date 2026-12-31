@@ -1010,6 +1010,7 @@ INGESTOR_MODULES = (
     "global_ev_auto",
     "wp32_ingest",
     "wp34_ingest",
+    "wp35_ingest",
 )
 
 INGESTOR_KEY_FIELDS: dict[str, tuple[str, ...]] = {
@@ -1416,7 +1417,12 @@ def merge_ingestor_rows(
                 # ADD-ENG/ADD-TUR label metadata in name/description/options
                 # while preserving the WP23 full-step extra JSON untouched.
                 values.pop("extra", None)
-            priority = 70 if module == "wp34_ingest" else 80
+            if module == "wp35_ingest":
+                priority = 75
+            elif module == "wp34_ingest":
+                priority = 70
+            else:
+                priority = 80
             m.add(
                 key,
                 values,
@@ -2858,6 +2864,87 @@ def classify_file_ledger_path(
             "WP34 research audit/manifest/dead-end/coverage metadata JSON "
             "(URLs synced to web_url_ledger; no standalone diagnostic rows; "
             "underlying diagnostic data is ingested from dedicated WP34 extract files)",
+        )
+    # WP35 research package explicit accounting. Ingested WP35 extract JSONs
+    # are matched earlier by exact file sources; the rules below cover audit/
+    # manifest/dead-end metadata plus downloaded/raw/reference staging trees.
+    wp35_metadata = {
+        "data/staged/wp35_euro_core/extracted/00_manifest.json":
+            "WP35 Euro core manifest metadata (files/hashes/sources; diagnostic rows ingested from dedicated extracts)",
+        "data/staged/wp35_euro_core/extracted/01_uncovered_363_classified.json":
+            "WP35 363-uncovered audit classification ledger (146 genuine commands ingested from 02_*; 140 false positives + 1 synthetic + 2 ambiguous deliberately kept out of diagnostic tables)",
+        "data/staged/wp35_euro_core/extracted/03_uncovered_false_positives_and_ambiguous.json":
+            "WP35 false-positive/synthetic/ambiguous audit evidence deliberately NOT imported into diagnostic tables (140 FP kept out of DB)",
+        "data/staged/wp35_euro_core/extracted/08_url_ledger_and_dead_ends.json":
+            "WP35 URL checks/dead-end metadata (URLs synced to web_url_ledger; no diagnostic rows)",
+        "data/staged/wp35_hkmc_cn/extracted/baseline_sqlite_counts.json":
+            "WP35 HKMC/CN read-only SQLite baseline audit metadata (no diagnostic rows)",
+        "data/staged/wp35_hkmc_cn/extracted/extraction_summary.json":
+            "WP35 HKMC/CN extraction summary metadata (diagnostic rows ingested from dedicated extracts)",
+        "data/staged/wp35_hkmc_cn/extracted/mg_byd_source_notes_and_dead_ends.json":
+            "WP35 MG/BYD source notes and dead ends metadata (findings ingested from dedicated extracts)",
+        "data/staged/wp35_hkmc_cn/extracted/web_findings_and_dead_ends.json":
+            "WP35 HKMC/CN web findings and dead-end metadata (URLs synced to web_url_ledger; findings ingested from extracts)",
+        "data/staged/wp35_hkmc_cn/manifest.json":
+            "WP35 HKMC/CN staging manifest (downloads/repos/extracted hashes; no standalone diagnostic rows)",
+        "data/staged/wp35_jp_lcv/extracted/baseline_counts.json":
+            "WP35 JP/Volvo/LCV read-only SQLite baseline audit metadata (no diagnostic rows)",
+        "data/staged/wp35_jp_lcv/extracted/dead_ends.json":
+            "WP35 JP/Volvo/LCV dead-end/policy metadata (URLs synced to web_url_ledger; no diagnostic rows)",
+        "data/staged/wp35_jp_lcv/extracted/manifest.json":
+            "WP35 JP/Volvo/LCV staging manifest (hashes/sources; diagnostic rows ingested from dedicated extracts)",
+        "data/staged/wp35_jp_lcv/raw/iveco/wican_issue_1131.json":
+            "WP35 Iveco WiCAN issue raw API capture archived under gitignored staging; extracted topology/DIDs ingested from iveco_findings.json",
+        "data/staged/wp35_jp_lcv/raw/iveco/wican_issue_1131_comments.json":
+            "WP35 Iveco WiCAN issue comments raw API capture archived under gitignored staging; reference only",
+    }
+    if rel in wp35_metadata:
+        return out(
+            "NON_DATA_CODE",
+            0,
+            "wp35_research_metadata",
+            wp35_metadata[rel],
+        )
+    if rel.startswith("data/staged/wp35_"):
+        if "/downloads/" in rel:
+            return out(
+                "NON_DATA_CODE",
+                0,
+                "wp35_staging_reference",
+                "WP35 downloaded external tool/source reference under gitignored staging "
+                "(e.g. SimosTools GPL repo/assets); extracted diagnostic facts are ingested "
+                "from dedicated extracted JSONs; reference material not imported byte-for-byte",
+            )
+        if "/repos/" in rel:
+            return out(
+                "NON_DATA_CODE",
+                0,
+                "wp35_staging_reference",
+                "WP35 cloned external reference/tool repository file under gitignored staging; "
+                "extracted diagnostic rows are ingested from dedicated extracted JSONs; "
+                "repo tracked as tool/reference in url_ledger_tool_refs",
+            )
+        if "/raw/" in rel:
+            return out(
+                "NON_DATA_CODE",
+                0,
+                "wp35_staging_reference",
+                "WP35 raw fetched source/document/capture archived under gitignored staging; "
+                "extracted diagnostic rows are ingested from dedicated extracted JSONs",
+            )
+        if "/extracted/" in rel:
+            return out(
+                "NON_DATA_CODE",
+                0,
+                "wp35_research_metadata",
+                "WP35 extracted audit/metadata JSON retained for provenance; no standalone "
+                "diagnostic rows (underlying rows are ingested from dedicated WP35 extracts)",
+            )
+        return out(
+            "NON_DATA_CODE",
+            0,
+            "wp35_staging_reference",
+            "WP35 staging reference/archive file under gitignored staging; not a runtime diagnostic table",
         )
     if rel.startswith("data/staged/"):
         return quarantine(

@@ -3901,6 +3901,10 @@ AUTO_SKIP_PREFIXES = (
     # auto-sniffed as bulk DTC rows).
     "staged/wp34_fiat_proxi", "staged/wp34_opel", "staged/wp34_vag",
     "staged/wp34_hkmc_coding",
+    # WP35 staged deep-hunt trees are ingested explicitly by wp35_ingest.py;
+    # auto-sniffing their extracted JSON/raw/repo trees would duplicate rows
+    # and pull in thousands of unrelated opendbc DBC messages.
+    "staged/wp35_euro_core", "staged/wp35_hkmc_cn", "staged/wp35_jp_lcv",
     "stellantis/psa-re", "stellantis/psa-re-parsed",
     "ev/zoeweb", "ev/nexon", "ev/battery-emulator",
     "ev/byd-dolphin-hacking", "ev/saic-python-client-ng", "ev/mgzsev-uk-torque-pids",

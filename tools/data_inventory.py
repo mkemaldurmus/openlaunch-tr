@@ -718,6 +718,9 @@ def consumer_for(rel: str):
         return "mb_bmw_tr_wp19b"
     if low in WP21_EXT_MINED_FILES:
         return "wp21_ext_mined"
+    # WP35 extracted JSON packages are consumed by tools/ingestors/wp35_ingest.py.
+    if low.startswith("staged/wp35_") and "/extracted/" in low and ext == "json":
+        return "wp35_ingest"
     # WP22-B deep-hunt ingestors (tools/ingestors/wp22_*.py).
     if (
         low in {

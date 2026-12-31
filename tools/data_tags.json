@@ -1,7 +1,7 @@
 {
   "schema": "openlaunch.data_tags.v1",
   "generated": "2026-12-28",
-  "updated_by": "wp34-integration",
+  "updated_by": "wp35-integration",
   "allowed_tags": [
     "INTEGRATED",
     "UNLINKED_DATA",
@@ -2058,6 +2058,27 @@
       "date": "2026-12-28",
       "records": 11956,
       "updated_by": "wp34-integration"
+    },
+    "staged/wp35_euro_core": {
+      "tag": "INTEGRATED",
+      "reason": "WP35 Euro core staged data ingested by wp35_ingest.py: 146 unique genuine commands from 363-uncovered audit (220 occurrences; 140 false positives + 1 synthetic + 2 ambiguous deliberately kept out), VAG pre-SFD1 J533 12 routines/19 DIDs + Simos 8.5 + AL551 + VW_Flash/SimosTools/Scapy + DPF read DIDs, Ford module map (PBM 0x756/ABS 0x760) + Mondeo Mk4 DPF read DIDs + BMS reset, Opel/PSA 76 routines + 522 DIDs + 9 injector code DIDs, FCA Alfa/Jeep shared routines/DIDs + Renegade/500X/Tipo/MiTo PROXI rows; all vehicle_verified=false.",
+      "date": "2026-12-31",
+      "records": 1111,
+      "updated_by": "wp35-integration"
+    },
+    "staged/wp35_hkmc_cn": {
+      "tag": "INTEGRATED",
+      "reason": "WP35 HKMC/Chery/MG/BYD staged data ingested by wp35_ingest.py: Ioniq AE canair 37 PIDs + 226 DTCs + 107 0x2F IOControls + 2 BCM routine probes, HKMC CarCoding +18 ECU pairs + 37 coding metadata settings + 16 TSB DTCs + CarScanner/procedures/BMS refs; Chery +31 ECU pairs + Tiggo 7 Pro CAN bus/module topology + 5 CVT25 DTCs + 11 coding metadata + 1,870 XTOOL + 1,772 FCAR service refs + eQ1 BMS/TPMS (BCM 188-bit community edits kept out of proxi_coding per report caveat); MG +6 ECU pairs + 7 GWM auth steps; BYD +65 ECU pairs + Atto 3 routine 2008/DIDs/cell-balance range/seed-key ref; Denza Z9GT 68-ECU catalog + 829 public TOC headings scoped to brand denza (not OEM definitions, not bulk byd DTCs); exo-elec opendbc 140 CAN messages; all vehicle_verified=false.",
+      "date": "2026-12-31",
+      "records": 5479,
+      "updated_by": "wp35-integration"
+    },
+    "staged/wp35_jp_lcv": {
+      "tag": "INTEGRATED",
+      "reason": "WP35 Japan/Volvo/LCV staged data ingested by wp35_ingest.py: Suzuki 631 active tests + 570 utilities + JB74 76 command rows + 34 topology pairs + G-Scan/service refs; Mazda 2,932 CSS UDS read DIDs + 14 DPF logger PIDs + G-Scan/TSB/manual refs; Subaru FreeSSM 21 actuators + 21 adjustments + 222 MB/172 switches + 7 0x00027D oil-dilution SSM2 frames; Volvo CEM BMS reset 31 01 40 26 + PBM DID 2B24 (514 relevant CSS DIDs) + 95 P1 params + P3 PIDs/topology + P1/P3/SPA map; Iveco Daily 2019+ 29-bit UDS 5-pair topology + 40 DIDs + 70 J1939 IDs + 9 DM1 frames; Isuzu 19-module topology + D-Max 30 CAN IDs + FCAR/TSB refs; Toyota 28 static-RE ABS/EPB/HV/DPF/direct frames; Mitsubishi 75 blocks + 20 injector learning items + 93 DPF/oil params; all vehicle_verified=false.",
+      "date": "2026-12-31",
+      "records": 6218,
+      "updated_by": "wp35-integration"
     }
   }
 }

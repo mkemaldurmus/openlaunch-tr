@@ -602,6 +602,431 @@ def main() -> int:
             )
             check("WP34 all imported rows keep vehicle_verified=0", wp34_vv_bad == 0, f"violations={wp34_vv_bad}")
 
+            # 11c) WP35 integration counts (Euro/363-hex + HKMC/Chery/MG/BYD + Japan/Volvo/LCV)
+            wp35_363 = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp35_uncovered_363_command'"
+            )
+            wp35_363_occ = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp35_uncovered_363_command' "
+                "AND extra LIKE '%\"occurrences\"%'"
+            )
+            wp35_fp_rows = scalar(
+                "SELECT (SELECT COUNT(*) FROM routines WHERE source LIKE 'data/staged/wp35_euro_core/extracted/03_%') + "
+                "(SELECT COUNT(*) FROM dids_pids WHERE source LIKE 'data/staged/wp35_euro_core/extracted/03_%') + "
+                "(SELECT COUNT(*) FROM proxi_coding WHERE source LIKE 'data/staged/wp35_euro_core/extracted/03_%') + "
+                "(SELECT COUNT(*) FROM manuals WHERE source LIKE 'data/staged/wp35_euro_core/extracted/03_%') + "
+                "(SELECT COUNT(*) FROM dtcs WHERE source LIKE 'data/staged/wp35_euro_core/extracted/03_%')"
+            )
+            check(
+                "WP35 363-uncovered: 146 unique genuine commands ingested, 140 false positives kept out",
+                wp35_363 == 146 and wp35_363_occ == 146 and wp35_fp_rows == 0,
+                f"commands={wp35_363} with_occ={wp35_363_occ} fp_rows={wp35_fp_rows}",
+            )
+
+            wp35_vag_j533_r = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp35_vag_j533_routine'"
+            )
+            wp35_vag_j533_d = scalar(
+                "SELECT COUNT(*) FROM dids_pids WHERE kind='wp35_vag_j533_did'"
+            )
+            wp35_vag_simos = scalar(
+                "SELECT COUNT(*) FROM dids_pids WHERE kind='wp35_vag_simos85_did'"
+            )
+            wp35_vag_al551 = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp35_vag_al551_routine'"
+            )
+            wp35_vag_st = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp35_vag_simostools_flash'"
+            )
+            wp35_vag_dpf = scalar(
+                "SELECT COUNT(*) FROM dids_pids WHERE kind='wp35_vag_dpf_read_did'"
+            )
+            check(
+                "WP35 VAG: J533 12 routines/19 DIDs + Simos 8.5 + SimosTools + AL551 + DPF read DIDs",
+                wp35_vag_j533_r == 12
+                and wp35_vag_j533_d == 19
+                and wp35_vag_simos == 19
+                and wp35_vag_al551 == 4
+                and wp35_vag_st == 4
+                and wp35_vag_dpf == 8,
+                f"j533={wp35_vag_j533_r}/{wp35_vag_j533_d} simos={wp35_vag_simos} "
+                f"al551={wp35_vag_al551} simostools={wp35_vag_st} dpf_dids={wp35_vag_dpf}",
+            )
+
+            wp35_ford_pbm = scalar(
+                "SELECT COUNT(*) FROM ecu_topology WHERE scope='wp35_ford_module_map' "
+                "AND tx_id=1878 AND rx_id=1886"
+            )
+            wp35_ford_abs = scalar(
+                "SELECT COUNT(*) FROM ecu_topology WHERE scope='wp35_ford_module_map' "
+                "AND tx_id=1888 AND rx_id=1896"
+            )
+            wp35_ford_mondeo = scalar(
+                "SELECT COUNT(DISTINCT identifier) FROM dids_pids WHERE kind='wp35_ford_dpf_read_did' "
+                "AND identifier IN ('FD89','FD8A','FD88','FD87','09E2')"
+            )
+            wp35_ford_bms = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp35_ford_bms_reset_service' "
+                "AND procedure LIKE '%31 01 20 1A%'"
+            )
+            check(
+                "WP35 Ford: PBM 0x756 + ABS 0x760 topology + 5 Mondeo Mk4 DPF read DIDs + BMS reset",
+                wp35_ford_pbm == 1
+                and wp35_ford_abs == 1
+                and wp35_ford_mondeo == 5
+                and wp35_ford_bms == 1,
+                f"pbm={wp35_ford_pbm} abs={wp35_ford_abs} mondeo={wp35_ford_mondeo} bms={wp35_ford_bms}",
+            )
+
+            wp35_opel_r = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp35_opel_psa_routine'"
+            )
+            wp35_opel_d = scalar(
+                "SELECT COUNT(*) FROM dids_pids WHERE kind='wp35_opel_psa_did'"
+            )
+            wp35_opel_extra = scalar(
+                "SELECT COUNT(*) FROM dids_pids WHERE kind='wp35_opel_psa_injector_did'"
+            )
+            check(
+                "WP35 Opel/PSA pre-SGW: 76 routines + 522 DPF/AdBlue/oil/injector DIDs + 9 injector DID rows",
+                wp35_opel_r == 76 and wp35_opel_d == 522 and wp35_opel_extra == 9,
+                f"routines={wp35_opel_r} dids={wp35_opel_d} extra_injector_dids={wp35_opel_extra}",
+            )
+
+            wp35_alfa_r = scalar(
+                "SELECT COUNT(*) FROM routines WHERE brand='alfaromeo' AND kind LIKE 'wp35_%'"
+            )
+            wp35_jeep_r = scalar(
+                "SELECT COUNT(*) FROM routines WHERE brand='jeep' AND kind LIKE 'wp35_%'"
+            )
+            wp35_fca_shared = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp35_fca_shared_routine'"
+            )
+            wp35_fca_proxi = scalar(
+                "SELECT COUNT(*) FROM proxi_coding WHERE kind='wp35_fca_proxi_byte'"
+            )
+            wp35_fca_proxi_brands = scalar(
+                "SELECT (SELECT COUNT(*) FROM proxi_coding WHERE kind='wp35_fca_proxi_byte' AND brand='jeep') + "
+                "(SELECT COUNT(*) FROM proxi_coding WHERE kind='wp35_fca_proxi_byte' AND brand='fiat') + "
+                "(SELECT COUNT(*) FROM proxi_coding WHERE kind='wp35_fca_proxi_byte' AND brand='alfaromeo')"
+            )
+            wp35_fca_bytes = scalar(
+                "SELECT COUNT(DISTINCT byte_index) FROM proxi_coding WHERE kind='wp35_fca_proxi_byte' "
+                "AND byte_index IN (1,51,68,107,115,123,133)"
+            )
+            check(
+                "WP35 FCA Alfa/Jeep: shared 48 routines + non-zero alfaromeo/jeep routine counts + 13 PROXI rows (Renegade/500X/Tipo/MiTo)",
+                wp35_alfa_r > 0
+                and wp35_jeep_r > 0
+                and wp35_fca_shared == 48
+                and wp35_fca_proxi == 13
+                and wp35_fca_proxi_brands == 13
+                and wp35_fca_bytes == 7,
+                f"alfa_routines={wp35_alfa_r} jeep_routines={wp35_jeep_r} shared={wp35_fca_shared} "
+                f"proxi={wp35_fca_proxi} brands={wp35_fca_proxi_brands} bytes={wp35_fca_bytes}",
+            )
+
+            wp35_hk_pids = scalar(
+                "SELECT COUNT(*) FROM dids_pids WHERE kind='wp35_hkmc_canair_pid'"
+            )
+            wp35_hk_dtcs = scalar(
+                "SELECT COUNT(*) FROM dtcs WHERE scope='wp35_hkmc_canair_ioniq_ae_dtc'"
+            )
+            wp35_hk_io = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp35_hkmc_canair_iocontrol_2f'"
+            )
+            wp35_hk_new_ecu = scalar(
+                "SELECT COUNT(*) FROM ecu_topology WHERE scope='wp35_hkmc_carcoding_new_pairs' AND brand='hyundai'"
+            )
+            wp35_hk_coding = scalar(
+                "SELECT COUNT(*) FROM manuals WHERE kind='wp35_hkmc_carcoding_setting'"
+            )
+            wp35_hk_tsb = scalar(
+                "SELECT COUNT(*) FROM dtcs WHERE scope='wp35_hkmc_tsb_dtc'"
+            )
+            check(
+                "WP35 HKMC: Ioniq 37 PIDs/226 DTCs/107 0x2F IOControls + 18 ECU pairs + 37 coding metadata + 16 TSB DTCs",
+                wp35_hk_pids == 37
+                and wp35_hk_dtcs == 226
+                and wp35_hk_io == 107
+                and wp35_hk_new_ecu == 18
+                and wp35_hk_coding == 37
+                and wp35_hk_tsb == 16,
+                f"pids={wp35_hk_pids} dtcs={wp35_hk_dtcs} io={wp35_hk_io} "
+                f"ecu={wp35_hk_new_ecu} coding={wp35_hk_coding} tsb={wp35_hk_tsb}",
+            )
+
+            wp35_chery_ecu = scalar(
+                "SELECT COUNT(*) FROM ecu_topology WHERE scope='wp35_chery_carcoding_new_pairs' AND brand='chery'"
+            )
+            wp35_chery_dtc = scalar(
+                "SELECT COUNT(*) FROM dtcs WHERE scope='wp35_chery_cvt25_dtc'"
+            )
+            wp35_chery_coding = scalar(
+                "SELECT COUNT(*) FROM manuals WHERE kind='wp35_chery_coding_setting'"
+            )
+            wp35_chery_xtool = scalar(
+                "SELECT COUNT(*) FROM manuals WHERE kind='wp35_chery_xtool_service_ref'"
+            )
+            wp35_chery_topology = scalar(
+                "SELECT COUNT(*) FROM manuals WHERE kind='wp35_chery_tiggo7pro_can_module'"
+            )
+            wp35_chery_bcm_proxi_bad = scalar(
+                "SELECT COUNT(*) FROM proxi_coding WHERE source LIKE '%wp35_hkmc_cn/extracted/chery_bcm_188bit_coding_evidence.json%' "
+                "OR kind LIKE '%chery_bcm%'"
+            )
+            check(
+                "WP35 Chery: +31 ECU pairs + Tiggo 7 topology + 5 CVT25 DTCs + 11 coding metadata + 1,870 XTOOL refs; unverified BCM edits NOT in proxi_coding",
+                wp35_chery_ecu == 31
+                and wp35_chery_topology == 33
+                and wp35_chery_dtc == 5
+                and wp35_chery_coding == 11
+                and wp35_chery_xtool == 1870
+                and wp35_chery_bcm_proxi_bad == 0,
+                f"ecu={wp35_chery_ecu} topo_modules={wp35_chery_topology} dtc={wp35_chery_dtc} "
+                f"coding={wp35_chery_coding} xtool={wp35_chery_xtool} bcm_proxi_bytes={wp35_chery_bcm_proxi_bad}",
+            )
+
+            wp35_mg_ecu = scalar(
+                "SELECT COUNT(*) FROM ecu_topology WHERE scope='wp35_mg_carcoding_new_pairs' AND brand='mg'"
+            )
+            wp35_byd_ecu = scalar(
+                "SELECT COUNT(*) FROM ecu_topology WHERE scope='wp35_byd_carcoding_new_pairs' AND brand='byd'"
+            )
+            wp35_byd_routine = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp35_byd_atto_routine' "
+                "AND procedure LIKE '%31 01 20 08%'"
+            )
+            wp35_byd_seed = scalar(
+                "SELECT COUNT(*) FROM seedkey_refs WHERE kind='wp35_byd_atto_seedkey_ref' AND brand='byd'"
+            )
+            wp35_byd_did = scalar(
+                "SELECT COUNT(*) FROM dids_pids WHERE kind='wp35_byd_atto_did' AND identifier IN ('1FFC','1FFD','0040','00BD')"
+            )
+            wp35_denza_ecu = scalar(
+                "SELECT COUNT(*) FROM ecu_topology WHERE scope='wp35_denza_z9gt_ecu_catalog' AND brand='denza'"
+            )
+            wp35_denza_dtc = scalar(
+                "SELECT COUNT(*) FROM dtcs WHERE brand='denza' AND scope LIKE 'wp35_denza_z9gt_public_toc:%'"
+            )
+            wp35_denza_under_byd = scalar(
+                "SELECT COUNT(*) FROM dtcs WHERE brand='byd' AND scope LIKE 'wp35_denza_%'"
+            )
+            check(
+                "WP35 MG/BYD/Denza: MG +6 ECU pairs, BYD +65 pairs + Atto 3 routine/DIDs/seedkey, Denza 68 ECUs + 829 scoped TOC headings (not byd)",
+                wp35_mg_ecu == 6
+                and wp35_byd_ecu == 65
+                and wp35_byd_routine == 1
+                and wp35_byd_seed == 1
+                and wp35_byd_did == 4
+                and wp35_denza_ecu == 68
+                and wp35_denza_dtc == 829
+                and wp35_denza_under_byd == 0,
+                f"mg={wp35_mg_ecu} byd={wp35_byd_ecu} atto_routine={wp35_byd_routine} "
+                f"seed={wp35_byd_seed} dids={wp35_byd_did} denza_ecu={wp35_denza_ecu} "
+                f"denza_dtc={wp35_denza_dtc} denza_byd={wp35_denza_under_byd}",
+            )
+
+            wp35_suz_active = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp35_suzuki_active_test'"
+            )
+            wp35_suz_util = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp35_suzuki_utility'"
+            )
+            wp35_suz_jb74 = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp35_suzuki_jb74_command'"
+            )
+            wp35_suz_topo = scalar(
+                "SELECT COUNT(*) FROM ecu_topology WHERE scope IN ('wp35_suzuki_jb74_topology','wp35_suzuki_profile_topology') AND brand='suzuki'"
+            )
+            wp35_mazda_uds = scalar(
+                "SELECT COUNT(*) FROM dids_pids WHERE kind='wp35_mazda_css_uds_did'"
+            )
+            wp35_mazda_dpf = scalar(
+                "SELECT COUNT(*) FROM dids_pids WHERE kind='wp35_mazda_dpf_logger_pid'"
+            )
+            wp35_mazda_gscan = scalar(
+                "SELECT COUNT(*) FROM manuals WHERE kind IN ('wp35_mazda_gscan_item','wp35_mazda_tsb_ref','wp35_mazda_service_page')"
+            )
+            wp35_sub_act = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp35_subaru_ssm2_actuator'"
+            )
+            wp35_sub_adj = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp35_subaru_ssm2_adjustment'"
+            )
+            wp35_sub_oil = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp35_subaru_ssm2_oil_dilution_frame' "
+                "AND procedure LIKE '%00027D%'"
+            )
+            check(
+                "WP35 Suzuki/Mazda/Subaru: 631 active + 570 utilities + JB74 76 cmds + topology; Mazda 2,932 UDS DIDs + 14 DPF PIDs + G-Scan/TSB refs; Subaru 21+21 + 7 0x00027D frames",
+                wp35_suz_active == 631
+                and wp35_suz_util == 570
+                and wp35_suz_jb74 == 76
+                and wp35_suz_topo == 34
+                and wp35_mazda_uds == 2932
+                and wp35_mazda_dpf == 14
+                and wp35_mazda_gscan >= 133
+                and wp35_sub_act == 21
+                and wp35_sub_adj == 21
+                and wp35_sub_oil >= 3,
+                f"suz={wp35_suz_active}/{wp35_suz_util}/{wp35_suz_jb74}/{wp35_suz_topo} "
+                f"mazda={wp35_mazda_uds}/{wp35_mazda_dpf}/{wp35_mazda_gscan} "
+                f"subaru={wp35_sub_act}/{wp35_sub_adj}/{wp35_sub_oil}",
+            )
+
+            wp35_volvo_bms = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind='wp35_volvo_bms_reset' "
+                "AND procedure LIKE '%31 01 40 26 1E%'"
+            )
+            wp35_volvo_pbm = scalar(
+                "SELECT COUNT(*) FROM dids_pids WHERE kind='wp35_volvo_css_uds_did' AND identifier='2B24'"
+            )
+            wp35_volvo_p1 = scalar(
+                "SELECT COUNT(*) FROM dids_pids WHERE kind='wp35_volvo_p1_param'"
+            )
+            wp35_volvo_topo = scalar(
+                "SELECT COUNT(*) FROM ecu_topology WHERE scope='wp35_volvo_css_topology' AND brand='volvo'"
+            )
+            wp35_volvo_map = scalar(
+                "SELECT COUNT(*) FROM manuals WHERE kind='wp35_volvo_platform_map_ref'"
+            )
+            wp35_iveco_topo = scalar(
+                "SELECT COUNT(*) FROM ecu_topology WHERE scope='wp35_iveco_daily2019_topology' "
+                "AND brand='iveco' AND addressing='29bit'"
+            )
+            wp35_iveco_did = scalar(
+                "SELECT COUNT(*) FROM dids_pids WHERE kind='wp35_iveco_daily2019_did'"
+            )
+            wp35_iveco_j1939 = scalar(
+                "SELECT COUNT(*) FROM can_messages WHERE kind IN ('wp35_iveco_j1939_id','wp35_iveco_j1939_dm1')"
+            )
+            wp35_isuzu_topo = scalar(
+                "SELECT COUNT(*) FROM ecu_topology WHERE scope='wp35_isuzu_2019_topology' AND brand='isuzu'"
+            )
+            wp35_isuzu_can = scalar(
+                "SELECT COUNT(*) FROM can_messages WHERE kind='wp35_isuzu_dmax_can_id'"
+            )
+            wp35_isuzu_fcar = scalar(
+                "SELECT COUNT(*) FROM manuals WHERE kind='wp35_isuzu_fcar_service_ref'"
+            )
+            check(
+                "WP35 Volvo/Iveco/Isuzu: BMS 31 01 40 26 + PBM 2B24 + P1/P3/SPA map; Iveco 29-bit 5 topology + 40 DIDs + J1939; Isuzu 19 modules + 30 CAN IDs + FCAR refs",
+                wp35_volvo_bms == 1
+                and wp35_volvo_pbm >= 1
+                and wp35_volvo_p1 == 95
+                and wp35_volvo_topo == 138
+                and wp35_volvo_map == 1
+                and wp35_iveco_topo == 5
+                and wp35_iveco_did == 40
+                and wp35_iveco_j1939 == 79
+                and wp35_isuzu_topo == 19
+                and wp35_isuzu_can == 30
+                and wp35_isuzu_fcar == 22,
+                f"volvo={wp35_volvo_bms}/{wp35_volvo_pbm}/{wp35_volvo_p1}/{wp35_volvo_topo}/{wp35_volvo_map} "
+                f"iveco={wp35_iveco_topo}/{wp35_iveco_did}/{wp35_iveco_j1939} "
+                f"isuzu={wp35_isuzu_topo}/{wp35_isuzu_can}/{wp35_isuzu_fcar}",
+            )
+
+            wp35_mitsu_blocks = scalar(
+                "SELECT COUNT(*) FROM dids_pids WHERE kind='wp35_mitsubishi_block_lid'"
+            )
+            wp35_mitsu_inj = scalar(
+                "SELECT COUNT(*) FROM dids_pids WHERE kind='wp35_mitsubishi_injector_learning'"
+            )
+            wp35_toyota = scalar(
+                "SELECT COUNT(*) FROM routines WHERE kind IN ("
+                "'wp35_toyota_static_re_frame','wp35_toyota_abs_bleed_command',"
+                "'wp35_toyota_diesel_dpf_procedure','wp35_toyota_hybrid_battery_reset',"
+                "'wp35_toyota_std_direct_frame')"
+            )
+            wp35_toyota_parts = scalar(
+                "SELECT (SELECT COUNT(*) FROM routines WHERE kind='wp35_toyota_abs_bleed_command') + "
+                "(SELECT COUNT(*) FROM routines WHERE kind='wp35_toyota_hybrid_battery_reset') + "
+                "(SELECT COUNT(*) FROM routines WHERE kind='wp35_toyota_diesel_dpf_procedure')"
+            )
+            check(
+                "WP35 Mitsubishi/Toyota: 75 blocks + 20 injector learning items + 28 static-RE ABS/EPB/HV/DPF frames",
+                wp35_mitsu_blocks == 75
+                and wp35_mitsu_inj == 20
+                and wp35_toyota == 28
+                and wp35_toyota_parts == 18,
+                f"mitsu={wp35_mitsu_blocks}/{wp35_mitsu_inj} toyota={wp35_toyota} parts={wp35_toyota_parts}",
+            )
+
+            wp35_vv_bad = scalar(
+                "SELECT "
+                "(SELECT COUNT(*) FROM dtcs WHERE (scope LIKE 'wp35_%' OR source LIKE 'data/staged/wp35_%') AND vehicle_verified != 0) + "
+                "(SELECT COUNT(*) FROM dids_pids WHERE (kind LIKE 'wp35_%' OR scope LIKE 'wp35_%' OR source LIKE 'data/staged/wp35_%') AND vehicle_verified != 0) + "
+                "(SELECT COUNT(*) FROM proxi_coding WHERE (kind LIKE 'wp35_%' OR scope LIKE 'wp35_%' OR source LIKE 'data/staged/wp35_%') AND vehicle_verified != 0) + "
+                "(SELECT COUNT(*) FROM routines WHERE (kind LIKE 'wp35_%' OR scope LIKE 'wp35_%' OR source LIKE 'data/staged/wp35_%') AND vehicle_verified != 0) + "
+                "(SELECT COUNT(*) FROM can_messages WHERE (kind LIKE 'wp35_%' OR scope LIKE 'wp35_%' OR source LIKE 'data/staged/wp35_%') AND vehicle_verified != 0) + "
+                "(SELECT COUNT(*) FROM manuals WHERE (kind LIKE 'wp35_%' OR scope LIKE 'wp35_%' OR source LIKE 'data/staged/wp35_%') AND vehicle_verified != 0) + "
+                "(SELECT COUNT(*) FROM seedkey_refs WHERE (kind LIKE 'wp35_%' OR scope LIKE 'wp35_%' OR source LIKE 'data/staged/wp35_%') AND vehicle_verified != 0) + "
+                "(SELECT COUNT(*) FROM ecu_topology WHERE (scope LIKE 'wp35_%' OR source LIKE 'data/staged/wp35_%') AND vehicle_verified != 0)"
+            )
+            check("WP35 all imported rows keep vehicle_verified=0", wp35_vv_bad == 0, f"violations={wp35_vv_bad}")
+
+            wp35_sources = (
+                "data/staged/wp35_euro_core/extracted/02_uncovered_genuine_commands.json",
+                "data/staged/wp35_euro_core/extracted/04_vag_pre_sfd1_uds.json",
+                "data/staged/wp35_euro_core/extracted/05_ford_service_hex.json",
+                "data/staged/wp35_euro_core/extracted/06_opel_psa_pre_sgw.json",
+                "data/staged/wp35_euro_core/extracted/07_fca_alfa_jeep_shared_routines.json",
+                "data/staged/wp35_hkmc_cn/extracted/hkmc_local_canair_uds_assets.json",
+                "data/staged/wp35_hkmc_cn/extracted/chery_carcoding_ecu_map.json",
+                "data/staged/wp35_hkmc_cn/extracted/chery_bcm_188bit_coding_evidence.json",
+                "data/staged/wp35_hkmc_cn/extracted/mg_carcoding_ecu_map.json",
+                "data/staged/wp35_hkmc_cn/extracted/byd_carcoding_ecu_map.json",
+                "data/staged/wp35_hkmc_cn/extracted/byd_local_battery_emulator_uds.json",
+                "data/staged/wp35_hkmc_cn/extracted/denza_lab_z9gt_public_dtc_index.json",
+                "data/staged/wp35_jp_lcv/extracted/suzuki_findings.json",
+                "data/staged/wp35_jp_lcv/extracted/mazda_findings.json",
+                "data/staged/wp35_jp_lcv/extracted/subaru_findings.json",
+                "data/staged/wp35_jp_lcv/extracted/subaru_freessm_ssm2_defs.json",
+                "data/staged/wp35_jp_lcv/extracted/volvo_findings.json",
+                "data/staged/wp35_jp_lcv/extracted/iveco_findings.json",
+                "data/staged/wp35_jp_lcv/extracted/isuzu_findings.json",
+                "data/staged/wp35_jp_lcv/extracted/mitsubishi_honda_toyota_local_check.json",
+            )
+            wp35_bad_files = []
+            for rel in wp35_sources:
+                row = con.execute(
+                    "SELECT status, sqlite_rows FROM file_ledger WHERE rel_path=?", (rel,)
+                ).fetchone()
+                if not row or row[0] != "INGESTED" or int(row[1] or 0) <= 0:
+                    wp35_bad_files.append((rel, row))
+            check(
+                "WP35 source JSON files are INGESTED with sqlite_rows > 0 in file_ledger",
+                not wp35_bad_files,
+                f"bad={wp35_bad_files[:4]}",
+            )
+            fp_ledger = con.execute(
+                "SELECT status, reason FROM file_ledger WHERE rel_path="
+                "'data/staged/wp35_euro_core/extracted/03_uncovered_false_positives_and_ambiguous.json'"
+            ).fetchone()
+            check(
+                "WP35 140 false-positive/ambiguous audit file retained as NON_DATA_CODE (not imported)",
+                bool(fp_ledger and fp_ledger[0] == "NON_DATA_CODE" and "false" in str(fp_ledger[1]).lower()),
+                f"ledger={fp_ledger}",
+            )
+            try:
+                tags_wp35 = json.loads(
+                    (ROOT / "tools" / "data_tags.json").read_text(encoding="utf-8")
+                ).get("tags", {})
+            except Exception:
+                tags_wp35 = {}
+            tag_bad = []
+            for ds in ("staged/wp35_euro_core", "staged/wp35_hkmc_cn", "staged/wp35_jp_lcv"):
+                entry = tags_wp35.get(ds) or {}
+                if entry.get("tag") != "INTEGRATED" or "wp35_ingest" not in str(entry.get("reason") or ""):
+                    tag_bad.append(ds)
+            check(
+                "WP35 data_tags.json 3 staged datasets INTEGRATED with wp35_ingest evidence",
+                not tag_bad,
+                f"bad={tag_bad}",
+            )
+
             audit_path = ROOT / "docs" / "LOCAL_HIDDEN_COMMANDS_AUDIT.md"
             audit_ok = False
             audit_detail = "report missing"

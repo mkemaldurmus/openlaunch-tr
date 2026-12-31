@@ -629,6 +629,76 @@
    "local_path": "data/staged/wp34_vag/repos/riz4d-OpenVAG",
    "reason": "WP34 registered: OpenVAG MIT code-only reference repo (no release DB assets; 0 diagnostic SQLite rows)",
    "repo_slug": "riz4d/openvag"
+  },
+  {
+   "local_path": "data/staged/wp35_euro_core/downloads/SimosTools",
+   "reason": "WP35 registered: GPL-3.0 Android Simos logging/calibration tool cloned for UDSflash.kt routine/DID facts extracted into wp35_euro_core/extracted/04_vag_pre_sfd1_uds.json; tool repo itself has 0 diagnostic SQLite rows",
+   "repo_slug": "Switchleg1/SimosTools"
+  },
+  {
+   "local_path": "data/staged/wp35_hkmc_cn/repos/exo-elec-opendbc",
+   "reason": "WP35 registered: opendbc DBC message metadata extracted into wp35_hkmc_cn/extracted/exo_elec_opendbc_chery_byd_mg_can.json; MG dragonpilot restriction noted; clone itself 0 rows",
+   "repo_slug": "exo-elec/opendbc"
+  },
+  {
+   "local_path": "data/staged/wp35_hkmc_cn/repos/cheeseprince-obd-gauge-cluster",
+   "reason": "WP35 registered: inspected non-diagnostic OBD gauge cluster reference repo; no extracted diagnostic rows, 0 SQLite rows",
+   "repo_slug": "cheeseprince/obd-gauge-cluster"
+  },
+  {
+   "local_path": "data/staged/wp35_hkmc_cn/repos/zakwakian-obd2-reader",
+   "reason": "WP35 registered: MIT OBD2 reader repo; 16 new TSB DTC rows extracted into hkmc_zakwakian_dtc_tsb_additions.json; clone itself 0 rows",
+   "repo_slug": "zakwakian/obd2-reader"
+  },
+  {
+   "local_path": "data/staged/wp35_hkmc_cn/repos/open-ev-data-dataset",
+   "reason": "WP35 registered: EV specification dataset inspected; no diagnostic CAN/UDS/DTC rows",
+   "repo_slug": "open-ev-data/open-ev-data-dataset"
+  },
+  {
+   "local_path": "data/staged/wp35_hkmc_cn/repos/openlinko",
+   "reason": "WP35 registered: cloud telemetry reference repo inspected; no diagnostic CAN/UDS rows",
+   "repo_slug": "GodrezJr2/openlinko"
+  },
+  {
+   "local_path": "data/staged/wp35_hkmc_cn/repos/j5-ev-dashboard",
+   "reason": "WP35 registered: cloud/dashboard reference repo inspected; no diagnostic CAN/UDS rows",
+   "repo_slug": "GodrezJr2/j5-ev-dashboard"
+  },
+  {
+   "local_path": "data/staged/wp35_hkmc_cn/repos/bydmate-cn",
+   "reason": "WP35 registered: BYD head-unit/cloud automation reference repo inspected; no diagnostic UDS rows extracted",
+   "repo_slug": "serein-morii/BYDMate-CN"
+  },
+  {
+   "local_path": "data/staged/wp35_hkmc_cn/repos/gry-obd-pids",
+   "reason": "WP35 registered: Toyota GR Yaris OBD PID reference repo inspected; not target brand/rows extracted",
+   "repo_slug": "2m/gry-obd-pids"
+  },
+  {
+   "local_path": "data/staged/wp35_hkmc_cn/repos/denza-lab",
+   "reason": "WP35 registered: MIT Denza Z9GT repo; 68-ECU catalog + 829 scoped public TOC headings extracted into denza_lab_z9gt_*.json; clone itself 0 rows",
+   "repo_slug": "xor777/denza-lab"
+  },
+  {
+   "local_path": "data/staged/wp35_jp_lcv/repos/volvo/openvida",
+   "reason": "WP35 registered: OpenVIDA reference clone; 24 module IDs + 6 script IDs extracted into volvo_findings.json; clone itself 0 rows",
+   "repo_slug": "davidsandberg/openvida"
+  },
+  {
+   "local_path": "data/staged/wp35_jp_lcv/repos/shared/revscope",
+   "reason": "WP35 registered: Apache-2.0 revscope public-gap audit reference repo; no diagnostic rows imported from clone",
+   "repo_slug": "santiquiroz/revscope"
+  },
+  {
+   "local_path": "data/staged/wp35_jp_lcv/repos/subaru/autopi",
+   "reason": "WP35 registered: MIT autopi SSM-over-CAN protocol reference clone; metadata extracted into subaru_findings.json; clone itself 0 rows",
+   "repo_slug": "Loren-Brown/autopi"
+  },
+  {
+   "local_path": "data/staged/wp35_jp_lcv/repos/isuzu/ISUZU-DMAX-Can_filter",
+   "reason": "WP35 registered: unlicensed D-Max CAN-filter repo; 30 broadcast CAN IDs + 0x3E9 scaling extracted into isuzu_findings.json; clone itself 0 rows",
+   "repo_slug": "louisfrederic/ISUZU-DMAX-Can_filter"
   }
  ],
  "note": "Explicitly verified DOWNLOADED_TOOL_OR_REF repositories with 0 diagnostic SQLite rows (WP29 url_ledger strict policy).",
