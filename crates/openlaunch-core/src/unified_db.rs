@@ -5666,6 +5666,56 @@ mod tests {
     }
 
     #[test]
+    fn brand_support_counts_batch_matches_individual_and_summary() {
+        let db = UnifiedDb::open_read_only(&mini_fixture_path()).expect("open mini fixture");
+        let brands = ["renault", "fiat", "no-such-brand", ""];
+        let batch = db
+            .brand_support_counts_batch(&brands)
+            .expect("batch support counts");
+        assert_eq!(batch.len(), brands.len());
+        for (idx, brand) in brands.iter().enumerate() {
+            let single = db
+                .brand_support_counts(brand)
+                .expect("single support counts");
+            assert_eq!(batch[idx], single, "brand {brand:?}");
+        }
+        assert_eq!(batch[0].ecu_count, 1);
+        assert_eq!(batch[0].dtc_count, 1);
+        assert_eq!(batch[0].did_count, 1);
+        assert_eq!(batch[0].topology_count, 2);
+        assert_eq!(batch[1].topology_count, 2);
+        assert_eq!(batch[1].total(), 2);
+        assert_eq!(batch[2].total(), 0);
+        assert_eq!(batch[3].total(), 0);
+
+        let summary = db.vehicle_summary("renault").expect("renault summary");
+        assert_eq!(batch[0].ecu_count, summary.ecu_count);
+        assert_eq!(batch[0].dtc_count, summary.dtc_count);
+        assert_eq!(batch[0].did_count, summary.did_count);
+        assert_eq!(batch[0].proxi_count, summary.proxi_count);
+        assert_eq!(batch[0].routine_count, summary.routine_count);
+
+        let Some(real) = real_db() else {
+            return;
+        };
+        let real_brands = ["fiat", "renault", "vw", "togg", "no-such-brand", ""];
+        let real_batch = real
+            .brand_support_counts_batch(&real_brands)
+            .expect("real batch support counts");
+        for (idx, brand) in real_brands.iter().enumerate() {
+            let single = real
+                .brand_support_counts(brand)
+                .expect("real single support counts");
+            assert_eq!(real_batch[idx], single, "real brand {brand:?}");
+        }
+        assert!(real_batch[0].total() > 0);
+        assert!(real_batch[2].total() > 0);
+        assert_eq!(real_batch[3].total(), 0);
+        assert_eq!(real_batch[4].total(), 0);
+        assert_eq!(real_batch[5].total(), 0);
+    }
+
+    #[test]
     fn vehicle_summary_fiat_counts_samples_and_top_names() {
         let Some(db) = real_db() else {
             return;
