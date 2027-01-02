@@ -30046,6 +30046,54 @@ Battery Block 1,R01,01CA,INT16(A:B)/100,0,200,mV,84D5F1\n",
     }
 
     #[test]
+    fn usta_support_guide_endpoint_and_markup() {
+        let dir = unique_tmp_dir("usta-support");
+        let base = usta_base(SafetyMode::Simulation, &dir);
+        let (status, html) = usta_get(&base, "/usta", false);
+        assert_eq!(status, 200);
+        assert!(html.contains("id=\"screenSupport\""), "support screen missing");
+        assert!(html.contains("Hangi Araçta Ne Yapabilirim?"), "support heading missing");
+        assert!(html.contains("Araç Desteği"), "support tab missing");
+        let (status, body) = usta_get(&base, "/api/usta/support", true);
+        assert_eq!(status, 200, "{body}");
+        let value = json::parse(&body).expect("support JSON");
+        assert_eq!(value.get("ok"), Some(&Json::Bool(true)));
+        assert_eq!(value.get("vehicle_verified"), Some(&Json::Bool(false)));
+        assert_eq!(value.get("guide_only"), Some(&Json::Bool(true)));
+        let brands = value
+            .get("brands")
+            .and_then(Json::as_array)
+            .expect("support brands");
+        assert!(brands.len() >= 35, "brands: {}", brands.len());
+        let fiat = brands
+            .iter()
+            .find(|b| b.get("id").and_then(Json::as_str) == Some("fiat"))
+            .expect("fiat support entry");
+        let functions = fiat
+            .get("functions")
+            .and_then(Json::as_array)
+            .expect("fiat support functions");
+        assert!(functions
+            .iter()
+            .any(|f| f.get("id").and_then(Json::as_str) == Some("oil-reset")));
+        assert!(functions.iter().all(|f| f
+            .get("title_tr")
+            .and_then(Json::as_str)
+            .map(|t| !t.trim().is_empty())
+            .unwrap_or(false)));
+        let categories = value
+            .get("categories")
+            .and_then(Json::as_array)
+            .expect("support categories");
+        assert!(categories.len() >= 5);
+        assert_eq!(
+            fiat.get("support_level_tr").and_then(Json::as_str),
+            Some("Servis Profili")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn usta_scan_dtc_report_flow_and_confined_html() {
         let dir = unique_tmp_dir("usta-scan");
         let base = usta_base(SafetyMode::Simulation, &dir);

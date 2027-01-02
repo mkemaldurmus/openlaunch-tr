@@ -1479,6 +1479,7 @@ pub(crate) fn handle_api(
     match (method, route) {
         ("GET", "/api/usta/bootstrap") => api_bootstrap(base),
         ("GET", "/api/usta/brands") => api_brands(),
+        ("GET", "/api/usta/support") => api_support(base),
         ("GET", "/api/usta/brand") => api_brand(base, &query),
         ("GET", "/api/usta/dtcs") => api_dtcs(base, &query),
         ("GET", "/api/usta/live/search") => api_live_search(base, &query),
@@ -1665,6 +1666,244 @@ fn api_brands() -> (u16, String) {
             "brands",
             Json::Array(BRAND_META.iter().map(brand_meta_json).collect()),
         ),
+    ])
+}
+
+const SUPPORT_CATEGORIES: &[(&str, &str, &str)] = &[
+    ("all", "Tümü", "✅"),
+    ("bakim", "Bakım", "🛢️"),
+    ("motor", "Motor & Emisyon", "⚙️"),
+    ("fren", "Fren & EPB", "🛞"),
+    ("elektrik", "Elektrik & Lastik", "🔋"),
+    ("sanziman", "Şanzıman", "🔧"),
+    ("kodlama", "Kodlama & Gövde", "🧩"),
+];
+
+fn service_category_tr(id: &str) -> (&'static str, &'static str, &'static str) {
+    let key = match id {
+        "oil-reset" | "fuel-filter-reset" | "ac-calibration" | "air-suspension-calibration" => "bakim",
+        "dpf-regen" | "dpf-replacement-reset" | "injector-coding" | "throttle-relearn"
+        | "ckp-learn" | "nox-reset" | "adblue-reset" => "motor",
+        "epb-retract" | "epb-calibration" | "abs-brake-bleed"
+        | "steering-angle-calibration" => "fren",
+        "battery-registration" | "tpms-reset" | "bsi-reset" => "elektrik",
+        "gearbox-adaptation" => "sanziman",
+        "proxy-alignment" | "window-normalization" => "kodlama",
+        _ => "bakim",
+    };
+    SUPPORT_CATEGORIES
+        .iter()
+        .find(|(cat_id, _, _)| *cat_id == key)
+        .copied()
+        .unwrap_or(("bakim", "Bakım", "🛢️"))
+}
+
+fn service_short_title_tr(id: &str) -> &'static str {
+    match id {
+        "oil-reset" => "Yağ Sıfırlama",
+        "dpf-regen" => "DPF Rejenerasyon",
+        "dpf-replacement-reset" => "DPF Değişim",
+        "epb-retract" => "EPB Balata Modu",
+        "epb-calibration" => "EPB Kalibrasyon",
+        "battery-registration" => "Akü Tanıtma",
+        "injector-coding" => "Enjektör Kodlama",
+        "throttle-relearn" => "Boğaz Kelebeği",
+        "steering-angle-calibration" => "SAS Kalibrasyon",
+        "abs-brake-bleed" => "ABS Hava Alma",
+        "gearbox-adaptation" => "Şanzıman Adaptasyon",
+        "proxy-alignment" => "PROXI Hizalama",
+        "tpms-reset" => "TPMS Reset",
+        "ac-calibration" => "Klima Kalibrasyon",
+        "ckp-learn" => "Krank Öğrenme",
+        "nox-reset" => "NOx/SCR Sıfırlama",
+        "adblue-reset" => "AdBlue Sıfırlama",
+        "fuel-filter-reset" => "Yakıt Filtresi",
+        "air-suspension-calibration" => "Hava Süspansiyon",
+        "window-normalization" => "Cam Normalizasyon",
+        "bsi-reset" => "BSI Reset",
+        _ => "Servis İşlemi",
+    }
+}
+
+fn support_level_tr(total: u64, db_available: bool) -> (&'static str, &'static str, &'static str) {
+    if !db_available {
+        return (
+            "profile",
+            "Servis Profili",
+            "Veri tabanı bağlı değil; servis adımları hazır",
+        );
+    }
+    if total >= 10_000 {
+        (
+            "full",
+            "Tam Destek",
+            "Zengin veri ve tüm servis işlemleri hazır",
+        )
+    } else if total >= 1_000 {
+        (
+            "wide",
+            "Geniş Destek",
+            "Veri ve servis işlemleri hazır",
+        )
+    } else if total > 0 {
+        (
+            "basic",
+            "Temel Destek",
+            "Temel veri ve servis işlemleri hazır",
+        )
+    } else {
+        (
+            "profile",
+            "Servis Profili",
+            "Servis adımları hazır; veri kaydı henüz yok",
+        )
+    }
+}
+
+fn support_counts_json(counts: Option<&openlaunch_core::unified_db::BrandSupportCounts>, error: Option<&str>) -> Json {
+    match counts {
+        Some(counts) => obj(vec![
+            ("available", b(true)),
+            ("dtcs", n(counts.dtc_count as f64)),
+            ("dids", n(counts.did_count as f64)),
+            ("proxi", n(counts.proxi_count as f64)),
+            ("ecus", n(counts.ecu_count as f64)),
+            ("routines", n(counts.routine_count as f64)),
+            ("topology", n(counts.topology_count as f64)),
+            ("total", n(counts.total() as f64)),
+            ("error", Json::Null),
+        ]),
+        None => obj(vec![
+            ("available", b(false)),
+            ("dtcs", n(0.0)),
+            ("dids", n(0.0)),
+            ("proxi", n(0.0)),
+            ("ecus", n(0.0)),
+            ("routines", n(0.0)),
+            ("topology", n(0.0)),
+            ("total", n(0.0)),
+            ("error", error.map(s).unwrap_or(Json::Null)),
+        ]),
+    }
+}
+
+/// Mechanic-facing "which vehicle can do what" guide. This endpoint never
+/// scans or writes; it joins the curated Turkish service catalog with the
+/// per-brand read-only DB coverage counts so a non-computer-savvy technician
+/// can see supported vehicles and their ready jobs in one screen.
+fn api_support(base: &Parsed) -> (u16, String) {
+    let db = open_db_opt(base);
+    let db_available = db.is_some();
+    let brand_ids: Vec<&str> = BRAND_META.iter().map(|meta| meta.id).collect();
+    let batch_result = db
+        .as_ref()
+        .map(|db| db.brand_support_counts_batch(&brand_ids));
+    let batch = match &batch_result {
+        Some(Ok(counts)) => Some(counts),
+        _ => None,
+    };
+    let batch_error = match &batch_result {
+        Some(Err(err)) => Some(err.to_string()),
+        _ => None,
+    };
+    let mut brands_json: Vec<Json> = Vec::new();
+    let mut total_models: usize = 0;
+    for (idx, meta) in BRAND_META.iter().enumerate() {
+        let profile = by_id(meta.profile_id);
+        let mut functions_json: Vec<Json> = Vec::new();
+        let mut primary_count: usize = 0;
+        for entry in SERVICE_TR {
+            let Some(func) = functions::by_id(entry.id) else {
+                continue;
+            };
+            let Some(profile_ref) = profile else {
+                continue;
+            };
+            if functions::resolve_ecu_index(profile_ref, func.role).is_none() {
+                continue;
+            }
+            let (cat_id, cat_label, cat_icon) = service_category_tr(entry.id);
+            let recommended = entry
+                .recommended_brands
+                .iter()
+                .any(|b| *b == "*" || *b == meta.id);
+            if entry.primary {
+                primary_count += 1;
+            }
+            functions_json.push(obj(vec![
+                ("id", s(entry.id)),
+                ("title_tr", s(entry.title_tr)),
+                ("short_title_tr", s(service_short_title_tr(entry.id))),
+                ("subtitle_tr", s(entry.subtitle_tr)),
+                ("icon", s(entry.icon)),
+                ("note_tr", s(entry.note_tr)),
+                ("category_id", s(cat_id)),
+                ("category_tr", s(cat_label)),
+                ("category_icon", s(cat_icon)),
+                ("primary", b(entry.primary)),
+                ("requires_security", b(func.requires_security)),
+                ("routine_id", s(&format!("0x{:04X}", func.routine_id))),
+                ("recommended", b(recommended)),
+                ("available", b(true)),
+            ]));
+        }
+        let counts = batch.and_then(|all| all.get(idx));
+        let total = counts.map(|c| c.total()).unwrap_or(0);
+        let (level_id, level_tr, level_note) =
+            support_level_tr(total, db_available && counts.is_some());
+        total_models += meta.models.len();
+        brands_json.push(obj(vec![
+            ("id", s(meta.id)),
+            ("name_tr", s(meta.name_tr)),
+            ("popular", b(meta.popular)),
+            (
+                "models",
+                Json::Array(meta.models.iter().map(|m| s(m)).collect()),
+            ),
+            ("profile_id", s(meta.profile_id)),
+            (
+                "profile_display",
+                s(profile.map(|p| p.display).unwrap_or(meta.name_tr)),
+            ),
+            ("support_level_id", s(level_id)),
+            ("support_level_tr", s(level_tr)),
+            ("support_level_note_tr", s(level_note)),
+            ("function_count", n(functions_json.len() as f64)),
+            ("primary_function_count", n(primary_count as f64)),
+            ("functions", Json::Array(functions_json)),
+            (
+                "db",
+                support_counts_json(counts, batch_error.as_deref()),
+            ),
+        ]));
+    }
+    let categories: Vec<Json> = SUPPORT_CATEGORIES
+        .iter()
+        .map(|(id, label, icon)| {
+            obj(vec![
+                ("id", s(id)),
+                ("label_tr", s(label)),
+                ("icon", s(icon)),
+            ])
+        })
+        .collect();
+    ok_json(vec![
+        ("vehicle_verified", b(false)),
+        ("guide_only", b(true)),
+        (
+            "safety_note_tr",
+            s("Bu sayfa sadece destek rehberidir; araç üzerinde işlem yapmaz. İşlemler aday veridir (vehicle_verified:false)."),
+        ),
+        (
+            "totals",
+            obj(vec![
+                ("brands", n(BRAND_META.len() as f64)),
+                ("models", n(total_models as f64)),
+                ("service_functions", n(SERVICE_TR.len() as f64)),
+            ]),
+        ),
+        ("categories", Json::Array(categories)),
+        ("brands", Json::Array(brands_json)),
     ])
 }
 

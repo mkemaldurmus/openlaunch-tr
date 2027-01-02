@@ -1053,6 +1053,31 @@ impl NamedCount {
     }
 }
 
+/// Lightweight per-brand capability/data counts used by mechanic-facing
+/// coverage guides (no sample rows, no FTS/AI work). All rows are counted
+/// from the unified read-only database using the same brand alias/group
+/// expansion as [`UnifiedDb::vehicle_summary`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BrandSupportCounts {
+    pub ecu_count: u64,
+    pub dtc_count: u64,
+    pub did_count: u64,
+    pub proxi_count: u64,
+    pub routine_count: u64,
+    pub topology_count: u64,
+}
+
+impl BrandSupportCounts {
+    pub fn total(&self) -> u64 {
+        self.ecu_count
+            .saturating_add(self.dtc_count)
+            .saturating_add(self.did_count)
+            .saturating_add(self.proxi_count)
+            .saturating_add(self.routine_count)
+            .saturating_add(self.topology_count)
+    }
+}
+
 /// Per-brand overview returned by [`UnifiedDb::vehicle_summary`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VehicleSummary {
@@ -3296,6 +3321,143 @@ impl UnifiedDb {
             .any(|hit| hit.vehicle_verified);
 
         Ok(summary)
+    }
+
+    /// Batched per-brand counts for mechanic-facing coverage guides. Runs one
+    /// grouped scan per table (not one scan per brand) while keeping the same
+    /// alias/group expansion and synthetic-row filtering as `vehicle_summary`.
+    pub fn brand_support_counts_batch(&self, brands: &[&str]) -> Result<Vec<BrandSupportCounts>> {
+        let filters: Vec<Option<BrandFilter>> =
+            brands.iter().map(|brand| brand_filter_from(brand)).collect();
+        let mut out = vec![BrandSupportCounts::default(); brands.len()];
+        self.add_grouped_support_counts(
+            "ecus",
+            &filters,
+            &mut out,
+            true,
+            |c| &mut c.ecu_count,
+        )?;
+        self.add_grouped_support_counts(
+            "dtcs",
+            &filters,
+            &mut out,
+            true,
+            |c| &mut c.dtc_count,
+        )?;
+        self.add_grouped_support_counts(
+            "dids_pids",
+            &filters,
+            &mut out,
+            true,
+            |c| &mut c.did_count,
+        )?;
+        self.add_grouped_support_counts(
+            "proxi_coding",
+            &filters,
+            &mut out,
+            true,
+            |c| &mut c.proxi_count,
+        )?;
+        self.add_grouped_support_counts(
+            "routines",
+            &filters,
+            &mut out,
+            true,
+            |c| &mut c.routine_count,
+        )?;
+        let table_exists: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+             WHERE type = 'table' AND name = 'ecu_topology')",
+            [],
+            |row| row.get(0),
+        )?;
+        if table_exists {
+            self.add_grouped_support_counts(
+                "ecu_topology",
+                &filters,
+                &mut out,
+                false,
+                |c| &mut c.topology_count,
+            )?;
+        }
+        Ok(out)
+    }
+
+    fn add_grouped_support_counts(
+        &self,
+        table: &str,
+        filters: &[Option<BrandFilter>],
+        out: &mut [BrandSupportCounts],
+        apply_synthetic_filter: bool,
+        field: fn(&mut BrandSupportCounts) -> &mut u64,
+    ) -> Result<()> {
+        let synth = if apply_synthetic_filter {
+            self.synthetic_filter_sql(table, table)?
+        } else {
+            None
+        };
+        let sql = match synth {
+            Some(s) => format!(
+                "SELECT COALESCE(CAST(brand AS TEXT), ''), COUNT(*) \
+                 FROM {table} WHERE {s} GROUP BY 1"
+            ),
+            None => format!(
+                "SELECT COALESCE(CAST(brand AS TEXT), ''), COUNT(*) \
+                 FROM {table} GROUP BY 1"
+            ),
+        };
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let raw_brand: String = row.get(0)?;
+            let count: i64 = row.get(1)?;
+            let count = to_u64(count, table)?;
+            for (idx, filter) in filters.iter().enumerate() {
+                if let Some(filter) = filter {
+                    if filter.matches(&raw_brand) {
+                        let slot = field(&mut out[idx]);
+                        *slot = slot.saturating_add(count);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Fast per-brand counts for the mechanic-facing support guide.
+    /// Returns zero counts for unknown/blank brands and gracefully ignores
+    /// installations where the optional `ecu_topology` table is absent.
+    pub fn brand_support_counts(&self, brand: &str) -> Result<BrandSupportCounts> {
+        let Some(filter) = brand_filter_from(brand) else {
+            return Ok(BrandSupportCounts::default());
+        };
+        let mut counts = BrandSupportCounts {
+            ecu_count: self.brand_count("ecus", &filter)?,
+            dtc_count: self.brand_count("dtcs", &filter)?,
+            did_count: self.brand_count("dids_pids", &filter)?,
+            proxi_count: self.brand_count("proxi_coding", &filter)?,
+            routine_count: self.brand_count("routines", &filter)?,
+            topology_count: 0,
+        };
+        let table_exists: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+             WHERE type = 'table' AND name = 'ecu_topology')",
+            [],
+            |row| row.get(0),
+        )?;
+        if table_exists {
+            let sql = format!(
+                "SELECT COUNT(*) FROM ecu_topology WHERE {}",
+                brand_in_clause(&filter)
+            );
+            let mut stmt = self.conn.prepare_cached(&sql)?;
+            let count: i64 = stmt.query_row(
+                rusqlite::params_from_iter(brand_params(&filter)),
+                |row| row.get(0),
+            )?;
+            counts.topology_count = to_u64(count, "ecu_topology")?;
+        }
+        Ok(counts)
     }
 
     fn brand_count(&self, table: &str, filter: &BrandFilter) -> Result<u64> {

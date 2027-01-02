@@ -148,7 +148,62 @@
     </details>
   </section>
 
-  <!-- ===================== 2) ARIZA KODLARI ===================== -->
+  <!-- ===================== 2) ARAÇ DESTEĞİ ===================== -->
+  <section id="screenSupport" class="screen" data-screen-panel="support" role="tabpanel" aria-labelledby="tabSupport" hidden>
+    <div class="support-hero card">
+      <div class="support-hero-copy">
+        <span class="eyebrow">ATÖLYE DESTEK REHBERİ</span>
+        <h1>Hangi Araçta Ne Yapabilirim?</h1>
+        <p class="muted">Desteklenen araçları ve o araçta yapabileceğiniz işlemleri sade bir dille gösterir. <strong>Bu sayfa otomatik tarama yapmaz</strong>; sadece “bu araçta ne yapabilirim?” sorusunun cevabını verir.</p>
+      </div>
+      <div class="support-hero-side">
+        <span class="support-hero-pill">🚗 Usta için hızlı rehber</span>
+        <span class="muted small">Aracını seç → işlemi gör → güvenle uygula</span>
+      </div>
+    </div>
+
+    <div class="support-steps" aria-label="Nasıl kullanılır">
+      <div class="support-step"><span class="support-step-no">1</span><div><strong>Aracını bul</strong><span>Marka veya model adını yaz ya da listeden seç.</span></div></div>
+      <div class="support-step"><span class="support-step-no">2</span><div><strong>İşlemi gör</strong><span>O araçta hazır olan bakım ve onarım işlemlerini oku.</span></div></div>
+      <div class="support-step"><span class="support-step-no">3</span><div><strong>Güvenle uygula</strong><span>Kontak açık, motor kapalı; akü en az 11.8 V. Önce oku, yedek al.</span></div></div>
+    </div>
+
+    <div id="supportStats" class="support-stats" aria-live="polite"></div>
+
+    <div class="card support-toolbar">
+      <div class="search-row support-search-row">
+        <input id="supportSearch" class="input" type="search" placeholder="Araç, model veya işlem ara: Egea, DPF, PROXI..." aria-label="Desteklenen araç veya işlem ara" autocomplete="off">
+        <button type="button" id="btnSupportClear" class="btn btn-ghost btn-small">Temizle</button>
+      </div>
+      <div id="supportCategories" class="support-cats" role="group" aria-label="İşlem türüne göre filtrele"></div>
+      <div id="supportSummaryLine" class="support-summary-line" aria-live="polite">Destek rehberi yükleniyor…</div>
+    </div>
+
+    <div class="support-layout">
+      <div class="support-list-col">
+        <div class="support-list-head">
+          <div><h2>Desteklenen Araçlar</h2><span id="supportBrandCount" class="muted small"></span></div>
+          <span class="tag tag-teal">Sadece desteklenen araçlar</span>
+        </div>
+        <div id="supportBrandGrid" class="support-brand-grid"></div>
+        <div id="supportEmpty" class="empty-state" hidden>Seçtiğiniz arama ve işlem türüne uygun desteklenen araç bulunamadı. Aramayı temizleyip tekrar deneyin.</div>
+      </div>
+      <aside id="supportDetail" class="support-detail card" aria-live="polite">
+        <div class="support-empty-detail">
+          <div class="support-empty-icon" aria-hidden="true">👈</div>
+          <h2>Bir araç seçin</h2>
+          <p class="muted">Soldaki listeden marka seçtiğinizde o araçta yapabileceğiniz tüm işlemler ve kısa açıklamaları burada görünür.</p>
+          <div class="support-legend">
+            <span class="tag tag-teal">✅ Hazır işlem</span>
+            <span class="tag tag-blue">🔐 Güvenlik onayı gerekir</span>
+            <span class="tag">🏁 Önerilen işlem</span>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ===================== 3) ARIZA KODLARI ===================== -->
   <section id="screenDtc" class="screen" data-screen-panel="dtc" role="tabpanel" aria-labelledby="tabDtc" hidden>
     <div class="screen-head">
       <div>
@@ -338,6 +393,7 @@
 <nav class="nav-wrap" aria-label="Ana ekranlar">
   <div id="navTabs" class="nav-tabs" role="tablist">
     <button type="button" id="tabScan" class="nav-tab active" role="tab" data-screen="scan" aria-selected="true" aria-controls="screenScan"><span class="nav-ico" aria-hidden="true">⚡</span><span>Tara</span></button>
+    <button type="button" id="tabSupport" class="nav-tab" role="tab" data-screen="support" aria-selected="false" aria-controls="screenSupport"><span class="nav-ico" aria-hidden="true">🧭</span><span>Araç Desteği</span></button>
     <button type="button" id="tabDtc" class="nav-tab" role="tab" data-screen="dtc" aria-selected="false" aria-controls="screenDtc"><span class="nav-ico" aria-hidden="true">🧾</span><span>Arıza Kodları</span></button>
     <button type="button" id="tabService" class="nav-tab" role="tab" data-screen="service" aria-selected="false" aria-controls="screenService"><span class="nav-ico" aria-hidden="true">🛠️</span><span>Servis &amp; Bakım</span></button>
     <button type="button" id="tabLive" class="nav-tab" role="tab" data-screen="live" aria-selected="false" aria-controls="screenLive"><span class="nav-ico" aria-hidden="true">📈</span><span>Canlı Değerler</span></button>

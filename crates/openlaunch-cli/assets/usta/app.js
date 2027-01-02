@@ -55,6 +55,8 @@
     scan: null, scanning: false, scanQueued: false, screen: 'scan',
     dtcs: null, dtcBackup: null, report: null,
     brandDetail: null, brandDetailId: '', brandFilter: '',
+    support: null, supportLoading: false, supportError: '', supportQuery: '',
+    supportCategory: 'all', supportSelected: '',
     proxi: null, proxiQuery: '', proxiBackup: null, proxiLoadedFor: '', proxiSeq: 0,
     live: { chart: null, gauges: {}, values: {}, readings: {}, legendVals: {}, recording: false, recBusy: false, recSamples: [], timer: null, active: false, inFlight: false, abort: null, seq: 0 },
     expertOpen: false
@@ -1637,6 +1639,322 @@
     try { panel.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (_) {}
   }
 
+  // ---------- 5b) Araç Destek Rehberi (otomatik tarama dışı sayfa) ----------
+  function supportText(v) { return String(v === null || v === undefined ? '' : v).toLocaleLowerCase('tr'); }
+  function supportBrandById(id) {
+    if (!state.support) return null;
+    return arr(state.support.brands).find(function (b) { return b && b.id === id; }) || null;
+  }
+  function supportDbCounts(b) {
+    var db = (b && b.db) || {};
+    return {
+      available: db.available === true,
+      dtcs: Number(db.dtcs) || 0, dids: Number(db.dids) || 0, proxi: Number(db.proxi) || 0,
+      ecus: Number(db.ecus) || 0, routines: Number(db.routines) || 0,
+      topology: Number(db.topology) || 0, total: Number(db.total) || 0
+    };
+  }
+  function supportFunctionHaystack(fn) {
+    fn = fn || {};
+    return supportText([fn.title_tr, fn.short_title_tr, fn.subtitle_tr, fn.note_tr, fn.category_tr, fn.id].join(' '));
+  }
+  function supportBrandHaystack(b) {
+    var funcs = arr(b.functions).map(supportFunctionHaystack).join(' ');
+    return supportText([b.name_tr, b.id, arr(b.models).join(' '), b.profile_display, b.support_level_tr, funcs].join(' '));
+  }
+  function supportBrandMatches(b, query, cat) {
+    if (cat && cat !== 'all' && !arr(b.functions).some(function (fn) { return fn.category_id === cat; })) return false;
+    if (!query) return true;
+    return supportBrandHaystack(b).indexOf(query) >= 0;
+  }
+  function supportInitial(name) {
+    var s = String(name || '?').trim();
+    return s ? s.charAt(0).toLocaleUpperCase('tr') : '?';
+  }
+  function supportStatCard(icon, num, label, sub) {
+    return el('div', { class: 'support-stat-card' }, [
+      el('div', { class: 'support-stat-ico', 'aria-hidden': 'true', text: icon }),
+      el('div', null, [
+        el('div', { class: 'support-stat-num', text: num }),
+        el('div', { class: 'support-stat-label', text: label }),
+        sub ? el('div', { class: 'support-stat-sub', text: sub }) : null
+      ])
+    ]);
+  }
+  function renderSupportStats(data) {
+    var host = $('supportStats'); if (!host) return;
+    clear(host);
+    var totals = (data && data.totals) || {};
+    var brands = arr(data && data.brands).length;
+    var models = Number(totals.models) || 0;
+    var functions = Number(totals.service_functions) || 0;
+    host.appendChild(supportStatCard('🚗', String(brands), 'Desteklenen Marka', 'Sadece desteklenen araçlar'));
+    host.appendChild(supportStatCard('📋', fmtInt(models), 'Araç / Model', 'Listede gösterilen modeller'));
+    host.appendChild(supportStatCard('🛠️', String(functions), 'Servis İşlemi', 'Adım adım yönlendirmeli'));
+    host.appendChild(supportStatCard('🛡️', 'Önce Oku', 'Güvenli Kullanım', 'Yedek almadan yazma yok'));
+  }
+  function renderSupportCategories(data) {
+    var host = $('supportCategories'); if (!host) return;
+    clear(host);
+    arr(data && data.categories).forEach(function (cat) {
+      cat = cat || {};
+      var id = cat.id || 'all';
+      var active = (state.supportCategory || 'all') === id;
+      host.appendChild(el('button', {
+        type: 'button',
+        class: 'support-cat-btn' + (active ? ' active' : ''),
+        dataset: { supportCat: id },
+        'aria-pressed': active ? 'true' : 'false',
+        onclick: run(function () { state.supportCategory = id; renderSupportPage(); })
+      }, [el('span', { 'aria-hidden': 'true', text: cat.icon || '•' }), el('span', { text: cat.label_tr || id })]));
+    });
+  }
+  function supportJobCard(fn) {
+    fn = fn || {};
+    var tags = [el('span', { class: 'tag tag-teal', text: '✅ Hazır' })];
+    if (fn.requires_security) tags.push(el('span', { class: 'tag tag-blue', text: '🔐 Güvenlik onayı' }));
+    if (fn.recommended) tags.push(el('span', { class: 'tag tag-amber', text: '🏁 Önerilen' }));
+    if (fn.category_tr) tags.push(el('span', { class: 'tag', text: (fn.category_icon ? fn.category_icon + ' ' : '') + fn.category_tr }));
+    return el('div', { class: 'support-job' }, [
+      el('div', { class: 'support-job-icon', 'aria-hidden': 'true', text: fn.icon || '🔧' }),
+      el('div', { class: 'support-job-main' }, [
+        el('div', { class: 'support-job-title-row' }, [el('span', { class: 'support-job-title', text: fn.title_tr || fn.short_title_tr || 'Servis işlemi' })].concat(tags)),
+        fn.subtitle_tr ? el('div', { class: 'support-job-sub', text: fn.subtitle_tr }) : null,
+        fn.note_tr ? el('div', { class: 'support-job-note', text: 'ℹ️ ' + fn.note_tr }) : null
+      ])
+    ]);
+  }
+  function supportCountMini(label, value) {
+    return el('div', { class: 'support-count-mini' }, [
+      el('strong', { text: fmtInt(value) }),
+      el('span', { text: label })
+    ]);
+  }
+  function renderSupportDetail(data, brand) {
+    var host = $('supportDetail'); if (!host) return;
+    clear(host);
+    if (!brand) {
+      host.appendChild(el('div', { class: 'support-empty-detail' }, [
+        el('div', { class: 'support-empty-icon', 'aria-hidden': 'true', text: '👈' }),
+        el('h2', { text: 'Bir araç seçin' }),
+        el('p', { class: 'muted', text: 'Soldaki listeden marka seçtiğinizde o araçta yapabileceğiniz tüm işlemler ve kısa açıklamaları burada görünür.' }),
+        el('div', { class: 'support-legend' }, [
+          el('span', { class: 'tag tag-teal', text: '✅ Hazır işlem' }),
+          el('span', { class: 'tag tag-blue', text: '🔐 Güvenlik onayı gerekir' }),
+          el('span', { class: 'tag', text: '🏁 Önerilen işlem' })
+        ])
+      ]));
+      return;
+    }
+    var q = supportText(state.supportQuery).trim();
+    var cat = state.supportCategory || 'all';
+    var allFuncs = arr(brand.functions);
+    var funcs = allFuncs.filter(function (fn) { return cat === 'all' || fn.category_id === cat; });
+    var queryMatchedFunction = false;
+    if (q) {
+      var anyFn = funcs.some(function (fn) { return supportFunctionHaystack(fn).indexOf(q) >= 0; });
+      if (anyFn) {
+        queryMatchedFunction = true;
+        funcs = funcs.filter(function (fn) { return supportFunctionHaystack(fn).indexOf(q) >= 0; });
+      }
+    }
+    var levelId = brand.support_level_id || 'profile';
+    host.appendChild(el('div', { class: 'support-detail-head' }, [
+      el('div', { class: 'support-detail-brand' }, [
+        el('div', { class: 'support-detail-logo', 'aria-hidden': 'true', text: supportInitial(brand.name_tr) }),
+        el('div', null, [
+          el('h2', { text: brand.name_tr || brand.id || 'Araç' }),
+          el('div', { class: 'small muted', text: brand.support_level_note_tr || 'Bu araç için desteklenen işlemler listelenir.' })
+        ])
+      ]),
+      el('span', { class: 'support-level level-' + levelId, text: brand.support_level_tr || 'Destek' })
+    ]));
+    if (arr(brand.models).length) {
+      host.appendChild(el('div', { class: 'support-detail-models' }, arr(brand.models).map(function (m) {
+        return el('span', { class: 'model-chip', text: String(m) });
+      })));
+    }
+
+    var funcsSection = el('div', { class: 'support-detail-section' });
+    funcsSection.appendChild(el('h3', null, [
+      el('span', { 'aria-hidden': 'true', text: '🛠️' }),
+      el('span', { text: 'Bu Araçta Yapabilecekleriniz (' + funcs.length + ')' })
+    ]));
+    funcsSection.appendChild(el('p', { class: 'muted small', text: (q || cat !== 'all') ? 'Seçtiğiniz arama ve işlem türüne uygun işlemler gösteriliyor.' : 'Yeşil işaretli işlemler bu araç için hazırdır. En sık kullanılan işlemler önce listelenir.' }));
+    if (!funcs.length) {
+      funcsSection.appendChild(el('div', { class: 'empty-state', text: 'Bu filtre için hazır işlem bulunamadı. Aramayı temizleyip tekrar deneyin.' }));
+    } else {
+      var split = cat === 'all' && !queryMatchedFunction;
+      var primary = funcs.filter(function (fn) { return fn.primary === true; });
+      var other = funcs.filter(function (fn) { return fn.primary !== true; });
+      if (split && primary.length && other.length) {
+        funcsSection.appendChild(el('div', { class: 'support-jobs' }, primary.map(supportJobCard)));
+        host.appendChild(funcsSection);
+        var more = el('details', { class: 'support-more-jobs' }, [
+          el('summary', { text: 'Diğer işlemler (' + other.length + ')' })
+        ]);
+        more.appendChild(el('div', { class: 'support-jobs' }, other.map(supportJobCard)));
+        host.appendChild(more);
+      } else {
+        funcsSection.appendChild(el('div', { class: 'support-jobs' }, funcs.map(supportJobCard)));
+        host.appendChild(funcsSection);
+      }
+    }
+    var db = supportDbCounts(brand);
+    if (db.available) {
+      host.appendChild(el('div', { class: 'support-detail-section' }, [
+        el('h3', null, [el('span', { 'aria-hidden': 'true', text: '📊' }), el('span', { text: 'Bu Araç İçin Veri Desteği' })]),
+        el('p', { class: 'muted small', text: 'Veritabanında bu araç için hazır bilgi sayısı:' }),
+        el('div', { class: 'support-counts-mini' }, [
+          supportCountMini('Arıza Kodu', db.dtcs),
+          supportCountMini('Canlı Değer', db.dids),
+          supportCountMini('Beyin (ECU)', db.ecus),
+          supportCountMini('Servis Reçetesi', db.routines),
+          supportCountMini('Gizli Özellik', db.proxi),
+          supportCountMini('Bağlantı Haritası', db.topology)
+        ])
+      ]));
+    } else {
+      host.appendChild(el('div', { class: 'support-detail-section' }, [
+        el('p', { class: 'muted small', text: 'Veritabanı bağlı değil; bu araç için servis profili gösteriliyor.' })
+      ]));
+    }
+    host.appendChild(el('div', { class: 'support-detail-section' }, [
+      el('h3', null, [el('span', { 'aria-hidden': 'true', text: '✅' }), el('span', { text: 'Uygulama Öncesi 3 Altın Kural' })]),
+      el('ul', { class: 'support-rules' }, [
+        el('li', { text: 'Kontak açık, motor kapalı (KOEO) olsun.' }),
+        el('li', { text: 'Akü voltajı en az 11.8 V olsun; tüketiciler kapalı olsun.' }),
+        el('li', { text: 'Önce oku, gerekirse yedek al; sonra uygula.' })
+      ]),
+      el('p', { class: 'small muted', text: 'Bu sayfa sadece rehberdir; araç üzerinde işlem yapmaz. İşlemi başlatmak için Servis & Bakım ekranına geçin.' })
+    ]));
+    host.appendChild(el('div', { class: 'support-detail-actions' }, [
+      el('button', {
+        type: 'button', class: 'btn btn-primary', text: '🛠️ Bu Araç İçin Servis & Bakım’a Git',
+        onclick: run(openSupportService)
+      })
+    ]));
+  }
+  function renderSupportBrandCard(b) {
+    b = b || {};
+    var activeCat = state.supportCategory || 'all';
+    var funcs = arr(b.functions).filter(function (fn) { return activeCat === 'all' || fn.category_id === activeCat; });
+    var sorted = funcs.slice().sort(function (a, c) { return (c.primary === true ? 1 : 0) - (a.primary === true ? 1 : 0); });
+    var preview = sorted.slice(0, 4);
+    var selected = b.id === state.supportSelected;
+    var models = arr(b.models).map(function (m) { return String(m); });
+    var shownModels = models.slice(0, 4);
+    var name = b.name_tr || b.id || 'Marka';
+    var children = [
+      el('div', { class: 'support-brand-head' }, [
+        el('div', { class: 'support-brand-logo', 'aria-hidden': 'true', text: supportInitial(name) }),
+        el('div', { class: 'support-brand-name', text: name }),
+        b.popular ? el('span', { class: 'support-brand-star', 'aria-label': 'Popüler marka', text: '★' }) : null
+      ]),
+      el('div', null, el('span', { class: 'support-level level-' + (b.support_level_id || 'profile'), text: b.support_level_tr || 'Destek' }))
+    ];
+    if (shownModels.length) {
+      var modelChips = shownModels.map(function (m) { return el('span', { class: 'model-chip', text: m }); });
+      if (models.length > shownModels.length) modelChips.push(el('span', { class: 'brand-more', text: '+' + (models.length - shownModels.length) + ' model' }));
+      children.push(el('div', { class: 'support-brand-models' }, modelChips));
+    }
+    if (preview.length) {
+      var jobChips = preview.map(function (fn) {
+        return el('span', { class: 'support-job-chip' }, [
+          el('span', { 'aria-hidden': 'true', text: fn.icon || '🔧' }),
+          el('span', { text: fn.short_title_tr || fn.title_tr || fn.id || 'İşlem' })
+        ]);
+      });
+      var moreCount = funcs.length - preview.length;
+      if (moreCount > 0) jobChips.push(el('span', { class: 'support-job-chip support-job-chip-more', text: '+' + moreCount + ' işlem' }));
+      children.push(el('div', { class: 'support-brand-jobs' }, jobChips));
+    }
+    return el('button', {
+      type: 'button',
+      class: 'support-brand-card' + (selected ? ' selected' : ''),
+      dataset: { supportBrand: b.id || '' },
+      'aria-pressed': selected ? 'true' : 'false',
+      'aria-label': name + ' desteklenen işlemleri göster',
+      onclick: run(function () { state.supportSelected = b.id; renderSupportPage(); })
+    }, children);
+  }
+  function renderSupportPage() {
+    var data = state.support;
+    if (!data) return;
+    renderSupportStats(data);
+    renderSupportCategories(data);
+    var q = supportText(state.supportQuery).trim();
+    var cat = state.supportCategory || 'all';
+    var visible = arr(data.brands).filter(function (b) { return supportBrandMatches(b, q, cat); });
+    if (!state.supportSelected || !visible.some(function (b) { return b.id === state.supportSelected; })) {
+      state.supportSelected = visible.length ? (visible[0].id || '') : '';
+    }
+    var grid = $('supportBrandGrid'); if (grid) {
+      clear(grid);
+      visible.forEach(function (b) { grid.appendChild(renderSupportBrandCard(b)); });
+    }
+    var empty = $('supportEmpty'); if (empty) empty.hidden = visible.length > 0;
+    var countEl = $('supportBrandCount');
+    if (countEl) countEl.textContent = visible.length + ' / ' + arr(data.brands).length + ' marka gösteriliyor';
+    var summary = $('supportSummaryLine');
+    if (summary) {
+      var totalModels = Number((data.totals || {}).models) || 0;
+      var parts = ['Toplam ' + arr(data.brands).length + ' desteklenen marka', fmtInt(totalModels) + ' araç / model', (Number((data.totals || {}).service_functions) || 0) + ' servis işlemi'];
+      if (q) parts.push('Arama: “' + String(state.supportQuery).trim() + '”');
+      if (cat !== 'all') {
+        var catObj = arr(data.categories).find(function (c) { return c.id === cat; });
+        if (catObj) parts.push('İşlem türü: ' + (catObj.icon ? catObj.icon + ' ' : '') + (catObj.label_tr || cat));
+      }
+      summary.textContent = parts.join(' • ');
+    }
+    renderSupportDetail(data, supportBrandById(state.supportSelected));
+  }
+  async function loadSupport(force) {
+    if (state.support && !force) { renderSupportPage(); return; }
+    if (state.supportLoading) return;
+    state.supportLoading = true;
+    var summary = $('supportSummaryLine');
+    if (summary) summary.textContent = 'Destek rehberi yükleniyor…';
+    try {
+      var data = await U.apiGet('/api/usta/support');
+      if (!data || !data.ok) {
+        throw new Error((data && data.error) || 'Destek rehberi yüklenemedi.');
+      }
+      state.support = data;
+      state.supportError = '';
+      renderSupportPage();
+    } catch (e) {
+      state.supportError = errText(e);
+      var grid = $('supportBrandGrid');
+      if (grid) {
+        clear(grid);
+        grid.appendChild(el('div', { class: 'banner banner-danger', text: 'Destek rehberi yüklenemedi: ' + state.supportError }));
+      }
+      var empty = $('supportEmpty'); if (empty) empty.hidden = true;
+      var detail = $('supportDetail');
+      if (detail) {
+        clear(detail);
+        detail.appendChild(el('div', { class: 'empty-state', text: 'Destek rehberi yüklenemedi. Sunucu bağlantısını kontrol edip tekrar deneyin.' }));
+      }
+      if (!e || !e.isApi) handleError(e);
+    } finally {
+      state.supportLoading = false;
+    }
+  }
+  function openSupportService() {
+    var brand = supportBrandById(state.supportSelected);
+    if (!brand) { U.toast('Önce listeden bir araç seçin.', 'warn'); return; }
+    state.brand = brand.id || state.brand;
+    state.preset = '';
+    state.vehicle = { title_tr: brand.name_tr || brand.id || 'Araç', vin: '', brand: state.brand, model: '', year: '', fuel_tr: '' };
+    resetSelectionViews();
+    syncDemoActive();
+    updateVehicleHeader();
+    populateDoctorBrands();
+    showScreen('service');
+    U.toast((brand.name_tr || brand.id || 'Araç') + ' seçildi — Servis & Bakım ekranındasınız.', 'ok');
+  }
+
   // ---------- 6) Gizli özellik & kodlama ----------
   function renderProxiBackup() {
     var host = $('proxiBackupCard'); if (!host) return;
@@ -2119,7 +2437,7 @@
   }
 
   // ---------- Navigasyon & olay bağlama ----------
-  var SCREENS = ['scan', 'dtc', 'service', 'live', 'brands', 'coding', 'tools'];
+  var SCREENS = ['scan', 'support', 'dtc', 'service', 'live', 'brands', 'coding', 'tools'];
   function showScreen(name) {
     if (SCREENS.indexOf(name) < 0) name = 'scan';
     var prev = state.screen;
@@ -2132,6 +2450,7 @@
     });
     if (prev === 'live' && name !== 'live') stopLivePolling();
     if (name === 'live') { if (state.live.chart) state.live.chart.resize(); startLivePolling(); }
+    if (name === 'support' && !state.support && !state.supportLoading) loadSupport().catch(handleError);
     if (name === 'coding' && state.proxiLoadedFor !== selectionKey()) loadProxi().catch(handleError);
     if (name === 'tools') syncDoctorBrand();
     try { window.scrollTo(0, 0); } catch (_) {}
@@ -2173,6 +2492,16 @@
     bindClick('btnProxiApply', openProxiApplyModal);
     var bf = $('brandFilter');
     if (bf) bf.addEventListener('input', function () { renderBrandTiles(bf.value); });
+    var sf = $('supportSearch');
+    if (sf) sf.addEventListener('input', function () {
+      state.supportQuery = sf.value || '';
+      if (state.support) renderSupportPage();
+    });
+    bindClick('btnSupportClear', function () {
+      state.supportQuery = ''; state.supportCategory = 'all';
+      if (sf) sf.value = '';
+      if (state.support) renderSupportPage();
+    });
     var logHandler = function () { if (U.isExpertOpen()) renderExpert(); };
     U.onLogChange(logHandler);
     U.onExpertRender(renderExpert);

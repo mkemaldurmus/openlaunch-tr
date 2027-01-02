@@ -138,6 +138,7 @@ REQUIRED_ASSET_KEYWORDS = [
 
 REQUIRED_SCREEN_IDS = [
     "screenScan",
+    "screenSupport",
     "screenDtc",
     "screenService",
     "screenLive",
@@ -148,6 +149,7 @@ REQUIRED_SCREEN_IDS = [
 
 REQUIRED_DOM_HEADINGS = [
     "Akıllı Otomatik Bağlan",
+    "Hangi Araçta Ne Yapabilirim?",
     "Müşteri Raporu",
     "Arıza Kodları",
     "Servis & Bakım",
@@ -1007,6 +1009,48 @@ def test_brands(ck: Checker, client: UstaClient, using_real_db: bool) -> None:
             and len(brand_list) >= 35,
             f"count={count} len={len(brand_list)}",
         )
+
+    support_data = api_json(
+        ck,
+        "GET /api/usta/support",
+        client,
+        "GET",
+        "/api/usta/support",
+    )
+    if support_data is not None:
+        ck.check(
+            "support ok=true", support_data.get("ok") is True, str(support_data.get("error", ""))
+        )
+        ck.check(
+            "support vehicle_verified=false and guide_only=true",
+            support_data.get("vehicle_verified") is False
+            and support_data.get("guide_only") is True,
+        )
+        support_brands = as_list(support_data.get("brands"))
+        fiat_support = next(
+            (b for b in support_brands if isinstance(b, dict) and b.get("id") == "fiat"),
+            None,
+        )
+        ck.check(
+            "support brands >= 35 and fiat has ready functions",
+            len(support_brands) >= 35
+            and fiat_support is not None
+            and len(as_list(fiat_support.get("functions"))) > 0
+            and all(
+                isinstance(fn, dict) and str(fn.get("title_tr", "")).strip()
+                for fn in as_list(fiat_support.get("functions"))
+            ),
+            f"brands={len(support_brands)} fiat_functions={len(as_list((fiat_support or {}).get('functions'))) if isinstance(fiat_support, dict) else 0}",
+        )
+        if using_real_db and isinstance(fiat_support, dict):
+            fiat_db = as_dict(fiat_support.get("db"))
+            ck.check(
+                "support fiat db available with positive coverage (real DB)",
+                fiat_db.get("available") is True
+                and isinstance(fiat_db.get("total"), (int, float))
+                and fiat_db.get("total") > 0,
+                f"db={fiat_db.get('available')} total={fiat_db.get('total')}",
+            )
 
     brand_data = api_json(
         ck,
